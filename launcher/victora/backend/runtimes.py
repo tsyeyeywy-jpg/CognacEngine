@@ -12,6 +12,7 @@ it, identifies its build, checks it and builds its launch command:
                      <series-s|series-x> --execute", with the VICTORY_* settings of the Play-VIctory.cmd beside it.
     leonida-cli      a Leonida executable on its own, without its launch script: the same command line, LEONIDA_*
                      settings for the cache and saves only.
+    victoria-package the VictoriaEngine runtime package, started by its own integration script with a local cache.
     fork-package     any package of a VIctory-family runtime (LARP, or a fork the launcher has never seen): its
                      executable at the top, in bin\\ or in target\\<build>\\, started the way the package's own
                      starter (.cmd/.bat, and the PowerShell script it calls) starts it. The starter is read, never run
@@ -99,7 +100,7 @@ starters = _starters()
 
 FILE = "runtimes"                 # <settings folder>\runtimes.json
 FORMAT = 1
-CHECKS = 4                        # the version of the checks and their texts: a runtime checked by older ones is checked
+CHECKS = 5                        # the version of the checks and their texts: a runtime checked by older ones is checked
                                   # again (and identified again: 3 knows any fork's family and package layout; 4 a
                                   # package not set up yet, and the console a starter's script takes as a switch)
 STATUSES = ("supported", "partial", "unsupported")
@@ -124,7 +125,7 @@ PROFILES = {
     "larp": {"prefix": "LARP", "title": "LARP"},
 }
 FAMILY_MARKERS = {key: (profile["prefix"] + "_").encode() for key, profile in PROFILES.items()}
-RUNTIME_WORDS = ("gta", "leonida", "victory", "victora", "recomp", "runtime", "vice", "larp", "fork")
+RUNTIME_WORDS = ("gta", "leonida", "victory", "victora", "victoria", "recomp", "runtime", "vice", "larp", "fork")
 SKIP_DIRS = {"windows", "$recycle.bin", "system volume information", "programdata", "node_modules", ".git",
              "__pycache__", "deps", "incremental", "build", ".fingerprint", "appdata", "recovery", "perflogs",
              "windowsapps", "msocache", "config.msi"}
@@ -306,6 +307,8 @@ def family_of_prefix(prefix: str | None) -> str:
 
 def family_title(family: str | None, prefix: str | None = None) -> str:
     """How a family is named: "LARP", "VIctory", or "Fork ACME" for one the launcher has no profile of."""
+    if family == "victoria-engine":
+        return "VictoriaEngine"
     if family in PROFILES:
         return PROFILES[family]["title"]
     if prefix or (family and family != "fork"):
@@ -1338,6 +1341,193 @@ class ForkPackage(Adapter):
         return {"argv": [exe] + args, "cwd": cwd, "env": env, "dropped": [], "notes": notes, "starter": starter}
 
 
+
+# Settings are shared with the standalone starter. Never accept a path or a command from the page.
+_VE_DEFAULTS = {'profile': 'city', 'console': 'series-s', 'output': '1920x1080', 'scale': '0.45', 'mode': 'borderless', 'hdr': '0', 'vsync': '0', 'tearing': '1', 'cap': '60', 'pacing': '0', 'upscaler': 'dlss', 'preset': 'K', 'sharp': '0.4', 'fg': 'off', 'af': '16x', 'controls': 'auto', 'prompts': 'auto', 'triggers': '1', 'mods': '1', 'intro': '0', 'mips': '2048', 'warm': '1'}
+_VE_ALLOWED = {'profile': ['city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.667', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
+
+
+def _ve_read(root):
+    data = common.read_json_file(os.path.join(root, "victoria-settings.json"), {})
+    return {k: data[k] if isinstance(data, dict) and data.get(k) in _VE_ALLOWED[k] else v
+            for k, v in _VE_DEFAULTS.items()}
+
+
+def _ve_settings(ctx, patch=None):
+    with _lock:
+        rec = active(ctx)
+        if not rec or rec.get("adapter") != "victoria-package":
+            if patch is not None:
+                raise ApiError("Сначала выберите VictoriaEngine.", status=409)
+            return {"active": False}
+        root = rec["path"]
+        current = _ve_read(root)
+        if patch is not None:
+            if rec.get("status") == "unsupported":
+                raise ApiError("Проверьте папку сборки.",status=409)
+            if not ctx.can_run or ctx.isolated:
+                raise ApiError("В режиме просмотра изменения отключены.", status=409)
+            if not isinstance(patch, dict) or any(k not in _VE_ALLOWED or v not in _VE_ALLOWED[k] for k,v in patch.items()):
+                raise ApiError("Проверьте значения настроек.", status=400)
+            if not VictoriaRuntime().detect(root):
+                raise ApiError("Пакет VictoriaEngine не найден.", status=409)
+            current.update(patch)
+            if patch.get("tearing") == "1" and "vsync" not in patch:
+                current["vsync"] = "0"
+            if current["vsync"] == "1":
+                current["tearing"] = "0"
+            if current["fg"] != "off" and current["upscaler"] == "off":
+                current["fg"] = "off"
+            common.write_json_file(os.path.join(root, "victoria-settings.json"), current)
+        return {"active":True, "values":current, "defaults":_VE_DEFAULTS, "choices":_VE_ALLOWED,
+                "game":ctx.game_dir(), "root":root}
+
+
+def _ve_check(ctx, refresh=False):
+    import pathlib
+    info = _ve_settings(ctx)
+    if not info["active"]:
+        return {"active":False}
+    root = pathlib.Path(info["root"])
+    checks = []
+    def add(label, detail, good):
+        checks.append({"label":label, "text":detail, "state":"ok" if good else "note" if good is None else "warn"})
+    hardware = ctx.module("hardware")
+    facts = (hardware.facts(ctx) or {}) if hardware else {}
+    caps = ((hardware.refresh_capabilities(ctx) if refresh else hardware.capabilities(ctx)) or {}) if hardware else {}
+    if hardware and not caps and not refresh:
+        caps = hardware.refresh_capabilities(ctx) or {}
+    gpu = caps.get("gpu") or {}
+    ram = facts.get("ram_gb")
+    vram = gpu.get("vram_gb") or facts.get("vram_gb")
+    add("Видеокарта", f"{gpu.get('name') or facts.get('gpu') or 'Нет данных'} · {vram or '—'} ГБ VRAM",
+        vram >= 8 if vram else None)
+    driver = gpu.get("driver") or caps.get("nvml_driver")
+    add("Драйвер видеокарты", f"Версия {driver}" if driver else "Версия не определена", True if driver else None)
+    page = facts.get("page_mode")
+    add("Файл подкачки Windows", {"auto":"Размер выбирает Windows", "system":"Системный размер",
+        "custom":"Задан диапазон", "fixed":"Фиксированный размер", "none":"Файл подкачки не обнаружен"}.get(page,"Нет данных")
+        + f" · лимит выделения {facts.get('commit_limit_gb') or '—'} ГБ", page in ("auto","system","custom") if page else None)
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers") as k:
+            mode = winreg.QueryValueEx(k, "HwSchMode")[0]
+    except (OSError, ImportError):
+        mode = None
+    add("Аппаратное планирование GPU", {1:"Выключено в Windows",2:"Включено в Windows"}.get(mode,
+        "Windows использует системный выбор. Точное состояние неизвестно."), True if mode == 2 else None)
+    title = pathlib.Path(info["game"])/"game_scarlett_master.exe"
+    ok = bool(info["game"]) and title.is_file() and title.stat().st_size > 0
+    add("Файлы игры", str(title) if ok else "Укажите папку с game_scarlett_master.exe в настройках.", ok)
+    missing = [v for v in ("bin/VictoriaEngine.exe","bin/launch.ps1","bin/D3D12/D3D12Core.dll",
+        "tools/presets/settings-city-v2.ini","tools/presets/settings-city-clear.ini","victoria-settings.json") if not (root/v).is_file()]
+    add("VictoriaEngine", "Не найдены " + ", ".join(missing) if missing else "EXE, Direct3D 12 и профили на месте", not missing)
+    manifest = common.read_json_file(str(root/"tools/victoria-shaders.json"), {})
+    if not isinstance(manifest, dict): manifest = {}
+    matched = 0
+    for name, digest in manifest.items():
+        if not re.fullmatch(r"[0-9a-zA-Z_.-]+",name): continue
+        try:
+            path = root/"bin/shader-replace"/name
+            if path.is_file() and path.stat().st_size < 32*1024*1024 and hashlib.sha256(path.read_bytes()).hexdigest()==digest:
+                matched += 1
+        except OSError: pass
+    add("Замены шейдеров", f"SHA-256 совпадает у {matched} из {len(manifest)} файлов" if manifest else "Нет контрольного списка",
+        bool(manifest) and matched == len(manifest))
+    cache = root/"cache/pipelines"
+    ready = all((cache/name).is_file() and (cache/name).stat().st_size>0 for name in ("created-pipelines.bin","created-shaders.bin"))
+    add("Кэш пайплайнов", ("Индексы на месте" if ready else "Прогрейте кэш на вкладке «Шейдеры»") +
+        (" · прогрев при запуске включён" if info["values"]["warm"]=="1" else " · прогрев выключен"),ready)
+    if gpu.get("vendor")=="nvidia":
+        heap = None
+        logs = [root/"logs/play.log",root/"logs/city-v2-validation/play.log"]
+        for log in sorted([v for v in logs if v.is_file()],key=lambda k:k.stat().st_mtime,reverse=True):
+            with log.open("rb") as f: head = f.read(32768).decode("utf8","replace")
+            if "VictoriaEngine.exe" not in head: continue
+            match = re.search(r"shader heap: (\d+) MiB",head)
+            if match:
+                heap=int(match[1])
+                break
+        add("Профиль NVIDIA при последнем запуске", (f"Память шейдеров {heap} МиБ" if heap else "Запустите игру для проверки") +
+            (" · закройте игру и запустите VictoriaEngine-NVIDIA.cmd от администратора" if heap and heap<1024 else ""),
+            heap>=1024 if heap else None)
+    code, procs = common.quiet_run([os.path.join(os.environ.get("SystemRoot",r"C:\Windows"),"System32","tasklist.exe"),"/FO","CSV","/NH"],timeout=4) if ctx.can_run else (None, "")
+    overlap = [n for n in ("DS4Windows.exe","reWASD.exe","InputMapper.exe","JoyToKey.exe","x360ce.exe")
+               if '"'+n.lower()+'"' in procs.lower()]
+    add("Переназначение геймпада", ", ".join(overlap) if overlap else "Известные программы не обнаружены" if code==0 else "Нет данных",
+        not overlap if code==0 else None)
+    free = round(shutil.disk_usage(root).free/2**30,1)
+    add("Оперативная память и диск", f"{ram or '—'} ГБ ОЗУ · свободно {free} ГБ на диске кэша", free>=10 and ram>=15 if ram else None)
+    return {"active": True, "checks":checks, "recommended": {"console":"series-s","profile":"city","cap":"60",
+        "output":"1920x1080","scale":"0.45","fg":"off","warm":"1","upscaler":"dlss","af":"16x","mips":"2048"}
+        if gpu.get("vendor")=="nvidia" and vram and vram>=11 and "3060" in str(gpu.get("name")) else {}}
+
+
+class VictoriaRuntime:
+    """The bundled VictoriaEngine integration. The package owns its profiles, cache and saves."""
+
+    id = "victoria-package"
+    name = "VictoriaEngine"
+    family = "victoria-engine"
+    features = ("prepare", "process-mark")
+    EXE = os.path.join("bin", "VictoriaEngine.exe")
+    SCRIPT = os.path.join("bin", "launch.ps1")
+    PRESET = os.path.join("tools", "presets", "settings-city-v2.ini")
+    MANIFEST = "victoria-runtime.json"
+    BRAND = b"VictoriaEngine build"
+
+    def detect(self, root):
+        expected = {"format": 1, "runtime": "VictoriaEngine"}
+        if common.read_json_file(os.path.join(root, self.MANIFEST), None) != expected:
+            return []
+        return [{"adapter": self.id, "path": root}]
+
+    def inspect(self, record):
+        root = record["path"]
+        exe = os.path.join(root, self.EXE)
+        check = check_cli_exe(exe)
+        problems = list(check["problems"])
+        notes = []
+        if not self.detect(root):
+            problems.append(_problem(Msg('The VictoriaEngine runtime manifest is missing or invalid.'), path=root))
+        if not problems and (check["prefix"] != "LARP" or not find_markers(exe, (self.BRAND,))[self.BRAND]):
+            problems.append(_problem(Msg('The executable is not a VictoriaEngine runtime build.'), path=exe))
+        for rel in (self.SCRIPT, self.PRESET):
+            path = os.path.join(root, rel)
+            if not os.path.isfile(path):
+                problems.append(_problem(tr('A VictoriaEngine runtime file is missing: {0}.', rel), path=path))
+        identity = _exe_identity(exe, record.get("identity"))
+        identity.update(package_identity(root, exe, identity.get("sha256"), notes))
+        identity.update(starter=self.SCRIPT, starters=[self.SCRIPT], settings_file=self.PRESET, exe_rel=self.EXE)
+        record.update(exe=exe, prefix=check["prefix"], family=self.family, roles=check["roles"],
+                      identity=identity, problems=problems, notes=notes,
+                      version=identity.get("version"), build="RTX 3060", sha256=identity.get("sha256"),
+                      consoles={mode: {"file": self.SCRIPT} for mode in CONSOLES},
+                      mapped=[Msg('Uses the VictoriaEngine profile and the package’s own cache, saves and logs.'),
+                              Msg('Known pipelines are warmed automatically at startup. Prepare builds cached pipelines and exits.')],
+                      limits=[])
+        return record
+
+    def command(self, ctx, record, prepare):
+        root = record["path"]
+        script = os.path.join(root, self.SCRIPT)
+        shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell",
+                             "v1.0", "powershell.exe")
+        args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                "-GameDirectory", ctx.game_dir(), "-VictoriaMode", "clear", "-Launcher",
+                "-Label", "victoria-prewarm" if prepare else "victoria-play"]
+        cfg = _ve_read(root)
+        if cfg["console"] == "series-s":
+            args.append("-SeriesS")
+        if prepare:
+            args.append("-WarmCache")
+        describe = {"profile_id": "victoria-" + cfg["profile"], "profile_name": "VictoriaEngine " + cfg["profile"].title(),
+                    "console": cfg["console"], "upscaler": cfg["upscaler"], "output": cfg["output"],
+                    "render_scale": float(cfg["scale"]), "anisotropy": cfg["af"], "frame_gen": int(cfg["fg"] != "off")}
+        return {"argv": args, "cwd": root, "env": {}, "dropped": [], "notes": [], "starter": self.SCRIPT,
+                "describe": describe}
+
+
 def _package_runtime(root: str):
     """(exe, starters running it) of a package whose executable is not where it was remembered, or None."""
     for exe in package_exes(root):
@@ -1379,7 +1569,7 @@ def _victory_release(family: str, root: str, exe: str, runs: list) -> bool:
 
 
 ADAPTERS = {a.id: a for a in (LeonidaScript(), VictoryScript(), CliRuntime("victory"), CliRuntime("leonida"),
-                              CliRuntime("larp"), ForkPackage())}
+                              CliRuntime("larp"), ForkPackage(), VictoriaRuntime())}
 
 
 def adapter_of(adapter_id: str | None):
@@ -1493,6 +1683,11 @@ def identify(path: str) -> list[dict]:
         family = family_of_prefix(prefix)
         if has_cli_help(path):
             for root in package_roots(path):
+                victoria = ADAPTERS["victoria-package"]
+                if os.path.normcase(path) == os.path.normcase(os.path.join(root, victoria.EXE)):
+                    branded = victoria.detect(root)
+                    if branded:
+                        return [inspect(branded[0])]
                 runs = starters_running(root, path, prefix)
                 if not runs:
                     continue
@@ -1504,7 +1699,7 @@ def identify(path: str) -> list[dict]:
         return [inspect({"adapter": family + "-cli", "path": path})]
     if not os.path.isdir(path):
         return []
-    for adapter in (ADAPTERS["leonida-script"], ADAPTERS["victory-script"]):
+    for adapter in (ADAPTERS["victoria-package"], ADAPTERS["leonida-script"], ADAPTERS["victory-script"]):
         for record in adapter.detect(path):
             found.append(inspect(record))
     if found:
@@ -1639,12 +1834,12 @@ def scan(roots: list[str], drives: bool, progress=None, seconds: float = SCAN_SE
                 hinted = starters.mentions_execute(folder)
                 named = depth > 0 and _wanted(os.path.basename(folder))
                 for record in _package_records(folder) if (hinted or named or _has_wanted_exe(folder)) else []:
-                    if record["adapter"] == "fork-package" or hinted or named or _wanted(os.path.basename(record["path"])):
+                    if record["adapter"] in ("fork-package", "victoria-package") or hinted or named or _wanted(os.path.basename(record["path"])):
                         if _family_of_exe(record.get("exe") or record["path"]) is not None:
                             records.append(inspect(record))
             for record in records:
                 found[record["id"]] = record
-            if records and any(r["adapter"].endswith("-script") or r["adapter"] == "fork-package" for r in records):
+            if records and any(r["adapter"].endswith("-script") or r["adapter"] in ("fork-package", "victoria-package") for r in records):
                 continue        # a checkout or a package: its insides are its own
             if depth >= limit:
                 continue
@@ -2069,6 +2264,9 @@ def _open(ctx, body: dict) -> dict:
 def routes(ctx) -> dict:
     """(METHOD, "/api/runtimes/<action>") -> handler(body) -> dict."""
     return {
+        ("GET", "/api/runtimes/victoria"): lambda q: _ve_settings(ctx),
+        ("POST", "/api/runtimes/victoria"): lambda body: _ve_settings(ctx, body),
+        ("GET", "/api/runtimes/pc"): lambda q: _ve_check(ctx, q.get("refresh") == "1"),
         ("GET", "/api/runtimes/list"): lambda _query: listing(ctx),
         ("GET", "/api/runtimes/preflight"): lambda query: {"problems": preflight(ctx, query.get("prepare") == "1"),
                                                           "notes": preflight_notes(ctx)},
@@ -2087,6 +2285,9 @@ def start(ctx) -> None:
     ctx.app_root = getattr(ctx, "app_root", None) or ctx.repo
     try:
         discover_own(ctx)
+        current = active(ctx)
+        if current and current.get("adapter") == "victoria-package":
+            remember(ctx, [inspect(current)], current.get("source") or "local")
         given = getattr(ctx, "runtime_argument", None)
         if given:
             records = identify(given)

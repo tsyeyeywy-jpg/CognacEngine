@@ -299,8 +299,15 @@ def _st(ctx) -> _State:
 
 # ---------------------------------------------------------------- the files
 
+def _victoria_runtime(ctx) -> dict | None:
+    runtimes = ctx.module("runtimes")
+    record = runtimes.active(ctx) if runtimes is not None else None
+    return record if record and record.get("adapter") == "victoria-package" else None
+
+
 def cache_folder(ctx) -> str:
-    return ctx.core.cache_dir(ctx.settings())
+    runtime = _victoria_runtime(ctx)
+    return os.path.join(runtime["path"], "cache") if runtime else ctx.core.cache_dir(ctx.settings())
 
 
 def status_folder(ctx) -> str:
@@ -975,6 +982,8 @@ def _refuse_busy(ctx, what: str) -> None:
 
 def cache_action(ctx, action: str, body: dict) -> dict:
     """plan, check, deep-check, repair, prune: the start script with -CacheAction, as a job of the launcher."""
+    if _victoria_runtime(ctx):
+        raise ApiError(Msg('This cache tool belongs to the Leonida runtime. Choose Prepare shaders to warm the VictoriaEngine cache.'), status=409)
     job_name, title, what = CACHE_ACTIONS[action]
     if action in ("repair", "prune") and _dict(body).get("confirm") is not True:
         raise ApiError((Msg('Restore', 2) if action == "repair" else Msg('Freeing up space')) + Msg(' was not confirmed.'),
@@ -1066,6 +1075,12 @@ def prepare(ctx, body: dict) -> dict:
     jobs = common.arg_int(body, "jobs", None, lo=JOBS_MIN, hi=JOBS_MAX)
     priority = common.arg_choice(body, "priority", PRIORITIES, None)
     until = common.arg_int(body, "until_minutes", 0, lo=0, hi=UNTIL_MAX_MINUTES)
+    if _victoria_runtime(ctx):
+        runner = _module(ctx, "runner", Msg('Play'))
+        _refuse_busy(ctx, Msg('start shader preparation'))
+        answer = _runner_route(ctx, runner, "play")({"prepare_only": True})
+        return dict(answer, mode="precompile", asked_mode=mode, rt=False, notes=[
+            Msg('VictoriaEngine warms the package cache with its own settings and worker count.')])
     config = _module(ctx, "config", Msg('Graphics'))
     runner = _module(ctx, "runner", Msg('Play'))
     _refuse_busy(ctx, Msg('start shader preparation'))
@@ -1147,6 +1162,10 @@ def control(ctx, request: str, jobs: int | None = None, by: str = "user") -> dic
     through <cache>\\status\\warm-control.json (CONTRACT.md). 400 for another request or jobs; 409 when no
     preparation runs; 503 when the runtime cannot be asked (it writes no live warm.json)."""
     request = common.arg_choice({"request": request}, "request", CONTROL_REQUESTS)
+    if _victoria_runtime(ctx):
+        if request == "cancel":
+            return _runner_route(ctx, _module(ctx, "runner", Msg('Play')), "stop")({})
+        raise ApiError(Msg('Use Stop to end VictoriaEngine’s cache preparation.'), status=409)
     if request == "jobs":
         jobs = common.arg_int({"jobs": jobs}, "jobs", lo=JOBS_MIN, hi=JOBS_MAX)
     prep = preparing(ctx)

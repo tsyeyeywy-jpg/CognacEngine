@@ -709,10 +709,12 @@ class Supervisor:
             raise ApiError(tr('The "Graphics" section did not load ({0}): there is nothing to build the launch command from.', (reason)),
                            status=503)
         runtimes = ctx.module("runtimes")
+        runtime_describe = None
         if runtimes is not None:
             # The active runtime's adapter builds the command (backend/runtimes.py); its preflight names the stage
             # that stops a start (runtime, game) with what to do.
             plan = runtimes.launch_plan(ctx, prepare)
+            runtime_describe = plan.get("describe")
             command, cwd, env = plan["argv"], plan["cwd"], plan["env"]
             if plan.get("dropped"):
                 ctx.log(tr('This runtime\'s launch script does not take {0}: left out.', " ".join(plan["dropped"])))
@@ -723,7 +725,7 @@ class Supervisor:
         problems = install_problems(ctx, "-SkipMemoryCheck" in command)
         if problems:
             raise ApiError(" ".join(problems), status=400, problems=problems)
-        describe = _try(lambda: config.describe(ctx))
+        describe = runtime_describe or _try(lambda: config.describe(ctx))
         options = config_snapshot(ctx, config)
         if not ctx.can_run:
             answer = common.preview(command)
@@ -739,7 +741,7 @@ class Supervisor:
             except OSError as err:
                 raise ApiError(start_error(command, cwd, err), status=500, stage="start",
                                program=str(command[0]) if command else "", cwd=cwd) from None
-            if runtimes is not None and "status" not in (plan["runtime"].get("features") or ()):
+            if runtimes is not None and not {"status", "process-mark"}.intersection(plan["runtime"].get("features") or ()):
                 # A runtime without the launch script's marks is the game itself: its process is the game's.
                 run.pid = getattr(process, "pid", None)
                 run._enter("run")

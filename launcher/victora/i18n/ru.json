@@ -1,4 +1,13 @@
 {
+"The VictoriaEngine runtime manifest is missing or invalid.": "Манифест рантайма VictoriaEngine отсутствует или повреждён.",
+"The executable is not a VictoriaEngine runtime build.": "Исполняемый файл не относится к сборке рантайма VictoriaEngine.",
+"A VictoriaEngine runtime file is missing: {0}.": "Отсутствует файл рантайма VictoriaEngine: {0}.",
+"Uses the VictoriaEngine profile and the package’s own cache, saves and logs.": "Использует профиль VictoriaEngine, кэш, сохранения и журналы из папки VictoriaEngine.",
+"Known pipelines are warmed automatically at startup. Prepare builds cached pipelines and exits.": "Известные пайплайны прогреваются при запуске. Подготовка собирает пайплайны в кэш и завершает процесс.",
+"VictoriaEngine saves graphics settings in victoria-settings.json.": "VictoriaEngine сохраняет графику в victoria-settings.json.",
+"This cache tool belongs to the Leonida runtime. Choose Prepare shaders to warm the VictoriaEngine cache.": "Этот инструмент кэша относится к Leonida. Для VictoriaEngine выберите «Подготовить шейдеры».",
+"VictoriaEngine warms the package cache with its own settings and worker count.": "VictoriaEngine прогревает кэш внутри своей папки с настройками из пакета.",
+"Use Stop to end VictoriaEngine’s cache preparation.": "Чтобы остановить подготовку кэша VictoriaEngine, нажмите «Стоп».",
 "\u0001file|files": "файл|файла|файлов",
 "\u0001pipeline|pipelines\u00041": "конвейера|конвейеров|конвейеров",
 "\u0001process|processes\u00041": "процесс|процесса|процессов",

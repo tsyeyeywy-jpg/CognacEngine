@@ -2,6 +2,7 @@
 // Generated from the translation catalog; a key ending in \u0004<n> is the n-th Russian wording of the
 // same English text, a key starting with \u0001 holds the three Russian forms of a counted word.
 export default {
+  "Components": "Компоненты",
 "\u0001Lua mod|Lua mods": "Lua-мода|Lua-модов|Lua-модов",
 "\u0001core|cores": "ядро|ядра|ядер",
 "\u0001deleted save|deleted saves": "удалённое сохранение|удалённых сохранения|удалённых сохранений",

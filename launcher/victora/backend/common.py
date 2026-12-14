@@ -35,15 +35,15 @@ import threading
 import time
 import traceback
 
-VERSION = "1.2.1"
-APP_NAME = "VICTORA Engine Launcher"
+VERSION = "1.3.0"
+APP_NAME = "VictoriaEngine Launcher"
 HERE = os.path.dirname(os.path.abspath(__file__))          # launcher/victora/backend
 ROOT = os.path.dirname(HERE)                               # launcher/victora
 REPO = os.path.dirname(os.path.dirname(ROOT))              # the checkout
 WINDOWS = os.name == "nt"
 # The backend modules, in the order they are loaded and started.
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance")
+           "appearance", "components")
 LOG_LINES = 4000            # lines of output kept for a page that opens later (GET /api/log)
 LOG_LINE_CHARS = 4000       # a longer line of output is cut
 JOBS_KEPT = 60              # finished jobs whose result can still be fetched
@@ -884,7 +884,11 @@ class Context:
                 found, source = rows()
                 if source != "none":
                     names = set(GAME_PROGRAMS) | set(self.runtime_programs())
-                    return any(str(row.get("name") or "").casefold() in names for row in found)
+                    # The portable starter waits for this server and shares the runtime's basename.
+                    return any(str(row.get("name") or "").casefold() in names
+                               and not (row.get("pid") == os.getppid() and
+                                        str(row.get("name") or "").casefold() == "victoriaengine.exe")
+                               for row in found)
             except Exception:
                 traceback.print_exc()
         return bool(self.core.game_running())
@@ -897,6 +901,8 @@ class Context:
             record = runtimes.active(self) if runtimes is not None else None
         except Exception:
             traceback.print_exc()
+        if record and record.get("adapter") == "victoria-package":
+            return [os.path.basename(str(record.get("exe", ""))).casefold()]
         if record and str(record.get("adapter", "")).endswith("-cli"):
             return [os.path.basename(str(record.get("path", ""))).casefold()]
         return []

@@ -34,6 +34,12 @@ export default {
     const { ui, fmt, api } = ctx;
     const { h } = ui;
 
+    const ve = await import("../victoria.js");
+    const box = h("div");
+    if (await ve.options(box, ctx)) {
+      el.append(ui.pageHeader({title:"Графика",subtitle:"VictoriaEngine · настройки применятся при следующем запуске"}), box);
+      return;
+    }
     let schema = null;
     let state = null;
     let pending = 0;

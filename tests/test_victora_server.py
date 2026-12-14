@@ -40,10 +40,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VICTORA = os.path.join(REPO, "launcher", "victora")
 WEB = os.path.join(VICTORA, "web")
 # The shell's pages in the order app.js lists them, and the backend modules in their load order.
-PAGES = ("home", "install", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
+PAGES = ("home", "install", "components", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
          "storage", "settings", "about")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance")
+           "appearance", "components")
 
 
 def _load(name: str, path: str):

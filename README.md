@@ -1,5 +1,11 @@
 # VictoriaEngine
 
+## Launcher 1.3.0
+
+Download the [portable launcher](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/latest). Extract the ZIP and run VictoriaEngine.exe. The launcher does not include a game or runtime. Select your existing runtime in Settings or place the full package in the launcher's runtime directory. For the City integration, select the folder containing victoria-runtime.json. Set your own game path in Settings.
+
+The Components tab verifies nine packages with SHA-256. Installation, optional extensions and Windows changes are never automatic. The portable launcher checks for stable releases from this repository on startup. Review the version before choosing Update and restart. Older versions require one manual upgrade.
+
 **Experimental Graphics Runtime & PC Launcher**
 
 VictoriaEngine is an independent experimental project focused on graphics runtime development, GPU performance

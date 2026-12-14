@@ -720,6 +720,44 @@ class Ids(unittest.TestCase):
         self.assertEqual(runtimes.inspect({"adapter": "made-up", "path": "C:\\x"})["status"], "unsupported")
 
 
+class VictoriaPackage(Case):
+    def fixture(self, brand=True):
+        root = os.path.join(self.tmp, "VictoriaEngine test package")
+        adapter = runtimes.ADAPTERS["victoria-package"]
+        words = CLI_WORDS + (b"LARP_CACHE_DIR", b"LARP_DATA_DIR")
+        exe = make_pe(os.path.join(root, adapter.EXE), words=words + (adapter.BRAND,) if brand else words, size=BIG)
+        write(os.path.join(root, adapter.MANIFEST), '{"format": 1, "runtime": "VictoriaEngine"}')
+        write(os.path.join(root, adapter.SCRIPT), "# package starter")
+        write(os.path.join(root, adapter.PRESET), "[picture]")
+        return root, exe
+
+    def test_the_package_has_its_own_play_and_prepare_commands(self):
+        root, exe = self.fixture()
+        record = runtimes.identify(root)[0]
+        self.assertEqual(runtimes.identify(exe)[0]["id"], record["id"])
+        self.assertEqual(record["adapter"], "victoria-package")
+        self.assertEqual(record["kind"], "VictoriaEngine")
+        self.assertFalse(record["problems"], self.problems_text(record))
+        runtimes.remember(self.ctx, [record], "test", activate=True)
+        play = runtimes.launch_plan(self.ctx)
+        warm = runtimes.launch_plan(self.ctx, prepare=True)
+        for plan in (play, warm):
+            argv = plan["argv"]
+            self.assertEqual(plan["cwd"], root)
+            self.assertEqual(argv[argv.index("-GameDirectory") + 1], self.game)
+            self.assertIn("-SeriesS", argv)
+            self.assertIn("-Launcher", argv)
+            self.assertIn("process-mark", plan["runtime"]["features"])
+        self.assertNotIn("-WarmCache", play["argv"])
+        self.assertIn("-WarmCache", warm["argv"])
+
+    def test_the_manifest_alone_does_not_accept_an_unbranded_executable(self):
+        root, _exe = self.fixture(brand=False)
+        record = runtimes.identify(root)[0]
+        self.assertEqual(record["status"], "unsupported")
+        self.assertIn("not a VictoriaEngine runtime build", self.problems_text(record))
+
+
 class AnyFork(Case):
     """A runtime is what its contents say: the family comes from its settings prefix, never from its file name."""
 

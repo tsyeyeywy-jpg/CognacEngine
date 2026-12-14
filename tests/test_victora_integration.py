@@ -46,8 +46,8 @@ VICTORA = os.path.join(REPO, "launcher", "victora")
 WEB = os.path.join(VICTORA, "web")
 SERVER = os.path.join(VICTORA, "server.py")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance")
-PAGES = ("home", "install", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
+           "appearance", "components")
+PAGES = ("home", "install", "components", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
          "storage", "settings", "about")
 WINDOWS = os.name == "nt"
 
@@ -597,6 +597,14 @@ class Sweep(unittest.TestCase):
         self.assertEqual(played["would_run"][1:], command[1:])
         self.assertTrue(os.path.isabs(played["would_run"][0]), played["would_run"][0])
         self.assertEqual(os.path.basename(played["would_run"][0]).lower(), "powershell.exe")
+        self.assertEqual(c("GET", "/api/components/list")["items"], [])
+        self.assertTrue(c("GET", "/api/components/version")["preview"])
+        c("POST", "/api/components/open", {"id":"sdl"}, expect=400)
+        c("POST", "/api/components/install", {"id":"sdl"}, expect=409)
+        c("POST", "/api/components/update", {}, expect=409)
+        self.assertFalse(c("GET", "/api/runtimes/pc")["active"])
+        self.assertFalse(c("GET", "/api/runtimes/victoria")["active"])
+        c("POST", "/api/runtimes/victoria", {"scale":"0.5"}, expect=409)
         runtime_list = c("GET", "/api/runtimes/list")
         self.assertEqual(runtime_list["runtimes"][0]["adapter"], "leonida-script")
         self.assertTrue(runtime_list["runtimes"][0]["active"])

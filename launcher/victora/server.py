@@ -297,7 +297,8 @@ class App:
                 return True
         except Exception:
             traceback.print_exc()
-        return self.ctx.jobs.running()
+        module = self.ctx.module("components")
+        return self.ctx.jobs.running() or bool(module and getattr(module, "LOCK", None) and module.LOCK.locked())
 
     # ---- serving
 
@@ -602,6 +603,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._fail(400, Msg('Request not parsed: a JSON object was expected.'))
             return
+        if getattr(self.app.ctx, "update_pending", False):
+            self._fail(409, "Обновление лаунчера уже запущено.")
+            return
         self._call("POST", path, body, False)
 
 
@@ -837,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
         note_instance(core, app.port)
 
     end_now = threading.Event()
+    app.ctx.update_exit = end_now
 
     def shutdown() -> None:
         """The launcher's own end (once): its note of itself forgotten, its jobs cancelled with their commands, the

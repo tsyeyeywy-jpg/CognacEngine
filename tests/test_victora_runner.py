@@ -477,6 +477,8 @@ class Starting(RunnerCase):
 class WholeStart(RunnerCase):
     def setUp(self):
         super().setUp()
+        # A fixture's PID may exist on the host. Whole starts only use fake processes.
+        self.hooks.process_alive = lambda pid: False
         self.ctx.can_run = True        # spawn is a fake below: still nothing is started
         self.status_path = self.sup.status_path()
         self.process = None

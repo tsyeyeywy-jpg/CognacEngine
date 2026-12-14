@@ -493,11 +493,15 @@ def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
     problem = game_problem(game)
     if problem:
         problems.append(problem)
-    data = ctx.data_root()
+    runtimes = ctx.module("runtimes")
+    active = runtimes.active(ctx) if runtimes is not None else None
+    victoria_root = active["path"] if active and active.get("adapter") == "victoria-package" else None
+    data = os.path.join(victoria_root, "data") if victoria_root else ctx.data_root()
     problem = data_problem(data)
     if problem:
         problems.append(problem)
-    place = None if skip_disk else disk(os.path.join(data, "cache-2"))
+    cache = os.path.join(victoria_root, "cache") if victoria_root else os.path.join(data, "cache-2")
+    place = None if skip_disk else disk(cache)
     if place and place["free_gb"] < CACHE_STOP_GB:
         problems.append(tr('Drive {0} (shader cache) has {1} GB free — less than {2:g} GB: the launch script will not start (free up space or choose another data folder).', (place['drive']), (place['free_gb']), (CACHE_STOP_GB)))
     return problems

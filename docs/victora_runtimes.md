@@ -6,6 +6,12 @@ its own licence (Leonida and VIctory are GPL-3.0; a build you share must come wi
 
 ## Which runtimes work
 
+VictoriaEngine 1.3 supports the City runtime with victoria-runtime.json, bin/VictoriaEngine.exe, bin/launch.ps1, victoria-settings.json and tools/presets/settings-city-v2.ini. Put the complete package under runtime/ or select its folder in Settings. Game data, runtime, mods and saves are separate from the launcher. Use Settings to point to the game directory. Play and Prepare use the same City settings and local caches.
+
+Components installs only the files listed in launcher/victora/backend/components.json. Import accepts an extracted directory with the expected SHA-256 hashes. The optional INT8, XeSS and MFG libraries need a compatible runtime. Installing them does not activate the relevant features.
+
+The portable launcher checks GitHub Releases on startup. After approval it validates the archive against the GitHub SHA-256 digest and verifies the packaged checksums. Updates replace launcher files only, keeping replaced files in previous-launcher-* for recovery. Users of 1.2.x must install 1.3.0 manually once.
+
 | Kind | What you add | Status you can expect |
 | --- | --- | --- |
 | Leonida package or checkout | the folder that holds `scripts\play-d3d12.ps1` and `d3d12\target\play\leonida.exe` (or `diag`, `release`) | **Supported**: every launcher setting reaches it (graphics, shader preparation, live frame numbers, presets) |

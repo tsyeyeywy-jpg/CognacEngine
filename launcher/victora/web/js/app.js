@@ -1,4 +1,4 @@
-// VICTORA Engine Launcher — the shell (owner: FOUNDATION).
+// VictoriaEngine Launcher — the shell (owner: FOUNDATION).
 // Boots the page: asks GET /api/state, loads the page modules (web/js/pages/<id>.js), builds the navigation rail,
 // routes by the address's hash (#/graphics, #/controls/keyboard), keeps the one event stream (/api/events) and fans
 // it out to the pages (ctx.on), shows the global banners, the toasts, the background jobs and the confirm dialog,
@@ -19,6 +19,7 @@ const { h } = ui;
 export const PAGES = [
   { id: "home", title: t("Play"), icon: "play", order: 10 },
   { id: "install", title: t("Installation"), icon: "package", order: 14 },
+  { id: "components", title: t("Components"), icon: "package", order: 15 },
   { id: "system", title: t("Hardware"), icon: "cpu", order: 16 },
   { id: "graphics", title: t("Graphics"), icon: "sliders", order: 20 },
   { id: "shaders", title: t("Shaders"), icon: "layers", order: 25 },
@@ -34,11 +35,11 @@ export const PAGES = [
 ];
 const FOOT_FROM = 90;           // pages of this order and later stand at the foot of the rail
 const DEFAULT_PAGE = "home";
-const APP_TITLE = "VICTORA Engine Launcher";
+const APP_TITLE = "VictoriaEngine Launcher";
 export const ACCENTS = ["violet", "pink", "cyan", "green", "orange", "gold", "red", "blue"];
 export const BACKGROUNDS = ["glow", "dusk", "plain", "image"];
 const MODULE_NAMES = {
-  runtimes: t("runtimes"),
+  components: t("Components"), runtimes: t("runtimes"),
   install: t("installation and folders"), config: t("graphics and launch command"), hardware: t("PC information"),
   runner: t("game launch"), controls: t("controls"), library: t("mods and saves"), maintenance: t("tools and storage"), shaders: t("Shaders"),
   appearance: t("appearance"),
@@ -198,7 +199,7 @@ function buildFrame() {
     h("a", { class: "rail__brand", href: `#/${DEFAULT_PAGE}`, "aria-label": t`${APP_TITLE}: home` },
       h("img", { class: "rail__mark", src: "/img/logo.svg", alt: "", width: "40", height: "40" }),
       h("span", { class: "rail__name" },
-        h("span", { class: "rail__word" }, "VICTORA"),
+        h("span", { class: "rail__word" }, "VICTORIA"),
         h("span", { class: "rail__sub" }, "Engine Launcher"))),
     dom.nav,
     h("div", { class: "rail__foot" }, dom.status, dom.version));
@@ -880,6 +881,7 @@ async function boot() {
   }
   shell.state = state;
   buildFrame();
+  import("./victoria.js").then(m => m.autoUpdate(dom.main, api, ui)).catch(ui.report);
   renderNav();
   applyState();
   window.addEventListener("hashchange", route);

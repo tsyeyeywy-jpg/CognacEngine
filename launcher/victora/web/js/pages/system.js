@@ -14,7 +14,7 @@ const VENDOR_TEXT = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", other: t("ot
 
 export default {
   id: "system",
-  title: t("Hardware"),
+  title: "Настройка ПК",
   icon: "cpu",
   order: 16,
 
@@ -25,12 +25,16 @@ export default {
 
     const refreshBtn = ui.button({ label: t("Check again"), icon: "refresh", onClick: refresh });
     const applyBtn = ui.button({ label: t("Pick and apply"), icon: "sparkles", kind: "primary", onClick: apply });
+    const ve = await api.get("/api/runtimes/victoria",null,{signal:ctx.signal});
     el.append(ui.pageHeader({
-      title: t("Hardware"),
-      subtitle: t("What the graphics card, processor, memory and drives of this PC can do — from the system's own answers, not from ")
+      title: "Настройка ПК",
+      subtitle: ve.active ? "Диагностика драйвера, памяти, шейдеров и файлов сборки. Настройки Windows не меняются." : t("What the graphics card, processor, memory and drives of this PC can do — from the system's own answers, not from ")
         + t("the model name — and which graphics profile suits them."),
-      actions: ui.row(refreshBtn, applyBtn),
+      actions: ve.active ? null : ui.row(refreshBtn, applyBtn),
     }));
+    const setup = h("div");
+    el.append(setup);
+    if (ve.active) { await (await import("../victoria.js")).pc(setup,ctx); return; }
     const body = h("div", { class: "stack" }, ui.skeleton({ height: "12rem" }));
     el.append(body);
 

@@ -78,7 +78,9 @@ export default {
     }));
     const host = h("div", { class: "settings" },
       ui.card({}, ui.skeleton({ lines: 4 })), ui.card({}, ui.skeleton({ height: "12rem" })));
-    el.append(host);
+    const panel = h("div");
+    el.append(panel, host);
+    import("../victoria.js").then(m => m.options(panel, ctx)).catch(ui.report);
     const runtimes = runtimeSection(ctx);
 
     let prefs = null;           // GET /api/appearance/prefs
