@@ -1,0 +1,26 @@
+1 ICON "VictoriaEngine.ico"
+1 VERSIONINFO
+FILEVERSION 1,3,1,5
+PRODUCTVERSION 1,3,1,5
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "VictoriaEngine\0"
+   VALUE "FileDescription", "VictoriaEngine\0"
+   VALUE "FileVersion", "1.3.1.5\0"
+   VALUE "InternalName", "VictoriaEngine\0"
+   VALUE "OriginalFilename", "VictoriaEngine.exe\0"
+   VALUE "ProductName", "VictoriaEngine\0"
+   VALUE "ProductVersion", "1.3.1.5\0"
+   VALUE "Comments", "City v2 - GPL-3.0 fork of LarpCity\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

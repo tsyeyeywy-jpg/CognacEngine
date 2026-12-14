@@ -1,10 +1,22 @@
 # VictoriaEngine
 
-## Launcher 1.3.0
+## Windows x64 · Launcher 1.3.0 + City Runtime 1.3.1.5
 
-Download the [portable launcher](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/latest). Extract the ZIP and run VictoriaEngine.exe. The launcher does not include a game or runtime. Select your existing runtime in Settings or place the full package in the launcher's runtime directory. For the City integration, select the folder containing victoria-runtime.json. Set your own game path in Settings.
+**[Скачать VictoriaEngine с рантаймом / Download launcher + runtime](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/download/v1.3.0/VictoriaEngine-1.3.0-with-runtime-1.3.1.5-win64.zip)**
 
-The Components tab verifies nine packages with SHA-256. Installation, optional extensions and Windows changes are never automatic. The portable launcher checks for stable releases from this repository on startup. Review the version before choosing Update and restart. Older versions require one manual upgrade.
+1. Распакуйте в новую папку и откройте VictoriaEngine.exe в корне. Лаунчер найдёт вложенную папку runtime при первой установке.
+2. В «Настройках» укажите папку своей игры. Если раньше выбирали другую сборку, выберите новую папку runtime.
+3. Откройте «Компоненты», установите Direct3D 12 Agility и библиотеку выбранного апскейлера. По умолчанию выбран NVIDIA DLSS. Для FSR выберите его в настройках и установите AMD FidelityFX. SDL3 уже в архиве.
+
+Игра, сторонние моды, пользовательские файлы и готовые кэши не входят. Автообновление относится только к лаунчеру.
+
+Extract into a new directory and run the top-level VictoriaEngine.exe. Choose your game folder in Settings. If upgrading from another build, select the new runtime folder. In Components install Direct3D 12 Agility and the library for your upscaler (NVIDIA DLSS by default, or AMD FidelityFX for FSR). SDL3 is included.
+
+- [Runtime only for an existing launcher](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/download/v1.3.0/VictoriaEngine-runtime-1.3.1.5-win64.zip)
+- [Launcher only](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/download/v1.3.0/VictoriaEngine-1.3.0-win64-portable.zip)
+- [Runtime source and build instructions](runtime-src/README.md) · [Release and checksums](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases/tag/v1.3.0)
+
+The Components tab verifies nine packages with SHA-256. The launcher checks for updates at startup and asks before installing. Runtime upgrades are manual. Keep your existing runtime folder and saves when switching builds.
 
 **Experimental Graphics Runtime & PC Launcher**
 
@@ -58,8 +70,7 @@ This repository does not include proprietary game files or game assets.
 
 ## Repository contents
 
-This repository holds the PC launcher (VICTORA Engine Launcher): a local web interface served by a small Python
-server on `127.0.0.1`. It contains these parts:
+The City runtime in [runtime-src](runtime-src) is a modified fork of [LarpCity](https://github.com/larpcity/larp) based on VIctory. The PC launcher serves its local interface on 127.0.0.1.
 
 - the launcher itself (`launcher/victora`), in English by default with Russian to choose in Settings
 - the runtime provider: it finds, checks and remembers Leonida and VIctory runtime builds and switches between them
@@ -68,14 +79,9 @@ server on `127.0.0.1`. It contains these parts:
 - the installation and pipeline-cache pages
 - monitoring, logs and a diagnostics report without private paths
 
-The launcher contains no runtime. The runtime (a Leonida or VIctory build, or a compatible fork) comes from its own
-project and is added in **Settings → Runtime**.
-
 ## Usage
 
-Download the portable release (`VictoriaEngine-<version>-win64-portable.zip`) from the
-[Releases](https://github.com/tsyeyeywy-jpg/VictoriaEngine/releases) page. It brings its own Python: nothing else
-needs to be installed. Extract it and run `VictoriaEngine.exe`.
+The complete release includes the portable launcher, Python and the City runtime. The separate portable launcher ZIP is also used for launcher updates. It leaves your runtime in place.
 
 - Installing: [docs/victora_install.md](docs/victora_install.md)
 - Runtimes: [docs/victora_runtimes.md](docs/victora_runtimes.md)
