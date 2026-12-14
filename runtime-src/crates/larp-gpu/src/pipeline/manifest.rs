@@ -23,11 +23,11 @@
 //! whole, to a temporary name renamed over it, by whoever saves the list of
 //! creations (`super::blobs::save_created`), when something changed.
 //!
-//! `LARP_WARM_MANIFEST` (read as `larp_core::switch::word_in` reads a word):
+//! `COGNAC_WARM_MANIFEST` (read as `larp_core::switch::word_in` reads a word):
 //! unset, empty, `1`, `on`, `true` or `yes` on; `0`, `off`, `false` or `no`
 //! off; `verify` makes each pipeline the manifest would pass over anyway and
 //! warns of an entry whose name differs. Any other value warns and is on. Off
-//! with the blobs off (`LARP_PIPELINE_BLOBS=0`) or kept in process.
+//! with the blobs off (`COGNAC_PIPELINE_BLOBS=0`) or kept in process.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -51,89 +51,91 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 57] = [
-    "LARP_PRELOAD",
-    "LARP_KEEP_GRAPHICS_PIPELINES",
-    "LARP_KEEP_DRAWN_PIPELINES",
-    "LARP_KEEP_DRAWN_SIBLINGS",
-    "LARP_KEEP_WORLD_LOAD",
-    "LARP_QUAD_PREWARM",
-    "LARP_QUAD_VARIANT_WAIT",
-    "LARP_PIPELINE_WAIT_MS",
-    "LARP_PIPELINE_CAP",
-    "LARP_PIPELINE_HOLD_PRIORITY",
-    "LARP_PIPELINE_BLOBS_MEMORY_MB",
-    "LARP_WORKER_STACK_MB",
-    "LARP_LOG",
-    "LARP_CARD_TIMES",
+const RUNTIME_ONLY: [&str; 59] = [
+    "COGNAC_PRELOAD",
+    "COGNAC_KEEP_GRAPHICS_PIPELINES",
+    "COGNAC_KEEP_DRAWN_PIPELINES",
+    "COGNAC_KEEP_DRAWN_SIBLINGS",
+    "COGNAC_KEEP_WORLD_LOAD",
+    "COGNAC_QUAD_PREWARM",
+    "COGNAC_QUAD_VARIANT_WAIT",
+    "COGNAC_PIPELINE_WAIT_MS",
+    "COGNAC_PIPELINE_CAP",
+    "COGNAC_PIPELINE_HOLD_PRIORITY",
+    "COGNAC_PIPELINE_BLOBS_MEMORY_MB",
+    "COGNAC_WORKER_STACK_MB",
+    "COGNAC_LOG",
+    "COGNAC_CARD_TIMES",
+    "COGNAC_FAULT_SITES",
     // Measuring switches and draw-time choices of this branch: none changes
-    // a host description (`LARP_ANISOTROPY` reaches heap samplers only).
-    "LARP_FRAME_TIMES",
-    "LARP_OPT_CONSTANTS_16",
-    "LARP_OPT_COPY_EARLY",
-    "LARP_OPT_MIPS_EARLY",
-    "LARP_OPT_DRAIN_PARALLEL",
-    "LARP_SUBMIT_STAGES",
-    "LARP_CAPTURE_FULL",
-    "LARP_ANISOTROPY",
+    // a host description (`COGNAC_ANISOTROPY` reaches heap samplers only).
+    "COGNAC_FRAME_TIMES",
+    "COGNAC_OPT_CONSTANTS_16",
+    "COGNAC_OPT_COPY_EARLY",
+    "COGNAC_OPT_MIPS_EARLY",
+    "COGNAC_OPT_DRAIN_PARALLEL",
+    "COGNAC_SUBMIT_STAGES",
+    "COGNAC_CAPTURE_FULL",
+    "COGNAC_ANISOTROPY",
     // Where the alias pool's host copies lie (`crate::cardmem::share_pool`):
     // resources' memory, never a pipeline's description.
-    "LARP_ALIAS_SHARE",
-    "LARP_TRACY_FINE",
-    "LARP_TRACY_WAIT",
-    "LARP_WARM_MANIFEST",
-    "LARP_TITLE_TEXTURES_IN_HEAPS",
-    "LARP_STALL_S",
-    "LARP_HITCH_MS",
-    "LARP_STACKS",
-    "LARP_STACKS_AT_KILL",
-    "LARP_TITLE_WATCHDOG",
+    "COGNAC_ALIAS_SHARE",
+    "COGNAC_TRACY_FINE",
+    "COGNAC_TRACY_WAIT",
+    "COGNAC_WARM_MANIFEST",
+    "COGNAC_TITLE_TEXTURES_IN_HEAPS",
+    "COGNAC_STALL_S",
+    "COGNAC_HITCH_MS",
+    "COGNAC_STACKS",
+    "COGNAC_STACKS_AT_KILL",
+    "COGNAC_TITLE_WATCHDOG",
     // How long the title memory's views grow (`larp_hle` xmem): memory, never a pipeline.
-    "LARP_TITLE_VIEW_PAGES",
+    "COGNAC_TITLE_VIEW_PAGES",
     // How much free streamed memory stays committed (`crate::pager`): memory, never a pipeline.
-    "LARP_STREAM_WARM_MB",
+    "COGNAC_STREAM_WARM_MB",
     // The PC's memory again: loaded textures' pages kept or given up
     // (`crate::streamed`), the write-combined heap's warm pages
     // (`crate::wcdemand`), the kept mips' cap (`crate::mips`) and the PC
     // heaps kept as spares (`crate::heaps`).
-    "LARP_STREAM_GIVE_UP",
-    "LARP_WC_WARM_MB",
-    "LARP_KEPT_MIPS_MB",
-    "LARP_PC_HEAP_SPARES",
-    "LARP_OPT_IDLE_HEAPS",
+    "COGNAC_STREAM_GIVE_UP",
+    "COGNAC_WC_WARM_MB",
+    "COGNAC_KEPT_MIPS_MB",
+    "COGNAC_PC_HEAP_SPARES",
+    "COGNAC_OPT_IDLE_HEAPS",
     // The upscaler and the picture's way out: the render size (the title's
     // targets, whose sizes no description holds), the DLSS preset, the
     // sharpening after it, frame generation's swap chain, the window mode.
-    "LARP_UPSCALER_SCALE",
-    "LARP_DLSS_PRESET",
-    "LARP_SHARPENING",
-    "LARP_FRAME_GENERATION",
-    "LARP_DISPLAY_MODE",
+    "COGNAC_UPSCALER_SCALE",
+    "COGNAC_DLSS_PRESET",
+    "COGNAC_SHARPENING",
+    "COGNAC_CITY_DETAIL", // Separate post-DLSS pipeline, outside the title PSO cache.
+    "COGNAC_FRAME_GENERATION",
+    "COGNAC_DISPLAY_MODE",
     // Pacing, latency and the mouse camera: when a frame begins and how
     // input is read (`larp_hle` settings and `mousehook`, `crate::frame`,
     // `crate::reflex`), never a pipeline. An A/B of one of them kept no
     // manifest before, and described every pipeline again at its start.
-    "LARP_FRAME_RATE",
-    "LARP_EVEN_PACING",
-    "LARP_VSYNC",
-    "LARP_NO_TEARING",
-    "LARP_REFLEX",
-    "LARP_REFLEX_SLEEP",
-    "LARP_CONTROLS",
-    "LARP_PROMPTS",
-    "LARP_DS_TRIGGERS",
-    "LARP_MOUSE_CAMERA",
-    "LARP_MOUSE_CAMERA_SENS",
-    // Whether the mods beside larp.exe are loaded (`larp` mods): they hook
+    "COGNAC_FRAME_RATE",
+    "COGNAC_EVEN_PACING",
+    "COGNAC_VSYNC",
+    "COGNAC_NO_TEARING",
+    "COGNAC_REFLEX",
+    "COGNAC_REFLEX_SLEEP",
+    "COGNAC_CONTROLS",
+    "COGNAC_PROMPTS",
+    "COGNAC_DS_TRIGGERS",
+    "COGNAC_MOUSE_CAMERA",
+    "COGNAC_MOUSE_CAMERA_SENS",
+    // Whether the mods beside Cognac.exe are loaded (`larp` mods): they hook
     // the title's scripts, never a pipeline. The A/B of a run without them
     // (`series-s-quality-1080p.cmd clean`) keeps the warm manifest.
-    "LARP_NO_MODS",
+    "COGNAC_NO_MODS",
     // The present's scaling to a full-screen window (`crate::host`
     // `window_fit`): the swap chain's size, never a pipeline.
-    "LARP_WINDOW_UPSCALE",
+    "COGNAC_WINDOW_UPSCALE",
 ];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
+const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["COGNAC_PRELOAD_", "COGNAC_LOG_"];
 /// Nor do these folders and files, which say where larp keeps or finds
 /// things outside the title's pipelines: its data, the blobs' folder (which
 /// is in the identity as the folder itself), captures, the input script,
@@ -141,24 +143,24 @@ const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
 /// one, or only quoting it differently, changed the hash and kept no
 /// manifest before (the paths themselves are still read by their own code,
 /// with its own rules). Not
-/// `LARP_SHADER_REPLACE`, whose replacements a description is made from, nor
-/// `LARP_GAME_DIR`, the title itself.
+/// `COGNAC_SHADER_REPLACE`, whose replacements a description is made from, nor
+/// `COGNAC_GAME_DIR`, the title itself.
 const PLACES: [&str; 12] = [
-    "LARP_INPUT_LIVE",
-    "LARP_DATA_DIR",
-    "LARP_CACHE_DIR",
-    "LARP_CAPTURE",
-    "LARP_INPUT_SCRIPT",
-    "LARP_CONTROLS_INI",
-    "LARP_DLSS_PATH",
-    "LARP_FSR_PATH",
-    "LARP_DITTOSR_PATH",
-    "LARP_STREAMLINE_DIR",
-    "LARP_SDL_PATH",
-    "LARP_MFG_UNLOCKER_DLL",
+    "COGNAC_INPUT_LIVE",
+    "COGNAC_DATA_DIR",
+    "COGNAC_CACHE_DIR",
+    "COGNAC_CAPTURE",
+    "COGNAC_INPUT_SCRIPT",
+    "COGNAC_CONTROLS_INI",
+    "COGNAC_DLSS_PATH",
+    "COGNAC_FSR_PATH",
+    "COGNAC_DITTOSR_PATH",
+    "COGNAC_STREAMLINE_DIR",
+    "COGNAC_SDL_PATH",
+    "COGNAC_MFG_UNLOCKER_DLL",
 ];
 
-/// `LARP_WARM_MANIFEST`.
+/// `COGNAC_WARM_MANIFEST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Off,
@@ -166,13 +168,13 @@ pub(crate) enum Mode {
     Verify,
 }
 
-/// The words `LARP_WARM_MANIFEST` takes.
+/// The words `COGNAC_WARM_MANIFEST` takes.
 const WORDS: [&str; 9] = ["0", "off", "false", "no", "1", "on", "true", "yes", "verify"];
 
-/// `LARP_WARM_MANIFEST`'s mode: on unless an off word or `verify`; a value
+/// `COGNAC_WARM_MANIFEST`'s mode: on unless an off word or `verify`; a value
 /// that is none of [`WORDS`] warns (`larp_core::switch::word_in`) and is on.
 fn parse_mode(value: Option<&OsStr>) -> Mode {
-    match larp_core::switch::word_in("LARP_WARM_MANIFEST", value, &WORDS) {
+    match larp_core::switch::word_in("COGNAC_WARM_MANIFEST", value, &WORDS) {
         Some("0" | "off" | "false" | "no") => Mode::Off,
         Some("verify") => Mode::Verify,
         _ => Mode::On,
@@ -238,9 +240,9 @@ pub(crate) fn load() {
     if MANIFEST.get().is_some() {
         return;
     }
-    let mode = parse_mode(std::env::var_os("LARP_WARM_MANIFEST").as_deref());
+    let mode = parse_mode(std::env::var_os("COGNAC_WARM_MANIFEST").as_deref());
     if mode == Mode::Off {
-        tracing::info!("pipeline warm manifest: off (LARP_WARM_MANIFEST)");
+        tracing::info!("pipeline warm manifest: off (COGNAC_WARM_MANIFEST)");
         return;
     }
     let Some(dir) = super::blobs::entries_dir() else {
@@ -350,7 +352,7 @@ pub(crate) fn verified(key: &str, expected: &str, actual: Option<&str>) -> bool 
             pipeline = key,
             expected,
             actual = actual.unwrap_or("none"),
-            "pipeline warm manifest: an entry names another blob than the pipeline's (LARP_WARM_MANIFEST=verify), it is replaced"
+            "pipeline warm manifest: an entry names another blob than the pipeline's (COGNAC_WARM_MANIFEST=verify), it is replaced"
         );
     }
     false
@@ -483,7 +485,7 @@ struct Parts {
     samplers: &'static [u8],
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
-    /// The `LARP_` and `VKD3D_` variables that may change a description.
+    /// The `COGNAC_` and `VKD3D_` variables that may change a description.
     env: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -573,7 +575,7 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
     hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
-    // `LARP_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
+    // `COGNAC_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
@@ -654,7 +656,7 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
-    (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
+    (key.starts_with("COGNAC_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
         && !PLACES.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
@@ -685,7 +687,7 @@ mod tests {
             blackwell: false,
             samplers: b"title places",
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
-            env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
+            env: vec![(b"COGNAC_X".to_vec(), b"1".to_vec())],
         }
     }
 
@@ -746,7 +748,7 @@ mod tests {
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
             ("env added", |p| p.env.push((b"VKD3D_CONFIG".to_vec(), b"fault".to_vec()))),
             // Length prefixes: moving a byte between parts is a change.
-            ("env split", |p| p.env[0] = (b"LARP_X1".to_vec(), Vec::new())),
+            ("env split", |p| p.env[0] = (b"COGNAC_X1".to_vec(), Vec::new())),
         ];
         let base = parts().identity();
         assert_eq!(base, parts().identity(), "deterministic");
@@ -761,22 +763,22 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
-            "LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_KEEP_GRAPHICS_PIPELINES", "LARP_KEEP_DRAWN_PIPELINES",
-            "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
-            "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
-            "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
-            "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
+            "COGNAC_PRELOAD", "COGNAC_PRELOAD_FLUSH_S", "COGNAC_KEEP_GRAPHICS_PIPELINES", "COGNAC_KEEP_DRAWN_PIPELINES",
+            "COGNAC_KEEP_WORLD_LOAD", "COGNAC_QUAD_PREWARM", "COGNAC_QUAD_VARIANT_WAIT", "COGNAC_PIPELINE_BLOBS_MEMORY_MB",
+            "COGNAC_PIPELINE_WAIT_MS", "COGNAC_PIPELINE_HOLD_PRIORITY", "COGNAC_WORKER_STACK_MB", "COGNAC_LOG",
+            "COGNAC_LOG_FILE", "COGNAC_CARD_TIMES", "COGNAC_FAULT_SITES", "COGNAC_WARM_MANIFEST", "cognac_log", "PATH", "COGNACX",
+            "COGNAC_SHADER_REPLACE", "VKD3D_CONFIG", "COGNAC_PRELOADX", "Cognac_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
-        assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+        assert_eq!(names, [&b"COGNAC_PRELOADX"[..], b"COGNAC_SHADER_REPLACE", b"Cognac_Pipeline_Blobs", b"VKD3D_CONFIG"]);
     }
 
     #[test]
     fn changing_tracy_settings_reuses_the_warm_manifest() {
         let base = parts();
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
-        for (key, value) in [("LARP_TRACY_FINE", "1"), ("LARP_TRACY_WAIT", "10")] {
+        for (key, value) in [("COGNAC_TRACY_FINE", "1"), ("COGNAC_TRACY_WAIT", "10")] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
             let entries = decode(&bytes, &recording.identity())
@@ -793,32 +795,33 @@ mod tests {
     fn diagnostic_switches_keep_the_warm_manifest() {
         let with = |extra: Option<(&str, &str)>| {
             let mut p = parts();
-            let vars = [("LARP_SHADER_REPLACE", "1")].into_iter().chain(extra);
+            let vars = [("COGNAC_SHADER_REPLACE", "1")].into_iter().chain(extra);
             p.env = blob_env(vars.map(|(k, v)| (OsString::from(k), OsString::from(v))));
             p.identity()
         };
         let base = with(None);
         for (key, value) in [
-            ("LARP_STALL_S", "20"),
-            ("LARP_STALL_S", "0"),
-            ("LARP_STACKS", "10,60"),
-            ("LARP_STACKS_AT_KILL", "1"),
-            ("LARP_TITLE_WATCHDOG", "0"),
+            ("COGNAC_STALL_S", "20"),
+            ("COGNAC_STALL_S", "0"),
+            ("COGNAC_STACKS", "10,60"),
+            ("COGNAC_STACKS_AT_KILL", "1"),
+            ("COGNAC_TITLE_WATCHDOG", "0"),
             // Memory, pacing and input switches an A/B run turns.
-            ("LARP_PC_HEAP_SPARES", "1"),
-            ("LARP_STREAM_GIVE_UP", "on"),
-            ("LARP_KEPT_MIPS_MB", "1024"),
-            ("LARP_FRAME_RATE", "30"),
-            ("LARP_REFLEX_SLEEP", "0"),
-            ("LARP_MOUSE_CAMERA", "stick"),
-            ("LARP_UPSCALER_SCALE", "0.42"),
-            ("LARP_SHARPENING", "0.3"),
-            ("LARP_NO_MODS", "1"),
-            ("LARP_WINDOW_UPSCALE", "0"),
+            ("COGNAC_PC_HEAP_SPARES", "1"),
+            ("COGNAC_STREAM_GIVE_UP", "on"),
+            ("COGNAC_KEPT_MIPS_MB", "1024"),
+            ("COGNAC_FRAME_RATE", "30"),
+            ("COGNAC_REFLEX_SLEEP", "0"),
+            ("COGNAC_MOUSE_CAMERA", "stick"),
+            ("COGNAC_UPSCALER_SCALE", "0.42"),
+            ("COGNAC_SHARPENING", "0.3"),
+            ("COGNAC_CITY_DETAIL", "1"),
+            ("COGNAC_NO_MODS", "1"),
+            ("COGNAC_WINDOW_UPSCALE", "0"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
-        assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
+        assert_ne!(with(Some(("COGNAC_RESOLUTION", "3840x2160"))), base);
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a
@@ -826,7 +829,7 @@ mod tests {
     /// shader replacements, or the blobs' own switch.
     #[test]
     fn runtime_knobs_never_name_a_description_input() {
-        let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
+        let inputs = larp_shader::SWITCHES.iter().copied().chain(["COGNAC_SHADER_REPLACE", "COGNAC_PIPELINE_BLOBS"]);
         for input in inputs {
             assert!(affects_blobs(OsStr::new(input)), "{input} is left out of the identity");
             assert!(!RUNTIME_ONLY.contains(&input), "{input} is listed as runtime-only");
@@ -838,8 +841,8 @@ mod tests {
             assert!(!affects_blobs(OsStr::new(place)), "{place}");
         }
         // Whole names only: a longer name that starts with one still counts.
-        assert!(affects_blobs(OsStr::new("LARP_INPUT_SCRIPT_2")));
-        assert!(affects_blobs(OsStr::new("LARP_CAPTURE_WORLD")));
+        assert!(affects_blobs(OsStr::new("COGNAC_INPUT_SCRIPT_2")));
+        assert!(affects_blobs(OsStr::new("COGNAC_CAPTURE_WORLD")));
     }
 
     /// A run with its data, captures and input script somewhere else (as a
@@ -851,10 +854,10 @@ mod tests {
         let mut moved = base.clone();
         moved.env.extend(blob_env(
             [
-                ("LARP_DATA_DIR", "D:\\runs\\a\\data"),
-                ("LARP_CAPTURE", "\"D:\\runs\\a\\cap\""),
-                ("LARP_INPUT_SCRIPT", "0:A;3:A"),
-                ("LARP_DLSS_PATH", "D:\\dlss"),
+                ("COGNAC_DATA_DIR", "D:\\runs\\a\\data"),
+                ("COGNAC_CAPTURE", "\"D:\\runs\\a\\cap\""),
+                ("COGNAC_INPUT_SCRIPT", "0:A;3:A"),
+                ("COGNAC_DLSS_PATH", "D:\\dlss"),
             ]
             .into_iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v))),
@@ -863,7 +866,7 @@ mod tests {
         assert_eq!(entries.get(&name(1)), Some(&name(2)));
         // A shader replacement folder still does.
         let mut replaced = base.clone();
-        replaced.env.extend(blob_env([(OsString::from("LARP_SHADER_REPLACE"), OsString::from("D:\\r"))].into_iter()));
+        replaced.env.extend(blob_env([(OsString::from("COGNAC_SHADER_REPLACE"), OsString::from("D:\\r"))].into_iter()));
         assert!(decode(&bytes, &replaced.identity()).is_none());
     }
 

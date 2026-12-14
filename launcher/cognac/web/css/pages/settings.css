@@ -1,0 +1,330 @@
+/* Cognac Launcher — styles of the page "Настройки" (owner: SETTINGS): only inside .page-settings. */
+
+.page-settings .settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+}
+
+/* ------------------------------------------------------------------ folders */
+
+.page-settings .settings-folders {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.page-settings .settings-folder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s-3) var(--s-4);
+  width: 100%;
+}
+
+.page-settings .settings-folder__path {
+  display: flex;
+  flex: 1 1 24rem;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.page-settings .settings-folder__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-settings .settings-path {
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--well);
+  color: var(--text);
+  font-size: var(--text-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.page-settings .settings-path--empty {
+  color: var(--text-3);
+  font-family: var(--font-body);
+}
+
+.page-settings .settings-path__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-settings .settings-path__facts:empty {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ accent swatches */
+
+.page-settings .swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(6.75rem, 100%), 1fr));
+  gap: var(--s-3);
+}
+
+.page-settings .swatches__current {
+  color: var(--accent-text);
+  font-family: var(--font-display);
+  font-size: var(--text-s);
+}
+
+.page-settings .swatch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-3) var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: var(--text-s);
+  line-height: 1.25;
+  text-align: center;
+  cursor: pointer;
+  transition: background var(--t-1) var(--ease), border-color var(--t-1) var(--ease), color var(--t-1) var(--ease),
+    transform var(--t-1) var(--ease);
+}
+
+.page-settings .swatch:hover {
+  background: var(--tile-hover);
+  color: var(--text);
+}
+
+.page-settings .swatch:active {
+  transform: translateY(1px);
+}
+
+.page-settings .swatch[aria-checked="true"] {
+  border-color: rgb(var(--accent-rgb) / 0.7);
+  background: rgb(var(--accent-rgb) / 0.12);
+  color: var(--text);
+}
+
+.page-settings .swatch__dot {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--sw-a, var(--grad-a)), var(--sw-b, var(--grad-b)) 55%, var(--sw-c, var(--grad-c)));
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.page-settings .swatch__check {
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0.2rem;
+  border-radius: 50%;
+  background: var(--well);
+  color: var(--text);
+  opacity: 0;
+  transition: opacity var(--t-1) var(--ease);
+}
+
+.page-settings .swatch[aria-checked="true"] .swatch__check {
+  opacity: 1;
+}
+
+.page-settings .swatch__name {
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ backgrounds */
+
+.page-settings .bg-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(9rem, 100%), 1fr));
+  gap: var(--s-3);
+}
+
+.page-settings .bg-choice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: var(--text-s);
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-1) var(--ease), border-color var(--t-1) var(--ease), color var(--t-1) var(--ease);
+}
+
+.page-settings .bg-choice:hover {
+  background: var(--tile-hover);
+  color: var(--text);
+}
+
+.page-settings .bg-choice[aria-checked="true"] {
+  border-color: rgb(var(--accent-rgb) / 0.7);
+  background: rgb(var(--accent-rgb) / 0.12);
+  color: var(--text);
+}
+
+.page-settings .bg-choice[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.page-settings .bg-choice__name {
+  padding: 0 var(--s-1) var(--s-1);
+  overflow-wrap: anywhere;
+}
+
+.page-settings .bg-thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: var(--r-s);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.page-settings .bg-thumb__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.page-settings .bg-thumb__empty {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-s);
+  color: var(--text-3);
+}
+
+.page-settings .bg-thumb__art {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+}
+
+/* The shell's own backgrounds (base.css .app-bg) in small, from the same tokens: they follow the accent too. */
+.page-settings .bg-thumb__art--glow,
+.page-settings .bg-thumb__art--dusk {
+  background:
+    radial-gradient(80% 90% at 6% -10%, rgb(var(--grad-a-rgb) / 0.34), transparent 62%),
+    radial-gradient(70% 90% at 106% 4%, rgb(var(--grad-b-rgb) / 0.3), transparent 60%),
+    radial-gradient(80% 80% at 60% 114%, rgb(var(--grad-c-rgb) / 0.36), transparent 62%),
+    var(--bg);
+}
+
+.page-settings .bg-thumb__art--plain {
+  background: linear-gradient(180deg, var(--bg-raise), var(--bg));
+}
+
+.page-settings .bg-thumb__sun {
+  position: absolute;
+  right: 10%;
+  bottom: -38%;
+  width: 46%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--warn), var(--brand-a) 46%, var(--brand-b));
+  opacity: 0.4;
+}
+
+.page-settings .bg-picture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2) var(--s-4);
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--line);
+}
+
+.page-settings .bg-picture__text {
+  flex: 1 1 18rem;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--text-s);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.page-settings .bg-picture__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* ------------------------------------------------------------------ runtimes */
+
+.page-settings .runtimes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.page-settings .runtime--active {
+  outline: 1px solid rgb(var(--accent-rgb) / 0.6);
+  outline-offset: -1px;
+}
+
+.page-settings .runtime__notes {
+  margin: var(--s-3) 0 0;
+  padding-left: var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.page-settings .runtime__group {
+  margin-top: var(--s-3);
+}
+
+.page-settings .runtime__heading {
+  margin-top: var(--s-3);
+  font-weight: 600;
+}
+
+.page-settings .runtime__group .runtime__notes {
+  margin-top: var(--s-1);
+}
+
+.page-settings .runtime__lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page-settings .runtime__problem strong {
+  font-weight: 600;
+}
+
+.page-settings .runtime__actions {
+  margin-top: var(--s-3);
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.page-settings .section__actions .row {
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}

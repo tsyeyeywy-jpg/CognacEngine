@@ -1,10 +1,10 @@
 @echo off
 setlocal
 title LarpCity - Series S (PlayStation DualSense/DS4)
-set "LARP_ROOT=%~dp0"
-if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
+set "COGNAC_ROOT=%~dp0"
+if "%COGNAC_ROOT:~-1%"=="\" set "COGNAC_ROOT=%COGNAC_ROOT:~0,-1%"
 
-if not exist "%LARP_ROOT%\game-dir.txt" (
+if not exist "%COGNAC_ROOT%\game-dir.txt" (
     echo ERROR: game-dir.txt not found!
     echo Please run 1-Select-Game-Folder.bat first to choose your game folder.
     pause
@@ -12,56 +12,56 @@ if not exist "%LARP_ROOT%\game-dir.txt" (
 )
 
 rem game-dir.txt is UTF-8 (written by 1-Select-Game-Folder.bat): read it with code page 65001, then restore.
-set "LARP_OLD_CP="
-for /f "tokens=2 delims=:." %%c in ('chcp') do set /a "LARP_OLD_CP=%%c"
+set "COGNAC_OLD_CP="
+for /f "tokens=2 delims=:." %%c in ('chcp') do set /a "COGNAC_OLD_CP=%%c"
 chcp 65001 >nul
-set /p "LARP_GAME_DIR="<"%LARP_ROOT%\game-dir.txt"
-if defined LARP_OLD_CP chcp %LARP_OLD_CP% >nul
-set "LARP_GAME_DIR=%LARP_GAME_DIR:"=%"
-if "%LARP_GAME_DIR:~-1%"=="\" set "LARP_GAME_DIR=%LARP_GAME_DIR:~0,-1%"
-set "LARP_GAME_EXE=%LARP_GAME_DIR%\game_scarlett_master.exe"
+set /p "COGNAC_GAME_DIR="<"%COGNAC_ROOT%\game-dir.txt"
+if defined COGNAC_OLD_CP chcp %COGNAC_OLD_CP% >nul
+set "COGNAC_GAME_DIR=%COGNAC_GAME_DIR:"=%"
+if "%COGNAC_GAME_DIR:~-1%"=="\" set "COGNAC_GAME_DIR=%COGNAC_GAME_DIR:~0,-1%"
+set "COGNAC_GAME_EXE=%COGNAC_GAME_DIR%\game_scarlett_master.exe"
 
-if not exist "%LARP_GAME_EXE%" (
+if not exist "%COGNAC_GAME_EXE%" (
     echo ERROR: game_scarlett_master.exe not found at:
-    echo   %LARP_GAME_EXE%
+    echo   %COGNAC_GAME_EXE%
     echo Please re-run 1-Select-Game-Folder.bat and pick the correct folder.
     pause
     exit /b 1
 )
 
-if not exist "%LARP_ROOT%\cache" mkdir "%LARP_ROOT%\cache"
-if not exist "%LARP_ROOT%\data" mkdir "%LARP_ROOT%\data"
-if not exist "%LARP_ROOT%\logs" mkdir "%LARP_ROOT%\logs"
-if not exist "%LARP_ROOT%\mods" mkdir "%LARP_ROOT%\mods"
+if not exist "%COGNAC_ROOT%\cache" mkdir "%COGNAC_ROOT%\cache"
+if not exist "%COGNAC_ROOT%\data" mkdir "%COGNAC_ROOT%\data"
+if not exist "%COGNAC_ROOT%\logs" mkdir "%COGNAC_ROOT%\logs"
+if not exist "%COGNAC_ROOT%\mods" mkdir "%COGNAC_ROOT%\mods"
 
-set "LARP_CACHE_DIR=%LARP_ROOT%\cache"
-set "LARP_DATA_DIR=%LARP_ROOT%\data"
-set "LARP_DLSS_PATH=%LARP_ROOT%\bin\dlss"
-set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
-set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
-set "LARP_CONTROLS=pad"
-set "LARP_PROMPTS=playstation"
-set "LARP_DS_TRIGGERS=1"
-set "LARP_KEYBOARD_DRIVING=0"
-set "LARP_DISPLAY_MODE=borderless"
-set "LARP_PRELOAD_THREADS=high"
+set "COGNAC_CACHE_DIR=%COGNAC_ROOT%\cache"
+set "COGNAC_DATA_DIR=%COGNAC_ROOT%\data"
+set "COGNAC_DLSS_PATH=%COGNAC_ROOT%\bin\dlss"
+set "COGNAC_FSR_PATH=%COGNAC_ROOT%\bin\fsr"
+set "COGNAC_SHADER_REPLACE=%COGNAC_ROOT%\bin\shader-replace"
+set "COGNAC_CONTROLS=pad"
+set "COGNAC_PROMPTS=playstation"
+set "COGNAC_DS_TRIGGERS=1"
+set "COGNAC_KEYBOARD_DRIVING=0"
+set "COGNAC_DISPLAY_MODE=borderless"
+set "COGNAC_PRELOAD_THREADS=high"
 
 echo Starting Larp (Series S, PlayStation DualSense/DS4)...
-echo Game:     %LARP_GAME_DIR%
+echo Game:     %COGNAC_GAME_DIR%
 echo Mode:     PlayStation Gamepad (Cross/Circle/Square/Triangle + DualSense triggers)
-echo Data:     %LARP_DATA_DIR%
-echo Cache:    %LARP_CACHE_DIR%
+echo Data:     %COGNAC_DATA_DIR%
+echo Cache:    %COGNAC_CACHE_DIR%
 echo In-game:  F10 = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
 echo.
 
-pushd "%LARP_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:LARP_ROOT 'logs') ('larp-seriess-ps-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:LARP_ROOT 'bin\larp.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -LiteralPath $log; exit $LASTEXITCODE"
+pushd "%COGNAC_ROOT%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:COGNAC_ROOT 'logs') ('larp-seriess-ps-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:COGNAC_ROOT 'bin\Cognac.exe') run $env:COGNAC_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -LiteralPath $log; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" (
     echo.
     echo Larp ended with code %RC%. Bundling the logs for a bug report:
-    "%LARP_ROOT%\bin\larp.exe" zip-logs
+    "%COGNAC_ROOT%\bin\Cognac.exe" zip-logs
     echo Attach the zip named above to your report. Review it for personal information first.
     pause
 )

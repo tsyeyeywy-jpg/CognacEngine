@@ -75,10 +75,10 @@ pick() {
   [[ $# -gt 0 ]] && shift
   (
     export HOME="$home"
-    export LARP_LINUX_GPU="$gpu"
-    export LARP_SYSTEM_COMPAT_TOOLS="$home/system-compat"
-    export LARP_DRM_SYSFS="$home/drm"
-    export LARP_VULKAN_ICD_DIRS="$home/icd.d"
+    export COGNAC_LINUX_GPU="$gpu"
+    export COGNAC_SYSTEM_COMPAT_TOOLS="$home/system-compat"
+    export COGNAC_DRM_SYSFS="$home/drm"
+    export COGNAC_VULKAN_ICD_DIRS="$home/icd.d"
     unset AMD_VULKAN_ICD VK_DRIVER_FILES VK_ICD_FILENAMES
     if [[ -n "$protonpath" ]]; then
       export PROTONPATH="$protonpath"
@@ -260,8 +260,8 @@ detect_gpu_env() {
   local drm="$1"
   shift
   (
-    export LARP_DRM_SYSFS="$drm"
-    unset LARP_LINUX_GPU
+    export COGNAC_DRM_SYSFS="$drm"
+    unset COGNAC_LINUX_GPU
     local kv
     for kv in "$@"; do
       export "$kv"
@@ -276,9 +276,9 @@ using_radv_env() {
   local drm="$1" icds="$2"
   shift 2
   (
-    export LARP_DRM_SYSFS="$drm"
-    export LARP_VULKAN_ICD_DIRS="$icds"
-    unset LARP_LINUX_GPU AMD_VULKAN_ICD VK_DRIVER_FILES VK_ICD_FILENAMES
+    export COGNAC_DRM_SYSFS="$drm"
+    export COGNAC_VULKAN_ICD_DIRS="$icds"
+    unset COGNAC_LINUX_GPU AMD_VULKAN_ICD VK_DRIVER_FILES VK_ICD_FILENAMES
     local kv
     for kv in "$@"; do
       export "$kv"
@@ -301,8 +301,8 @@ fake_drm_vendor "$drm_mixed_rev" 1 0x1002
 check "detect_gpu: AMD-only sysfs (0x1002)" "$(detect_gpu_env "$drm_amd")" amd
 check "detect_gpu: mixed AMD+NVIDIA sysfs defaults to nvidia" "$(detect_gpu_env "$drm_mixed")" nvidia
 check "detect_gpu: mixed NVIDIA+AMD sysfs defaults to nvidia" "$(detect_gpu_env "$drm_mixed_rev")" nvidia
-check "detect_gpu: mixed AMD+NVIDIA with LARP_LINUX_GPU=amd" \
-  "$(detect_gpu_env "$drm_mixed" LARP_LINUX_GPU=amd)" amd
+check "detect_gpu: mixed AMD+NVIDIA with COGNAC_LINUX_GPU=amd" \
+  "$(detect_gpu_env "$drm_mixed" COGNAC_LINUX_GPU=amd)" amd
 
 icd_radv="$TMP/icd-radv"
 fake_icd "$icd_radv" "radeon_icd.json" "/usr/lib/libvulkan_radeon.so"
@@ -389,9 +389,9 @@ fake_drm_vendor "$home/drm" 1 0x10de
 cachy="$home/system-compat/proton-cachyos-slr"
 fake_proton "$cachy" fsr4
 printf '1792530497 cachyos-11.0-20261015-slr\n' >"$cachy/version"
-check "Mixed AMD+NVIDIA (LARP_LINUX_GPU=amd on RADV): applies RADV skip" \
+check "Mixed AMD+NVIDIA (COGNAC_LINUX_GPU=amd on RADV): applies RADV skip" \
   "$(pick "$home" amd)" "$experimental"
-check "Mixed AMD+NVIDIA (LARP_LINUX_GPU=amd + AMD_VULKAN_ICD=AMDVLK): skips RADV guard" \
+check "Mixed AMD+NVIDIA (COGNAC_LINUX_GPU=amd + AMD_VULKAN_ICD=AMDVLK): skips RADV guard" \
   "$(pick "$home" amd "" AMD_VULKAN_ICD=AMDVLK)" "$cachy"
 
 # --- fallback order: shader-fixed GE-Proton, then stable Proton by version ---
@@ -441,7 +441,7 @@ hint() {
   local home="$1" log="$2" proton="$3"
   (
     export HOME="$home"
-    export LARP_SYSTEM_COMPAT_TOOLS="$home/system-compat"
+    export COGNAC_SYSTEM_COMPAT_TOOLS="$home/system-compat"
     # shellcheck source=/dev/null
     source "$COMMON"
     larp_no_first_frame_hint "$log" "$proton" 2>&1

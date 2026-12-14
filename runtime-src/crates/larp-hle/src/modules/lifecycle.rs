@@ -289,11 +289,11 @@ fn hook(hwnd: HWND) {
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
 /// Sogou, etc.) never pop up candidate boxes or intercept WASD/Shift keys
-/// during gameplay. Opt out with `LARP_IME_DETACH=0`.
+/// during gameplay. Opt out with `COGNAC_IME_DETACH=0`.
 fn detach_ime(hwnd: HWND) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let enabled = *ENABLED.get_or_init(|| {
-        std::env::var("LARP_IME_DETACH").ok().as_deref().map(str::trim) != Some("0")
+        std::env::var("COGNAC_IME_DETACH").ok().as_deref().map(str::trim) != Some("0")
     });
     if !enabled || hwnd.is_null() {
         return;
@@ -409,7 +409,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
 
 /// Set in the environment of a relaunched `larp`: an inherited handle
 /// of the process it replaces.
-const RELAUNCHED_FROM: &str = "LARP_RELAUNCHED_FROM";
+const RELAUNCHED_FROM: &str = "COGNAC_RELAUNCHED_FROM";
 
 /// Starts `larp` again with `args` (after the title has suspended); the
 /// new process waits until this one has ended.

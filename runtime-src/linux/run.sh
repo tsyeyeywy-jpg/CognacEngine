@@ -21,10 +21,10 @@ usage() {
   cat <<'EOF'
 Usage: linux/run.sh [options] [game_exe_or_dir] [-- extra larp args...]
 
-Launch an Xbox Series title via larp.exe inside Proton (umu-run).
+Launch an Xbox Series title via Cognac.exe inside Proton (umu-run).
 
 Options:
-  --dry-run                Prepare without passing --execute to larp.exe
+  --dry-run                Prepare without passing --execute to Cognac.exe
   --setup                  Run linux/setup.sh before launching
   --profile <name>         Binary profile: release (default), diag, or tracy
   --gpu <auto|nvidia|amd>  Override GPU vendor detection
@@ -58,7 +58,7 @@ while [[ $# -gt 0 ]]; do
         printf 'error: --gpu requires auto, nvidia, or amd.\n' >&2
         exit 1
       fi
-      export LARP_LINUX_GPU="$2"
+      export COGNAC_LINUX_GPU="$2"
       shift 2
       ;;
     --no-tail)
@@ -116,10 +116,10 @@ if [[ "$PRINT_ENV" -eq 0 ]] && ! command -v umu-run >/dev/null 2>&1; then
   exit 1
 fi
 
-GAME_INPUT="${GAME_ARG:-${LARP_GAME_EXE:-}}"
+GAME_INPUT="${GAME_ARG:-${COGNAC_GAME_EXE:-}}"
 if [[ -z "$GAME_INPUT" ]]; then
   printf 'error: no game executable specified.\n' >&2
-  printf 'Pass /path/to/game_scarlett_master.exe or set LARP_GAME_EXE in ~/.config/larp/linux.env.\n' >&2
+  printf 'Pass /path/to/game_scarlett_master.exe or set COGNAC_GAME_EXE in ~/.config/larp/linux.env.\n' >&2
   exit 1
 fi
 
@@ -143,14 +143,14 @@ fi
 GAME_EXE="$(larp_abspath "$GAME_EXE")"
 GAME_DIR="$(dirname "$GAME_EXE")"
 
-LARP_EXE="$REPO_ROOT/target/x86_64-pc-windows-msvc/$PROFILE/larp.exe"
-if [[ ! -f "$LARP_EXE" && -f "$REPO_ROOT/bin/larp.exe" ]]; then
+COGNAC_EXE="$REPO_ROOT/target/x86_64-pc-windows-msvc/$PROFILE/Cognac.exe"
+if [[ ! -f "$COGNAC_EXE" && -f "$REPO_ROOT/bin/Cognac.exe" ]]; then
   # Release package layout: prebuilt binary beside the linux/ folder.
-  LARP_EXE="$REPO_ROOT/bin/larp.exe"
+  COGNAC_EXE="$REPO_ROOT/bin/Cognac.exe"
 fi
-if [[ ! -f "$LARP_EXE" ]]; then
-  printf 'error: larp.exe not found at %s\n' "$LARP_EXE" >&2
-  printf 'Build it first with: %s/build.sh%s, or use a release package (bin/larp.exe).\n' "$SCRIPT_DIR" "$([[ "$PROFILE" == "release" ]] || printf ' --%s' "$PROFILE")" >&2
+if [[ ! -f "$COGNAC_EXE" ]]; then
+  printf 'error: Cognac.exe not found at %s\n' "$COGNAC_EXE" >&2
+  printf 'Build it first with: %s/build.sh%s, or use a release package (bin/Cognac.exe).\n' "$SCRIPT_DIR" "$([[ "$PROFILE" == "release" ]] || printf ' --%s' "$PROFILE")" >&2
   exit 1
 fi
 
@@ -168,8 +168,8 @@ elif ! larp_has_native_d3dcompiler; then
   printf 'warning: native d3dcompiler_47.dll is not installed in %s/pfx; host ray tracing will stay disabled until %s/setup.sh runs.\n' "$WINEPREFIX" "$SCRIPT_DIR" >&2
 fi
 
-if [[ -n "${LARP_RESOLUTION:-}" ]]; then
-  printf 'warning: LARP_RESOLUTION=%s is set; Xbox Series X builds allocate a fixed 64 MiB 4K backbuffer arena and can assert on lower resolutions.\n' "$LARP_RESOLUTION" >&2
+if [[ -n "${COGNAC_RESOLUTION:-}" ]]; then
+  printf 'warning: COGNAC_RESOLUTION=%s is set; Xbox Series X builds allocate a fixed 64 MiB 4K backbuffer arena and can assert on lower resolutions.\n' "$COGNAC_RESOLUTION" >&2
 fi
 
 GPU_VENDOR="$(larp_detect_gpu)"
@@ -184,33 +184,33 @@ DSTORAGE_DEFAULT="$(( (CPUS * 2) / 3 ))"
 
 export GAMEID="${GAMEID:-umu-default}"
 export PROTONPATH="$PROTON_DIR"
-# When LARP_PIPELINE_BLOBS=0 (#732 RADV/RDNA2 workaround), avoid forcing
+# When COGNAC_PIPELINE_BLOBS=0 (#732 RADV/RDNA2 workaround), avoid forcing
 # vkd3d-proton's pipeline_library_app_cache unless the user set VKD3D_CONFIG.
-_blobs_lower="${LARP_PIPELINE_BLOBS:-1}"
+_blobs_lower="${COGNAC_PIPELINE_BLOBS:-1}"
 _blobs_lower="${_blobs_lower,,}"
 if [[ "$_blobs_lower" != "0" && "$_blobs_lower" != "off" ]]; then
   export VKD3D_CONFIG="${VKD3D_CONFIG:-pipeline_library_app_cache}"
 fi
 
-export LARP_CACHE_DIR="${LARP_CACHE_DIR:-$(larp_to_wine_path "$LARP_LINUX_CACHE")}"
-export LARP_DATA_DIR="${LARP_DATA_DIR:-$(larp_to_wine_path "$LARP_LINUX_DATA/data")}"
+export COGNAC_CACHE_DIR="${COGNAC_CACHE_DIR:-$(larp_to_wine_path "$COGNAC_LINUX_CACHE")}"
+export COGNAC_DATA_DIR="${COGNAC_DATA_DIR:-$(larp_to_wine_path "$COGNAC_LINUX_DATA/data")}"
 
 SHADER_REPLACE_DIR="$REPO_ROOT/target/shader-replace"
 if [[ ! -d "$SHADER_REPLACE_DIR" && -d "$REPO_ROOT/bin/shader-replace" ]]; then
   # Release package layout.
   SHADER_REPLACE_DIR="$REPO_ROOT/bin/shader-replace"
 fi
-if [[ -d "$SHADER_REPLACE_DIR" && -z "${LARP_SHADER_REPLACE:-}" ]]; then
-  export LARP_SHADER_REPLACE
-  LARP_SHADER_REPLACE="$(larp_to_wine_path "$SHADER_REPLACE_DIR")"
+if [[ -d "$SHADER_REPLACE_DIR" && -z "${COGNAC_SHADER_REPLACE:-}" ]]; then
+  export COGNAC_SHADER_REPLACE
+  COGNAC_SHADER_REPLACE="$(larp_to_wine_path "$SHADER_REPLACE_DIR")"
 fi
 
-export LARP_FRAME_RATE="${LARP_FRAME_RATE:-60}"
-# Leave LARP_PRELOAD_THREADS unset unless the user chose one so larp's
+export COGNAC_FRAME_RATE="${COGNAC_FRAME_RATE:-60}"
+# Leave COGNAC_PRELOAD_THREADS unset unless the user chose one so larp's
 # RAM- and UMA-aware worker cap protects 16 GB systems and handhelds (#456, #755).
-export LARP_DSTORAGE_WORKERS="${LARP_DSTORAGE_WORKERS:-$DSTORAGE_DEFAULT}"
-export LARP_DSTORAGE_STAGING_MB="${LARP_DSTORAGE_STAGING_MB:-128}"
-export LARP_DSTORAGE_CACHE_GB="${LARP_DSTORAGE_CACHE_GB:-64}"
+export COGNAC_DSTORAGE_WORKERS="${COGNAC_DSTORAGE_WORKERS:-$DSTORAGE_DEFAULT}"
+export COGNAC_DSTORAGE_STAGING_MB="${COGNAC_DSTORAGE_STAGING_MB:-128}"
+export COGNAC_DSTORAGE_CACHE_GB="${COGNAC_DSTORAGE_CACHE_GB:-64}"
 
 dlss_symlinks=()
 case "$GPU_VENDOR" in
@@ -220,21 +220,21 @@ case "$GPU_VENDOR" in
     export DXVK_FILTER_DEVICE_NAME="${DXVK_FILTER_DEVICE_NAME:-NVIDIA}"
     export __GL_SHADER_DISK_CACHE="${__GL_SHADER_DISK_CACHE:-1}"
     export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP="${__GL_SHADER_DISK_CACHE_SKIP_CLEANUP:-1}"
-    export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-$LARP_LINUX_CACHE/gl-shader-cache}"
+    export __GL_SHADER_DISK_CACHE_PATH="${__GL_SHADER_DISK_CACHE_PATH:-$COGNAC_LINUX_CACHE/gl-shader-cache}"
 
-    if [[ -e "$LARP_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
-      export LARP_DLSS_PATH="${LARP_DLSS_PATH:-$(larp_to_wine_path "$LARP_LINUX_DLSS_DIR")}"
-      export LARP_UPSCALER="${LARP_UPSCALER:-dlss}"
-      export LARP_UPSCALER_SCALE="${LARP_UPSCALER_SCALE:-balanced}"
-      export LARP_REFLEX="${LARP_REFLEX:-boost}"
-      dlss_symlinks+=("$LARP_LINUX_DLSS_DIR/nvngx_dlss.dll")
-      if [[ -e "$LARP_LINUX_DLSS_DIR/nvngx_dlssg.dll" ]]; then
-        export LARP_FRAME_GENERATION="${LARP_FRAME_GENERATION:-2x}"
-        export LARP_FRAME_GENERATOR="${LARP_FRAME_GENERATOR:-dlss}"
-        dlss_symlinks+=("$LARP_LINUX_DLSS_DIR/nvngx_dlssg.dll")
+    if [[ -e "$COGNAC_LINUX_DLSS_DIR/nvngx_dlss.dll" ]]; then
+      export COGNAC_DLSS_PATH="${COGNAC_DLSS_PATH:-$(larp_to_wine_path "$COGNAC_LINUX_DLSS_DIR")}"
+      export COGNAC_UPSCALER="${COGNAC_UPSCALER:-dlss}"
+      export COGNAC_UPSCALER_SCALE="${COGNAC_UPSCALER_SCALE:-balanced}"
+      export COGNAC_REFLEX="${COGNAC_REFLEX:-boost}"
+      dlss_symlinks+=("$COGNAC_LINUX_DLSS_DIR/nvngx_dlss.dll")
+      if [[ -e "$COGNAC_LINUX_DLSS_DIR/nvngx_dlssg.dll" ]]; then
+        export COGNAC_FRAME_GENERATION="${COGNAC_FRAME_GENERATION:-2x}"
+        export COGNAC_FRAME_GENERATOR="${COGNAC_FRAME_GENERATOR:-dlss}"
+        dlss_symlinks+=("$COGNAC_LINUX_DLSS_DIR/nvngx_dlssg.dll")
       fi
-      if [[ -e "$LARP_LINUX_DLSS_DIR/nvngx_dlssd.dll" ]]; then
-        dlss_symlinks+=("$LARP_LINUX_DLSS_DIR/nvngx_dlssd.dll")
+      if [[ -e "$COGNAC_LINUX_DLSS_DIR/nvngx_dlssd.dll" ]]; then
+        dlss_symlinks+=("$COGNAC_LINUX_DLSS_DIR/nvngx_dlssd.dll")
       fi
     fi
     ;;
@@ -242,29 +242,29 @@ case "$GPU_VENDOR" in
     export AMD_VULKAN_ICD="${AMD_VULKAN_ICD:-RADV}"
     # The glass prepass is left out for AMD's Windows compiler (amdxc64), which
     # RADV is not: keep it.
-    export LARP_AMD_GLASS_PREPASS="${LARP_AMD_GLASS_PREPASS:-1}"
+    export COGNAC_AMD_GLASS_PREPASS="${COGNAC_AMD_GLASS_PREPASS:-1}"
     # FSR 4 in place of FSR 3.1, when this Proton can (larp_proton_has_fsr4).
     if larp_proton_has_fsr4 "$PROTON_DIR"; then
       export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
     fi
-    if [[ -z "${LARP_FSR_PATH:-}" && -f "$LARP_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
-      LARP_FSR_PATH="$(larp_to_wine_path "$LARP_LINUX_FSR_DIR")"
-      export LARP_FSR_PATH
-    elif [[ -z "${LARP_FSR_PATH:-}" && -f "$REPO_ROOT/bin/fsr/amd_fidelityfx_loader_dx12.dll" ]]; then
+    if [[ -z "${COGNAC_FSR_PATH:-}" && -f "$COGNAC_LINUX_FSR_DIR/amd_fidelityfx_loader_dx12.dll" ]]; then
+      COGNAC_FSR_PATH="$(larp_to_wine_path "$COGNAC_LINUX_FSR_DIR")"
+      export COGNAC_FSR_PATH
+    elif [[ -z "${COGNAC_FSR_PATH:-}" && -f "$REPO_ROOT/bin/fsr/amd_fidelityfx_loader_dx12.dll" ]]; then
       # Release package: the DLLs it ships.
-      LARP_FSR_PATH="$(larp_to_wine_path "$REPO_ROOT/bin/fsr")"
-      export LARP_FSR_PATH
+      COGNAC_FSR_PATH="$(larp_to_wine_path "$REPO_ROOT/bin/fsr")"
+      export COGNAC_FSR_PATH
     fi
-    if [[ "${LARP_RADV_TRANSFER_QUEUE:-0}" == "1" ]]; then
+    if [[ "${COGNAC_RADV_TRANSFER_QUEUE:-0}" == "1" ]]; then
       case ",${RADV_EXPERIMENTAL:-}," in
         *,transfer_queue,*) ;;
         ,,) export RADV_EXPERIMENTAL="transfer_queue" ;;
         *) export RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL},transfer_queue" ;;
       esac
     fi
-    if [[ -n "${LARP_FSR_PATH:-}" ]]; then
-      export LARP_UPSCALER="${LARP_UPSCALER:-fsr}"
-      export LARP_UPSCALER_SCALE="${LARP_UPSCALER_SCALE:-balanced}"
+    if [[ -n "${COGNAC_FSR_PATH:-}" ]]; then
+      export COGNAC_UPSCALER="${COGNAC_UPSCALER:-fsr}"
+      export COGNAC_UPSCALER_SCALE="${COGNAC_UPSCALER_SCALE:-balanced}"
     fi
     ;;
 esac
@@ -272,18 +272,18 @@ esac
 PV_RW="$(larp_collect_pv_paths \
   "$REPO_ROOT" \
   "$GAME_DIR" \
-  "$LARP_LINUX_DATA" \
-  "$LARP_LINUX_CACHE" \
+  "$COGNAC_LINUX_DATA" \
+  "$COGNAC_LINUX_CACHE" \
   "$WINEPREFIX" \
-  "$LARP_LINUX_DLSS_DIR" \
+  "$COGNAC_LINUX_DLSS_DIR" \
   "${dlss_symlinks[@]}")"
 if [[ -n "$PV_RW" ]]; then
   export PRESSURE_VESSEL_FILESYSTEMS_RW="$PV_RW"
 fi
 
-LARP_EXE_WIN="$(larp_to_wine_path "$LARP_EXE")"
+COGNAC_EXE_WIN="$(larp_to_wine_path "$COGNAC_EXE")"
 GAME_EXE_WIN="$(larp_to_wine_path "$GAME_EXE")"
-LOG_WIN="$(larp_to_wine_path "$LARP_LINUX_LOG")"
+LOG_WIN="$(larp_to_wine_path "$COGNAC_LINUX_LOG")"
 
 RUN_ARGS=("run" "$GAME_EXE_WIN")
 if [[ "$DRY_RUN" -eq 0 ]]; then
@@ -296,30 +296,30 @@ if [[ "$PRINT_ENV" -eq 1 ]]; then
 GPU vendor:                   $GPU_VENDOR
 PROTONPATH:                   $PROTONPATH
 WINEPREFIX:                   $WINEPREFIX
-LARP_LINUX_DATA:              $LARP_LINUX_DATA
-LARP_LINUX_CACHE:             $LARP_LINUX_CACHE
+COGNAC_LINUX_DATA:              $COGNAC_LINUX_DATA
+COGNAC_LINUX_CACHE:             $COGNAC_LINUX_CACHE
 PRESSURE_VESSEL_FILESYSTEMS_RW=${PRESSURE_VESSEL_FILESYSTEMS_RW:-}
-LARP_CACHE_DIR:               $LARP_CACHE_DIR
-LARP_DATA_DIR:                $LARP_DATA_DIR
-LARP_SHADER_REPLACE:          ${LARP_SHADER_REPLACE:-}
-LARP_DLSS_PATH:               ${LARP_DLSS_PATH:-}
-LARP_UPSCALER:                ${LARP_UPSCALER:-}
-LARP_UPSCALER_SCALE:          ${LARP_UPSCALER_SCALE:-}
-LARP_FRAME_GENERATION:        ${LARP_FRAME_GENERATION:-}
-LARP_FRAME_GENERATOR:         ${LARP_FRAME_GENERATOR:-}
-LARP_REFLEX:                  ${LARP_REFLEX:-}
-LARP_DISPLAY_MODE:            ${LARP_DISPLAY_MODE:-}
-LARP_PRELOAD_THREADS:         ${LARP_PRELOAD_THREADS:-}
-LARP_DSTORAGE_WORKERS:        ${LARP_DSTORAGE_WORKERS:-}
-LARP_EXE_WIN:                 $LARP_EXE_WIN
+COGNAC_CACHE_DIR:               $COGNAC_CACHE_DIR
+COGNAC_DATA_DIR:                $COGNAC_DATA_DIR
+COGNAC_SHADER_REPLACE:          ${COGNAC_SHADER_REPLACE:-}
+COGNAC_DLSS_PATH:               ${COGNAC_DLSS_PATH:-}
+COGNAC_UPSCALER:                ${COGNAC_UPSCALER:-}
+COGNAC_UPSCALER_SCALE:          ${COGNAC_UPSCALER_SCALE:-}
+COGNAC_FRAME_GENERATION:        ${COGNAC_FRAME_GENERATION:-}
+COGNAC_FRAME_GENERATOR:         ${COGNAC_FRAME_GENERATOR:-}
+COGNAC_REFLEX:                  ${COGNAC_REFLEX:-}
+COGNAC_DISPLAY_MODE:            ${COGNAC_DISPLAY_MODE:-}
+COGNAC_PRELOAD_THREADS:         ${COGNAC_PRELOAD_THREADS:-}
+COGNAC_DSTORAGE_WORKERS:        ${COGNAC_DSTORAGE_WORKERS:-}
+COGNAC_EXE_WIN:                 $COGNAC_EXE_WIN
 GAME_EXE_WIN:                 $GAME_EXE_WIN
 LOG_WIN:                      $LOG_WIN
 EOF
   exit 0
 fi
 
-mkdir -p "$(dirname "$LARP_LINUX_LOG")" "$LARP_LINUX_DATA/data" "$LARP_LINUX_CACHE/gl-shader-cache"
-: > "$LARP_LINUX_LOG"
+mkdir -p "$(dirname "$COGNAC_LINUX_LOG")" "$COGNAC_LINUX_DATA/data" "$COGNAC_LINUX_CACHE/gl-shader-cache"
+: > "$COGNAC_LINUX_LOG"
 
 BATCH_ARGS=()
 for arg in "${RUN_ARGS[@]}"; do
@@ -331,15 +331,15 @@ for arg in "${RUN_ARGS[@]}"; do
   fi
 done
 
-BATCH_FILE="$(mktemp -p "$LARP_LINUX_CACHE" larp-launch.XXXXXX.cmd)"
+BATCH_FILE="$(mktemp -p "$COGNAC_LINUX_CACHE" larp-launch.XXXXXX.cmd)"
 BATCH_WIN="$(larp_to_wine_path "$BATCH_FILE")"
 
 cat > "$BATCH_FILE" <<EOF
 @echo off
-"$LARP_EXE_WIN" ${BATCH_ARGS[*]} > "$LOG_WIN" 2>&1
-set LARP_RC=%ERRORLEVEL%
-echo [larp exited with code %LARP_RC%] >> "$LOG_WIN"
-exit /b %LARP_RC%
+"$COGNAC_EXE_WIN" ${BATCH_ARGS[*]} > "$LOG_WIN" 2>&1
+set COGNAC_RC=%ERRORLEVEL%
+echo [larp exited with code %COGNAC_RC%] >> "$LOG_WIN"
+exit /b %COGNAC_RC%
 EOF
 
 TAIL_PID=""
@@ -354,7 +354,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$NO_TAIL" -eq 0 ]]; then
-  tail -n +1 -f "$LARP_LINUX_LOG" &
+  tail -n +1 -f "$COGNAC_LINUX_LOG" &
   TAIL_PID=$!
 fi
 
@@ -364,13 +364,13 @@ fi
 
 # AMD's FidelityFX frame generation reads the Windows build and does not start on a Windows 10
 # build, which is what a Proton prefix reports ("the context could not be made (FidelityFX 6)").
-# Report Windows 11 to larp.exe only (Wine's per-program setting), once per prefix.
-# LARP_WIN11=0 leaves the prefix as it is.
-if [[ "$DRY_RUN" -eq 0 && "$GPU_VENDOR" == "amd" && -n "${LARP_FSR_PATH:-}" && "${LARP_WIN11:-1}" != "0" ]]     && ! larp_has_win11_appdefault "$WINEPREFIX/pfx/user.reg"; then
-  printf 'Reporting Windows 11 to larp.exe for FSR frame generation (LARP_WIN11=0 skips this)...
+# Report Windows 11 to Cognac.exe only (Wine's per-program setting), once per prefix.
+# COGNAC_WIN11=0 leaves the prefix as it is.
+if [[ "$DRY_RUN" -eq 0 && "$GPU_VENDOR" == "amd" && -n "${COGNAC_FSR_PATH:-}" && "${COGNAC_WIN11:-1}" != "0" ]]     && ! larp_has_win11_appdefault "$WINEPREFIX/pfx/user.reg"; then
+  printf 'Reporting Windows 11 to Cognac.exe for FSR frame generation (COGNAC_WIN11=0 skips this)...
 '
-  if ! umu-run reg add 'HKCU\Software\Wine\AppDefaults\larp.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
-    printf 'warning: could not set Windows 11 for larp.exe: FSR frame generation may not start.
+  if ! umu-run reg add 'HKCU\Software\Wine\AppDefaults\Cognac.exe' /v Version /t REG_SZ /d win11 /f >/dev/null 2>&1; then
+    printf 'warning: could not set Windows 11 for Cognac.exe: FSR frame generation may not start.
 ' >&2
   fi
 fi
@@ -381,15 +381,15 @@ UMU_RC=$?
 set -e
 
 sleep 0.2
-LARP_RC="$(sed -n 's/^\[larp exited with code \([0-9-]*\)\].*/\1/p' "$LARP_LINUX_LOG" | tail -n 1 | tr -d '\r')"
+COGNAC_RC="$(sed -n 's/^\[larp exited with code \([0-9-]*\)\].*/\1/p' "$COGNAC_LINUX_LOG" | tail -n 1 | tr -d '\r')"
 
 # A run that ended before its first frame (#4000): say what is known and which
 # Proton to try, whatever the exit status was.
-larp_no_first_frame_hint "$LARP_LINUX_LOG" "$PROTON_DIR"
+larp_no_first_frame_hint "$COGNAC_LINUX_LOG" "$PROTON_DIR"
 
 if [[ "$UMU_RC" -ne 0 ]]; then
   exit "$UMU_RC"
 fi
-if [[ -n "$LARP_RC" && "$LARP_RC" -ne 0 ]]; then
-  exit "$LARP_RC"
+if [[ -n "$COGNAC_RC" && "$COGNAC_RC" -ne 0 ]]; then
+  exit "$COGNAC_RC"
 fi

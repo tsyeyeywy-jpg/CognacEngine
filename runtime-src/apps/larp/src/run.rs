@@ -38,7 +38,7 @@ pub fn run(
     let title = larp_hle::runtime::Title::from_manifest(&manifest);
     let settings = cfg.data_dir.join(format!("{:08X}", title.id)).join("settings.ini");
     let keep = larp_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
-    let keep_env = std::env::var_os("LARP_KEEP_GRAPHICS_PIPELINES");
+    let keep_env = std::env::var_os("COGNAC_KEEP_GRAPHICS_PIPELINES");
     larp_hle::modules::d3d12x::configure_graphics_pipeline_residency(keep_graphics_pipelines(
         keep_env.as_deref(),
         keep.as_deref(),
@@ -114,7 +114,7 @@ pub fn run(
         dlls: &dlls,
     };
     // The title's Bink exports go through the movie skipper when
-    // LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it (bound as before otherwise).
+    // COGNAC_SKIP_BINK / COGNAC_SKIP_INTRO ask for it (bound as before otherwise).
     let with_dlls = larp_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         println!(
@@ -140,22 +140,22 @@ pub fn run(
 
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   LARP_PROMPTS=auto (default):
-    //     LARP_CONTROLS=auto: follow the last device used, prompts already on
+    //   COGNAC_PROMPTS=auto (default):
+    //     COGNAC_CONTROLS=auto: follow the last device used, prompts already on
     //       screen included (key caps after a key or the mouse; PlayStation
     //       symbols after a DualSense/DS4; stock Xbox prompts after another
     //       pad). Until anything is used, as below.
     //     otherwise, chosen once at start:
-    //       LARP_CONTROLS=mnk                      -> keyboard key caps
+    //       COGNAC_CONTROLS=mnk                      -> keyboard key caps
     //       a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //       LARP_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
+    //       COGNAC_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
     //       no controller at all                   -> keyboard key caps
-    //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   LARP_PROMPTS=xbox: keep stock Xbox prompts
+    //   COGNAC_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
+    //   COGNAC_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
+    //   COGNAC_PROMPTS=xbox: keep stock Xbox prompts
     {
         use larp_game::prompts::Style;
-        let asked = prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref());
+        let asked = prompts_asked(std::env::var_os("COGNAC_PROMPTS").as_deref());
         let at_start = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
             PromptsAsked::Xbox => None,
@@ -307,7 +307,7 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
-    // Direct 1:1 mouse camera (`LARP_MOUSE_CAMERA=direct`), before the title runs.
+    // Direct 1:1 mouse camera (`COGNAC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mousehook::install(image.base()) };
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
@@ -347,7 +347,7 @@ fn uses_native_ultrawide(size: (u32, u32)) -> bool {
 fn native_ultrawide_modes_are_explicit_startup_choices() {
     use larp_game::settings::{SETTINGS, When, size_of};
 
-    let setting = SETTINGS.iter().find(|s| s.env == Some("LARP_RESOLUTION")).unwrap();
+    let setting = SETTINGS.iter().find(|s| s.env == Some("COGNAC_RESOLUTION")).unwrap();
     assert!(matches!(setting.when, When::Start(_)));
     for (label, size) in [
         ("3840x1200", (3840, 1200)),
@@ -363,7 +363,7 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
     assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
 }
 
-/// The folder compiled pipelines are kept in: `LARP_PIPELINE_CACHE_DIR`,
+/// The folder compiled pipelines are kept in: `COGNAC_PIPELINE_CACHE_DIR`,
 /// else `pipeline_cache_dir` of the title's settings file (read here, before
 /// the title starts), else the cache's `pipelines`. A folder asked for that
 /// is inside the source tree or cannot be made is said once, and the
@@ -371,10 +371,10 @@ fn native_ultrawide_modes_are_explicit_startup_choices() {
 fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::PathBuf> {
     use larp_core::config::{PipelinesFrom, cache_dir_at, pipelines_override};
     let setting = larp_hle::settings::layer_value(settings, "pipeline_cache_dir");
-    let env = std::env::var_os("LARP_PIPELINE_CACHE_DIR");
+    let env = std::env::var_os("COGNAC_PIPELINE_CACHE_DIR");
     if let Some((dir, from)) = pipelines_override(env.as_deref(), setting.as_deref()) {
         let by = match from {
-            PipelinesFrom::Env => "LARP_PIPELINE_CACHE_DIR".to_owned(),
+            PipelinesFrom::Env => "COGNAC_PIPELINE_CACHE_DIR".to_owned(),
             PipelinesFrom::Settings => format!("pipeline_cache_dir in {}", settings.display()),
         };
         match cache_dir_at(&dir) {
@@ -383,7 +383,7 @@ fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::
                 println!(
                     "pipelines      kept in {} (from {by}){}",
                     dir.display(),
-                    if fixed { "; fixed by the environment: pipeline_cache_dir (LARP_PIPELINE_CACHE_DIR)" } else { "" }
+                    if fixed { "; fixed by the environment: pipeline_cache_dir (COGNAC_PIPELINE_CACHE_DIR)" } else { "" }
                 );
                 return Ok(dir);
             }
@@ -396,9 +396,9 @@ fn pipelines_dir(cfg: &larp_core::Config, settings: &Path) -> Result<std::path::
     cfg.cache_subdir("pipelines")
 }
 
-/// Whether warmed graphics pipelines stay resident: `LARP_KEEP_GRAPHICS_PIPELINES`
+/// Whether warmed graphics pipelines stay resident: `COGNAC_KEEP_GRAPHICS_PIPELINES`
 /// when set, else `keep_graphics_pipelines` in settings.ini. The variable is read
-/// trimmed, as `LARP_PRELOAD` is: cmd's `set LARP_KEEP_GRAPHICS_PIPELINES=1 && ...`
+/// trimmed, as `COGNAC_PRELOAD` is: cmd's `set COGNAC_KEEP_GRAPHICS_PIPELINES=1 && ...`
 /// leaves `1 `, which was read as off with no word. Any value but `0` or `1` is
 /// still off, and is now said.
 fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>) -> bool {
@@ -411,7 +411,7 @@ fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>)
         _ => {
             tracing::warn!(
                 value = ?value,
-                "LARP_KEEP_GRAPHICS_PIPELINES: not 0 or 1, graphics pipelines are not kept resident"
+                "COGNAC_KEEP_GRAPHICS_PIPELINES: not 0 or 1, graphics pipelines are not kept resident"
             );
             false
         }
@@ -485,7 +485,7 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
     Ok(())
 }
 
-/// Unless `LARP_UPSCALER=off` (or `0`): the title's FidelityFX upscaler is answered
+/// Unless `COGNAC_UPSCALER=off` (or `0`): the title's FidelityFX upscaler is answered
 /// by DLSS, FSR or DittoSR (`larp_gpu::dlss`, `larp_gpu::fsr`): the four
 /// FidelityFX imports go to the layer and the title's upscaler pick is
 /// detoured to the FidelityFX path. Everything is checked first (the build's
@@ -557,7 +557,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     // never called.
     for (symbol, entry) in imports {
         image.hook_import(DLL, symbol, entry)?;
-        tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
+        tracing::debug!("hook: {symbol} (COGNAC_UPSCALER)");
     }
     if crate::hooks::upscaler_mode(image.base(), &mode) {
         // Frame generation goes by the upscaler dispatch's inputs.
@@ -572,11 +572,11 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
 }
 
 /// What to say where neither the `fsr` nor the `dlss` folder is in
-/// `exe_dir` (larp.exe's): an UPDATE package extracted into a new folder
+/// `exe_dir` (Cognac.exe's): an UPDATE package extracted into a new folder
 /// has neither, and then no upscaler or frame generation of the layer's.
 fn runtimes_hint(exe_dir: &Path) -> Option<&'static str> {
     (!exe_dir.join("fsr").is_dir() && !exe_dir.join("dlss").is_dir()).then_some(
-        "neither an fsr nor a dlss folder is beside larp.exe: the FULL package carries both, the UPDATE package neither (it goes over a FULL install)",
+        "neither an fsr nor a dlss folder is beside Cognac.exe: the FULL package carries both, the UPDATE package neither (it goes over a FULL install)",
     )
 }
 
@@ -787,7 +787,7 @@ mod loader_lock_tests {
     }
 }
 
-/// What `LARP_PROMPTS` asks for.
+/// What `COGNAC_PROMPTS` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PromptsAsked {
     /// `auto`, and unset, empty or unknown: chosen at start.
@@ -798,7 +798,7 @@ enum PromptsAsked {
     Forced(larp_game::prompts::Style),
 }
 
-/// `LARP_PROMPTS`, as [`larp_core::switch::word`] reads it.
+/// `COGNAC_PROMPTS`, as [`larp_core::switch::word`] reads it.
 fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     use larp_game::prompts::Style;
     let words = [
@@ -812,7 +812,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "kb",
         "xbox",
     ];
-    match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
+    match larp_core::switch::word_in("COGNAC_PROMPTS", value, &words) {
         Some("xbox") => PromptsAsked::Xbox,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
@@ -820,8 +820,8 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     }
 }
 
-/// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
-/// mouse & keyboard is asked for (`LARP_CONTROLS=mnk`) or no controller is
+/// The prompt style `COGNAC_PROMPTS=auto` picks, once at start: key caps when
+/// mouse & keyboard is asked for (`COGNAC_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
 /// prompts (`None`).
 fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
@@ -843,12 +843,12 @@ fn auto_prompt_style() -> Option<larp_game::prompts::Style> {
             Some(larp_game::prompts::Style::PlayStation) => "PlayStation",
             None => "Xbox",
         },
-        "prompts: LARP_PROMPTS=auto picked the button style"
+        "prompts: COGNAC_PROMPTS=auto picked the button style"
     );
     style
 }
 
-/// What `LARP_PROMPTS=auto` shows under `LARP_CONTROLS=auto` for the last
+/// What `COGNAC_PROMPTS=auto` shows under `COGNAC_CONTROLS=auto` for the last
 /// device used: key caps for the keyboard and mouse, PlayStation symbols for
 /// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
 /// say what it is) PlayStation symbols when a PlayStation pad was there at
@@ -988,29 +988,29 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
-        ("controls", "LARP_CONTROLS", |v| match v {
+        ("controls", "COGNAC_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
             _ => None,
         }),
-        ("prompts", "LARP_PROMPTS", |v| match v {
+        ("prompts", "COGNAC_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
             "playstation" => Some("playstation"),
             "keys" => Some("keys"),
             _ => None,
         }),
-        ("ds_triggers", "LARP_DS_TRIGGERS", |v| match v {
+        ("ds_triggers", "COGNAC_DS_TRIGGERS", |v| match v {
             "0" => Some("0"),
             "1" => Some("1"),
             _ => None,
         }),
-        ("ds_trigger_strength", "LARP_DS_TRIGGER_STRENGTH", |v| match v {
+        ("ds_trigger_strength", "COGNAC_DS_TRIGGER_STRENGTH", |v| match v {
             "medium" => Some("medium"),
             "weak" => Some("weak"),
             "off" => Some("off"),
             _ => None,
         }),
-        ("ds_lightbar", "LARP_DS_LIGHTBAR", |v| match v {
+        ("ds_lightbar", "COGNAC_DS_LIGHTBAR", |v| match v {
             "off" => Some("off"),
             "blue" => Some("blue"),
             "red" => Some("red"),
@@ -1019,12 +1019,12 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "white" => Some("white"),
             _ => None,
         }),
-        ("ds_haptics", "LARP_DS_HAPTICS", |v| match v {
+        ("ds_haptics", "COGNAC_DS_HAPTICS", |v| match v {
             "0" => Some("0"),
             "1" => Some("1"),
             _ => None,
         }),
-        ("haptics_gain", "LARP_HAPTICS_GAIN_DB", |v| match v {
+        ("haptics_gain", "COGNAC_HAPTICS_GAIN_DB", |v| match v {
             "0" => Some("0"),
             "4" => Some("4"),
             "6" => Some("6"),
@@ -1034,31 +1034,31 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "14" => Some("14"),
             _ => None,
         }),
-        ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
-        ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
+        ("mfg_unlocker", "COGNAC_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
+        ("fg_backend", "COGNAC_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
+        ("perf_overlay", "COGNAC_PERF_OVERLAY", |v| match v {
             "mini" => Some("mini"),
             "1" | "medium" => Some("medium"),
             _ => None,
         }),
-        ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
-        ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
-        ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
-        ("panel_corner", "LARP_PANEL_CORNER", |v| match v {
+        ("advisor", "COGNAC_NO_ADVISOR", |v| (v == "0").then_some("1")),
+        ("stretch", "COGNAC_STRETCH", |v| (v == "1").then_some("1")),
+        ("display_mode", "COGNAC_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+        ("panel_corner", "COGNAC_PANEL_CORNER", |v| match v {
             "top-right" => Some("top-right"),
             "bottom-left" => Some("bottom-left"),
             "bottom-right" => Some("bottom-right"),
             _ => None,
         }),
-        ("panel_opacity", "LARP_PANEL_OPACITY", |v| match v {
+        ("panel_opacity", "COGNAC_PANEL_OPACITY", |v| match v {
             "0" => Some("0"),
             "25" => Some("25"),
             "75" => Some("75"),
             "100" => Some("100"),
             _ => None,
         }),
-        ("panel_small_detail", "LARP_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
-        ("panel_scale", "LARP_PANEL_SCALE", |v| match v {
+        ("panel_small_detail", "COGNAC_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
+        ("panel_scale", "COGNAC_PANEL_SCALE", |v| match v {
             "50" => Some("50"),
             "60" => Some("60"),
             "70" => Some("70"),
@@ -1071,7 +1071,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "150" => Some("150"),
             _ => None,
         }),
-        ("panel_color", "LARP_PANEL_COLOR", |v| match v {
+        ("panel_color", "COGNAC_PANEL_COLOR", |v| match v {
             "plum" => Some("plum"),
             "graphite" => Some("graphite"),
             "navy" => Some("navy"),
@@ -1098,7 +1098,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
 }
-/// `LARP_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
+/// `COGNAC_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
@@ -1125,16 +1125,16 @@ impl Drop for QuietTitleWatchdog {
 }
 
 fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWatchdog> {
-    if !std::env::var("LARP_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
+    if !std::env::var("COGNAC_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
         return None;
     }
     let Some(flag) = larp_loader::watchdog_quit_flag(base, hash) else {
         eprintln!(
-            "LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone"
+            "COGNAC_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone"
         );
         return None;
     };
-    eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
+    eprintln!("COGNAC_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_stop = std::sync::Arc::clone(&stop);
     let worker = std::thread::Builder::new()
@@ -1155,7 +1155,7 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWa
         }),
         Err(error) => {
             eprintln!(
-                "LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}"
+                "COGNAC_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}"
             );
             None
         }

@@ -69,8 +69,8 @@ static HEAP: larp_gpu::Counting<larp_gpu::memsrc::Big<mimalloc::MiMalloc>> =
 
 #[derive(Parser)]
 #[command(
-    name = "VictoriaEngine",
-    version = "1.3.1.5",
+    name = "Cognac",
+    version = "1.4.0.0",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
@@ -95,7 +95,7 @@ enum Command {
     },
     /// Aggregate the imports of every PE image under the given paths and
     /// show which ones our runtime covers. Defaults to the game directory
-    /// (`LARP_GAME_DIR`).
+    /// (`COGNAC_GAME_DIR`).
     Census {
         paths: Vec<PathBuf>,
         /// Do not count host pass-through as covered.
@@ -127,7 +127,7 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
+        /// Check emitted DXIL with dxil.dll's validator (`COGNAC_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
         validate: bool,
@@ -173,14 +173,14 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Show the paths the environment gives (`LARP_GAME_DIR`,
-    /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
+    /// Show the paths the environment gives (`COGNAC_GAME_DIR`,
+    /// `COGNAC_CACHE_DIR`, `COGNAC_DATA_DIR`) and check them.
     Config,
     /// Show the settings that work best on this PC (card, memory, processor,
     /// display) beside what is set now, each with its reason. Changes nothing
     /// unless `--apply` is given.
     Recommend {
-        /// The title's executable or folder (default: `LARP_GAME_DIR`).
+        /// The title's executable or folder (default: `COGNAC_GAME_DIR`).
         exe: Option<PathBuf>,
         /// Write the recommended lines to `settings.ini` and the menu's file.
         #[arg(long)]
@@ -213,7 +213,7 @@ enum Command {
         /// memory (requires Administrator).
         #[arg(long = "driver-cache", value_name = "on|off")]
         driver_cache: Option<OnOff>,
-        /// Remove the "VictoriaEngine (shader heap)" profile (requires Administrator).
+        /// Remove the "Cognac (shader heap)" profile (requires Administrator).
         #[arg(long, conflicts_with_all = ["mb", "disk_cache_mb", "driver_cache", "exes"])]
         remove: bool,
         /// Extra executables to check by name or full path; --mb installs by basename.
@@ -255,7 +255,29 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
     }
 }
 
+/// Settings of the runtime's former name (`VICTORIA_*`, kept in older
+/// `user.env` files, shortcuts and mods' launchers) read as the `COGNAC_*`
+/// they are now, unless that one is set too. Before anything reads the
+/// environment, while this is the only thread.
+fn adopt_former_names() {
+    const FORMER: &str = "VICTORIA_";
+    const NOW: &str = "COGNAC_";
+    let former: Vec<_> = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let name = key.to_str()?.strip_prefix(FORMER)?.to_owned();
+            Some((format!("{NOW}{name}"), value))
+        })
+        .collect();
+    for (name, value) in former {
+        if std::env::var_os(&name).is_none() {
+            // SAFETY: called first in `main`, before any other thread starts.
+            unsafe { std::env::set_var(&name, value) };
+        }
+    }
+}
+
 fn main() -> Result<()> {
+    adopt_former_names();
     agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
@@ -286,9 +308,9 @@ fn main() -> Result<()> {
             list,
             jobs,
         } => {
-            // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
+            // `COGNAC_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = view_limit_from_env(std::env::var("LARP_VIEW_LIMIT").ok().as_deref()) {
+            if let Some(n) = view_limit_from_env(std::env::var("COGNAC_VIEW_LIMIT").ok().as_deref()) {
                 larp_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs.map(std::num::NonZeroUsize::get))
@@ -307,9 +329,9 @@ fn main() -> Result<()> {
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
             // Save the real executable path, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
-            // `winmm.dll` proxy beside larp.exe as its own dependency.
+            // `winmm.dll` proxy beside Cognac.exe as its own dependency.
             // A proxy or mod reads the process' name once, in its
-            // `DllMain`, so `LARP_HOST_NAME` (see `host_name::apply`) has to
+            // `DllMain`, so `COGNAC_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
             #[cfg(windows)]
             let own = nvprofile::own_path();
@@ -339,7 +361,7 @@ fn main() -> Result<()> {
         }
         Command::Recommend { exe, apply } => {
             #[cfg(windows)]
-            // The effective profile of this larp.exe by its full path, as at start (#4313).
+            // The effective profile of this Cognac.exe by its full path, as at start (#4313).
             let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
             #[cfg(not(windows))]
             let heap = None;
@@ -368,6 +390,21 @@ mod tests {
     #[cfg(windows)]
     use super::{Command, OnOff};
     use clap::Parser;
+
+    #[test]
+    fn a_former_name_is_read_as_the_new_one_unless_that_is_set() {
+        // Names of this test's own, so no other test reads them meanwhile.
+        // SAFETY: these variables are read and written only by this test.
+        unsafe {
+            std::env::set_var("VICTORIA_ADOPT_TEST_ONLY_FORMER", "1");
+            std::env::set_var("VICTORIA_ADOPT_TEST_BOTH", "former");
+            std::env::set_var("COGNAC_ADOPT_TEST_BOTH", "now");
+        }
+        super::adopt_former_names();
+        assert_eq!(std::env::var("COGNAC_ADOPT_TEST_ONLY_FORMER").as_deref(), Ok("1"));
+        assert_eq!(std::env::var("COGNAC_ADOPT_TEST_BOTH").as_deref(), Ok("now"));
+        assert_eq!(std::env::var("VICTORIA_ADOPT_TEST_BOTH").as_deref(), Ok("former"), "the former is left as it was");
+    }
 
     #[test]
     fn budget_parser_accepts_positive_values_without_shift_overflow() {
@@ -554,7 +591,7 @@ fn show_config() -> Result<()> {
         println!("storage_dir : {}", storage.display());
     } else {
         println!(
-            "save_paths  : (unresolved; LARP_GAME_DIR must contain MicrosoftGame.config with Game/TitleId)"
+            "save_paths  : (unresolved; COGNAC_GAME_DIR must contain MicrosoftGame.config with Game/TitleId)"
         );
     }
     for p in cfg.game_dir.iter().chain([&cfg.cache_dir, &cfg.data_dir]) {
@@ -574,12 +611,12 @@ fn translate_requires_a_positive_worker_count() {
     assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
 }
 
-/// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).
+/// Paths given on the command line, or the game directory (`COGNAC_GAME_DIR`).
 pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     use anyhow::Context;
 
     let paths = if paths.is_empty() {
-        vec![larp_core::Config::load()?.game_dir.context("no paths given and LARP_GAME_DIR is not set")?]
+        vec![larp_core::Config::load()?.game_dir.context("no paths given and COGNAC_GAME_DIR is not set")?]
     } else {
         paths
     };

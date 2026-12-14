@@ -1,25 +1,25 @@
 //! Native mod DLL/ASI loader and MFG Unlocker loader for `larp`.
 //!
-//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>`: enables the
+//! - `COGNAC_MFG_UNLOCKER=1` (or `true`/`on`) or `COGNAC_MFG_UNLOCKER_DLL=<path>`: enables the
 //!   built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada / RTX 50 Blackwell) and also loads
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (picking Streamline automatically if external proxy +
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
+//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `COGNAC_NO_MODS=1` to disable.
 //!   The `.asi` files beside `ViceHook.dll` are left to ViceHook, which loads them itself,
 //!   once it has loaded; if it fails to load, larp loads them as without it.
-//! - A `winmm.dll` proxy beside `larp.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
+//! - A `winmm.dll` proxy beside `Cognac.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
 //!   loaded here, first, by its full path, instead of while Windows starts the process (the
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
-//! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
+//! - `COGNAC_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
 //!   the above load, for mods that only start in a host program they know.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Non-system `winmm.dll` proxy loaded beside `larp.exe` by [`load_winmm`].
+/// Non-system `winmm.dll` proxy loaded beside `Cognac.exe` by [`load_winmm`].
 static WINMM_PROXY: OnceLock<PathBuf> = OnceLock::new();
 
 #[cfg(windows)]
@@ -49,30 +49,30 @@ pub fn mfg_loaded() -> bool {
     larp_hle::mfg::external_loaded()
 }
 
-/// Whether MFG Unlocker is asked for: `LARP_MFG_UNLOCKER=1`/`true`/`on` (the
+/// Whether MFG Unlocker is asked for: `COGNAC_MFG_UNLOCKER=1`/`true`/`on` (the
 /// environment's, or the settings menu's start option),
-/// `LARP_MFG_UNLOCKER_DLL`, or the unlocker itself in larp's folder
+/// `COGNAC_MFG_UNLOCKER_DLL`, or the unlocker itself in larp's folder
 /// ([`mfg_installed`]).
 fn mfg_asked() -> bool {
-    larp_core::config::env_path("LARP_MFG_UNLOCKER_DLL").is_some()
+    larp_core::config::env_path("COGNAC_MFG_UNLOCKER_DLL").is_some()
         || larp_hle::mfg::enabled()
         || mfg_installed().is_some()
 }
 
 /// MFG Unlocker in larp's own folder (`bin\mfg`, `mfg`, or as `winmm.dll`
-/// beside `larp.exe`), known by its version resource
+/// beside `Cognac.exe`), known by its version resource
 /// (`fgtools::identify`), when nobody asked for it or against it. It is
-/// then used as if `LARP_MFG_UNLOCKER=1` were set: a `winmm.dll` beside
-/// `larp.exe` is loaded in any case ([`load_winmm`]), and an unlocker
+/// then used as if `COGNAC_MFG_UNLOCKER=1` were set: a `winmm.dll` beside
+/// `Cognac.exe` is loaded in any case ([`load_winmm`]), and an unlocker
 /// loaded without the Streamline backend refuses DLSS frame generation
-/// (`0xBAD00001`) and holds the menu at 2x. `LARP_MFG_UNLOCKER=0` (or
+/// (`0xBAD00001`) and holds the menu at 2x. `COGNAC_MFG_UNLOCKER=0` (or
 /// `false`, `off`, `no`) keeps this out.
 fn mfg_installed() -> Option<PathBuf> {
     let found = crate::fgtools::found().unlocker.clone();
     installed_unlocker(
         found,
         larp_hle::mfg::explicitly_off(),
-        larp_hle::mfg::enabled() || larp_core::config::env_path("LARP_MFG_UNLOCKER_DLL").is_some(),
+        larp_hle::mfg::enabled() || larp_core::config::env_path("COGNAC_MFG_UNLOCKER_DLL").is_some(),
     )
 }
 
@@ -84,10 +84,10 @@ fn installed_unlocker(found: Option<PathBuf>, off: bool, asked: bool) -> Option<
 }
 
 /// Where an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) is
-/// looked for, in order: `LARP_MFG_UNLOCKER_DLL` alone when set, else the
-/// `mfg` folders, falling back to a `winmm.dll` proxy beside `larp.exe`.
+/// looked for, in order: `COGNAC_MFG_UNLOCKER_DLL` alone when set, else the
+/// `mfg` folders, falling back to a `winmm.dll` proxy beside `Cognac.exe`.
 fn mfg_candidates() -> Vec<PathBuf> {
-    if let Some(explicit) = larp_core::config::env_path("LARP_MFG_UNLOCKER_DLL") {
+    if let Some(explicit) = larp_core::config::env_path("COGNAC_MFG_UNLOCKER_DLL") {
         return vec![explicit];
     }
     let mut dirs = Vec::new();
@@ -142,7 +142,7 @@ struct FgChoice {
 /// frame generation through only once Streamline has started; on larp's own
 /// NGX path it refuses every creation (`0xBAD00001`). So with the unlocker
 /// asked for (`unlocker`), no backend named by the user (`backend_named`:
-/// `LARP_FG_BACKEND` is set), Streamline's files found (`streamline`) and
+/// `COGNAC_FG_BACKEND` is set), Streamline's files found (`streamline`) and
 /// the unlocker's `winmm.dll` found (`proxy`), Streamline is picked. A
 /// backend the user named stands; without the unlocker nothing is done.
 /// Whatever is missing is warned of once and the backend left as it was.
@@ -179,7 +179,7 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
             "MFG Unlocker: its winmm.dll was not found (looked for: {}), so it is not loaded",
             folders(proxy)
         ));
-        lines.push("put it in the mfg folder beside larp.exe, or set LARP_MFG_UNLOCKER_DLL to the file".to_owned());
+        lines.push("put it in the mfg folder beside Cognac.exe, or set COGNAC_MFG_UNLOCKER_DLL to the file".to_owned());
     }
     if matches!(missing, Missing::Streamline | Missing::Both) {
         let nowhere: &[PathBuf] = &[];
@@ -191,7 +191,7 @@ fn fg_warning(missing: Missing, streamline: Option<&larp_hle::slfg::MissingFile>
         ));
         lines.push(
             "put sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll in the streamline \
-             folder beside larp.exe, or set LARP_STREAMLINE_DIR to their folder"
+             folder beside Cognac.exe, or set COGNAC_STREAMLINE_DIR to their folder"
                 .to_owned(),
         );
     }
@@ -209,12 +209,12 @@ pub fn load_mfg() {
     if !mfg_asked() {
         return;
     }
-    let explicit_dll = larp_core::config::env_path("LARP_MFG_UNLOCKER_DLL").is_some();
+    let explicit_dll = larp_core::config::env_path("COGNAC_MFG_UNLOCKER_DLL").is_some();
     let installed = mfg_installed();
     if let Some(dll) = &installed {
         tracing::info!(
             path = %dll.display(),
-            "MFG Unlocker found in larp's folder: used as with LARP_MFG_UNLOCKER=1 (LARP_MFG_UNLOCKER=0 keeps it out)"
+            "MFG Unlocker found in larp's folder: used as with COGNAC_MFG_UNLOCKER=1 (COGNAC_MFG_UNLOCKER=0 keeps it out)"
         );
     }
     // Found without being asked for: that file alone, not another install's.
@@ -225,11 +225,11 @@ pub fn load_mfg() {
     if should_use_builtin_unlocker(dll.is_some() || beside_proxy.is_some(), explicit_dll, arch) {
         tracing::info!(
             ?arch,
-            "LARP_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
+            "COGNAC_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
         );
         return;
     }
-    let backend_named = std::env::var_os("LARP_FG_BACKEND").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
+    let backend_named = std::env::var_os("COGNAC_FG_BACKEND").is_some_and(|v| !v.to_string_lossy().trim().is_empty());
     let streamline = larp_hle::slfg::find_runtime();
     let has_proxy = dll.is_some() || beside_proxy.is_some();
     let choice = fg_choice(true, backend_named, streamline.is_ok(), has_proxy);
@@ -252,12 +252,12 @@ pub fn load_mfg() {
             larp_hle::slfg::prefer();
             tracing::info!(
                 streamline = %dir.display(),
-                "frame generation: Streamline backend picked for MFG Unlocker (LARP_FG_BACKEND is not set)"
+                "frame generation: Streamline backend picked for MFG Unlocker (COGNAC_FG_BACKEND is not set)"
             );
         }
         tracing::info!(
             path = %proxy.display(),
-            "MFG Unlocker active via winmm.dll proxy already loaded beside larp.exe (Backspace opens its menu)"
+            "MFG Unlocker active via winmm.dll proxy already loaded beside Cognac.exe (Backspace opens its menu)"
         );
         eprintln!("MFG Unlocker active ({}). Backspace opens its menu.", proxy.display());
         warn_ampere_external_unlocker_dlss();
@@ -280,7 +280,7 @@ pub fn load_mfg() {
                 larp_hle::slfg::prefer();
                 tracing::info!(
                     streamline = %dir.display(),
-                    "frame generation: Streamline backend picked for MFG Unlocker (LARP_FG_BACKEND is not set)"
+                    "frame generation: Streamline backend picked for MFG Unlocker (COGNAC_FG_BACKEND is not set)"
                 );
             }
             tracing::info!(path = %dll.display(), "MFG Unlocker loaded (Backspace opens its menu)");
@@ -294,7 +294,7 @@ pub fn load_mfg() {
     }
 }
 
-/// OptiScaler beside `larp.exe`, and an unlocker on a card it does not start
+/// OptiScaler beside `Cognac.exe`, and an unlocker on a card it does not start
 /// on by itself: what `fgtools::plan` says is logged, the Streamline backend
 /// picked where OptiScaler answers for DLSS-G, and the menu's frame
 /// generation status given OptiScaler's sentence. Call after [`load_mfg`]
@@ -307,9 +307,9 @@ fn note_fg_tools() {
         return;
     }
     if let Some((dll, ini)) = &found.optiscaler {
-        tracing::info!(path = %dll.display(), ini = ini.is_some(), "OptiScaler found beside larp.exe (not part of larp; docs/frame-generation.md)");
+        tracing::info!(path = %dll.display(), ini = ini.is_some(), "OptiScaler found beside Cognac.exe (not part of larp; docs/frame-generation.md)");
     }
-    let backend = std::env::var("LARP_FG_BACKEND").ok().filter(|v| !v.trim().is_empty());
+    let backend = std::env::var("COGNAC_FG_BACKEND").ok().filter(|v| !v.trim().is_empty());
     let streamline = larp_hle::slfg::find_runtime();
     let plan = crate::fgtools::plan(
         found.optiscaler.as_ref().map(|(_, ini)| ini.as_ref()),
@@ -344,7 +344,7 @@ fn warn_ampere_external_unlocker_dlss() {
     tracing::warn!(
         "MFG Unlocker (external): on RTX 20/30 the unlocker's NGX detours often make larp's DLSS \
          upscaler fail with 0xBAD00004; Streamline frame generation still works. For DLSS \
-         SuperSampling without that error, unset LARP_MFG_UNLOCKER or remove the unlocker DLL \
+         SuperSampling without that error, unset COGNAC_MFG_UNLOCKER or remove the unlocker DLL \
          (see #818 / #1080)."
     );
 }
@@ -437,7 +437,7 @@ fn load_folders(
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and
 /// `%LOCALAPPDATA%\larp\mods` ([`load_folders`]).
 pub fn load_mods() {
-    if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+    if std::env::var("COGNAC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let mut dirs = Vec::new();
@@ -490,7 +490,7 @@ pub fn load_mods() {
     });
 }
 
-/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `larp.exe`, else Windows'
+/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `Cognac.exe`, else Windows'
 /// own), and `mods\`, in that order. `host` (from `host_name::apply`,
 /// called before anything else that can load a mod) is dropped, and the main
 /// module's real name back, when they are loaded.
@@ -503,7 +503,7 @@ pub fn load_all(host: crate::host_name::Guard) {
 }
 
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
-/// `larp.exe`, loaded by its full path, or Windows' own. Skips loading if
+/// `Cognac.exe`, loaded by its full path, or Windows' own. Skips loading if
 /// an external MFG Unlocker already loaded.
 #[cfg(windows)]
 fn load_winmm(host_name: Option<&str>) {
@@ -569,12 +569,12 @@ fn load_winmm(host_name: Option<&str>) {
     println!("mods           winmm.dll: {path} ({kind}, {when}); program {host} while it loaded");
     if !is_system && !mfg_asked() {
         tracing::info!(
-            "if this winmm.dll is MFG Unlocker, enable F10 -> Frames -> MFG Unlocker, under Compatibility mods (or LARP_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\"
+            "if this winmm.dll is MFG Unlocker, enable F10 -> Frames -> MFG Unlocker, under Compatibility mods (or COGNAC_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\"
         );
     }
     if is_system && beside.is_some() {
-        tracing::warn!("a winmm.dll beside larp.exe exists, but Windows' own is the one loaded");
-        println!("mods           winmm.dll beside larp.exe NOT in use: Windows' own was loaded first");
+        tracing::warn!("a winmm.dll beside Cognac.exe exists, but Windows' own is the one loaded");
+        println!("mods           winmm.dll beside Cognac.exe NOT in use: Windows' own was loaded first");
     }
 }
 
@@ -799,7 +799,7 @@ mod fg_choice_tests {
         let text = fg_warning(Missing::Streamline, Some(&streamline), &[]);
         assert!(text.contains("Streamline's sl.interposer.dll was not found"), "{text}");
         assert!(text.contains(r"C:\larp\bin\streamline, C:\larp\bin\dlss"), "{text}");
-        assert!(text.contains("LARP_STREAMLINE_DIR"), "{text}");
+        assert!(text.contains("COGNAC_STREAMLINE_DIR"), "{text}");
         assert!(!text.contains("winmm.dll"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
     }
@@ -816,7 +816,7 @@ mod fg_choice_tests {
         let proxy = [PathBuf::from(r"C:\larp\bin\mfg\winmm.dll"), PathBuf::from(r"C:\larp\mfg\winmm.dll")];
         let text = fg_warning(Missing::Proxy, None, &proxy);
         assert!(text.contains(r"looked for: C:\larp\bin\mfg\winmm.dll, C:\larp\mfg\winmm.dll"), "{text}");
-        assert!(text.contains("LARP_MFG_UNLOCKER_DLL"), "{text}");
+        assert!(text.contains("COGNAC_MFG_UNLOCKER_DLL"), "{text}");
         assert!(!text.contains("Streamline"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
     }
@@ -839,7 +839,7 @@ mod fg_choice_tests {
     fn an_unlocker_in_larps_folder_is_used_unless_said_off_or_asked_for_otherwise() {
         let dll = || Some(PathBuf::from("winmm.dll"));
         assert_eq!(installed_unlocker(dll(), false, false), dll());
-        assert_eq!(installed_unlocker(dll(), true, false), None, "LARP_MFG_UNLOCKER=0");
+        assert_eq!(installed_unlocker(dll(), true, false), None, "COGNAC_MFG_UNLOCKER=0");
         assert_eq!(installed_unlocker(dll(), false, true), None, "asked for: the usual search");
         assert_eq!(installed_unlocker(None, false, false), None, "a stock folder");
     }
@@ -857,7 +857,7 @@ mod fg_choice_tests {
 
     #[test]
     fn mfg_candidates_falls_back_to_winmm_beside_exe() {
-        if larp_core::config::env_path("LARP_MFG_UNLOCKER_DLL").is_some() {
+        if larp_core::config::env_path("COGNAC_MFG_UNLOCKER_DLL").is_some() {
             return;
         }
         let cands = mfg_candidates();

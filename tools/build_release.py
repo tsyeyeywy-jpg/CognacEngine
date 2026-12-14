@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Builds the portable release of the VictoriaEngine Launcher.
+"""Builds the portable release of the Cognac Launcher.
 
     python -I tools\\build_release.py [--out DIR] [--no-zip]
 
 Run it with the Python that is to be bundled: a 64-bit CPython 3.12 or newer for Windows, installed from python.org
 (its files are copied as they are; the PSF License allows that, and the licence goes along). The result, in
-<out>\\VictoriaEngine-<version>-win64-portable\\VictoriaEngine (default <out>: dist beside this repository's tools):
+<out>\\Cognac-<version>-win64-portable\\Cognac (default <out>: dist beside this repository's tools):
 
-    VictoriaEngine.exe       the starter (launcher\\starter\\VictoriaEngine.cs, built with the C# compiler of the
+    Cognac.exe       the starter (launcher\\starter\\Cognac.cs, built with the C# compiler of the
                              .NET Framework that is part of Windows)
-    VictoraLauncher.bat      the same from a console
+    CognacLauncher.bat      the same from a console
     python\\                  the bundled Python, isolated by its ._pth file (no PATH, registry or user site)
     launcher\\, tools\\, viewer\\, docs\\, mods\\, runtime\\README.txt, LICENSE, README.md, THIRD-PARTY-NOTICES.md
     SHA256SUMS.txt           every file of the package with its SHA-256
@@ -30,10 +30,10 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-APP_TREES = ("launcher/victora", "launcher/native/fonts")
+APP_TREES = ("launcher/cognac", "launcher/native/fonts")
 APP_FILES = ("tools/leonida_launcher.py", "tools/leonida_mods.py", "tools/leonida_saves.py", "tools/report_paths.py",
-             "viewer/serve.py", "LICENSE", "README.md", "VictoraLauncher.bat")
-DOCS = ("victora_install.md", "victora_runtimes.md", "victora_troubleshooting.md", "victora_launcher.md",
+             "viewer/serve.py", "LICENSE", "README.md", "CognacLauncher.bat")
+DOCS = ("cognac_install.md", "cognac_runtimes.md", "cognac_troubleshooting.md", "cognac_launcher.md",
         "modding.md", "lua-modding.md")
 SKIP_NAMES = {"__pycache__", ".git", ".pytest_cache"}
 SKIP_SUFFIXES = (".pyc", ".pyo", ".part", ".corrupt", ".tmp")
@@ -50,12 +50,12 @@ scripts\\play-d3d12.ps1 and d3d12\\target\\play\\leonida.exe), a VIctory checkou
 .cmd it came with. Put its folder inside this one (for example runtime\\Leonida\\...), and the launcher finds it at
 its next start. Or add it from anywhere in Settings -> Runtime.
 
-Each runtime comes from its own project, under its own licence. See docs\\victora_runtimes.md.
+Each runtime comes from its own project, under its own licence. See docs\\cognac_runtimes.md.
 """
 
 NOTICES = """# Third-party notices
 
-The VictoriaEngine Launcher is licensed GPL-3.0-or-later (`LICENSE`). The portable package also contains:
+The Cognac Launcher is licensed GPL-3.0-or-later (`LICENSE`). The portable package also contains:
 
 ## Python {python_version}
 
@@ -84,10 +84,10 @@ def say(*parts) -> None:
 
 
 def version() -> str:
-    with open(os.path.join(REPO, "launcher", "victora", "backend", "common.py"), encoding="utf-8") as f:
+    with open(os.path.join(REPO, "launcher", "cognac", "backend", "common.py"), encoding="utf-8") as f:
         found = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M)
     if not found:
-        raise SystemExit("VERSION not found in launcher/victora/backend/common.py")
+        raise SystemExit("VERSION not found in launcher/cognac/backend/common.py")
     return found.group(1)
 
 
@@ -156,8 +156,8 @@ def build_starter(out_exe: str) -> None:
     compiler = csc()
     if compiler is None:
         raise SystemExit("the C# compiler of the .NET Framework 4 (csc.exe) is not on this PC")
-    source = os.path.join(REPO, "launcher", "starter", "VictoriaEngine.cs")
-    icon = os.path.join(REPO, "launcher", "victora", "web", "img", "victora.ico")
+    source = os.path.join(REPO, "launcher", "starter", "Cognac.cs")
+    icon = os.path.join(REPO, "launcher", "cognac", "web", "img", "cognac.ico")
     command = [compiler, "/nologo", "/target:winexe", "/optimize+", "/win32icon:" + icon, "/out:" + out_exe, source]
     done = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if done.returncode != 0 or not os.path.isfile(out_exe):
@@ -174,14 +174,14 @@ def sha256(path: str) -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Build the portable VictoriaEngine Launcher release.")
+    ap = argparse.ArgumentParser(description="Build the portable Cognac Launcher release.")
     ap.add_argument("--out", default=os.path.join(REPO, "dist"))
     ap.add_argument("--no-zip", action="store_true")
     args = ap.parse_args()
     ver = version()
-    name = f"VictoriaEngine-{ver}-win64-portable"
+    name = f"Cognac-{ver}-win64-portable"
     stage = os.path.join(os.path.abspath(args.out), name)
-    package = os.path.join(stage, "VictoriaEngine")
+    package = os.path.join(stage, "Cognac")
     if os.path.exists(stage):
         shutil.rmtree(stage)
     os.makedirs(package)
@@ -207,7 +207,7 @@ def main() -> int:
     python_version = bundle_python(os.path.join(package, "python"))
     with open(os.path.join(package, "THIRD-PARTY-NOTICES.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(NOTICES.format(python_version=python_version))
-    build_starter(os.path.join(package, "VictoriaEngine.exe"))
+    build_starter(os.path.join(package, "Cognac.exe"))
 
     files = []
     for folder, _dirs, names in os.walk(package):

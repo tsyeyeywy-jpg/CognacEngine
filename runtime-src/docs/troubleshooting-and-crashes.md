@@ -8,12 +8,12 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 
 | Exit Code (Decimal) | Hex Code | Meaning | Primary Fix |
 |---|---|---|---|
-| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `larp.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower Texture Detail in `F10`, delete `Larp\cache`; leave `stream_budget` at default or 2500 on 8–12 GB cards (not lower, see `+0x2279daa` in section 3). |
+| **`-2005270523`** | `0x887A0005` | `DXGI_ERROR_DEVICE_REMOVED` (GPU hung / driver reset) | **NVIDIA:** Run `Cognac.exe nv-profile --mb 2048` (or `1024`) as Admin.<br>**AMD / Low VRAM:** Use `series-s.cmd`, lower Texture Detail in `F10`, delete `Larp\cache`; leave `stream_budget` at default or 2500 on 8–12 GB cards (not lower, see `+0x2279daa` in section 3). |
 | **`-2005270522`** | `0x887A0006` | `DXGI_ERROR_DEVICE_HUNG` | See section 2A. Include the removal reason and DRED output from `play.log` when reporting the hang. |
 | **`-1073741819`** | `0xC0000005` | Access violation | If `crashes.log` names `amdxc64.dll` during shader compilation on Windows Radeon, see section 2B for the AMD build. |
 | **`-1073740791`** | `0xC0000409` | Abort | Check the last diagnostic in `play.log` or `crashes.log` first. If it says `(WaterTarget): no host copy of the texture; stopping`, follow section 2C. |
-| **`-1073741515`** | `0xC0000135` | Windows could not find a DLL that `larp.exe` needs to start | Install the [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe), then start Larp again. Restart Windows only if the installer asks. Don't download single DLL files from other sites. If it still happens, start `series-s.cmd` or `series-x.cmd` from a complete FULL package instead of a third-party launcher, and say in your report whether that works. |
-| **`78`** | `0x4E` | larp's own stop: the GPU lacks a capability larp needs (`host device: unsupported GPU` in `play.log`). Either it does not support `SV_Barycentrics` or mesh shaders (SM 6.6), or it has no DirectX ray tracing | Not supported (see the GTX 10-Series entry in section 4). If the log line names `SV_Barycentrics` or mesh shaders, nothing bypasses it: there is no fallback. Only for the ray tracing stop does `LARP_ALLOW_NO_RT=1` run anyway; expect a crash in 3D scenes. Under Wine/Proton these answers come from vkd3d-proton: keep it and the Vulkan driver current, and check `VKD3D_CONFIG` for `nodxr`. |
+| **`-1073741515`** | `0xC0000135` | Windows could not find a DLL that `Cognac.exe` needs to start | Install the [Microsoft Visual C++ 2015-2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe), then start Larp again. Restart Windows only if the installer asks. Don't download single DLL files from other sites. If it still happens, start `series-s.cmd` or `series-x.cmd` from a complete FULL package instead of a third-party launcher, and say in your report whether that works. |
+| **`78`** | `0x4E` | larp's own stop: the GPU lacks a capability larp needs (`host device: unsupported GPU` in `play.log`). Either it does not support `SV_Barycentrics` or mesh shaders (SM 6.6), or it has no DirectX ray tracing | Not supported (see the GTX 10-Series entry in section 4). If the log line names `SV_Barycentrics` or mesh shaders, nothing bypasses it: there is no fallback. Only for the ray tracing stop does `COGNAC_ALLOW_NO_RT=1` run anyway; expect a crash in 3D scenes. Under Wine/Proton these answers come from vkd3d-proton: keep it and the Vulkan driver current, and check `VKD3D_CONFIG` for `nodxr`. |
 | **`-2147483645`** | `0x80000003` | Engine breakpoint / assertion (`int3`) | Check the `+0x...` offset in `Larp\data\7952987A\crashes.log` against **Section 3** below! (Usually missing `ttdb_graphics.ttpf` or custom `resolution` in `settings.ini`). |
 
 ---
@@ -24,26 +24,26 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
 - **On NVIDIA GPUs:** Almost always caused by NVIDIA's default **512 MiB shader heap** filling up once ~2,200+ ray-tracing/compute pipelines are loaded right after the loading screen.
   - **Fix:** Open **PowerShell as Administrator** and run one command:
     ```powershell
-    & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
+    & "C:\path\to\Larp\bin\Cognac.exe" nv-profile --mb 2048
     ```
-    *(Use `--mb 1024` on 8 GB cards.)* Verify it applied by running `& "C:\path\to\Larp\bin\larp.exe" nv-profile`.
+    *(Use `--mb 1024` on 8 GB cards.)* Verify it applied by running `& "C:\path\to\Larp\bin\Cognac.exe" nv-profile`.
   - Make sure **Resizable BAR** is enabled in BIOS and Windows **Hardware-Accelerated GPU Scheduling (HAGS)** is on.
 - **NVIDIA, removal minutes into play with the shader heap already set:** the log line `no breadcrumbs (... 0x887A0004)` in older builds is *not* the reason (it only means device-removed data was off); the reason is the `0x887A0005` after it. To find which part of the layer goes with the removal, run one change at a time from a `cmd` window in the `Larp` folder, each until it crashes or clearly outlasts the usual time:
-  1. `set LARP_D3D12_DRED=1` — no change in behaviour; the log then names the command and faulting address. Attach that `play.log` to the issue. If it says no list was in flight and no page fault, the device was removed outside larp's command lists: check the shader heap above first.
-  2. `set LARP_BYTE_VIEWS=0` — buffer views by element instead of the 1.620 byte-offset views.
-  3. `set LARP_SHADER_REPLACE=0` — no replacement shaders (first start rebuilds the affected pipelines).
+  1. `set COGNAC_D3D12_DRED=1` — no change in behaviour; the log then names the command and faulting address. Attach that `play.log` to the issue. If it says no list was in flight and no page fault, the device was removed outside larp's command lists: check the shader heap above first.
+  2. `set COGNAC_BYTE_VIEWS=0` — buffer views by element instead of the 1.620 byte-offset views.
+  3. `set COGNAC_SHADER_REPLACE=0` — no replacement shaders (first start rebuilds the affected pipelines).
   Then `series-s.cmd`. The first switch that makes the removal go away names the suspect. The log also names Windows' TDR settings (`TdrLevel`, `TdrDelay`, `TdrDdiDelay`), and warns when a GPU hang would freeze the PC or blue-screen it instead of ending the run with a device removal.
 - **Intel Arc B570/B580 (`0x887A0006`):** Reports in [#2246](https://github.com/larpcity/larp/issues/2246) distinguish two failure paths.
   With RT off, DRED reports page faults during indirect mesh, copy, or compute work, including faults inside freed placed-buffer memory. With RT on, a separate failure can stop in an inline RayQuery compute dispatch.
   A separate Intel Xe2 shader-correctness change is proposed in [#4533](https://github.com/larpcity/larp/pull/4533): a TGSM-only LDS fence, safer constant-selector permutation lowering, and an Intel-specific shader-cache key. It does not claim to fix the RT-off placed-buffer lifetime fault described here.
   A community B580 v4.1 build reduced the frequency of failures, but its B570 bisect reproduced page faults within roughly 1.5–3 minutes when individual command-memory, list-cut, per-list-allocation, or mesh-rest guards were disabled; a run with the guards enabled still faulted. These are mitigations, not a confirmed root fix, and those switches are specific to that community build.
-  Set `LARP_D3D12_DRED=1`, test RT on and off separately, and attach `zip-logs` with the GPU, driver, build, and RT state. Intel's DRED runtime may return `PageFaultVA` without its top 16 bits; current LARP logs show the raw address and its sign-extended `(read as ...)` form.
+  Set `COGNAC_D3D12_DRED=1`, test RT on and off separately, and attach `zip-logs` with the GPU, driver, build, and RT state. Intel's DRED runtime may return `PageFaultVA` without its top 16 bits; current LARP logs show the raw address and its sign-extended `(read as ...)` form.
 - **On AMD GPUs (e.g., RX 6700 XT / 6900 XT / 7000 / 9000):**
   - Launch with **`series-s.cmd`** first (Series X mode allocates significantly larger heaps and ray-tracing pools).
-  - Delete `Larp\cache` after updating drivers or `larp.exe`.
+  - Delete `Larp\cache` after updating drivers or `Cognac.exe`.
   - In `options.ini`, set `stream_budget = 2500` (for 8–12 GB cards) to prevent VRAM eviction hangs during world entry.
-  - **Removed a few seconds after entering the world, every run (`0x887A0006`):** from v1.1.8-amd the AMD build translates the pixel shaders that triggered this in another form by default (`LARP_NO_LIVE_QUADS`, #353). The log says so at start: `shader translation: killed pixels leave at the kill, not with their quad`. If that line is missing on an AMD card, the wrong build is running (the Stable `larp.exe` does not do this). The first start after updating translates the shaders and recompiles most pipelines once.
-- **Which D3D12 runtime runs:** larp.exe asks Windows for the Agility SDK runtime in `bin\D3D12\` (1.620). If that `D3D12Core.dll` is missing, or is another version, larp uses Windows' own runtime or the file's version, and says so in the log (`D3D12 runtime: asking Windows for SDK version ...`). To bisect a device removal, `set LARP_AGILITY=0` runs on Windows' own D3D12 runtime instead (it also turns byte-offset buffer views off).
+  - **Removed a few seconds after entering the world, every run (`0x887A0006`):** from v1.1.8-amd the AMD build translates the pixel shaders that triggered this in another form by default (`COGNAC_NO_LIVE_QUADS`, #353). The log says so at start: `shader translation: killed pixels leave at the kill, not with their quad`. If that line is missing on an AMD card, the wrong build is running (the Stable `Cognac.exe` does not do this). The first start after updating translates the shaders and recompiles most pipelines once.
+- **Which D3D12 runtime runs:** Cognac.exe asks Windows for the Agility SDK runtime in `bin\D3D12\` (1.620). If that `D3D12Core.dll` is missing, or is another version, larp uses Windows' own runtime or the file's version, and says so in the log (`D3D12 runtime: asking Windows for SDK version ...`). To bisect a device removal, `set COGNAC_AGILITY=0` runs on Windows' own D3D12 runtime instead (it also turns byte-offset buffer views off).
 
 ### B. `exit -1073741819` (`0xC0000005`) on AMD RX 9060 XT / RX 9070 / RX 9070 XT
 - **Cause:** AMD's `amdxc64.dll` shader compiler had two null-pointer crashes on RDNA 3/4 drivers:
@@ -53,7 +53,7 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
   1. On the [Releases page](https://github.com/larpcity/larp/releases), choose the newest **AMD Radeon [Test]** pre-release. Extract its Windows AMD **UPDATE** zip over your existing Larp installation, or choose **FULL** for a fresh install. See [release channels](releases.md#channels).
   2. **Delete the entire `Larp\cache` folder** (mandatory — otherwise previously cached DXIL before the translator fix will still be fed to `amdxc64.dll`!).
   3. Launch `series-s.cmd`.
-  4. If a specific new shader hash still faults on an experimental AMD driver, you can skip it via `$env:LARP_LEAVE_OUT = '<16-char-hex-hash>'`.
+  4. If a specific new shader hash still faults on an experimental AMD driver, you can skip it via `$env:COGNAC_LEAVE_OUT = '<16-char-hex-hash>'`.
 
 ### C. `exit -1073740791` (`(WaterTarget): no host copy of the texture; stopping`)
 - **First check host-device initialization.** The final `WaterTarget` message means the CPU readback path has no usable host copy; by itself it does **not** prove VRAM exhaustion. Inspect the earlier startup lines in `play.log`:
@@ -61,18 +61,18 @@ Use this guide to diagnose any startup error, exit code, or mid-game crash in se
   - `host device: skipping adapter without enhanced barriers` or `host device: skipping adapter (D3D12CreateDevice failed)` only means that candidate adapter was rejected; check whether `host device: selected high-performance adapter` appears afterward. Note that if all enumerated candidates are skipped and the default-adapter fallback succeeds without logging `selected`, startup continues normally — `host device: no D3D12 device; command lists will not run` is the definitive host-initialization failure line.
 - **If a host device was created successfully**, investigate why the texture/readback copy could not be made:
   - Scroll up above the final `ERROR` in `play.log` for a `WARN` line saying `no host texture`, which includes the creation error, resource description, and layout; include that line in bug reports.
-  - **Laptops & desktop CPUs with an iGPU:** set `Larp\bin\larp.exe` to **High Performance** in **Windows Settings > System > Display > Graphics** so Windows does not route it to integrated graphics.
+  - **Laptops & desktop CPUs with an iGPU:** set `Larp\bin\Cognac.exe` to **High Performance** in **Windows Settings > System > Display > Graphics** so Windows does not route it to integrated graphics.
   - **Tight VRAM on 6–8 GB GPUs:** use **`series-s.cmd`** (not `series-x.cmd`), keep `stream_budget = default` (on cards with less than 10 GiB of dedicated VRAM, automatic sizing picks one-third of the smaller of dedicated VRAM and the process's current card budget) or set `stream_budget = 2500` for 8–12 GB cards in `Larp\options.ini` (consistent with section 2A; never set it below the automatic value, which starves streaming and can crash at `+0x2279daa`, section 3; on 6 GB cards lower **Texture Detail** in `F10` instead), and close VRAM-heavy background apps (web browsers, Wallpaper Engine, hardware-accelerated overlays).
   - **Windows commit pressure:** press `Win+R`, run `SystemPropertiesPerformance.exe`, then open **Advanced > Virtual memory** and choose **System managed size** on an SSD with free space.
 
 ### D. `Error: no replacement shaders: none of these folders exists`
-- **Cause:** You ran `larp.exe` outside the Larp runtime folder. (A source build run from `target\release\` finds `target\shader-replace` on its own; with a custom `CARGO_TARGET_DIR`, set `LARP_SHADER_REPLACE` to the repository's `target\shader-replace`.)
-- **Fix:** Copy `larp.exe` into your full Larp package's **`Larp\bin\`** folder (right beside `shader-replace\`, `dlss\`, and `fsr\`), and start the game via `series-s.cmd` or `series-x.cmd`. To run a source build's `target\release\larp.exe` in place, see [Running a source build in place](../README.md#running-a-source-build-in-place) for the other runtime files.
+- **Cause:** You ran `Cognac.exe` outside the Larp runtime folder. (A source build run from `target\release\` finds `target\shader-replace` on its own; with a custom `CARGO_TARGET_DIR`, set `COGNAC_SHADER_REPLACE` to the repository's `target\shader-replace`.)
+- **Fix:** Copy `Cognac.exe` into your full Larp package's **`Larp\bin\`** folder (right beside `shader-replace\`, `dlss\`, and `fsr\`), and start the game via `series-s.cmd` or `series-x.cmd`. To run a source build's `target\release\Cognac.exe` in place, see [Running a source build in place](../README.md#running-a-source-build-in-place) for the other runtime files.
 
 ### E. Command Prompt Opens and Closes Immediately
-- **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no `game_scarlett_master.exe`), `options.ini` has an invalid value (`frame_rate` only accepts `30`, `40`, or `60`), or you double-clicked `larp.exe` directly.
+- **Cause:** Either `configure.cmd` was never run (`no game-dir.txt`), `game-dir.txt` points to the wrong folder (no `game_scarlett_master.exe`), `options.ini` has an invalid value (`frame_rate` only accepts `30`, `40`, or `60`), or you double-clicked `Cognac.exe` directly.
 - **Fix:** Run `configure.cmd` first, check `Larp\options.ini`, and run `series-s.cmd` from an open Command Prompt window to read any error message printed.
-- **If the error says `options.ini: not an option: game_dir =`:** remove the `game_dir` line from `options.ini`. The launcher does not accept the game path as an `options.ini` setting; select the folder with `configure.cmd` (which writes `game-dir.txt`). When launching `larp.exe` directly, the equivalent runtime setting is the `LARP_GAME_DIR` environment variable.
+- **If the error says `options.ini: not an option: game_dir =`:** remove the `game_dir` line from `options.ini`. The launcher does not accept the game path as an `options.ini` setting; select the folder with `configure.cmd` (which writes `game-dir.txt`). When launching `Cognac.exe` directly, the equivalent runtime setting is the `COGNAC_GAME_DIR` environment variable.
 
 ---
 
@@ -135,7 +135,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ### `+0x2215c35` or `+0x23cf683` — Freeze for 30 Seconds Followed by Crash
 - **Exact Cause:** The title's 30-second hang watchdog fired because the main loop stalled (usually heavy first-time shader compilation or disk I/O stall).
-- **To see what stalled:** `set LARP_STACKS_AT_KILL=1` prints every thread's stack at the kill. **To ride out a stall:** `set LARP_TITLE_WATCHDOG=0` tells the watchdog to quit (a real hang then no longer ends by itself).
+- **To see what stalled:** `set COGNAC_STACKS_AT_KILL=1` prints every thread's stack at the kill. **To ride out a stall:** `set COGNAC_TITLE_WATCHDOG=0` tells the watchdog to quit (a real hang then no longer ends by itself).
 - **Fix:** Simply relaunch — already-compiled pipeline blobs in `Larp\cache` are kept, so the next start picks up right where it left off.
 
 ---
@@ -144,7 +144,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 - **Controller / Keyboard / Mouse Doesn't Respond at Title Screen:**
   - Wait for the pipeline compilation counter at the top of the screen to finish! Input is intentionally held until all queued pipelines finish compiling.
-  - If a controller still doesn't respond afterward, close **Steam** (Steam Input hijacks controllers) and **DS4Windows** (not needed — DualSense & DS4 work natively in Enhanced `larp.exe`).
+  - If a controller still doesn't respond afterward, close **Steam** (Steam Input hijacks controllers) and **DS4Windows** (not needed — DualSense & DS4 work natively in Enhanced `Cognac.exe`).
 - **Grey Screen After the Compilation Counter Reaches 100%:**
   - Expected and not a hang: the title is sitting on its idle screen (IIS), which renders as a plain grey screen until it receives a Start press. Press **Enter** (keyboard) or **Start**/**A** (controller) and the title menu appears. Input is *not* held at this point — the title is simply waiting, with the process mostly idle and no errors in `play.log`.
   - If the screen stays grey/black for minutes with audio playing but no picture ever appearing (no logos, no menu), that is a different fault — attach `zip-logs` (see How to Report a Bug Properly below) instead of deleting the cache.
@@ -152,48 +152,48 @@ Match the **`+0x...`** offset after `dll` to the table below:
   - Known quirk when stretching a `3840x2160` Series X swapchain via `Alt+Enter` on certain `2560x1440` displays (opening the pause menu temporarily restores it).
   - **Workaround:** Play in the normal window (Windows DWM scales it cleanly without white-out), use a third-party borderless window utility (e.g. Borderless Gaming), or run `series-s.cmd`.
 - **Missing Voices / Audio During Phone Calls:**
-  - **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/larpcity/larp/releases/latest)+** — ported full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `larp-formats`). Replace `Larp\bin\larp.exe` with the latest release.
+  - **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/larpcity/larp/releases/latest)+** — ported full `DECODE_CONVERT_OPUS` and `CONVERT_PCM` sample-rate conversion (`xapu.dll`) along with XMA2 overlap-buffer carry/resume (`acphal.dll` / `larp-formats`). Replace `Larp\bin\Cognac.exe` with the latest release.
   - *(Note: if the caller icon or subtitles shimmer/flicker while FSR Frame Generation is enabled, try toggling **Frame Generation: Off** in `F10`.)*
-- **Windows Defender Flagging `larp.exe` / `larp.zip`:**
-  - False positive: `larp.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p larp` yourself.
+- **Windows Defender Flagging `Cognac.exe` / `larp.zip`:**
+  - False positive: `Cognac.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p larp` yourself.
 - **AMD RDNA 1 (RX 5500 / 5600 / 5700, 5700 XT): not supported:**
-  - RDNA 1 lacks three things the title's translated pipelines need: `SV_Barycentrics`, DirectX 12 mesh shaders and DXR. larp stops when it makes its GPU device, with exit code 78 and `host device: unsupported GPU: it does not support SV_Barycentrics and mesh shaders (SM 6.6)` in `play.log`. larp has no fallback for either on `main`, and `LARP_ALLOW_NO_RT=1` does not get past this stop: it only bypasses the DXR check. The stop is larp's own, made on purpose before anything is drawn, and it is the same under `series-s` and `series-x`. Of the three missing features, `SV_Barycentrics` is the one most of the title's pipelines depend on (see the counts in [#2943](https://github.com/larpcity/larp/issues/2943)).
-  - This stop is in `v1.2.5` and later. `v1.2.4` and `v1.2.4-amd` (the AMD build) check only DXR, so `LARP_ALLOW_NO_RT=1` reaches the world there. It is then drawn without its geometry (sky and HUD only, with a white haze), and `play.log` has a few hundred `host pipeline: refused error=E_INVALIDARG` lines: pixel shaders that use barycentrics and compute shaders that use ray tracing, which the card cannot build. A newer driver, a newer Agility SDK or a cleared cache does not change this; it is the card's hardware. Evidence and tracking: [#2943](https://github.com/larpcity/larp/issues/2943) (earlier reports: [#769](https://github.com/larpcity/larp/issues/769), [#659](https://github.com/larpcity/larp/issues/659), [#1030](https://github.com/larpcity/larp/issues/1030)). RDNA 2 (RX 6000 series) or newer is the minimum on AMD.
+  - RDNA 1 lacks three things the title's translated pipelines need: `SV_Barycentrics`, DirectX 12 mesh shaders and DXR. larp stops when it makes its GPU device, with exit code 78 and `host device: unsupported GPU: it does not support SV_Barycentrics and mesh shaders (SM 6.6)` in `play.log`. larp has no fallback for either on `main`, and `COGNAC_ALLOW_NO_RT=1` does not get past this stop: it only bypasses the DXR check. The stop is larp's own, made on purpose before anything is drawn, and it is the same under `series-s` and `series-x`. Of the three missing features, `SV_Barycentrics` is the one most of the title's pipelines depend on (see the counts in [#2943](https://github.com/larpcity/larp/issues/2943)).
+  - This stop is in `v1.2.5` and later. `v1.2.4` and `v1.2.4-amd` (the AMD build) check only DXR, so `COGNAC_ALLOW_NO_RT=1` reaches the world there. It is then drawn without its geometry (sky and HUD only, with a white haze), and `play.log` has a few hundred `host pipeline: refused error=E_INVALIDARG` lines: pixel shaders that use barycentrics and compute shaders that use ray tracing, which the card cannot build. A newer driver, a newer Agility SDK or a cleared cache does not change this; it is the card's hardware. Evidence and tracking: [#2943](https://github.com/larpcity/larp/issues/2943) (earlier reports: [#769](https://github.com/larpcity/larp/issues/769), [#659](https://github.com/larpcity/larp/issues/659), [#1030](https://github.com/larpcity/larp/issues/1030)). RDNA 2 (RX 6000 series) or newer is the minimum on AMD.
 - **GTX 10-Series (Pascal, e.g., GTX 1080 Ti) / Older GPUs Without DXR or Mesh Shaders:**
   - The game uses DirectX 12 Ultimate features (Shader Model 6.6 mesh shaders, `SV_Barycentrics`, hardware ray tracing / DXR, tiled resources). When larp makes its GPU device it checks two separate gates, and either one stops it with exit code 78: first the shader capabilities, then the DXR tier. Which gate a card fails depends on the card and driver, not on its product family, so read the `host device:` line in `logs/play.log`. If the capability query itself fails, larp continues; a later `host GPU has no mesh shaders (or no shader model 6.6)` line then means the affected translated pipelines cannot be created, and missing geometry or black areas are a hardware-capability limit, not damaged game textures. Reinstalling the game or clearing its texture cache cannot add these D3D12 features.
-  - **Shader-capability gate:** on a card without `SV_Barycentrics` or SM 6.6 mesh shaders (e.g. GTX 10-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU: it does not support ...`, and larp exits with code 78. `LARP_ALLOW_NO_RT` does not bypass this: translated pipelines cannot be built without these capabilities.
-  - **DXR gate** (checked only after the shader-capability gate passes): on a card with no DXR at all (tier 0.0, e.g. GTX 1650) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU`, and larp exits with code 78. `LARP_ALLOW_NO_RT=1` starts the title anyway, without host ray tracing; it is expected to stall or crash once 3D gameplay begins. A tier 1.0 card (e.g. GTX 1660) runs with a `host device: DXR tier 1.0` warning: host ray tracing stays off, so indirectly lit places are dark. Under Wine/Proton the tier comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
+  - **Shader-capability gate:** on a card without `SV_Barycentrics` or SM 6.6 mesh shaders (e.g. GTX 10-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU: it does not support ...`, and larp exits with code 78. `COGNAC_ALLOW_NO_RT` does not bypass this: translated pipelines cannot be built without these capabilities.
+  - **DXR gate** (checked only after the shader-capability gate passes): on a card with no DXR at all (tier 0.0, e.g. GTX 1650) larp stops when it makes its GPU device: `play.log` shows `host device: unsupported GPU`, and larp exits with code 78. `COGNAC_ALLOW_NO_RT=1` starts the title anyway, without host ray tracing; it is expected to stall or crash once 3D gameplay begins. A tier 1.0 card (e.g. GTX 1660) runs with a `host device: DXR tier 1.0` warning: host ray tracing stays off, so indirectly lit places are dark. Under Wine/Proton the tier comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
 - **Linux / Proton (`vkd3d-proton`):**
   - Use the **Linux/Proton release zip** and the `linux/` scripts inside it (see `README-LINUX.txt` in the zip) — do not use `configure.cmd`/`series-x.cmd` on Linux (Windows PowerShell wrappers). Scripts are pure LF.
   - Black world/models but UI fine on Linux = Wine's stub `d3dcompiler_47.dll`: run `linux/setup.sh` (installs Microsoft's real one) or `winetricks -q d3dcompiler_47`.
-  - **NVIDIA GPUs with 12 GB VRAM running Series X:** if card memory is exhausted while entering the world, try `LARP_WINE_NO_SPARSE=0` for one run (export it in the shell before starting `linux/run.sh`). This restores reserved/tiled buffers; one RTX 5070 12 GB A/B report measured about 0.2–0.6 GiB less whole-card use ([#897](https://github.com/larpcity/larp/issues/897)). Treat this as a per-system workaround, not a new default: `LARP_WINE_NO_SPARSE=1` remains the NVIDIA Wine default to avoid a known Proton/vkd3d-proton GPU-VA mapping failure (`intermapRegisterDmaMapping`). If that failure appears, switch back to `1`.
-  - **AMD RDNA 2 / RADV warm-cache corruption (`#732`):** set `LARP_PIPELINE_BLOBS=0` in `linux.env` (skips disk blob deserialization while keeping `created-pipelines.bin` and Mesa's cache).
-  - **AMD RADV copy queue (opt-in, `#498`):** set `LARP_RADV_TRANSFER_QUEUE=1` (or `RADV_EXPERIMENTAL=transfer_queue`) on Mesa RADV — reported ~2x frame-time improvement on RX 7900 XTX.
+  - **NVIDIA GPUs with 12 GB VRAM running Series X:** if card memory is exhausted while entering the world, try `COGNAC_WINE_NO_SPARSE=0` for one run (export it in the shell before starting `linux/run.sh`). This restores reserved/tiled buffers; one RTX 5070 12 GB A/B report measured about 0.2–0.6 GiB less whole-card use ([#897](https://github.com/larpcity/larp/issues/897)). Treat this as a per-system workaround, not a new default: `COGNAC_WINE_NO_SPARSE=1` remains the NVIDIA Wine default to avoid a known Proton/vkd3d-proton GPU-VA mapping failure (`intermapRegisterDmaMapping`). If that failure appears, switch back to `1`.
+  - **AMD RDNA 2 / RADV warm-cache corruption (`#732`):** set `COGNAC_PIPELINE_BLOBS=0` in `linux.env` (skips disk blob deserialization while keeping `created-pipelines.bin` and Mesa's cache).
+  - **AMD RADV copy queue (opt-in, `#498`):** set `COGNAC_RADV_TRANSFER_QUEUE=1` (or `RADV_EXPERIMENTAL=transfer_queue`) on Mesa RADV — reported ~2x frame-time improvement on RX 7900 XTX.
   - **AMD RDNA 4 (RX 9060 / 9070) on RADV, device removed after a few minutes of play with ray tracing on (`#1761`):** `journalctl -k` shows an `amdgpu` GPUVM read fault from the `TCP` client (often at address `0x0`) and/or `ring gfx_0.0.0 timeout`, then larp reports `0x887A0005`. On Mesa 26.2.x, export `RADV_DEBUG=bvh4` before starting `linux/run.sh`: RADV then builds ray-tracing acceleration structures in the RDNA 3 BVH4 layout instead of the RDNA 4 BVH8 one. On five RX 9070 XT systems this ran from 15 minutes to almost 2 hours per session without a fault (over 3 hours in total on one of them), against a fault within 3 to 30 minutes without it, at about the same frame rate. Mesa 26.3 has RDNA 4 BVH fixes that 26.2.x lacks: on one RX 9070 XT, Mesa 26.3.1 ran an hour without a fault and without the variable. Treat `bvh4` as a per-system workaround, not a default.
   - `Unable to read VR Path Registry ... openvrpaths.vrpath` (`#472`) is harmless on non-VR setups — do not install SteamVR; inspect earlier `play.log` lines for the actual error.
 - **AMD Radeon `0x887A0006` / `0x887A0005` (`-2005270523`) at World Entry:**
-  - Use the **`v1.1.8-amd` (or newer `-amd` pre-release)** build, which adds **`LARP_NO_LIVE_QUADS`** (`#353`/`#430` live-quads kill-form fix) and raw null UAV views (`#761`/`#762`). If it still occurs, run once with `LARP_D3D12_DRED=1` and attach `zip-logs`.
+  - Use the **`v1.1.8-amd` (or newer `-amd` pre-release)** build, which adds **`COGNAC_NO_LIVE_QUADS`** (`#353`/`#430` live-quads kill-form fix) and raw null UAV views (`#761`/`#762`). If it still occurs, run once with `COGNAC_D3D12_DRED=1` and attach `zip-logs`.
 - **240Hz+ DSC Monitor Shows "No Signal" in Borderless Fullscreen:**
   - **Fixed in v1.1.8 (`#804`)** — update to `v1.1.8+`.
-- **DualSense R2 Trigger Stuck Stiff / Pressed with `LARP_DS_TRIGGERS=1`:**
+- **DualSense R2 Trigger Stuck Stiff / Pressed with `COGNAC_DS_TRIGGERS=1`:**
   - **Fixed in v1.1.8 (`#875`)** — zero-strength mode `0x26` now emits `effect_off()` (`0x05`) and triggers release cleanly on exit.
 - **`controls.ini` Seems Ignored / Wrong Keys:**
-  - The log (`logs\play.log`) now tells you exactly: search `controls.ini` — either `loaded custom controls.ini path=... entries=N` or `no controls.ini found (default keybinds in use)` listing every path searched. Put `controls.ini` next to `options.ini` (the `Larp\` folder root), or set `LARP_CONTROLS_INI` to its full path. In-game, **F10 → Controls** (v1.1.3+) edits and saves it live.
+  - The log (`logs\play.log`) now tells you exactly: search `controls.ini` — either `loaded custom controls.ini path=... entries=N` or `no controls.ini found (default keybinds in use)` listing every path searched. Put `controls.ini` next to `options.ini` (the `Larp\` folder root), or set `COGNAC_CONTROLS_INI` to its full path. In-game, **F10 → Controls** (v1.1.3+) edits and saves it live.
 - **Pipelines Compile Again on Every Launch (Same Version):**
   - Check the release's **Shader/pipeline cache** label first (NONE updates never recompile). If it still recompiles: (1) you are launching from a different folder than last time — `cache\` lives in the `Larp\` folder, so don't alternate between two extracts; (2) something deletes `cache\` (antivirus cleanup, extracting updates over the folder with "delete extra files"); (3) you updated across a FULL-cache release. Copy `cache\` + `data\` + `game-dir.txt` when moving folders.
 - **Windows warns about low commit headroom during play**
   - If `play.log` says `Windows commit headroom fell below 4 GiB`, Larp has stopped retaining additional drawn pipelines and quad mask variants because Windows is close to its system-wide commit limit. In Task Manager, open **Performance → Memory** and compare the two **Committed** numbers (in use / limit). Under **Details**, right-click a column heading, choose **Select columns → Commit size**, then sort that column largest first. Compare readings over time to see which process is growing.
   - After a crash, check **Event Viewer → Windows Logs → System** around the warning. Convert timestamps ending in `Z` in `play.log` from UTC to Event Viewer's local time. If Windows recorded **Resource-Exhaustion-Detector** event **2004**, its message names the largest consumers at that moment. On an [RTX 3060 12 GB system](https://github.com/larpcity/larp/issues/2446#issuecomment-7534803812), a peripheral utility had committed 29.9 GB and Larp 22.8 GB. Check for a growing background process before changing the page file.
 - **Pipelines That Were Compiled Before Hitch on First Use Again (Suspect Warm Manifest):**
-  - The start skips pipelines whose compiled file is already on disk using `warm-manifest-v1.bin` in `cache\pipelines\blobs-...\` (or under `LARP_PIPELINE_CACHE_DIR`). It is rebuilt by itself for a new larp build, driver, D3D12 runtime, replacement shaders, translation setting, or any other `LARP_`/`VKD3D_` setting except runtime-only ones (`LARP_LOG`, `LARP_PRELOAD*`, `LARP_KEEP_*`, `LARP_QUAD_PREWARM`, ...), and an entry whose file is missing is compiled as usual. If you still suspect it, close larp and delete just `warm-manifest-v1.bin` (the next start translates every listed pipeline once and writes it again), or run once with `LARP_WARM_MANIFEST=verify` and look for `pipeline warm manifest: an entry names another blob` in `play.log`. `LARP_WARM_MANIFEST=0` turns it off. Do not delete the rest of `cache\` for this.
+  - The start skips pipelines whose compiled file is already on disk using `warm-manifest-v1.bin` in `cache\pipelines\blobs-...\` (or under `COGNAC_PIPELINE_CACHE_DIR`). It is rebuilt by itself for a new larp build, driver, D3D12 runtime, replacement shaders, translation setting, or any other `COGNAC_`/`VKD3D_` setting except runtime-only ones (`COGNAC_LOG`, `COGNAC_PRELOAD*`, `COGNAC_KEEP_*`, `COGNAC_QUAD_PREWARM`, ...), and an entry whose file is missing is compiled as usual. If you still suspect it, close larp and delete just `warm-manifest-v1.bin` (the next start translates every listed pipeline once and writes it again), or run once with `COGNAC_WARM_MANIFEST=verify` and look for `pipeline warm manifest: an entry names another blob` in `play.log`. `COGNAC_WARM_MANIFEST=0` turns it off. Do not delete the rest of `cache\` for this.
 - **Stuck in First-Person View After an Update:**
   - It's a saved setting, not your save file: press **F7** to toggle it back, or set `first_person = off` in `data\7952987A\settings.ini` (F10 → Picture → *First-person view* also shows its state). An accidental F7 press is the usual cause.
 - **Pixelated / Blocky Shadows (Worse Above 1080p):**
   - Try in order: in-game RT Local Shadows on **Low**, `series-s.cmd` (its shadow setup differs), and F10 *Texture detail* at full. If the blocks appear only while pipelines are still compiling at launch and clear after a minute, that's pipeline warm-up, not settings. Still blocky afterwards? Attach `zip-logs` — we need the first `refused`/`dropped` lines.
   - **NVIDIA sun-shadow workaround (e.g. RTX 3080 Ti, Series X & S):** if coarse square shadow blocks persist on sunlit surfaces, set `directional_screen_space_shadow_quality = 0`, `rt_directional_shadows = low`, and `shadow_soft_shadows = low` in `data\7952987A\settings.ini`.
 - **Stutter Every 5 Seconds / Progressive Slowdown & Audio Crackle Over Time:**
-  - **Update to v1.1.8+**, which removes the blocking 5-second GPU `settle()` hitch (`#464`), fixes the progressive host RAM leak (`#795`/`#826`), decouples XMA audio decoding from mixer stalls (`#515`), and adds `LARP_AUDIO_LOCK=1` (`#860`).
-  - For shader-compile hitches while driving, launch with `LARP_PIPELINE_WAIT_MS=8`, keep your Windows pagefile on an SSD with room, and check pacing data in the `F9` panel.
+  - **Update to v1.1.8+**, which removes the blocking 5-second GPU `settle()` hitch (`#464`), fixes the progressive host RAM leak (`#795`/`#826`), decouples XMA audio decoding from mixer stalls (`#515`), and adds `COGNAC_AUDIO_LOCK=1` (`#860`).
+  - For shader-compile hitches while driving, launch with `COGNAC_PIPELINE_WAIT_MS=8`, keep your Windows pagefile on an SSD with room, and check pacing data in the `F9` panel.
 
 ---
 
@@ -203,11 +203,11 @@ If your issue isn't solved above, bundle your logs with the following steps. The
 
 1. Open **PowerShell** or **Command Prompt** and run:
    ```powershell
-   & "C:\path\to\Larp\bin\larp.exe" zip-logs
+   & "C:\path\to\Larp\bin\Cognac.exe" zip-logs
    ```
-2. Find the generated `larp-logs-<timestamp>.zip` inside **`Larp\logs\`**.
+2. Find the generated `Cognac-logs-<timestamp>.zip` inside **`Larp\logs\`**.
 3. Open a new issue at **[github.com/larpcity/larp/issues](https://github.com/larpcity/larp/issues)** and attach:
-   - The `larp-logs-*.zip` file
+   - The `Cognac-logs-*.zip` file
    - Your **GPU model + VRAM**, **driver version**, **CPU**, and **RAM** (builds that print the header below already have them in the log)
    - Whether you launched **`series-s.cmd`** or **`series-x.cmd`**
 
@@ -221,17 +221,17 @@ Each run starts its log with which larp it is and what it runs on, so a report c
 
 ```
 larp           build v1.3.0-amd (AMD build), commit 0123456789ab
-exe            larp.exe 41234432 bytes, SHA-256 <64 hex digits>
+exe            Cognac.exe 41234432 bytes, SHA-256 <64 hex digits>
 os             Windows 10.0 build 26100
 cpu            AMD Ryzen 7 7800X3D 8-Core Processor, 16 logical processors
 memory         32768 MB of RAM; commit limit 40960 MB (RAM and page file)
-launch         --console series-s --execute; LARP_CONTROLS=mnk LARP_DATA_DIR=<path> ...
+launch         --console series-s --execute; COGNAC_CONTROLS=mnk COGNAC_DATA_DIR=<path> ...
 ```
 
 - `larp`: the release the program was built as. If it is not the version you meant to install, an older copy is being started.
-- `exe`: compare the SHA-256 with the release's file to rule out a damaged or modified `larp.exe`.
+- `exe`: compare the SHA-256 with the release's file to rule out a damaged or modified `Cognac.exe`.
 - `os`: under Wine or Proton it names Wine's version and the host's kernel.
-- `launch`: the options of `larp run` and every `LARP_*` variable set. A variable whose value is a path is listed by name only.
+- `launch`: the options of `larp run` and every `COGNAC_*` variable set. A variable whose value is a path is listed by name only.
 - `gpu` follows a few lines later, once the D3D12 device is made: the card's name, vendor and device id, driver version, its memory and the budget Windows gives the game.
 
 No computer name, account name or serial number is written.

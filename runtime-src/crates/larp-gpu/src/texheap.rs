@@ -177,28 +177,28 @@ pub(crate) fn texture(
 }
 
 /// Whether the title's texture objects that would be committed are placed
-/// in the pools' heaps instead ([`title_piece`]): `LARP_TITLE_TEXTURES_IN_HEAPS`
+/// in the pools' heaps instead ([`title_piece`]): `COGNAC_TITLE_TEXTURES_IN_HEAPS`
 /// (opt-in: `1`, `on`, `true` or `yes`), and only under Wine, where
 /// vkd3d-proton frees a committed texture's chunk with its last texture
 /// (#1181). On native Windows the switch is ignored: committed, as before.
 pub(crate) fn title_textures_in_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = title_textures_flag(std::env::var("LARP_TITLE_TEXTURES_IN_HEAPS").ok().as_deref());
+        let asked = title_textures_flag(std::env::var("COGNAC_TITLE_TEXTURES_IN_HEAPS").ok().as_deref());
         let on = asked && crate::host::on_wine();
         if asked {
             tracing::info!(
                 on,
                 wine = crate::host::on_wine(),
                 "title textures: texture objects (not targets) placed in the layer's heaps that stay, not \
-                 committed (LARP_TITLE_TEXTURES_IN_HEAPS; under Wine only)"
+                 committed (COGNAC_TITLE_TEXTURES_IN_HEAPS; under Wine only)"
             );
         }
         on
     })
 }
 
-/// `LARP_TITLE_TEXTURES_IN_HEAPS` read: off unless `1`, `on`, `true` or `yes`.
+/// `COGNAC_TITLE_TEXTURES_IN_HEAPS` read: off unless `1`, `on`, `true` or `yes`.
 fn title_textures_flag(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
@@ -449,7 +449,7 @@ mod tests {
         use windows::core::Interface;
         // The debug layer removes the devices the process made before it
         // (descriptor::host's test): a process of its own.
-        const CHILD: &str = "LARP_TEST_DEBUG_LAYER_CHILD";
+        const CHILD: &str = "COGNAC_TEST_DEBUG_LAYER_CHILD";
         const NAME: &str =
             "texheap::tests::title_pieces_are_taken_again_and_their_heaps_go_back_by_the_allocators_rule";
         if std::env::var_os(CHILD).is_none() {

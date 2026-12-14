@@ -25,7 +25,7 @@
 //! Note: D3D12 requires `SetResidencyPriority` to be called on committed
 //! resources or on the owning `ID3D12Heap` (never on placed resources).
 //!
-//! Enabled by default; set `LARP_RESIDENCY_PRIORITY=0` (or `off`/`false`/`no`)
+//! Enabled by default; set `COGNAC_RESIDENCY_PRIORITY=0` (or `off`/`false`/`no`)
 //! to disable for A/B testing.
 
 use std::sync::OnceLock;
@@ -94,13 +94,13 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
         })
 }
 
-/// Whether WDDM residency priority tagging is active (`LARP_RESIDENCY_PRIORITY`, default on).
+/// Whether WDDM residency priority tagging is active (`COGNAC_RESIDENCY_PRIORITY`, default on).
 #[inline]
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = flag_on(std::env::var_os("LARP_RESIDENCY_PRIORITY").as_deref());
-        tracing::info!(on, "residency: WDDM tiered residency priorities (LARP_RESIDENCY_PRIORITY)");
+        let on = flag_on(std::env::var_os("COGNAC_RESIDENCY_PRIORITY").as_deref());
+        tracing::info!(on, "residency: WDDM tiered residency priorities (COGNAC_RESIDENCY_PRIORITY)");
         on
     })
 }
@@ -108,8 +108,8 @@ pub(crate) fn enabled() -> bool {
 /// Whether the shared alias pool's heaps (`crate::poolheap`, cards with a
 /// budget under 10 GiB) are tagged [`Priority::Critical`], as the committed
 /// render targets and depth buffers they stand for are
-/// (`LARP_RESIDENCY_ALIAS_POOL`, default on, `0` turns it off; needs
-/// `LARP_RESIDENCY_PRIORITY` on).
+/// (`COGNAC_RESIDENCY_ALIAS_POOL`, default on, `0` turns it off; needs
+/// `COGNAC_RESIDENCY_PRIORITY` on).
 ///
 /// Left at the default priority, that heap (about 0.5 GiB of every pass's
 /// targets) ranks under the card buffer heaps and is what the system moves
@@ -124,8 +124,8 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn alias_pool() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = enabled() && flag_on(std::env::var_os("LARP_RESIDENCY_ALIAS_POOL").as_deref());
-        tracing::info!(on, "residency: the shared alias pool's heaps at the render targets' priority (LARP_RESIDENCY_ALIAS_POOL)");
+        let on = enabled() && flag_on(std::env::var_os("COGNAC_RESIDENCY_ALIAS_POOL").as_deref());
+        tracing::info!(on, "residency: the shared alias pool's heaps at the render targets' priority (COGNAC_RESIDENCY_ALIAS_POOL)");
         on
     })
 }
@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn the_alias_pool_switch_is_on_unless_turned_off() {
-        // `alias_pool` reads LARP_RESIDENCY_ALIAS_POOL with `flag_on`: unset is on.
+        // `alias_pool` reads COGNAC_RESIDENCY_ALIAS_POOL with `flag_on`: unset is on.
         assert!(flag_on(None));
         for on in ["", "1", "on", "ON", "true", "Yes", " 1 ", "on\r\n"] {
             assert!(flag_on(Some(OsStr::new(on))), "{on:?} should keep the alias pool's priority");

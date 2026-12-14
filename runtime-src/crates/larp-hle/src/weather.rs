@@ -1,5 +1,5 @@
 //! The title's stuck weather, build 1.0.2.1 only: the settings'
-//! `weather_fix` row (`LARP_WEATHER_FIX`).
+//! `weather_fix` row (`COGNAC_WEATHER_FIX`).
 //!
 //! The title picks each in-game day's weather from the active cycle of the
 //! active season set (winter, spring, summer, autumn; two cycles each).
@@ -64,7 +64,7 @@ use std::time::{Duration, Instant};
 
 use larp_loader::callhook::{self, Regs};
 
-/// Whether the fix is on where the settings file and `LARP_WEATHER_FIX`
+/// Whether the fix is on where the settings file and `COGNAC_WEATHER_FIX`
 /// say nothing. Off: no run on a save that has the stuck weather is known
 /// yet (see `docs/weather.md`).
 pub const DEFAULT_ON: bool = false;
@@ -171,7 +171,7 @@ static SAVES: AtomicU64 = AtomicU64::new(0);
 static STATE: Mutex<State> = Mutex::new(State::new());
 
 /// The option's value as the run starts (`crate::settings`: the file, or
-/// `LARP_WEATHER_FIX`, which wins); `None` is its default. The hook is
+/// `COGNAC_WEATHER_FIX`, which wins); `None` is its default. The hook is
 /// placed at start only, so a change in the menu is for the next start.
 pub fn set(on: Option<bool>) {
     ON.store(on.unwrap_or(DEFAULT_ON), Relaxed);
@@ -226,7 +226,7 @@ pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
 /// As [`install`].
 unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 {
     if !wanted {
-        tracing::debug!("weather fix: off (the weather_fix option or LARP_WEATHER_FIX=1 turns it on), nothing placed");
+        tracing::debug!("weather fix: off (the weather_fix option or COGNAC_WEATHER_FIX=1 turns it on), nothing placed");
         return PLACED_NOT_ASKED;
     }
     if !blake3_hex.eq_ignore_ascii_case(RETAIL_BUILD) {
@@ -245,7 +245,7 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
     match placed {
         Ok(()) => {
             tracing::info!(
-                "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or LARP_WEATHER_FIX=0 turns it off"
+                "weather fix: on for build 1.0.2.1 (expired weather holds, weather locks left behind, the season of the story's chapter); weather_fix = off or COGNAC_WEATHER_FIX=0 turns it off"
             );
             PLACED_YES
         }

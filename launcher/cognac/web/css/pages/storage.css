@@ -1,0 +1,160 @@
+/* Cognac Launcher — styles of the page "Хранилище" (owner: TOOLS): only inside .page-storage. Tokens of
+   tokens.css only (the kinds of the usage bar are told apart by mixes of the signal and gradient tokens). */
+
+.page-storage {
+  --st-game: var(--grad-c);
+  --st-cache: var(--grad-b);
+  --st-saves: var(--ok);
+  --st-save-backups: color-mix(in srgb, var(--ok) 50%, var(--info));
+  --st-quarantine: var(--warn);
+  --st-data-other: var(--text-3);
+  --st-logs: var(--info);
+  --st-captures: var(--grad-a);
+  --st-screenshots: color-mix(in srgb, var(--grad-a) 55%, var(--warn));
+  --st-dxcache: color-mix(in srgb, var(--info) 40%, var(--grad-c));
+  --st-builds: color-mix(in srgb, var(--text-2) 70%, var(--grad-b));
+}
+
+/* The drives: as many in a row as fit, sharing the row (auto-fit: no empty column beside two drives). */
+.page-storage .st-fit {
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+}
+
+/* A job that runs: its bar takes the room, the cancel button keeps its own. */
+.page-storage .st-job {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-storage .st-job[hidden] {
+  display: none;
+}
+
+.page-storage .st-job__bar {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-storage .st-job .progress__label {
+  overflow-wrap: anywhere;
+}
+
+/* What takes room: one bar of every kind side by side, as wide as its share. */
+.page-storage .st-bar {
+  display: flex;
+  gap: 2px;
+  height: 1.25rem;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.page-storage .st-bar__seg {
+  flex-basis: 0;
+  min-width: 3px;
+  background: var(--st-data-other);
+  transition: flex-grow var(--t-3) var(--ease);
+}
+
+.page-storage .st-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr));
+  gap: var(--s-2) var(--s-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.page-storage .st-legend__item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto 3.5rem;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-s);
+  background: var(--tile);
+}
+
+.page-storage .st-legend__swatch {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: var(--r-xs);
+  background: var(--st-data-other);
+}
+
+.page-storage .st-legend__name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+}
+
+.page-storage .st-legend__note {
+  color: var(--text-3);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+}
+
+.page-storage .st-legend__size {
+  text-align: right;
+}
+
+.page-storage .st-legend__share {
+  font-size: var(--text-s);
+  text-align: right;
+}
+
+.page-storage [data-kind="game"] { background: var(--st-game); }
+.page-storage [data-kind="cache"] { background: var(--st-cache); }
+.page-storage [data-kind="saves"] { background: var(--st-saves); }
+.page-storage [data-kind="save_backups"] { background: var(--st-save-backups); }
+.page-storage [data-kind="quarantine"] { background: var(--st-quarantine); }
+.page-storage [data-kind="data_other"] { background: var(--st-data-other); }
+.page-storage [data-kind="logs"] { background: var(--st-logs); }
+.page-storage [data-kind="captures"] { background: var(--st-captures); }
+.page-storage [data-kind="screenshots"] { background: var(--st-screenshots); }
+.page-storage [data-kind="dxcache"] { background: var(--st-dxcache); }
+.page-storage [data-kind="builds"] { background: var(--st-builds); }
+
+/* The folders table. */
+.page-storage .st-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.page-storage .st-folder__name {
+  color: var(--text);
+  font-family: var(--font-display);
+}
+
+.page-storage .st-folder .muted {
+  font-size: var(--text-s);
+}
+
+.page-storage .st-path {
+  overflow-wrap: anywhere;
+}
+
+.page-storage .st-text {
+  margin: 0;
+  color: var(--text-2);
+}
+
+@media (max-width: 1099.98px) {
+  .page-storage .st-legend__item {
+    grid-template-columns: auto minmax(0, 1fr) auto 3.5rem;
+  }
+
+  .page-storage .st-legend__item .badge {
+    display: none;
+  }
+}

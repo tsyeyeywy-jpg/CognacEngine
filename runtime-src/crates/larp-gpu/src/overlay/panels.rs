@@ -1,5 +1,5 @@
 //! How the performance panels look, from the settings menu (live) or the
-//! start (`LARP_PANEL_*`, set by `larp run` from the menu's file): the corner
+//! start (`COGNAC_PANEL_*`, set by `larp run` from the menu's file): the corner
 //! the small and medium panels sit in, how dark the shade behind the panels
 //! is, and which of their parts show.
 
@@ -53,7 +53,7 @@ pub fn background() -> [[f32; 3]; 4] {
 
 
 fn var(key: &str) -> Option<String> {
-    std::env::var(format!("LARP_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
+    std::env::var(format!("COGNAC_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
 }
 
 fn corner_of(value: &str) -> u8 {

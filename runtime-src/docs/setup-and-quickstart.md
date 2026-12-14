@@ -1,6 +1,6 @@
 # Setup, Quick Start & Save Migration Guide
 
-> **Important:** This repository (**LarpCity**, `github.com/larpcity/larp`) contains **only** the open-source `larp.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
+> **Important:** This repository (**LarpCity**, `github.com/larpcity/larp`) contains **only** the open-source `Cognac.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
 
 ---
 
@@ -12,7 +12,7 @@ To run the game, you need **two things**:
 
 > [!WARNING]
 > **Download a `...-FULL.zip` release package (not "Source code (zip)")!**
-> Running `larp.exe` outside a `Larp\bin\` folder without `shader-replace\` will fail immediately with:
+> Running `Cognac.exe` outside a `Larp\bin\` folder without `shader-replace\` will fail immediately with:
 > `Error: no replacement shaders: none of these folders exists: ...\shader-replace`
 > Download the **`...-FULL.zip`** for your channel from [**Releases**](https://github.com/larpcity/larp/releases/latest) for a first install, or extract **`...-UPDATE.zip`** over an existing `Larp\` folder to update without losing saves or caches.
 
@@ -26,13 +26,13 @@ Larp\
 ├── controls.ini          (optional — see docs/controls.example.ini)
 ├── game-dir.txt          (created by configure.cmd)
 ├── mods\                 (optional — drop .dll / .asi trainers here)
-├── mfg\                  (optional — drop external winmm.dll / MFGUnlocker.dll here; also needs bin\streamline\ and LARP_MFG_UNLOCKER=1)
+├── mfg\                  (optional — drop external winmm.dll / MFGUnlocker.dll here; also needs bin\streamline\ and COGNAC_MFG_UNLOCKER=1)
 └── bin\
-    ├── larp.exe          <-- replace this with the LarpCity release binary
+    ├── Cognac.exe          <-- replace this with the LarpCity release binary
     ├── launch.ps1
     ├── SDL3.dll          (optional — not in the package; for Switch Pro, 8BitDo and generic pads, see docs/controls-and-input.md §3)
     ├── dlss\               (DLSS; can also hold the Streamline DLLs)
-    ├── streamline\         (optional — NVIDIA Streamline: sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll; needed by MFG Unlocker, also used when LARP_FG_BACKEND=streamline)
+    ├── streamline\         (optional — NVIDIA Streamline: sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll, sl.pcl.dll; needed by MFG Unlocker, also used when COGNAC_FG_BACKEND=streamline)
     ├── fsr\
     ├── mfg\                (optional — MFG Unlocker winmm.dll, alternative to Larp\mfg\)
     └── shader-replace\
@@ -48,23 +48,23 @@ Double-click **`configure.cmd`** inside your `Larp\` folder and select your unpa
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
 By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
 
-With LarpCity's `larp.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Larp\bin\larp.exe` path):
+With LarpCity's `Cognac.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Larp\bin\Cognac.exe` path):
 
 - **For 12 GB+ VRAM cards** (RTX 3060 12GB, 3080 12GB, 3090, 4070+, 5070+, 5080, 5090):
   ```powershell
-  & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048
+  & "C:\path\to\Larp\bin\Cognac.exe" nv-profile --mb 2048
   ```
 - **For 8–10 GB VRAM cards** (RTX 3060 Ti, 3070, 3070 Ti, 3080 10GB, 4060, 4060 Ti 8GB):
   ```powershell
-  & "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 1024
+  & "C:\path\to\Larp\bin\Cognac.exe" nv-profile --mb 1024
   ```
 
-*(You can check the current setting anytime without admin rights using `& "C:\path\to\Larp\bin\larp.exe" nv-profile`.)*
+*(You can check the current setting anytime without admin rights using `& "C:\path\to\Larp\bin\Cognac.exe" nv-profile`.)*
 
 ### Step 3 — Laptop / Dual-GPU Users: Dedicated GPU Selection
-Since **v1.1.8 (#852)**, `larp.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `larp.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
+Since **v1.1.8 (#852)**, `Cognac.exe` automatically prefers high-performance hardware D3D12 adapters that support Enhanced Barriers and skips integrated GPUs that lack it. If your laptop still routes `Cognac.exe` to an iGPU (e.g., `exit -1073740791` / `WaterTarget`), also set it manually:
 1. Open **Windows Settings > System > Display > Graphics**.
-2. Click **Add desktop app** and select `Larp\bin\larp.exe`.
+2. Click **Add desktop app** and select `Larp\bin\Cognac.exe`.
 3. Set GPU preference to **High Performance** (your dedicated RTX / Radeon GPU).
 
 ### Step 4 — Choose `series-s.cmd` or `series-x.cmd` by VRAM
@@ -81,7 +81,7 @@ Since **v1.1.8 (#852)**, `larp.exe` automatically prefers high-performance hardw
 
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
-> Yes! Do **not** double-click `larp.exe` directly — `series-s.cmd` and `series-x.cmd` set `LARP_CACHE_DIR`, `LARP_DATA_DIR`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.
+> Yes! Do **not** double-click `Cognac.exe` directly — `series-s.cmd` and `series-x.cmd` set `COGNAC_CACHE_DIR`, `COGNAC_DATA_DIR`, `COGNAC_DLSS_PATH`, and `COGNAC_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.
 >
 > **Prefer separate one-click launchers for KB+M, Xbox, and PlayStation gamepads?** See [docs/launchers/README.md](launchers/README.md) for pure-ASCII `.bat` templates with matching on-screen prompts (`keys` / `xbox` / `playstation` + DualSense adaptive triggers).
 
@@ -96,7 +96,7 @@ Right after the counter reaches 100%, the title lands on its idle screen, which 
 
 #### Startup timings
 
-From the package folder, run `bin\larp.exe startup-report` to print a shareable timeline. Under Wine/Proton, invoke the same subcommand with your usual Wine runner from the folder containing `logs/play.log`. The command does not start the game. It finds the newest `logs/play.log` in the usual locations and displays the selected path separately on stderr. Use `--log FILE` for an archived log or a custom launcher directory.
+From the package folder, run `bin\Cognac.exe startup-report` to print a shareable timeline. Under Wine/Proton, invoke the same subcommand with your usual Wine runner from the folder containing `logs/play.log`. The command does not start the game. It finds the newest `logs/play.log` in the usual locations and displays the selected path separately on stderr. Use `--log FILE` for an archived log or a custom launcher directory.
 
 Timings start at the first timestamped line, not at process launch. The queue marker records when earlier pipelines finished being queued, not when pipeline work started. Time after menu input is released can include waiting for the player; the report shows any separately recorded pipeline wait during render setup.
 
@@ -104,10 +104,10 @@ The report includes the build, runtime, console profile, hardware model and memo
 
 ---
 
-## 3. Updating GPU Drivers, Moving the Cache, or Updating `larp.exe`
+## 3. Updating GPU Drivers, Moving the Cache, or Updating `Cognac.exe`
 
 - **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
-- **Move pipeline cache to another drive (#512):** Set `LARP_PIPELINE_CACHE_DIR=D:\larp-pipelines` or add `pipeline_cache_dir = D:\larp-pipelines` in `data\7952987A\settings.ini`. A folder whose name has a `;` or `#` goes in double quotes (`pipeline_cache_dir = "D:\My #1 games\pipelines"`); unquoted, a `;` or `#` starts a comment.
+- **Move pipeline cache to another drive (#512):** Set `COGNAC_PIPELINE_CACHE_DIR=D:\larp-pipelines` or add `pipeline_cache_dir = D:\larp-pipelines` in `data\7952987A\settings.ini`. A folder whose name has a `;` or `#` goes in double quotes (`pipeline_cache_dir = "D:\My #1 games\pipelines"`); unquoted, a `;` or `#` starts a comment.
 - **Faster first compilation on Windows:** Optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
 - **Deleting `Larp\cache` never touches your saves** — saves always live in `Larp\data\`.
 
@@ -121,7 +121,7 @@ The report includes the build, runtime, console profile, hardware model and memo
    - If an earlier copy created `7952987A\7952987A\saves\`, the inner `7952987A\` is a separate profile. Choose it as the source only if it contains the saves you want and both folders are present.
 2. Locate the destination profile using the launcher you normally use.
    - With the packaged Windows `series-s.cmd` or `series-x.cmd`, open `data\7952987A\` in the `Larp\` folder containing that launcher. If the launcher prints a `log:` path ending in `logs\play.log`, the folder containing `logs` is the package root.
-   - With a custom launcher, run `larp.exe config` in its environment and open `7952987A\` under the reported `data_dir`.
+   - With a custom launcher, run `Cognac.exe config` in its environment and open `7952987A\` under the reported `data_dir`.
 3. If both paths name the same profile, stop here. If the destination already contains `saves\` or `storage\`, move those destination folders to a new backup folder outside both profiles. Leave the destination’s other files in place.
 4. Create the destination `7952987A\` folder if needed. Once neither destination folder exists, copy `saves\` and `storage\` from the chosen source directly into the destination. For a nested source, this copies both folders up one level and leaves the originals intact. Wait for both copies to finish without errors before starting the game. If either copy fails, keep the game closed and move the partial copies aside before retrying or restoring the backup.
 
@@ -149,14 +149,14 @@ Larp does not require an external launcher, but if you want to build and launch 
      "buildCommands": [
        "cargo build --release -p larp"
      ],
-     "exe": "target\\release\\larp.exe",
+     "exe": "target\\release\\Cognac.exe",
      "launchArgs": "run \"{gameExe}\" --execute",
      "notes": "LarpCity build of larp (github.com/larpcity/larp). Not CNF's original larp or another fork.",
      "recommended": {}
    }
    ```
 4. To skip the intro video as the package's `series-x.cmd` / `series-s.cmd` do, end `launchArgs` with ` -- -skipToIIS`: `"launchArgs": "run \"{gameExe}\" --execute -- -skipToIIS"` (everything after `--` goes to the game). Leave it out to keep the intro.
-5. Note that when launching outside `Larp\bin\`, you must also point `LARP_SHADER_REPLACE`, `LARP_DLSS_PATH`, and `LARP_FSR_PATH` to the folders from the Larp runtime package.
+5. Note that when launching outside `Larp\bin\`, you must also point `COGNAC_SHADER_REPLACE`, `COGNAC_DLSS_PATH`, and `COGNAC_FSR_PATH` to the folders from the Larp runtime package.
 
 ---
 
@@ -166,31 +166,31 @@ For which generator works on which card, and the OptiScaler + MFG Unlocker setup
 
 Use this when you want DLSS Frame Generation / Multi-Frame Generation through [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) (typically on RTX 30-series cards), or the built-in unlocker on RTX 40/50. An external unlocker hooks NVIDIA Streamline, not larp's default NGX path. The Streamline backend was merged in #133; from v1.1.7 it is picked automatically for the unlocker when the files are there (#492, #438, #473).
 
-Set this in `Larp\bin\launch.ps1` (or in the shell before `larp.exe run`), or turn on **MFG Unlocker** in the `F10` menu (**Frames** tab, under *Compatibility mods*):
+Set this in `Larp\bin\launch.ps1` (or in the shell before `Cognac.exe run`), or turn on **MFG Unlocker** in the `F10` menu (**Frames** tab, under *Compatibility mods*):
 
 ```powershell
-$env:LARP_MFG_UNLOCKER = '1'
+$env:COGNAC_MFG_UNLOCKER = '1'
 ```
 
-You do not also have to set `LARP_FG_BACKEND=streamline`. If that variable is unset, and the Streamline DLLs plus an external unlocker DLL are found, larp picks the Streamline backend itself and logs `frame generation: Streamline backend picked for MFG Unlocker`. If a file is missing, the log names it and the folders searched, and the backend stays as it is (the default NGX path, which the unlocker does not hook). When Streamline is missing, the external unlocker DLL is also not loaded, so NGX does not fail with `0xBAD00001`. Setting `LARP_FG_BACKEND` yourself, including to `ngx`, always wins over that pick.
+You do not also have to set `COGNAC_FG_BACKEND=streamline`. If that variable is unset, and the Streamline DLLs plus an external unlocker DLL are found, larp picks the Streamline backend itself and logs `frame generation: Streamline backend picked for MFG Unlocker`. If a file is missing, the log names it and the folders searched, and the backend stays as it is (the default NGX path, which the unlocker does not hook). When Streamline is missing, the external unlocker DLL is also not loaded, so NGX does not fail with `0xBAD00001`. Setting `COGNAC_FG_BACKEND` yourself, including to `ngx`, always wins over that pick.
 
-On RTX 40 Ada and RTX 50 Blackwell, `LARP_MFG_UNLOCKER=1` enables larp's built-in unlocker (`2x`–`6x`) when no external DLL is present; no `winmm.dll` is required then.
+On RTX 40 Ada and RTX 50 Blackwell, `COGNAC_MFG_UNLOCKER=1` enables larp's built-in unlocker (`2x`–`6x`) when no external DLL is present; no `winmm.dll` is required then.
 
-1. **Unlocker DLL (external).** With `LARP_MFG_UNLOCKER=1`, larp loads the first of these that exists, before the D3D12 device or Streamline starts. In each folder it looks for `winmm.dll`, then `MFGUnlocker.dll`:
+1. **Unlocker DLL (external).** With `COGNAC_MFG_UNLOCKER=1`, larp loads the first of these that exists, before the D3D12 device or Streamline starts. In each folder it looks for `winmm.dll`, then `MFGUnlocker.dll`:
    - `<exe dir>\mfg\` (for example `Larp\bin\mfg\`)
    - `<exe dir>\..\mfg\` (for example `Larp\mfg\`)
    - `%LOCALAPPDATA%\larp\mfg\`
    - `%LOCALAPPDATA%\larp\mfg-unlocker\`
    - `%LOCALAPPDATA%\darner\mfg\`
    - `%LOCALAPPDATA%\darner\mfg-unlocker\`
-   - then `<exe dir>\winmm.dll` (beside `larp.exe`)
+   - then `<exe dir>\winmm.dll` (beside `Cognac.exe`)
 
-   Or set `LARP_MFG_UNLOCKER_DLL` to the full path of that DLL (this alone is enough; `LARP_MFG_UNLOCKER=1` is then not required). A `winmm.dll` beside `larp.exe` is also the delay-loaded proxy; if that file is already loaded, it is reused as the unlocker.
+   Or set `COGNAC_MFG_UNLOCKER_DLL` to the full path of that DLL (this alone is enough; `COGNAC_MFG_UNLOCKER=1` is then not required). A `winmm.dll` beside `Cognac.exe` is also the delay-loaded proxy; if that file is already loaded, it is reused as the unlocker.
 
 2. **Streamline DLLs (NVIDIA-signed).** Put all of these in one folder:
    `sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, and `nvngx_dlssg.dll`.
 
-   The folder is `LARP_STREAMLINE_DIR` if that is set; otherwise the first of `<exe dir>\streamline`, `<exe dir>\dlss`, and `LARP_DLSS_PATH` that holds `sl.interposer.dll`. larp checks the Authenticode signature of `sl.interposer.dll` before loading it (`LARP_STREAMLINE_VERIFY=0` skips the check). Anything missing: a warning, and larp's plain present stays (the unlocker then typically stays on "Waiting for an active DLSS-G wrapper").
+   The folder is `COGNAC_STREAMLINE_DIR` if that is set; otherwise the first of `<exe dir>\streamline`, `<exe dir>\dlss`, and `COGNAC_DLSS_PATH` that holds `sl.interposer.dll`. larp checks the Authenticode signature of `sl.interposer.dll` before loading it (`COGNAC_STREAMLINE_VERIFY=0` skips the check). Anything missing: a warning, and larp's plain present stays (the unlocker then typically stays on "Waiting for an active DLSS-G wrapper").
 
    The DLSS Super Resolution model (`nvngx_dlss.dll`) can stay in the usual `bin\dlss` folder even if Streamline is in `bin\streamline`: Streamline is also given that model folder as a plugin search path (#1080, #1250).
 
@@ -198,4 +198,4 @@ On RTX 40 Ada and RTX 50 Blackwell, `LARP_MFG_UNLOCKER=1` enables larp's built-i
 
 On some setups an external unlocker stays at 2x even when a higher multiplier is asked for — for example an RTX 30-series card when the title is not on NVIDIA's list. That cap comes from the unlocker / DLSS-G, not from a larp switch. On RTX 20/30, an external unlocker's NGX detours can also make larp's DLSS Super Resolution fail with `0xBAD00004` while Streamline frame generation still works (#818, #1080); a warning is logged.
 
-`LARP_FG_BACKEND` also accepts `sl` as a synonym of `streamline`.
+`COGNAC_FG_BACKEND` also accepts `sl` as a synonym of `streamline`.

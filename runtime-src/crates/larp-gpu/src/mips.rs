@@ -110,7 +110,7 @@
 //! host texture of a description and first level is one shape,
 //! `crate::texevents::handle_shape`; the kind and `shifted` change only
 //! where the read's bytes lie, which the detiling undoes). That is a
-//! premise, checked by `LARP_KEPT_CHECK` ([`kept_check`]).
+//! premise, checked by `COGNAC_KEPT_CHECK` ([`kept_check`]).
 //!
 //! The store ([`Store`], under the handles' lock) indexes every complete
 //! such texture on the card by its name, with its users: the handles that
@@ -224,7 +224,7 @@
 //! name; a name found with another description than the change's (the name
 //! does not name one texture); a read made for a change answered from the
 //! store; levels detiled again that differ from what filled the found
-//! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
+//! texture (`COGNAC_KEPT_CHECK`); no budget reported for the card.
 
 mod pool;
 
@@ -538,6 +538,35 @@ pub(crate) enum Op {
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Op {}
+
+/// A drain has already transitioned every resource, and there is no GPU work.
+/// This says nothing about DXGI residency or the lifetime of the handle.
+pub(crate) fn already_resident(ops: &[Op]) -> bool {
+    ops.iter().all(|op| matches!(op, Op::Shows { hosted, .. } if hosted.ready() && hosted.made().is_some()))
+}
+
+#[test]
+#[ignore = "requires a D3D12 adapter"]
+fn cached_mip_batch_only_skips_ready_shows() {
+    let desc = [3, 0, 0, 0, 64, 0, 64, 0x10001, 28, 1, 0, 0, 0, 0];
+    let shape = crate::texevents::handle_shape(&desc, 0).expect("RGBA texture");
+    let tex = Hosted::for_handle(&shape).expect("D3D12");
+    let other = Hosted::for_handle(&shape).unwrap();
+    let mut batch = vec![Op::Shows { handle: 1, hosted: tex.clone() }];
+    assert!(!already_resident(&batch));
+    tex.texture(crate::texevents::Maker::Drain).unwrap();
+    assert!(!already_resident(&batch));
+    // Exercise the decision only, without submitting a list.
+    tex.drained();
+    assert!(already_resident(&batch));
+    batch.push(Op::Shows { handle: 2, hosted: other.clone() });
+    assert!(!already_resident(&batch));
+    other.texture(crate::texevents::Maker::Drain).unwrap();
+    other.drained();
+    assert!(already_resident(&batch));
+    batch.push(Op::Copy { from: tex, into: other, subresources: vec![(0, 0)] });
+    assert!(!already_resident(&batch));
+}
 
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 
@@ -1489,7 +1518,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                         match (subresource(old_shape, old, level, slice), subresource(&shape, &hosted, level, slice)) {
                             (Some(from), Some(to)) => {
                                 subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                // GPU copies take subresource indices. Only diagnostics
+                                // needs a driver footprint for its byte counter.
+                                if cfg!(feature = "diagnostics") {
+                                    bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                }
                                 if let Some(&h) = r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice))) {
                                     hashes.insert((level, slice), h);
                                 }
@@ -1705,7 +1738,7 @@ impl Store {
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
             premise(KEPT_NO_BUDGET, || {
-                "the system reports no budget for the card's memory: nothing is kept, or up to LARP_KEPT_MIPS_MB if set"
+                "the system reports no budget for the card's memory: nothing is kept, or up to COGNAC_KEPT_MIPS_MB if set"
                     .into()
             });
             self.limit = kept_limit(None, kept_cap());
@@ -1774,13 +1807,13 @@ fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
 /// The card memory target from which [`kept_limit`] keeps a fifth of it.
 const LARGE_TARGET: u64 = 9 << 30;
 
-/// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
+/// `COGNAC_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
-        let cap = parse_kept_cap(std::env::var("LARP_KEPT_MIPS_MB").ok().as_deref());
+        let cap = parse_kept_cap(std::env::var("COGNAC_KEPT_MIPS_MB").ok().as_deref());
         if let Some(bytes) = cap {
-            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (LARP_KEPT_MIPS_MB)");
+            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (COGNAC_KEPT_MIPS_MB)");
         }
         cap
     })
@@ -1814,7 +1847,7 @@ mod kept_cap_tests {
     #[test]
     fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
         assert_eq!(kept_limit(None, None), 0);
-        // LARP_KEPT_MIPS_MB still takes precedence (#2470 item 7).
+        // COGNAC_KEPT_MIPS_MB still takes precedence (#2470 item 7).
         assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
         assert_eq!(kept_limit(None, Some(0)), 0);
     }
@@ -1843,7 +1876,7 @@ pub(crate) fn submission() {
     with_mips(|m| m.store.trim());
 }
 
-/// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
+/// Diagnostics builds with `COGNAC_KEPT_CHECK=1` (read once): a change
 /// answered from the store is still read and detiled as before, and the
 /// hash of each piece it detiles is compared with the hash of what filled
 /// the found texture there ([`Stored::hashes`], made at its fill and
@@ -1853,7 +1886,7 @@ fn kept_check() -> bool {
     #[cfg(feature = "diagnostics")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("LARP_KEPT_CHECK").is_some_and(|v| v == "1"))
+        *ON.get_or_init(|| std::env::var_os("COGNAC_KEPT_CHECK").is_some_and(|v| v == "1"))
     }
     #[cfg(not(feature = "diagnostics"))]
     false
@@ -2644,7 +2677,7 @@ const PREMISE_NAMES: [&str; PREMISES] = [
     "a mip texture with no name (no file record for its texinfo, or the texinfo before its file's table): never kept",
     "a name found in the store with another description than the change's (the name does not name one texture)",
     "a read made for a change answered from the store",
-    "a piece of a found texture detiled again differs from what filled it (LARP_KEPT_CHECK; expected 0)",
+    "a piece of a found texture detiled again differs from what filled it (COGNAC_KEPT_CHECK; expected 0)",
     "no budget reported for the card's memory (nothing is kept)",
 ];
 /// Since the start, in every build.
@@ -2713,10 +2746,33 @@ static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 #[inline]
 fn add(i: usize, n: u64) {
-    #[cfg(feature = "diagnostics")]
-    FRAME[i].fetch_add(n, Relaxed);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = (i, n, &FRAME);
+    if cfg!(feature = "diagnostics") || matches!(i, READ_BYTES | CARD_COPIES | FROM_SHOWN | FROM_KEPT |
+        NOT_FOUND | READ_BYTES_SAVED | DROPPED_BYTES | SUPERSEDED) {
+        FRAME[i].fetch_add(n, Relaxed);
+    }
+}
+
+static EMPTY_LISTS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn empty_list_saved() {
+    EMPTY_LISTS.fetch_add(1, Relaxed);
+}
+
+/// Interval totals, no store lock. Diagnostics drains FRAME in line() instead.
+pub(crate) fn traffic_line() {
+    let skipped = EMPTY_LISTS.swap(0, Relaxed);
+    if cfg!(feature = "diagnostics") {
+        if skipped != 0 {
+            tracing::info!("mip empty lists avoided {skipped}");
+        }
+        return;
+    }
+    let counts = [READ_BYTES, READ_BYTES_SAVED, FROM_SHOWN, FROM_KEPT, NOT_FOUND, CARD_COPIES, DROPPED_BYTES, SUPERSEDED]
+        .map(|i| FRAME[i].swap(0, Relaxed));
+    if skipped != 0 || counts.iter().any(|&n| n != 0) {
+        tracing::info!("mip interval [requested B, saved B, live hits, retained hits, misses, copied subresources, \
+                        retired cache B, superseded] {counts:?}, empty lists avoided {skipped}");
+    }
 }
 
 /// The drain made `n` slots showing a handle again (`Host::texture_send`).

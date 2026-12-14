@@ -233,7 +233,7 @@ extern "system" fn create_queue(
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
-        std::env::var("LARP_DSTORAGE_STAGING_MB")
+        std::env::var("COGNAC_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -552,7 +552,7 @@ fn total_ram_gib() -> Option<u64> {
 
 /// Physical-RAM worker tiers matching `larp_gpu::pipeline::make::memory_cap`.
 ///
-/// Unset `LARP_DSTORAGE_WORKERS` shares system RAM with concurrent host
+/// Unset `COGNAC_DSTORAGE_WORKERS` shares system RAM with concurrent host
 /// D3D12 pipeline compilation (~400–600 MiB working set per compile worker,
 /// capped by the same tiers) and DirectStorage staging (`STAGING` = 32 MiB
 /// default, plus per-worker decode allocations and thread stacks). Bounding
@@ -561,7 +561,7 @@ fn total_ram_gib() -> Option<u64> {
 /// `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down, so 16/24/32/64 GiB
 /// hosts typically report 15/23/31/63 GiB) prevents thread/allocator pressure
 /// on high-core-count, 16–32 GiB PCs while workers run at
-/// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `LARP_DSTORAGE_WORKERS` /
+/// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `COGNAC_DSTORAGE_WORKERS` /
 /// `DARNER_DSTORAGE_WORKERS` stays uncapped by RAM (`clamp(1, 64)`).
 fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
@@ -612,7 +612,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         } else {
             ram_capped
         };
-        let workers = std::env::var("LARP_DSTORAGE_WORKERS")
+        let workers = std::env::var("COGNAC_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
@@ -676,7 +676,9 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
+        let started = std::time::Instant::now();
         let result = execute(&job.request, job.into.as_ref());
+        let served_at = std::time::Instant::now();
         if let Ok(served) = &result {
             larp_gpu::memsrc::storage_output(
                 job.request.destination_size as u64,
@@ -701,6 +703,15 @@ fn work(scheduler: &'static Scheduler) {
         // memory goes with it.
         if let Some(into) = job.into.take() {
             larp_gpu::mips::landed(into, result.is_ok());
+        }
+        let landed_at = std::time::Instant::now();
+        if landed_at.duration_since(started).as_millis() >= 16 {
+            static SLOW: AtomicU32 = AtomicU32::new(0);
+            if report_slow(&SLOW) {
+                tracing::info!("storage worker slow request: {} -> {} B, service {} us, staging release + landing {} us",
+                    job.request.source_size, job.request.destination_size, served_at.duration_since(started).as_micros(),
+                    landed_at.duration_since(served_at).as_micros());
+            }
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before
@@ -1378,7 +1389,9 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
 // A fast drive can issue many multi-MiB reads on each worker. Retain
 // initialized storage, not a logical slice of the previous request. File
 // reads must fill the entire slice or fail; inflate exposes only its prefix.
-const STREAM_RETAIN: usize = 4 << 20;
+// Vehicle streaming repeatedly requests 4.5 MiB. Leave headroom for
+// alignment without retaining arbitrarily large reads on every worker.
+const STREAM_RETAIN: usize = 5 << 20;
 thread_local! {
     static READ_SPACE: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
     static INFLATE_SPACE: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
@@ -1395,7 +1408,9 @@ impl StreamScratch {
         let key = if packed { &INFLATE_SPACE } else { &READ_SPACE };
         let mut data = if used <= STREAM_RETAIN { key.take() } else { Vec::new() };
         if data.len() < used {
-            data.reserve_exact(used - data.len());
+            // Avoid reallocating and copying on every small increase in size.
+            let capacity = if used <= STREAM_RETAIN { used.next_multiple_of(64 << 10) } else { used };
+            data.reserve_exact(capacity - data.len());
             data.resize(used, 0);
         }
         Self { data, used, packed }
@@ -1549,10 +1564,27 @@ fn read_source(request: &Request) -> Result<StreamInput, HRESULT> {
     Ok(StreamInput::Owned(bytes))
 }
 
+/// A burst during loading must not exhaust all observations of later play.
+/// One line per second per category, with no locks on normal requests.
+fn report_slow(last: &AtomicU32) -> bool {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    let second = START.get_or_init(std::time::Instant::now).elapsed().as_secs() as u32 + 1;
+    last.fetch_max(second, Ordering::Relaxed) < second
+}
+
 /// Fills `out` (the source size) from the request's file or memory.
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read");
-    stats::timed(Phase::Read, || read_from(request, out))
+    let start = std::time::Instant::now();
+    let result = stats::timed(Phase::Read, || read_from(request, out));
+    let elapsed = start.elapsed();
+    if request.options & MEMORY_SOURCE == 0 && elapsed.as_millis() >= 8 {
+        static SLOW: AtomicU32 = AtomicU32::new(0);
+        if report_slow(&SLOW) {
+            tracing::info!("storage worker slow file read: {} B in {} us", out.len(), elapsed.as_micros());
+        }
+    }
+    result
 }
 
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
@@ -1660,6 +1692,17 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn stream_vehicle_read_reuses_large_buffer() {
+        let size = 4608 << 10;
+        let first = StreamScratch::take(size, false);
+        let ptr = first.as_ptr();
+        drop(first);
+        let second = StreamScratch::take(size - 1, false);
+        assert_eq!(second.as_ptr(), ptr);
+        assert_eq!(second.len(), size - 1);
+    }
 
     #[test]
     fn stream_scratch_reuses_storage_but_limits_visible_bytes() {

@@ -17,4 +17,4 @@ $GameDir = (Resolve-Path $GameDir).Path
 $file = Join-Path $here 'game-dir.txt'
 $GameDir | Set-Content -Encoding utf8 $file
 Write-Host "game folder: $GameDir"
-Write-Host 'now start VictoriaEngine.bat'
+Write-Host 'now start Cognac.bat'

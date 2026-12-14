@@ -3,7 +3,7 @@
 //! its Linux/NVIDIA fork "ultimate"), where it is the path that shows
 //! generated frames under Proton.
 //!
-//! `LARP_FG_BACKEND` picks the backend of DLSS frame generation:
+//! `COGNAC_FG_BACKEND` picks the backend of DLSS frame generation:
 //!
 //! - `streamline` (opt-in, never the default): Streamline's `sl.interposer.dll`
 //!   and its plugins (`sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`,
@@ -19,24 +19,24 @@
 //! - `ngx` (the default, on Windows and under Wine alike): larp's own path, NGX's frame generation
 //!   evaluated by the layer and paced by its own thread ([`crate::dlssfg`]).
 //!
-//! `LARP_STREAMLINE_DIR` names the folder; without it the first of
+//! `COGNAC_STREAMLINE_DIR` names the folder; without it the first of
 //! `<exe>\streamline` and `<exe>\dlss` that
-//! holds `sl.interposer.dll`. `LARP_STREAMLINE_VERIFY=0` skips the
-//! signature check of the interposer. `LARP_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 4):
+//! holds `sl.interposer.dll`. `COGNAC_STREAMLINE_VERIFY=0` skips the
+//! signature check of the interposer. `COGNAC_STREAMLINE_LOG=<folder>`:
+//! Streamline's own verbose log there. `COGNAC_SL_BUFFERS` (2..8, default 4):
 //! back buffers of the swap chain while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
 //! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
 //! Anything missing leaves our plain present as it was, with a warning.
 //!
-//! With MFG Unlocker asked for (`LARP_MFG_UNLOCKER`), `LARP_FG_BACKEND` not
+//! With MFG Unlocker asked for (`COGNAC_MFG_UNLOCKER`), `COGNAC_FG_BACKEND` not
 //! set and Streamline's files found ([`find_runtime`]), `larp run` picks
 //! this backend itself ([`prefer`]): the unlocker lets DLSS frame generation
 //! through only once Streamline has started (`slInit`, `slSetD3DDevice`),
 //! and refuses every creation on the `ngx` path (`0xBAD00001`).
 //!
-//! Without `LARP_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
+//! Without `COGNAC_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
 //! [`init`] is not called, nothing is loaded, and every hook in
 //! `crate::host`, `crate::dlssfg` and `crate::reflex` sees it as off.
 
@@ -71,32 +71,32 @@ macro_rules! once {
 }
 
 /// Whether DLSS frame generation goes through Streamline: only with
-/// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
+/// `COGNAC_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
 /// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
 /// under Wine alike.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = asks_streamline(std::env::var_os("LARP_FG_BACKEND").as_deref());
+        let on = asks_streamline(std::env::var_os("COGNAC_FG_BACKEND").as_deref());
         if on {
-            tracing::info!("frame generation: Streamline backend asked for (LARP_FG_BACKEND=streamline)");
+            tracing::info!("frame generation: Streamline backend asked for (COGNAC_FG_BACKEND=streamline)");
         }
         on || PREFERRED.load(Acquire)
     })
 }
 
-/// `LARP_FG_BACKEND` names Streamline (`streamline` or `sl`), as
+/// `COGNAC_FG_BACKEND` names Streamline (`streamline` or `sl`), as
 /// [`larp_core::switch::word`] reads it.
 fn asks_streamline(value: Option<&std::ffi::OsStr>) -> bool {
     let backends = ["ngx", "streamline", "sl"];
-    let backend = larp_core::switch::word_in("LARP_FG_BACKEND", value, &backends);
+    let backend = larp_core::switch::word_in("COGNAC_FG_BACKEND", value, &backends);
     matches!(backend, Some("streamline" | "sl"))
 }
 
 /// [`prefer`] was called.
 static PREFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Picks the Streamline backend without `LARP_FG_BACKEND`: `larp run` does
+/// Picks the Streamline backend without `COGNAC_FG_BACKEND`: `larp run` does
 /// when MFG Unlocker is asked for, the variable is not set and
 /// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
 /// generation through only after Streamline's start). Call before the host
@@ -191,14 +191,14 @@ pub(crate) fn reflex_ready() -> bool {
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("LARP_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
+        std::env::var("COGNAC_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
     })
 }
 
-/// The folder Streamline is loaded from: `LARP_STREAMLINE_DIR`, else the
+/// The folder Streamline is loaded from: `COGNAC_STREAMLINE_DIR`, else the
 /// first of the usual places that holds the interposer.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(v) = larp_core::config::env_path("LARP_STREAMLINE_DIR") {
+    if let Some(v) = larp_core::config::env_path("COGNAC_STREAMLINE_DIR") {
         return Some(v);
     }
     usual_dirs().into_iter().find(|d| d.join(INTERPOSER).is_file())
@@ -211,7 +211,7 @@ fn usual_dirs() -> Vec<PathBuf> {
         candidates.push(exe_dir.join("streamline"));
         candidates.push(exe_dir.join("dlss"));
     }
-    if let Some(dlss) = larp_core::config::env_path("LARP_DLSS_PATH") {
+    if let Some(dlss) = larp_core::config::env_path("COGNAC_DLSS_PATH") {
         candidates.push(dlss);
     }
     candidates
@@ -234,7 +234,7 @@ pub struct MissingFile {
 /// verified here: [`init`] does both.
 pub fn find_runtime() -> Result<PathBuf, MissingFile> {
     let Some(dir) = dir().filter(|d| d.join(INTERPOSER).is_file()) else {
-        let searched = match larp_core::config::env_path("LARP_STREAMLINE_DIR") {
+        let searched = match larp_core::config::env_path("COGNAC_STREAMLINE_DIR") {
             Some(v) => vec![v],
             None => usual_dirs(),
         };
@@ -259,7 +259,7 @@ pub(crate) fn init() {
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
-                tracing::warn!("Streamline frame generation (LARP_FG_BACKEND=streamline): {why}; larp's own present stays");
+                tracing::warn!("Streamline frame generation (COGNAC_FG_BACKEND=streamline): {why}; larp's own present stays");
                 let _ = WHY_NOT.set(why);
             }
         }
@@ -268,14 +268,14 @@ pub(crate) fn init() {
 
 fn load_and_init() -> Result<(), String> {
     let dir = dir().ok_or_else(|| {
-        format!("no {INTERPOSER} found (LARP_STREAMLINE_DIR, <exe>\\streamline, <exe>\\dlss)")
+        format!("no {INTERPOSER} found (COGNAC_STREAMLINE_DIR, <exe>\\streamline, <exe>\\dlss)")
     })?;
     let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
         return Err(format!("no {INTERPOSER} in {}", dir.display()));
     }
-    if std::env::var("LARP_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
-        tracing::warn!("Streamline: the interposer's signature is not checked (LARP_STREAMLINE_VERIFY=0)");
+    if std::env::var("COGNAC_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
+        tracing::warn!("Streamline: the interposer's signature is not checked (COGNAC_STREAMLINE_VERIFY=0)");
     } else {
         verify_signature(&path)?;
     }
@@ -286,7 +286,7 @@ fn load_and_init() -> Result<(), String> {
     let search_dirs = plugin_search_paths(&dir, dlss_dir.as_deref());
     let wide_dirs: Vec<Vec<u16>> = search_dirs.iter().map(|p| wide(p)).collect();
     let paths: Vec<*const u16> = wide_dirs.iter().map(|w| w.as_ptr()).collect();
-    let log_dir = std::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
+    let log_dir = std::env::var_os("COGNAC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
     let log_wide = log_dir.as_deref().map(wide);
     let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL];
     let preferences = abi::Preferences {
@@ -453,7 +453,7 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Plugin and NGX feature search folders passed to `slInit`: Streamline's own
 /// folder always comes first (so Streamline loads its plugins from there),
-/// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
+/// followed by the DLSS model folder (`COGNAC_DLSS_PATH` / `<exe>\dlss`) when
 /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
 /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
 /// omitting the DLSS folder causes larp's subsequent NGX DLSS Super Resolution
@@ -514,7 +514,7 @@ fn verify_signature(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{} is not validly signed ({:#x}; LARP_STREAMLINE_VERIFY=0 skips the check)",
+            "{} is not validly signed ({:#x}; COGNAC_STREAMLINE_VERIFY=0 skips the check)",
             path.display(),
             code as u32
         ))
@@ -864,7 +864,7 @@ fn quiet_step(quiet: u32, shown: u32) -> (u32, bool) {
 /// does on RTX 20/30 when its own start fails ("DLSS frame generation could
 /// not start on this GPU", #4478): Streamline says supported, the options
 /// are taken, and every present shows the title's frame alone. Never said
-/// with OptiScaler beside `larp.exe`: the frames are then its generator's,
+/// with OptiScaler beside `Cognac.exe`: the frames are then its generator's,
 /// and DLSS-G's count of them is not its account.
 fn refused(quiet: u32, optiscaler: bool) -> bool {
     quiet >= QUIET_PRESENTS && !optiscaler

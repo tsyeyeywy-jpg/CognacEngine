@@ -16,7 +16,7 @@
 //! the page faults. The kept blocks are let go when the PC runs short of
 //! memory or of commit, and the cap bounds what they hold.
 //!
-//! `LARP_MIP_POOL_MB` sets the cap in MiB (default [`DEFAULT_CAP_MB`]); 0
+//! `COGNAC_MIP_POOL_MB` sets the cap in MiB (default [`DEFAULT_CAP_MB`]); 0
 //! keeps nothing, the earlier behaviour.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
@@ -84,12 +84,12 @@ static OVER_CAP: AtomicU64 = AtomicU64::new(0);
 static LET_GO: AtomicU64 = AtomicU64::new(0);
 static PEAK: AtomicU64 = AtomicU64::new(0);
 
-/// The cap in bytes (`LARP_MIP_POOL_MB`).
+/// The cap in bytes (`COGNAC_MIP_POOL_MB`).
 fn cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
-        let mb = parse_cap_mb(std::env::var("LARP_MIP_POOL_MB").ok().as_deref());
-        tracing::info!(cap_mb = mb, "mip read buffers: freed ones are kept for the next reads (LARP_MIP_POOL_MB, 0 keeps none)");
+        let mb = parse_cap_mb(std::env::var("COGNAC_MIP_POOL_MB").ok().as_deref());
+        tracing::info!(cap_mb = mb, "mip read buffers: freed ones are kept for the next reads (COGNAC_MIP_POOL_MB, 0 keeps none)");
         mb << 20
     })
 }
@@ -242,7 +242,7 @@ pub(super) fn line() {
     tracing::info!(
         "mip read buffers of 256 KB to 32 MB since the start: from the kept ones {from_pool}, made {made} ({:.1}% kept \
          ones); kept on free {}, freed over the cap {}, let go for want of memory {}; held now {:.1} MB, at most {:.1} MB \
-         (cap {:.0} MB, LARP_MIP_POOL_MB)",
+         (cap {:.0} MB, COGNAC_MIP_POOL_MB)",
         from_pool as f64 * 100.0 / (from_pool + made) as f64,
         KEPT_ON_FREE.load(Relaxed),
         OVER_CAP.load(Relaxed),

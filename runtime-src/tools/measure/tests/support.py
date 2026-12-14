@@ -167,7 +167,7 @@ def make_summary(tag: str = "run", **overrides) -> dict:
         "tag": tag,
         "larp": r"C:\Users\Alice\builds\larp.exe",
         "console": "series-s",
-        "env": {"LARP_DATA_DIR": r"D:\larp-measure\data", "LARP_UPSCALER": "dlss"},
+        "env": {"COGNAC_DATA_DIR": r"D:\larp-measure\data", "COGNAC_UPSCALER": "dlss"},
         "extra_args": "",
         "measure_sec": 300,
         "presentmon_version": None,

@@ -21,7 +21,7 @@
 //! maps no more of a block), and a small page, at the hand-out; when the
 //! block or the emptied small page goes back to the free ones (one a
 //! storage read still writes: when it leaves its rest) its pages stay
-//! committed as warm pages, up to a budget (`LARP_STREAM_WARM_MB`, 512 MB
+//! committed as warm pages, up to a budget (`COGNAC_STREAM_WARM_MB`, 512 MB
 //! by default, 1024 MB on a PC with 24 GiB of memory or more), and the
 //! highest warm pages past it are decommitted
 //! (`State::warm`): a hand-out over warm pages commits nothing and its
@@ -296,7 +296,7 @@ pub fn open(base: usize, len: usize) {
     if warm_mb != 0 {
         tracing::info!(
             "streamed memory: up to {warm_mb} MB of the arena's free pages stay committed for the next hand-outs \
-             (LARP_STREAM_WARM_MB; 0 gives every page back at its release)"
+             (COGNAC_STREAM_WARM_MB; 0 gives every page back at its release)"
         );
     }
     lower_budget();
@@ -482,7 +482,7 @@ fn round64k(bytes: u64) -> u64 {
     bytes.wrapping_add(0xFFFF) & !0xFFFF
 }
 
-/// The free memory kept committed for reuse when `LARP_STREAM_WARM_MB` is
+/// The free memory kept committed for reuse when `COGNAC_STREAM_WARM_MB` is
 /// unset, in MiB ([`warm_budget_pages`]), on a PC with less than
 /// [`WARM_LARGE_RAM`] of memory.
 const WARM_DEFAULT_MB: u64 = 512;
@@ -503,7 +503,7 @@ fn warm_default_mb(total_ram: u64) -> u64 {
     if total_ram >= WARM_LARGE_RAM { WARM_LARGE_MB } else { WARM_DEFAULT_MB }
 }
 
-/// `LARP_STREAM_WARM_MB` read: MiB of the arena's free pages kept committed
+/// `COGNAC_STREAM_WARM_MB` read: MiB of the arena's free pages kept committed
 /// (`0` or `off`: none, every page goes back at its release as before);
 /// unset, empty or unreadable: `default` ([`warm_default_mb`]); at most 16 GiB.
 fn parse_warm_mb(value: Option<&str>, default: u64) -> u64 {
@@ -515,10 +515,10 @@ fn parse_warm_mb(value: Option<&str>, default: u64) -> u64 {
 }
 
 /// The pages of the warm budget for an arena of `arena_pages` pages
-/// ([`State::warm`]), from `LARP_STREAM_WARM_MB` ([`parse_warm_mb`]).
+/// ([`State::warm`]), from `COGNAC_STREAM_WARM_MB` ([`parse_warm_mb`]).
 fn warm_budget_pages(arena_pages: u32) -> u32 {
     let default = warm_default_mb(crate::host::physical_ram().map_or(0, |(_, total)| total));
-    let mb = parse_warm_mb(std::env::var("LARP_STREAM_WARM_MB").ok().as_deref(), default);
+    let mb = parse_warm_mb(std::env::var("COGNAC_STREAM_WARM_MB").ok().as_deref(), default);
     (mb.saturating_mul(1 << 20) / PAGE as u64).min(u64::from(arena_pages)) as u32
 }
 
@@ -614,7 +614,7 @@ struct State {
     /// flushes the address's translations on every processor that runs a
     /// thread of the process). Every other free page is decommitted.
     warm: BTreeSet<u32>,
-    /// The most pages [`State::warm`] holds (`LARP_STREAM_WARM_MB`; 0: a
+    /// The most pages [`State::warm`] holds (`COGNAC_STREAM_WARM_MB`; 0: a
     /// released block's pages go back to the system at once, as before).
     warm_budget: u32,
     /// Live blocks by first page.
@@ -1537,7 +1537,7 @@ pub(crate) fn line(frames: f64) {
          decommitted past the warm budget); {:.1} asks whether a storage read writes a block, {:.3} ms in them; \
          textures placed in it now {} of \
          {:.1} MB, {:.1} MB of that on pages that hold nothing else; loaded textures' pages given up to the system \
-         since the start {:.1} MB (kept resident {:.1} MB, LARP_STREAM_GIVE_UP); broken invariants since the start {}",
+         since the start {:.1} MB (kept resident {:.1} MB, COGNAC_STREAM_GIVE_UP); broken invariants since the start {}",
         c[BLOCKS_CPU],
         c[BLOCKS_GPU],
         c[SLOTS_CPU],
@@ -1605,7 +1605,7 @@ fn process_faults() -> (u64, u64) {
 /// pages given up or kept ([`crate::streamed`]), the title's write-combined
 /// heap's commits and decommits ([`crate::wcdemand`]), the working set and
 /// the PC's free memory. A long frame with thousands of faults
-/// (`LARP_FRAME_TIMES`) then has a line that says which of these ran high.
+/// (`COGNAC_FRAME_TIMES`) then has a line that says which of these ran high.
 fn minute_line(frames: f64, n: &[u64; COUNTS]) {
     static MINUTE: Mutex<Option<Minute>> = Mutex::new(None);
     let mut guard = MINUTE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1639,7 +1639,7 @@ fn minute_line(frames: f64, n: &[u64; COUNTS]) {
         match crate::wcdemand::figures() {
             Some((now, [commits, _, decommits, _, warm_hits])) => format!(
                 "{commits:.1} commits and {decommits:.1} decommits a frame, {warm_hits:.1} allocations a frame on \
-                 pages kept committed ({:.1} MB of them now, LARP_WC_WARM_MB)",
+                 pages kept committed ({:.1} MB of them now, COGNAC_WC_WARM_MB)",
                 mb(now[4])
             ),
             None => "the title's own".to_owned(),
@@ -1649,7 +1649,7 @@ fn minute_line(frames: f64, n: &[u64; COUNTS]) {
         "memory churn over the last {:.0} s, per frame: the process's page faults {:.0}; the streaming arena {:.1} \
          commits and {:.1} decommits ({:.3} ms), {:.1} pages handed out warm, {:.1} free pages marked clean; loaded \
          textures' pages given up {:.2} MB \
-         and kept {:.2} MB (LARP_STREAM_GIVE_UP); the title's write-combined heap: {wc}; the process's working set \
+         and kept {:.2} MB (COGNAC_STREAM_GIVE_UP); the title's write-combined heap: {wc}; the process's working set \
          {:.0} MB, the PC's free memory {:.0} MB",
         m.started.elapsed().as_secs_f64(),
         // The system's count is 32 bits and wraps.

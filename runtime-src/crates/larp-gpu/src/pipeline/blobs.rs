@@ -104,7 +104,7 @@ struct Store {
     retained: Mutex<Retained>,
     /// The most bytes `retained` holds ([`retain`]): [`retained_cap_now`]
     /// for the run's store, given outright by tests so that none of them
-    /// depends on `LARP_PIPELINE_BLOBS_MEMORY_MB` in the environment.
+    /// depends on `COGNAC_PIPELINE_BLOBS_MEMORY_MB` in the environment.
     retained_cap: u64,
 }
 
@@ -116,11 +116,11 @@ struct Retained {
     bytes: u64,
 }
 
-/// What [`retain`] holds at most when `LARP_PIPELINE_BLOBS_MEMORY_MB` is not set.
+/// What [`retain`] holds at most when `COGNAC_PIPELINE_BLOBS_MEMORY_MB` is not set.
 const RETAINED_MB_DEFAULT: u64 = 1024;
 
 /// What the blobs retained in process may take, in bytes
-/// (`LARP_PIPELINE_BLOBS_MEMORY_MB`, [`RETAINED_MB_DEFAULT`] if unset or
+/// (`COGNAC_PIPELINE_BLOBS_MEMORY_MB`, [`RETAINED_MB_DEFAULT`] if unset or
 /// not a number; 0 retains none). Unbounded, a run of 94,000 pipelines
 /// kept 4.9 GB of blobs it would mostly never read again.
 fn retained_cap(value: Option<&str>) -> u64 {
@@ -132,7 +132,7 @@ fn retained_cap(value: Option<&str>) -> u64 {
 
 fn retained_cap_now() -> u64 {
     static CAP: OnceLock<u64> = OnceLock::new();
-    *CAP.get_or_init(|| retained_cap(std::env::var("LARP_PIPELINE_BLOBS_MEMORY_MB").ok().as_deref()))
+    *CAP.get_or_init(|| retained_cap(std::env::var("COGNAC_PIPELINE_BLOBS_MEMORY_MB").ok().as_deref()))
 }
 
 /// Retains `blob` under `name` in `map` for this process, the oldest
@@ -214,7 +214,7 @@ fn store() -> Option<&'static Store> {
 }
 
 /// Whether compiled pipelines are kept on disk and loaded from there
-/// (`LARP_PIPELINE_BLOBS=0` turns that off). Off, every pipeline is made
+/// (`COGNAC_PIPELINE_BLOBS=0` turns that off). Off, every pipeline is made
 /// without a blob and none is kept, while the lists of the title's
 /// creations are still read and written. Under Wine with Mesa RADV on
 /// RDNA2, pipelines made from their blobs drew corrupted geometry and hung
@@ -222,15 +222,15 @@ fn store() -> Option<&'static Store> {
 fn blobs_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = blobs_switch(std::env::var("LARP_PIPELINE_BLOBS").ok().as_deref());
+        let on = blobs_switch(std::env::var("COGNAC_PIPELINE_BLOBS").ok().as_deref());
         if !on {
-            tracing::info!("pipeline blobs: off (LARP_PIPELINE_BLOBS=0), every pipeline is made anew");
+            tracing::info!("pipeline blobs: off (COGNAC_PIPELINE_BLOBS=0), every pipeline is made anew");
         }
         on
     })
 }
 
-/// `LARP_PIPELINE_BLOBS`: `0` or `off` turns the blobs off; unset or any
+/// `COGNAC_PIPELINE_BLOBS`: `0` or `off` turns the blobs off; unset or any
 /// other value keeps them.
 fn blobs_switch(value: Option<&str>) -> bool {
     !value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))

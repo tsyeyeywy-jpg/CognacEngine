@@ -18,7 +18,7 @@ mod font;
 pub mod perf;
 mod painted;
 pub mod panels;
-mod victoria;
+mod cognac;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -241,7 +241,7 @@ pub(crate) fn hide_top() {
 
 /// Whether a panel is to be drawn.
 pub(crate) fn shown() -> bool {
-    SHOWN.load(Ordering::Acquire) || victoria::visible()
+    SHOWN.load(Ordering::Acquire) || cognac::visible()
 }
 
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
@@ -787,7 +787,7 @@ float4 shade(float4 at : SV_Position) : SV_Target {
 
     #[cfg(test)]
     #[test]
-    fn victoria_graph_shaders_compile() {
+    fn cognac_graph_shaders_compile() {
         crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1")).expect("F9 vertex shader");
         crate::host::compile(SOURCE, s!("shade"), s!("ps_5_1")).expect("F9 graph pixel shader");
     }
@@ -890,13 +890,13 @@ float4 shade(float4 at : SV_Position) : SV_Target {
         pitch: u32,
         at: (u32, u32),
         size: (u32, u32),
-        graph: Option<([u32; 4], super::victoria::GraphWords)>,
+        graph: Option<([u32; 4], super::cognac::GraphWords)>,
     ) -> bool {
         if !takes(format) || at.0 >= width || at.1 >= height {
             return false;
         }
         let (pass, pipeline) = if graph.is_some() {
-            // Victoria's worker compiles this format before publishing its
+            // Cognac's worker compiles this format before publishing its
             // picture. The present never waits for a pipeline compilation.
             let Some(pass) = PASS.get().and_then(Option::as_ref) else { return false };
             let Ok(made) = pass.made.try_lock() else { return false };
@@ -1003,7 +1003,7 @@ mod copy {
     /// their respective command lists finish reading the overlay.
     pub(crate) struct Retained {
         _resources: [Option<ID3D12Resource>; 3],
-        _victoria: Option<std::sync::Arc<super::victoria::Surface>>,
+        _cognac: Option<std::sync::Arc<super::cognac::Surface>>,
     }
 
     /// Records into `list` the copies of the panels shown into `back` (in
@@ -1020,8 +1020,8 @@ mod copy {
         height: u32,
     ) -> Option<Retained> {
         let texel = texel(format)?;
-        let detailed = super::victoria::visible();
-        let timing = super::victoria::timing_start(detailed);
+        let detailed = super::cognac::visible();
+        let timing = super::cognac::timing_start(detailed);
         let resources = PLACES.map(|place| {
             if (place == Place::Corner && detailed)
                 || !SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire)
@@ -1030,13 +1030,13 @@ mod copy {
             }
             record_one(host, list, back, format, texel, width, height, place)
         });
-        let victoria = detailed.then(|| super::victoria::picture(width, height, format)).flatten().filter(|surface| {
+        let cognac = detailed.then(|| super::cognac::picture(width, height, format)).flatten().filter(|surface| {
             let inset = (height / 90).clamp(7, 24);
             super::blend::draw(host, list, back, format, (width, height), &surface.resource, surface.size.0 * 4,
-                (inset, inset), surface.size, Some((surface.graph, super::victoria::graph())))
+                (inset, inset), surface.size, Some((surface.graph, super::cognac::graph())))
         });
-        super::victoria::timing_end(timing);
-        (victoria.is_some() || resources.iter().any(Option::is_some)).then_some(Retained { _resources: resources, _victoria: victoria })
+        super::cognac::timing_end(timing);
+        (cognac.is_some() || resources.iter().any(Option::is_some)).then_some(Retained { _resources: resources, _cognac: cognac })
     }
 
     /// [`record`] for the panel at `place`.

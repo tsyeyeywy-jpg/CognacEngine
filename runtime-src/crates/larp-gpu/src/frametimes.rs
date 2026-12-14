@@ -1,4 +1,4 @@
-//! One line per presented frame in a file, `LARP_FRAME_TIMES=<file>`: for
+//! One line per presented frame in a file, `COGNAC_FRAME_TIMES=<file>`: for
 //! measuring a stretch of play (its percentiles, its long frames and what
 //! stood behind them), which the log's lines give by five seconds only.
 //! Nothing without the switch.
@@ -38,7 +38,7 @@
 //!   touch;
 //! - `title_wait_us`: what title threads slept in their waits for a fence of
 //!   the card's since the present before, summed over the threads (the
-//!   title's fence wait in place of its own, `LARP_OPT_FENCE_WAIT`; 0
+//!   title's fence wait in place of its own, `COGNAC_OPT_FENCE_WAIT`; 0
 //!   without it): only the waits that sleep, not those the fence had already
 //!   reached or reached within a short spin;
 //! - `pc_made_kb`: KiB of the PC's memory made for the card since the
@@ -196,7 +196,7 @@ pub(crate) fn process_memory() -> (u64, u64, u64) {
 }
 
 #[cfg(not(windows))]
-fn process_memory() -> (u64, u64, u64) {
+pub(crate) fn process_memory() -> (u64, u64, u64) {
     (0, 0, 0)
 }
 
@@ -261,7 +261,7 @@ fn storm_line(frame: u64, interval_us: Option<u32>, of: &Totals, before: Memory,
     tracing::info!(
         "a frame with {} page faults ({:.0} MB of 4 KiB pages; frame {frame}, {:.1} ms, {} draws): the working set \
          {:+.0} MB to {:.0} MB, the private commit {:+.0} MB to {:.0} MB; in the frame the streaming arena committed {:.1} MB, loaded textures' pages given up \
-         {:.1} MB and kept {:.1} MB (LARP_STREAM_GIVE_UP), the title's write-combined heap committed {:.1} MB, title \
+         {:.1} MB and kept {:.1} MB (COGNAC_STREAM_GIVE_UP), the title's write-combined heap committed {:.1} MB, title \
          memory views mapped over {} pages of 64 KiB, the PC's memory made for the card (heaps, committed buffers; the \
          driver faults each page in as it makes them) {:.1} MB, writes into guarded title memory {} (each a fault and \
          an exception on the writing thread); the PC's free memory {:.0} MB; blocks of 256 KB or more asked for in the \
@@ -315,7 +315,7 @@ struct Log {
 fn log() -> Option<&'static Mutex<Log>> {
     static LOG: OnceLock<Option<Mutex<Log>>> = OnceLock::new();
     LOG.get_or_init(|| {
-        let path = std::env::var_os("LARP_FRAME_TIMES").filter(|p| !p.is_empty())?;
+        let path = std::env::var_os("COGNAC_FRAME_TIMES").filter(|p| !p.is_empty())?;
         let path = std::path::PathBuf::from(path);
         let file = match File::create(&path) {
             Ok(file) => file,
@@ -326,7 +326,7 @@ fn log() -> Option<&'static Mutex<Log>> {
         };
         let mut out = BufWriter::with_capacity(1 << 16, file);
         let _ = writeln!(out, "{HEADER}");
-        tracing::info!(path = %path.display(), "frame times: one line per present (LARP_FRAME_TIMES)");
+        tracing::info!(path = %path.display(), "frame times: one line per present (COGNAC_FRAME_TIMES)");
         let now = Instant::now();
         let (before, memory) = Totals::now();
         Some(Mutex::new(Log { out, first: now, written: now, before, memory, storms: 0, #[cfg(windows)] watch: faultsites::Watch::start() }))
@@ -351,8 +351,16 @@ pub(crate) fn frame(now: Instant, interval_us: Option<u32>) {
     };
     let storm = line.of.faults >= STORM_FAULTS && line.of.drawn >= STORM_DRAWS && log.storms < STORMS_SAID;
     #[cfg(windows)]
-    if let Some(watch) = log.watch.as_mut() {
-        watch.drain(line.frame, storm);
+    {
+        let activity = crate::memsrc::activity();
+        let report = storm || (line.of.drawn >= STORM_DRAWS && interval_us.unwrap_or(0) >= 150_000);
+        if report {
+            tracing::info!("fault activity frame {}: bytes [DS title, DS mip buffer, DS cache subset, save writes] {activity:?}",
+                line.frame);
+        }
+        if let Some(watch) = log.watch.as_mut() {
+            watch.drain(line.frame, report);
+        }
     }
     if storm {
         log.storms += 1;

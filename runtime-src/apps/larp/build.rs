@@ -37,12 +37,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 /// The commit the program is built from, for the first line of its log
-/// (`src/header.rs`): `LARP_COMMIT` where the build sets it (a source
+/// (`src/header.rs`): `COGNAC_COMMIT` where the build sets it (a source
 /// archive has no repository), else what git says of the checkout, with
 /// `-dirty` when tracked files differ from it. "unknown" without either.
 fn source_commit() {
-    println!("cargo:rerun-if-env-changed=LARP_COMMIT");
-    println!("cargo:rerun-if-env-changed=LARP_BUILD");
+    println!("cargo:rerun-if-env-changed=COGNAC_COMMIT");
+    println!("cargo:rerun-if-env-changed=COGNAC_BUILD");
     let git = |args: &[&str]| -> Option<String> {
         let out = Command::new("git").args(args).output().ok()?;
         let text = String::from_utf8(out.stdout).ok()?;
@@ -54,14 +54,14 @@ fn source_commit() {
             println!("cargo:rerun-if-changed={path}");
         }
     }
-    let commit = std::env::var("LARP_COMMIT").ok().filter(|c| !c.trim().is_empty()).or_else(|| {
+    let commit = std::env::var("COGNAC_COMMIT").ok().filter(|c| !c.trim().is_empty()).or_else(|| {
         let commit = git(&["rev-parse", "--short=12", "HEAD"])?;
         let dirty = Command::new("git").args(["diff", "--quiet", "HEAD"]).status().is_ok_and(|s| !s.success());
         Some(if dirty { format!("{commit}-dirty") } else { commit })
     });
     let commit = commit.unwrap_or_else(|| "unknown".to_owned());
     let commit: String = commit.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')).collect();
-    println!("cargo:rustc-env=LARP_COMMIT_BUILT={commit}");
+    println!("cargo:rustc-env=COGNAC_COMMIT_BUILT={commit}");
 }
 
 #[path = "build_support/shader_sources.rs"]
@@ -74,20 +74,20 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     source_commit();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        println!("cargo:rerun-if-changed=victoria.rc");
-        println!("cargo:rerun-if-changed=VictoriaEngine.ico");
+        println!("cargo:rerun-if-changed=cognac.rc");
+        println!("cargo:rerun-if-changed=Cognac.ico");
         println!("cargo:rerun-if-env-changed=RC");
-        let res = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("victoria.res");
+        let res = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("cognac.res");
         let rc = std::env::var_os("RC").unwrap_or_else(|| "rc.exe".into());
-        let status = Command::new(rc).args(["/nologo", "/fo"]).arg(&res).arg("victoria.rc")
+        let status = Command::new(rc).args(["/nologo", "/fo"]).arg(&res).arg("cognac.rc")
             .status().expect("Set RC to the Windows SDK rc.exe path");
-        assert!(status.success(), "VictoriaEngine version resources");
-        println!("cargo:rustc-link-arg-bin=VictoriaEngine={}", res.display());
+        assert!(status.success(), "Cognac version resources");
+        println!("cargo:rustc-link-arg-bin=Cognac={}", res.display());
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
         // A `winmm.dll` proxy beside the program is loaded by `mods::load_all`,
         // not while Windows starts the process: mods that read the host's
-        // name then see `LARP_HOST_NAME` (`src/host_name.rs`).
+        // name then see `COGNAC_HOST_NAME` (`src/host_name.rs`).
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winmm.dll");
         // Windows reads `D3D12SDKVersion` when `d3d12.dll` is loaded: on
         // its first use, after `agility::choose` set it in `main`.
@@ -189,7 +189,7 @@ fn compile(
     if let Some(size) = heap_size {
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
-        command.arg(format!("-DLARP_VIEW_HEAP_SIZE={size}u"));
+        command.arg(format!("-DCOGNAC_VIEW_HEAP_SIZE={size}u"));
     }
     let run = command
         .arg(from)
@@ -208,7 +208,7 @@ fn compile(
 /// `191ecaed66eea3b1`, so the default four workers stay near 1 GB. (#249 is the
 /// driver's compiler at runtime, not dxc.)
 fn parallel_jobs() -> usize {
-    if let Ok(val) = std::env::var("LARP_DXC_JOBS")
+    if let Ok(val) = std::env::var("COGNAC_DXC_JOBS")
         && let Ok(n) = val.trim().parse::<usize>()
     {
         return n.clamp(1, 16);
@@ -224,7 +224,7 @@ fn replacements() {
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
-    println!("cargo:rerun-if-env-changed=LARP_DXC_JOBS");
+    println!("cargo:rerun-if-env-changed=COGNAC_DXC_JOBS");
     // The compiler is an input too: a newer dxc can emit different DXIL, and
     // an output kept from the old one would never be rebuilt. The compiler's
     // file is watched (`dxc` finds the one a bare name has on the path, and

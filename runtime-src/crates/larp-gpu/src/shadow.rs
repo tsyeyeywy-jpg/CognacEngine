@@ -288,10 +288,10 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 16
 }
 
-/// `LARP_UMA_SINGLE_COPY=1`: opt-in single-copy shadow buffers on UMA hosts.
+/// `COGNAC_UMA_SINGLE_COPY=1`: opt-in single-copy shadow buffers on UMA hosts.
 fn uma_single_copy() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_UMA_SINGLE_COPY").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("COGNAC_UMA_SINGLE_COPY").is_some_and(|v| v == "1"))
 }
 
 /// A buffer of `size` bytes in the card's memory for a title buffer's
@@ -306,7 +306,7 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     let host = host()?;
     if uma_single_copy() && host.is_uma() {
         static SAID: Once = Once::new();
-        SAID.call_once(|| tracing::info!("host copy: single-copy UMA mode active (LARP_UMA_SINGLE_COPY=1)"));
+        SAID.call_once(|| tracing::info!("host copy: single-copy UMA mode active (COGNAC_UMA_SINGLE_COPY=1)"));
         return None;
     }
     if !host.card_ready() {

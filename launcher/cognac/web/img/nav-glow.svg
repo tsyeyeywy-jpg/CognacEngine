@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+  <!--
+    The glow at the bottom of the navigation rail (232 wide): two pools of warm light and three lines that sweep
+    up from the left. Everything fades to nothing at the top, so it sits on any dark panel; it is anchored to
+    the bottom edge and cut at the sides when the rail is narrower.
+  -->
+  <defs>
+    <radialGradient id="vn-honey" gradientUnits="userSpaceOnUse" cx="18" cy="214" r="170">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#ffd27a" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#ffd27a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vn-copper" gradientUnits="userSpaceOnUse" cx="226" cy="226" r="180">
+      <stop offset="0" stop-color="#c2532d" stop-opacity="0.36"/>
+      <stop offset="0.55" stop-color="#c2532d" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#c2532d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vn-line" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="232" y2="0">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0"/>
+      <stop offset="0.22" stop-color="#ffd27a"/>
+      <stop offset="0.6" stop-color="#f59e3b"/>
+      <stop offset="0.92" stop-color="#c2532d" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#c2532d" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="vn-fill" gradientUnits="userSpaceOnUse" x1="0" y1="96" x2="0" y2="200">
+      <stop offset="0" stop-color="#f59e3b" stop-opacity="0"/>
+      <stop offset="1" stop-color="#f59e3b" stop-opacity="0.16"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vn-honey)" d="M0 0H232V200H0Z"/>
+  <path fill="url(#vn-copper)" d="M0 0H232V200H0Z"/>
+  <path fill="url(#vn-fill)" d="M0 168C52 170 92 150 126 128S194 98 232 104V200H0Z"/>
+  <g fill="none" stroke="url(#vn-line)" stroke-linecap="round">
+    <path stroke-width="1.5" stroke-opacity="0.9" d="M0 168C52 170 92 150 126 128S194 98 232 104"/>
+    <path stroke-width="1" stroke-opacity="0.5" d="M0 182C58 186 100 168 136 148S198 122 232 130"/>
+    <path stroke-width="1" stroke-opacity="0.28" d="M0 194C64 198 108 184 146 168S202 148 232 156"/>
+  </g>
+</svg>

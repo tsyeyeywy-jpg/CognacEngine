@@ -31,7 +31,7 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let start = match std::env::var("LARP_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+    let start = match std::env::var("COGNAC_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "" | "0" | "off" => Size::Off,
         "mini" | "small" => Size::Small,
         _ => Size::Medium,
@@ -100,7 +100,7 @@ pub fn set_size(size: Size) {
     TOGGLES.store((old / 3 + 1) * 3 + size as u32, Ordering::Release);
     super::painted::sized(size);
     super::hide_corner();
-    super::victoria::changed(size == Size::Medium);
+    super::cognac::changed(size == Size::Medium);
 }
 
 pub(super) fn session() -> u32 {
@@ -138,7 +138,7 @@ pub(crate) fn presented() {
 /// The frame meter's latest second: busy share, mean interval, and CPU submission preparation.
 pub(crate) fn second(busy: Option<f64>, mean_ms: f64, prep_ms: f64) {
     if size() == Size::Medium {
-        super::victoria::second(busy, mean_ms, prep_ms);
+        super::cognac::second(busy, mean_ms, prep_ms);
     }
 }
 
@@ -148,16 +148,16 @@ pub(crate) fn frame(interval: Option<u32>) {
         Size::Off => {}
         Size::Small => super::painted::frame(PRESENTS.load(Ordering::Relaxed)),
         Size::Medium => {
-            let timing = super::victoria::timing_start(true);
-            super::victoria::frame(interval);
-            super::victoria::timing_end(timing);
+            let timing = super::cognac::timing_start(true);
+            super::cognac::frame(interval);
+            super::cognac::timing_end(timing);
         }
     }
 }
 
 /// Host-measured time a title thread blocked on a full streaming queue.
 pub fn streaming_waited(us: u64) {
-    super::victoria::streaming_waited(us);
+    super::cognac::streaming_waited(us);
 }
 
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9

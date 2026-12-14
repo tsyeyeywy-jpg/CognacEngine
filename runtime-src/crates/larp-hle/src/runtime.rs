@@ -124,21 +124,21 @@ impl Title {
     /// The layer's settings file for the title (`crate::settings`): beside
     /// the saves.
     pub fn settings_file(&self) -> PathBuf {
-        profile_path(&self.storage, std::env::var("LARP_CITY_FPS").ok().as_deref())
+        profile_path(&self.storage, std::env::var("COGNAC_CITY_FPS").ok().as_deref())
     }
 }
 
 // Select a sibling, never rewrite the ordinary settings to switch profile.
 // Saves, caches and control mappings keep the same parent directory.
-// `LARP_CITY_FPS=1` is the reduced city profile (settings-fps.ini);
-// `LARP_CITY_FPS=quality` the city profile with the ordinary look
+// `COGNAC_CITY_FPS=1` is the reduced city profile (settings-fps.ini);
+// `COGNAC_CITY_FPS=quality` the city profile with the ordinary look
 // (settings-quality.ini: in the 12 and 13 December runs the reduced one's
 // frames took as long as the ordinary one's at the same draw counts, and it
 // moved texture and detail switches closer to the camera);
-// `LARP_CITY_FPS=ab` a copy the launcher of a measuring run makes of the
+// `COGNAC_CITY_FPS=ab` a copy the launcher of a measuring run makes of the
 // quality one (settings-ab.ini), which that run's script of `set` steps
 // writes as it changes options, so neither profile is written by it;
-// `LARP_CITY_FPS=25` the quality one with two of the title's own costs
+// `COGNAC_CITY_FPS=25` the quality one with two of the title's own costs
 // lowered (settings-25.ini: ray-traced shadows of moving objects off, about
 // 2 to 2.5 ms a frame in the 13 December measuring run, and the water
 // reflection at the title's own 512x256 where the quality one has 1024x512).

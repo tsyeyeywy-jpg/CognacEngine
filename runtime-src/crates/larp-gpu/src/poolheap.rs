@@ -409,7 +409,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         // buffers; with a host copy each they are committed and tagged by
         // `crate::resource` (`residency::for_texture_flags`), placed here
         // they take their heap's priority, which is theirs (high) unless
-        // turned off (`residency::alias_pool`, LARP_RESIDENCY_ALIAS_POOL=0).
+        // turned off (`residency::alias_pool`, COGNAC_RESIDENCY_ALIAS_POOL=0).
         if crate::residency::alias_pool() {
             crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
         }

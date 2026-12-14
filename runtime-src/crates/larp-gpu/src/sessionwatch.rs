@@ -26,7 +26,7 @@
 //!
 //! The figures are read only when a line needs them ([`Watch::feed`]'s
 //! `figures`), so a second with no line costs a few float operations.
-//! `LARP_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none.
+//! `COGNAC_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -313,7 +313,7 @@ impl Watch {
             )
         });
         lines.push(Line::Info(format!(
-            "session watch (LARP_SESSION_WATCH=0 for none): minute {}: {world}{best}; MB and counts now, with the change since \
+            "session watch (COGNAC_SESSION_WATCH=0 for none): minute {}: {world}{best}; MB and counts now, with the change since \
              the last line: {}",
             self.minutes,
             all(self.last.as_deref(), &now),
@@ -373,7 +373,7 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| flag_on(std::env::var_os("LARP_SESSION_WATCH").as_deref()))
+    *ON.get_or_init(|| flag_on(std::env::var_os("COGNAC_SESSION_WATCH").as_deref()))
 }
 
 /// How the front end reads the title's own memory (`larp_hle` `xmem`), for
@@ -390,7 +390,7 @@ pub struct TitleMemory {
     /// commit no memory of the process).
     pub physical: u64,
     /// What its reservations have committed; `None` where they are not
-    /// recorded (only with `LARP_TITLE_MEMORY=title`).
+    /// recorded (only with `COGNAC_TITLE_MEMORY=title`).
     pub reserved: Option<u64>,
 }
 

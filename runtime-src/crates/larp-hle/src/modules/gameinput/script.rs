@@ -1,4 +1,4 @@
-//! Scripted gamepad input, `LARP_INPUT_SCRIPT=<path>`: timed steps that
+//! Scripted gamepad input, `COGNAC_INPUT_SCRIPT=<path>`: timed steps that
 //! press host pad slot 0's buttons, sticks and triggers, for runs nobody
 //! plays. Slot 0 is then always connected: the script's state on top of the
 //! host pad there (buttons added, a stick or trigger the script sets taking
@@ -31,7 +31,7 @@
 //! once, at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
 //!
-//! `LARP_INPUT_LIVE=<path>`: steps taken while the run goes, from the lines
+//! `COGNAC_INPUT_LIVE=<path>`: steps taken while the run goes, from the lines
 //! appended to that file after the start (what it held before is not
 //! played), for finding the steps a script needs without a start per try.
 //! A line there is a `<what>` alone, done at once, or `+<seconds>s <what>`,
@@ -226,7 +226,7 @@ mod parse_tests {
     }
 }
 
-/// A line of the live file (`LARP_INPUT_LIVE`): how long after it is read
+/// A line of the live file (`COGNAC_INPUT_LIVE`): how long after it is read
 /// its step happens, and the step; `None` for a blank or comment line.
 fn live_step(line: &str) -> Result<Option<(Duration, What)>, String> {
     let line = line.trim_start_matches('\u{FEFF}').split('#').next().unwrap_or_default();
@@ -246,7 +246,7 @@ fn live_step(line: &str) -> Result<Option<(Duration, What)>, String> {
 /// How often the live file is looked at.
 const LIVE_LOOK: Duration = Duration::from_millis(50);
 
-/// The file steps are taken from while the run goes (`LARP_INPUT_LIVE`).
+/// The file steps are taken from while the run goes (`COGNAC_INPUT_LIVE`).
 struct Live {
     path: std::path::PathBuf,
     /// The bytes of the file already taken.
@@ -475,10 +475,10 @@ fn process_start() -> Instant {
     }
 }
 
-/// The steps of the script `LARP_INPUT_SCRIPT` names; none when it is
+/// The steps of the script `COGNAC_INPUT_SCRIPT` names; none when it is
 /// unset, unreadable or has a bad line.
 fn script_steps() -> Option<Vec<Step>> {
-    let path = std::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty())?;
+    let path = std::env::var_os("COGNAC_INPUT_SCRIPT").filter(|p| !p.is_empty())?;
     let path = std::path::PathBuf::from(path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -503,12 +503,12 @@ fn script_steps() -> Option<Vec<Step>> {
     }
 }
 
-/// The host's input, with the script `LARP_INPUT_SCRIPT` names played on
-/// slot 0, and the steps appended to the file `LARP_INPUT_LIVE` names while
+/// The host's input, with the script `COGNAC_INPUT_SCRIPT` names played on
+/// slot 0, and the steps appended to the file `COGNAC_INPUT_LIVE` names while
 /// the run goes; the host's alone with neither.
 pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
     let steps = script_steps();
-    let live = std::env::var_os("LARP_INPUT_LIVE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+    let live = std::env::var_os("COGNAC_INPUT_LIVE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
     if steps.is_none() && live.is_none() {
         return host;
     }

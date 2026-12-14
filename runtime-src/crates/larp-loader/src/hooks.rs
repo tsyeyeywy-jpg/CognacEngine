@@ -105,7 +105,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x2215c35, WATCHDOG_TRAP],
         cause: "the title's 30-second watchdog ended the run because its main loop stood still (usually pipelines compiling for the first time, or a slow disk)",
-        what_helps: "start again: the pipelines compiled so far are kept. LARP_STACKS_AT_KILL=1 shows what stood still; LARP_TITLE_WATCHDOG=0 tells the watchdog to quit",
+        what_helps: "start again: the pipelines compiled so far are kept. COGNAC_STACKS_AT_KILL=1 shows what stood still; COGNAC_TITLE_WATCHDOG=0 tells the watchdog to quit",
     },
 ];
 
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn another_module_build_or_address_is_not_known() {
         // The same number in a module of ours, or in the host's, is not the title's.
-        assert!(known_end("larp.exe", 0x2279daa).is_none());
+        assert!(known_end("Cognac.exe", 0x2279daa).is_none());
         assert!(known_end("ntdll.dll", 0x2279daa).is_none());
         // Another build of the title has other code there.
         assert!(known_end("larp-image-0000000000000000.dll", 0x2279daa).is_none());

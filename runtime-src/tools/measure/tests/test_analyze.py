@@ -558,10 +558,10 @@ class AnalyzeTests(unittest.TestCase):
         summary = support.make_summary(
             larp=r"C:\Users\Alice\builds\larp.exe",
             env={
-                "LARP_DATA_DIR": r"D:\larp-measure\data",
-                "LARP_CONTACT": "alice@example.com",
-                "LARP_SHARE": r"\\fileserver\share\data",
-                "LARP_UPSCALER": "dlss",
+                "COGNAC_DATA_DIR": r"D:\larp-measure\data",
+                "COGNAC_CONTACT": "alice@example.com",
+                "COGNAC_SHARE": r"\\fileserver\share\data",
+                "COGNAC_UPSCALER": "dlss",
             },
             extra_args=r"--note 192.168.1.50 TESTHOST C:\Users\Alice\secret",
         )
@@ -576,10 +576,10 @@ class AnalyzeTests(unittest.TestCase):
         self.assertNotIn("larp-measure\\\\data", text)
         self.assertNotIn("C:\\\\", text)  # no absolute drive paths, even JSON-escaped
         self.assertNotIn("\\\\\\\\", text)  # no UNC paths
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<PATH>")
-        self.assertEqual(report["env"]["LARP_CONTACT"], "<EMAIL>")
-        self.assertEqual(report["env"]["LARP_SHARE"], "<UNC>")
-        self.assertEqual(report["env"]["LARP_UPSCALER"], "dlss")
+        self.assertEqual(report["env"]["COGNAC_DATA_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["COGNAC_CONTACT"], "<EMAIL>")
+        self.assertEqual(report["env"]["COGNAC_SHARE"], "<UNC>")
+        self.assertEqual(report["env"]["COGNAC_UPSCALER"], "dlss")
         self.assertEqual(report["identity"]["larp_name"], "larp.exe")
         self.assertIn("<IP>", report["extra_args"])
         self.assertIn("<HOST>", report["extra_args"])
@@ -603,7 +603,7 @@ class AnalyzeTests(unittest.TestCase):
             "/opt/larp/bin/larp": "<PATH>",
             "file:///home/alice/run.log": "<PATH>",
             "--cache /home/alice/cache --x": "--cache <USER> --x",
-            "LARP_DATA_DIR=/srv/larp/data": "LARP_DATA_DIR=<PATH>",
+            "COGNAC_DATA_DIR=/srv/larp/data": "COGNAC_DATA_DIR=<PATH>",
             "/home/alice/a -b/c --flag": "<USER> --flag",
             "--out=/home/alice/x --log /tmp/y": "--out=<USER> --log <PATH>",
         }
@@ -649,10 +649,10 @@ class AnalyzeTests(unittest.TestCase):
     def test_no_suffix_of_a_path_survives_punctuation_or_spaces(self):
         summary = support.make_summary(
             env={
-                "LARP_DATA_DIR": r"D:\private\project,secret\capture.csv",
-                "LARP_CACHE_DIR": r"C:\Users\alice\Work;confidential\capture.csv",
-                "LARP_SHADER_REPLACE": "/home/alice/My Documents/larp/cache",
-                "LARP_DLSS_PATH": r"E:\tools (x86)\dlss [old]\nvngx",
+                "COGNAC_DATA_DIR": r"D:\private\project,secret\capture.csv",
+                "COGNAC_CACHE_DIR": r"C:\Users\alice\Work;confidential\capture.csv",
+                "COGNAC_SHADER_REPLACE": "/home/alice/My Documents/larp/cache",
+                "COGNAC_DLSS_PATH": r"E:\tools (x86)\dlss [old]\nvngx",
             },
             extra_args=r"--out D:\private\project,secret\capture.csv --log /home/alice/My Documents/run.log",
         )
@@ -661,10 +661,10 @@ class AnalyzeTests(unittest.TestCase):
         for leak in ("alice", "private", "secret", "confidential", "capture.csv", "Documents", "cache", "tools (x86)",
                      "dlss [old]", "run.log"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<PATH>")
-        self.assertEqual(report["env"]["LARP_CACHE_DIR"], "<USER>")
-        self.assertEqual(report["env"]["LARP_SHADER_REPLACE"], "<USER>")
-        self.assertEqual(report["env"]["LARP_DLSS_PATH"], "<PATH>")
+        self.assertEqual(report["env"]["COGNAC_DATA_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["COGNAC_CACHE_DIR"], "<USER>")
+        self.assertEqual(report["env"]["COGNAC_SHADER_REPLACE"], "<USER>")
+        self.assertEqual(report["env"]["COGNAC_DLSS_PATH"], "<PATH>")
 
     def test_relative_paths_urls_and_ratios_are_kept(self):
         for text in ("tools/measure/out", "https://github.com/gamingwithhomie/larp/issues/663",
@@ -675,10 +675,10 @@ class AnalyzeTests(unittest.TestCase):
         summary = support.make_summary(
             larp="/home/alice/larp/target/release/larp",
             env={
-                "LARP_DATA_DIR": "/home/alice/.local/share/larp",
-                "LARP_CACHE_DIR": "/Users/alice/Library/Caches/larp",
-                "LARP_SHADER_REPLACE": "/mnt/c/Users/alice/larp/shader-replace",
-                "LARP_UPSCALER": "dlss",
+                "COGNAC_DATA_DIR": "/home/alice/.local/share/larp",
+                "COGNAC_CACHE_DIR": "/Users/alice/Library/Caches/larp",
+                "COGNAC_SHADER_REPLACE": "/mnt/c/Users/alice/larp/shader-replace",
+                "COGNAC_UPSCALER": "dlss",
             },
             extra_args="--save /home/alice/saves/slot1 --see https://github.com/gamingwithhomie/larp",
         )
@@ -686,13 +686,13 @@ class AnalyzeTests(unittest.TestCase):
         text = paths["report"].read_text(encoding="utf-8") + "\n" + (md or "")
         for leak in ("alice", "/home/", "/Users/", "/mnt/c"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_UPSCALER"], "dlss")
+        self.assertEqual(report["env"]["COGNAC_UPSCALER"], "dlss")
         self.assertIn("https://github.com/gamingwithhomie/larp", text)
 
     def test_forward_slash_paths_are_redacted(self):
         summary = support.make_summary(
             larp="C:/Users/bob/builds/larp.exe",
-            env={"LARP_DATA_DIR": "C:/Users/bob/data", "LARP_GAME_DIR": "D:/game"},
+            env={"COGNAC_DATA_DIR": "C:/Users/bob/data", "COGNAC_GAME_DIR": "D:/game"},
             extra_args="--cache C:/Users/bob/cache",
         )
         code, report, md, paths = self.run_case(summary=summary)
@@ -700,8 +700,8 @@ class AnalyzeTests(unittest.TestCase):
         text = paths["report"].read_text(encoding="utf-8") + "\n" + (md or "")
         for leak in ("bob", "C:/Users", "D:/game", "C:/Users/bob/cache"):
             self.assertNotIn(leak, text)
-        self.assertEqual(report["env"]["LARP_DATA_DIR"], "<USER>")
-        self.assertEqual(report["env"]["LARP_GAME_DIR"], "<PATH>")
+        self.assertEqual(report["env"]["COGNAC_DATA_DIR"], "<USER>")
+        self.assertEqual(report["env"]["COGNAC_GAME_DIR"], "<PATH>")
 
     def test_identity_hashes(self):
         files = {}

@@ -177,12 +177,12 @@ pub fn run(
     let paths = crate::default_paths(paths)?;
     // As the layer does, with our replacements (`shader_replace`).
     shader_replace::open().map_err(anyhow::Error::msg)?;
-    // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
+    // `COGNAC_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = host_max_wave_from_env(std::env::var("LARP_HOST_MAX_WAVE").ok().as_deref()) {
+    if let Some(n) = host_max_wave_from_env(std::env::var("COGNAC_HOST_MAX_WAVE").ok().as_deref()) {
         larp_shader::emit::set_host_max_wave(n);
     }
-    let nvidia = std::env::var("LARP_HOST_NVIDIA").ok().is_some_and(|v| {
+    let nvidia = std::env::var("COGNAC_HOST_NVIDIA").ok().is_some_and(|v| {
         let s = v.trim();
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
     });
@@ -579,9 +579,9 @@ fn check(
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
         t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
     }
-    // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
+    // `COGNAC_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
-        && let Ok(dir) = std::env::var("LARP_EMIT_DUMP")
+        && let Ok(dir) = std::env::var("COGNAC_EMIT_DUMP")
     {
         let name: String = label()
             .chars()
@@ -625,7 +625,7 @@ fn check(
                 .find(|l| l.contains("error"))
                 .unwrap_or(text.lines().next().unwrap_or(""))
                 .to_owned();
-            if let Ok(dir) = std::env::var("LARP_EMIT_DUMP") {
+            if let Ok(dir) = std::env::var("COGNAC_EMIT_DUMP") {
                 let n = t
                     .failed
                     .get(&format!("validator: {first}"))
@@ -826,7 +826,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Parses the `LARP_HOST_MAX_WAVE` override. Trim shell-added whitespace,
+/// Parses the `COGNAC_HOST_MAX_WAVE` override. Trim shell-added whitespace,
 /// as other LARP switches do.
 fn host_max_wave_from_env(value: Option<&str>) -> Option<u32> {
     value.and_then(|value| value.trim().parse().ok())

@@ -1,6 +1,6 @@
 //! Host pads through SDL3's gamepad API: XInput's pads, and those XInput
 //! does not see, the DualShock 4 and the DualSense over USB and Bluetooth.
-//! `SDL3.dll` is loaded at run time from the folder `LARP_SDL_PATH` names,
+//! `SDL3.dll` is loaded at run time from the folder `COGNAC_SDL_PATH` names,
 //! else from beside the executable; without it, or when SDL's gamepads do
 //! not start, the pads come from XInput (`super::host`). The keyboard is
 //! read as with XInput (`host::keys`).
@@ -141,10 +141,10 @@ api! {
 }
 
 impl Api {
-    /// `SDL3.dll` from `LARP_SDL_PATH`'s folder or the executable's, and its
+    /// `SDL3.dll` from `COGNAC_SDL_PATH`'s folder or the executable's, and its
     /// path.
     fn load() -> Result<(Api, PathBuf), String> {
-        let folder = match larp_core::config::env_path("LARP_SDL_PATH") {
+        let folder = match larp_core::config::env_path("COGNAC_SDL_PATH") {
             Some(folder) => folder,
             None => std::env::current_exe()
                 .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
@@ -158,7 +158,7 @@ impl Api {
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
         if module.is_null() {
             return Err(format!(
-                "SDL3.dll not loaded from {} ({}; LARP_SDL_PATH names its folder)",
+                "SDL3.dll not loaded from {} ({}; COGNAC_SDL_PATH names its folder)",
                 path.display(),
                 std::io::Error::last_os_error()
             ));

@@ -28,7 +28,7 @@ impl Vendor {
     }
 }
 
-/// The system larp.exe runs on.
+/// The system Cognac.exe runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
     Windows10,

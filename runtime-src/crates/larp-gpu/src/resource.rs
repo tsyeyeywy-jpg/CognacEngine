@@ -3348,14 +3348,14 @@ fn parse_texture_at_cache(raw: Option<&str>) -> bool {
     })
 }
 
-/// Opt-in per-thread cache for [`texture_at`] (`LARP_TEXTURE_AT_CACHE`, default
+/// Opt-in per-thread cache for [`texture_at`] (`COGNAC_TEXTURE_AT_CACHE`, default
 /// off / `0`; `1`/`on`/`true`/`yes` enables).
 fn texture_at_cache_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_texture_at_cache(std::env::var("LARP_TEXTURE_AT_CACHE").ok().as_deref());
+        let on = parse_texture_at_cache(std::env::var("COGNAC_TEXTURE_AT_CACHE").ok().as_deref());
         if on {
-            tracing::info!("resource: LARP_TEXTURE_AT_CACHE=1, per-thread texture_at cache enabled");
+            tracing::info!("resource: COGNAC_TEXTURE_AT_CACHE=1, per-thread texture_at cache enabled");
         }
         on
     })
@@ -3398,7 +3398,7 @@ impl TextureAtCache {
 /// The resource for a texture placed at `address` with the resource
 /// description `desc` (as words), made on first use.
 ///
-/// With `LARP_TEXTURE_AT_CACHE=1` (opt-in, default off), each recording thread
+/// With `COGNAC_TEXTURE_AT_CACHE=1` (opt-in, default off), each recording thread
 /// caches canonicalized `(address, placed_desc_key(desc)) -> This` entries
 /// locally to avoid locking `PLACED_TEXTURES` and walking its 15-word
 /// `BTreeMap` on repeated draws. `PLACED_TEXTURES` is append-only for the

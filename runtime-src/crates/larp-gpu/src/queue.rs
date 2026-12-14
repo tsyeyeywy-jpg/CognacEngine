@@ -1927,7 +1927,7 @@ mod tests {
         use std::time::{Duration, Instant};
         const LANDING: Duration = Duration::from_millis(150);
         crate::host::host().expect("a D3D12 device");
-        assert!(crate::host::late(), "flights are settled only with late submission (LARP_GPU_TIMING unset)");
+        assert!(crate::host::late(), "flights are settled only with late submission (COGNAC_GPU_TIMING unset)");
         crate::host::set_line_landing(true);
         let landed = std::thread::spawn(|| {
             std::thread::sleep(LANDING);

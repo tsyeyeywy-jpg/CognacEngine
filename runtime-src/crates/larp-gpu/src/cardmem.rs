@@ -264,10 +264,10 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 /// title's resources share pages (`crate::poolheap`): on a card whose
 /// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
 /// so a card with room keeps a host copy of its own for each resource.
-/// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// `COGNAC_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_ALIAS_SHARE").as_deref() {
+        std::sync::LazyLock::new(|| match std::env::var("COGNAC_ALIAS_SHARE").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             _ => None,
@@ -291,11 +291,11 @@ pub(crate) fn share_pool() -> bool {
 /// (`crate::copyheaps`): on an AMD card whose budget is under
 /// [`SHARE_UNDER`], on Windows ([`packs_on`]), where a committed buffer of
 /// 64 KiB takes 256 KiB. Packing saves memory and nothing else, so other
-/// cards make each copy committed. `LARP_PACK_COPIES=1` or `0` says it for
+/// cards make each copy committed. `COGNAC_PACK_COPIES=1` or `0` says it for
 /// the run, whatever the card.
 pub(crate) fn pack_copies() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
+        std::sync::LazyLock::new(|| match std::env::var("COGNAC_PACK_COPIES").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             _ => None,
@@ -316,7 +316,7 @@ pub(crate) fn pack_copies() -> bool {
 /// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
 /// [`SHARE_UNDER`], on Windows' own driver. Under Wine the calls go to
 /// vkd3d-proton, whose small committed buffers were not measured, so there
-/// each copy stays committed (`LARP_PACK_COPIES=1` still packs them).
+/// each copy stays committed (`COGNAC_PACK_COPIES=1` still packs them).
 fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
     amd && !wine && budget < SHARE_UNDER
 }

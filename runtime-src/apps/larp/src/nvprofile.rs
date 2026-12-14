@@ -1,4 +1,4 @@
-//! `VictoriaEngine nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
+//! `Cognac nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
 //!
 //! Ported from Darner (`nvprofile.rs`, GPL-3.0-or-later).
 //! The driver keeps the compiled code of every pipeline in a heap of 512 MiB by default.
@@ -16,7 +16,7 @@
 //! without the driver's cache: on an RTX 3060 (610.88) 200 graphics pipelines took 4.4 ms each
 //! from their blobs with that cache deleted, 0.4 ms with it warm and 118 ms compiled with
 //! neither. The driver writes each load into its cache all the same, maps every file of it into
-//! the process whole, and one PC's files for VictoriaEngine.exe had grown to 8 and 4 GiB: about 8 GB of
+//! the process whole, and one PC's files for Cognac.exe had grown to 8 and 4 GiB: about 8 GB of
 //! that PC's 32 held twice, read back from the disk under memory pressure while a pipeline was
 //! made (`larp_gpu`'s `drivercache` says so in `play.log`). Off, a load from a blob costs about
 //! 4 ms more; a pipeline with no blob yet is compiled once, as with a cold cache, and kept by larp.
@@ -46,7 +46,7 @@ pub const SHADER_CACHE_SETTING: u32 = 0x0019_8FFF;
 pub const VRR_FEATURE_SETTING: u32 = 0x1094_F157;
 pub const VRR_REQUEST_SETTING: u32 = 0x1094_F1F7;
 /// Our profile's name.
-pub const PROFILE: &str = "VictoriaEngine (shader heap)";
+pub const PROFILE: &str = "Cognac (shader heap)";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
 
@@ -135,17 +135,17 @@ pub fn bytes_of(mb: u32) -> u32 {
     mb << 20
 }
 
-/// Capture the real executable before `LARP_HOST_NAME` masks it for mods.
+/// Capture the real executable before `COGNAC_HOST_NAME` masks it for mods.
 pub fn own_name() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "VictoriaEngine.exe".to_owned())
+        .unwrap_or_else(|| "Cognac.exe".to_owned())
 }
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let candidates = std::iter::once("VictoriaEngine.exe")
+    let candidates = std::iter::once("Cognac.exe")
         .chain(own)
         .chain(extra.iter().map(String::as_str));
     for name in candidates {
@@ -624,7 +624,7 @@ pub fn install(mb: Option<u32>, cache_mb: Option<u32>, driver_cache: Option<bool
         Some(true) => println!("the driver's own shader cache is on again for these executables."),
         None => {}
     }
-    println!("Start the game again for it to apply; `VictoriaEngine nv-profile --remove` takes it away.");
+    println!("Start the game again for it to apply; `Cognac nv-profile --remove` takes it away.");
     Ok(())
 }
 
@@ -674,24 +674,24 @@ mod tests {
 
     #[test]
     fn status_distinguishes_two_installations_from_the_bare_name() {
-        let own = r"C:\Games\VictoriaEngine.exe";
-        let extra = [r"D:\Games\VictoriaEngine.exe".to_owned(), "VictoriaEngine.exe".to_owned()];
-        assert_eq!(status_names(own, &extra).unwrap(), [own, r"D:\Games\VictoriaEngine.exe", "VictoriaEngine.exe"]);
-        assert_eq!(exe_names(Some(own), &extra), ["VictoriaEngine.exe"]); // --mb still registers basenames
+        let own = r"C:\Games\Cognac.exe";
+        let extra = [r"D:\Games\Cognac.exe".to_owned(), "Cognac.exe".to_owned()];
+        assert_eq!(status_names(own, &extra).unwrap(), [own, r"D:\Games\Cognac.exe", "Cognac.exe"]);
+        assert_eq!(exe_names(Some(own), &extra), ["Cognac.exe"]); // --mb still registers basenames
     }
 
     #[test]
     fn driver_keys_use_dos_and_unc_paths_without_verbatim_prefixes() {
         for (input, expected) in [
-            (r"\\?\C:\Games ü\VictoriaEngine.exe", r"C:\Games ü\VictoriaEngine.exe"),
-            ("C:/Games ü/VictoriaEngine.exe", r"C:\Games ü\VictoriaEngine.exe"),
-            (r"\\?\UNC\server\share\VictoriaEngine.exe", r"\\server\share\VictoriaEngine.exe"),
-            ("//server/share/VictoriaEngine.exe", r"\\server\share\VictoriaEngine.exe"),
+            (r"\\?\C:\Games ü\Cognac.exe", r"C:\Games ü\Cognac.exe"),
+            ("C:/Games ü/Cognac.exe", r"C:\Games ü\Cognac.exe"),
+            (r"\\?\UNC\server\share\Cognac.exe", r"\\server\share\Cognac.exe"),
+            ("//server/share/Cognac.exe", r"\\server\share\Cognac.exe"),
             ("runner", "runner.exe"),
         ] {
             assert_eq!(lookup_name(input).unwrap(), expected);
         }
-        for invalid in [r"C:VictoriaEngine.exe", r"\Games\VictoriaEngine.exe", r"\\.\pipe\larp", r"\\?\GLOBALROOT\Device\larp", r"\\?\C:\Games.\VictoriaEngine.exe", "foo\0bar.exe"] {
+        for invalid in [r"C:Cognac.exe", r"\Games\Cognac.exe", r"\\.\pipe\larp", r"\\?\GLOBALROOT\Device\larp", r"\\?\C:\Games.\Cognac.exe", "foo\0bar.exe"] {
             assert!(lookup_name(invalid).is_err(), "{invalid:?}");
         }
     }
@@ -705,11 +705,11 @@ mod tests {
 
     #[test]
     fn the_effective_match_is_not_replaced_by_the_install_targets_match() {
-        let path = r"C:\Games\VictoriaEngine.exe";
+        let path = r"C:\Games\Cognac.exe";
         let app = |id, name: &str| MatchedApp { profile: std::ptr::without_provenance_mut(id), name: name.to_owned() };
         for (actual, bare, same) in [(1, 2, false), (2, 1, false), (1, 1, true), (0, 1, false), (1, 0, false), (0, 0, true)] {
             let (found, can_install) = effective_application(path, |key| {
-                let id = if key == path { actual } else { assert_eq!(key, "VictoriaEngine.exe"); bare };
+                let id = if key == path { actual } else { assert_eq!(key, "Cognac.exe"); bare };
                 Ok((id != 0).then(|| app(id, key)))
             }).unwrap();
             assert_eq!(found.as_ref().map(|a| a.name.as_str()), (actual != 0).then_some(path));

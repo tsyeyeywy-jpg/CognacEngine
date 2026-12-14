@@ -142,7 +142,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(launcher.normalise({"preset": "rtx2060"})["preset"], "")
         self.assertEqual(set(launcher.PRESET_LABELS), set(launcher.CHOICES["preset"]))
         # Every preset the Settings page offers is one the script takes. The script may know more: rtx3060-next is
-        # the VICTORA launcher's (launcher/victora/backend/config.py), not this page's.
+        # the COGNAC launcher's (launcher/cognac/backend/config.py), not this page's.
         text = (ROOT / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
         accepted = re.search(r"\[ValidateSet\(([^)]*)\)\]\[string\]\$Preset", text)
         self.assertIsNotNone(accepted, "play-d3d12.ps1 lists its presets")

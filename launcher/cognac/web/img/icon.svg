@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="vi-title">
+  <title id="vi-title">Cognac Launcher</title>
+  <!--
+    The application icon: the emblem of logo.svg at 0.75 on a rounded graphite tile with a warm glow inside.
+    tools/make_icon.py draws this same picture (TILE_*, EMBLEM) into cognac.ico and cognac-256.png.
+  -->
+  <defs>
+    <linearGradient id="vi-tile" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="256">
+      <stop offset="0" stop-color="#2a2420"/>
+      <stop offset="0.55" stop-color="#171411"/>
+      <stop offset="1" stop-color="#0c0a09"/>
+    </linearGradient>
+    <radialGradient id="vi-floor" gradientUnits="userSpaceOnUse" cx="128" cy="292" r="190">
+      <stop offset="0" stop-color="#c2532d" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#c2532d" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="vi-glow" gradientUnits="userSpaceOnUse" cx="140" cy="124" r="122">
+      <stop offset="0" stop-color="#f59e3b" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#f59e3b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="vi-edge" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="256">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.09"/>
+    </linearGradient>
+    <linearGradient id="vi-ring" gradientUnits="userSpaceOnUse" x1="36" y1="24" x2="220" y2="232">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="0.5" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vi-liquid" gradientUnits="userSpaceOnUse" x1="0" y1="136" x2="0" y2="188">
+      <stop offset="0" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vi-surface" gradientUnits="userSpaceOnUse" x1="68" y1="0" x2="188" y2="0">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#fff1d6"/>
+      <stop offset="1" stop-color="#ffd27a" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+  <rect id="vi-tile-shape" width="256" height="256" rx="58" fill="url(#vi-tile)"/>
+  <rect width="256" height="256" rx="58" fill="url(#vi-floor)"/>
+  <rect width="256" height="256" rx="58" fill="url(#vi-glow)"/>
+  <rect x="1" y="1" width="254" height="254" rx="57" fill="none" stroke="url(#vi-edge)" stroke-width="2"/>
+  <g id="vi-emblem" transform="translate(43 32) scale(0.75)">
+    <path fill="url(#vi-ring)" d="M190 34.73A112 112 0 1 0 190 221.27V168.4A74 74 0 1 1 190 87.6Z"/>
+    <path fill="url(#vi-liquid)" d="M68.54 136H187.46A60 60 0 0 1 68.54 136Z"/>
+    <path fill="url(#vi-surface)" d="M68.54 136H187.46A60 60 0 0 1 186.09 143H69.91A60 60 0 0 1 68.54 136Z"/>
+  </g>
+</svg>

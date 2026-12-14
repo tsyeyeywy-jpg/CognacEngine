@@ -1949,11 +1949,11 @@ mod tests {
         assert_eq!(px[(80 * w + 84) as usize], [255; 4]);
     }
 
-    /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
+    /// A picture of the look in `COGNAC_MENU_SHOT` (a .ppm file), to compare with Darner's.
     #[test]
-    #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
+    #[ignore = "writes a picture; run with COGNAC_MENU_SHOT"]
     fn look_picture() {
-        let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
+        let Some(path) = std::env::var_os("COGNAC_MENU_SHOT") else { return };
         let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in px {

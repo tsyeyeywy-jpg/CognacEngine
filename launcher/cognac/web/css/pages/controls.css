@@ -1,0 +1,478 @@
+/* Cognac Launcher — page "Управление" (owner: CONTROLS). Styles only inside .page-controls and inside the
+   page's own rebinding dialog (.page-controls-dialog: a <dialog> the modal puts on <body>), with the tokens of tokens.css. */
+
+.page-controls .ctl-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  min-width: 0;
+}
+
+.page-controls .ctl-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--s-3);
+}
+
+/* ---------------------------------------------------------------- notes and small text */
+
+.page-controls .ctl-note,
+.page-controls-dialog .ctl-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  max-width: 78ch;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: 1.45;
+}
+
+.page-controls .ctl-note .icon,
+.page-controls-dialog .ctl-note .icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.1rem;
+  color: var(--info);
+}
+
+.page-controls .ctl-note[data-tone="ok"],
+.page-controls-dialog .ctl-note[data-tone="ok"],
+.page-controls .ctl-note[data-tone="ok"] .icon,
+.page-controls-dialog .ctl-note[data-tone="ok"] .icon {
+  color: var(--ok);
+}
+
+.page-controls .ctl-note[data-tone="warn"],
+.page-controls-dialog .ctl-note[data-tone="warn"],
+.page-controls .ctl-note[data-tone="warn"] .icon,
+.page-controls-dialog .ctl-note[data-tone="warn"] .icon {
+  color: var(--warn);
+}
+
+.page-controls .ctl-notes,
+.page-controls-dialog .ctl-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.page-controls .ctl-notes:empty,
+.page-controls-dialog .ctl-notes:empty {
+  display: none;
+}
+
+.page-controls .ctl-small {
+  max-width: 78ch;
+  color: var(--text-3);
+  font-size: var(--text-s);
+  line-height: 1.45;
+}
+
+/* ---------------------------------------------------------------- what the game gets */
+
+.page-controls .ctl-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.page-controls .ctl-words li {
+  max-width: 100%;
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xs);
+  background: var(--well);
+  color: var(--text-2);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- a control with its reset button */
+
+.page-controls .ctl-control {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page-controls .ctl-control > .slider {
+  width: 19rem;
+  max-width: 100%;
+}
+
+.page-controls .ctl-reset.is-hidden {
+  visibility: hidden;
+}
+
+/* ---------------------------------------------------------------- key caps */
+
+.page-controls .ctl-cap,
+.page-controls-dialog .ctl-cap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.page-controls .ctl-cap__ru,
+.page-controls-dialog .ctl-cap__ru {
+  color: var(--text-3);
+  font-family: var(--font-body);
+  font-size: var(--text-xs);
+}
+
+.page-controls .ctl-cap--big .kbd,
+.page-controls-dialog .ctl-cap--big .kbd {
+  min-width: 2.75rem;
+  height: 2.75rem;
+  padding: 0 0.75rem;
+  font-size: var(--text-l);
+}
+
+/* ---------------------------------------------------------------- the key tables */
+
+.page-controls .ctl-search {
+  width: 17rem;
+  max-width: 100%;
+}
+
+.page-controls .ctl-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+  min-width: 0;
+}
+
+.page-controls .ctl-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.page-controls .ctl-group__title {
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.page-controls .ctl-act {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 13rem;
+}
+
+.page-controls .ctl-act__name {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: 500;
+}
+
+.page-controls .ctl-act__other {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  color: var(--text-3);
+  font-size: var(--text-s);
+}
+
+.page-controls .ctl-act__other .icon {
+  flex: none;
+  width: 0.9rem;
+  height: 0.9rem;
+  margin-top: 0.15rem;
+}
+
+.page-controls .ctl-act__note {
+  max-width: 60ch;
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.page-controls .ctl-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.page-controls .ctl-keys__caps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s-2);
+}
+
+.page-controls .ctl-keys.is-changed .kbd {
+  border-color: rgb(var(--accent-rgb) / 0.7);
+  box-shadow: 0 0 0 1px rgb(var(--accent-rgb) / 0.25), 0 0 14px rgb(var(--accent-rgb) / 0.22);
+  color: var(--accent-text);
+}
+
+.page-controls .ctl-keys__default {
+  color: var(--text-3);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.page-controls .ctl-padcell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.page-controls .ctl-padcell__button {
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.page-controls .ctl-padcell__same {
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+/* ---------------------------------------------------------------- the remap list */
+
+.page-controls .ctl-remap__text {
+  display: block;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--well);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.page-controls .ctl-remap__text.is-empty {
+  color: var(--text-3);
+}
+
+.page-controls .ctl-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.page-controls .ctl-paste {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  width: 100%;
+}
+
+.page-controls .ctl-paste > .input {
+  flex: 1 1 18rem;
+}
+
+/* ---------------------------------------------------------------- gamepads */
+
+.page-controls .ctl-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(10rem, 100%), 1fr));
+  gap: var(--s-3);
+}
+
+.page-controls .ctl-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+  color: var(--text-3);
+}
+
+.page-controls .ctl-slot[data-on] {
+  border-color: rgb(var(--ok-rgb) / 0.35);
+  color: var(--text);
+}
+
+.page-controls .ctl-slot__head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-controls .ctl-slot__head .icon {
+  width: 1.15rem;
+  height: 1.15rem;
+}
+
+.page-controls .ctl-slot[data-on] .ctl-slot__head .icon {
+  color: var(--ok);
+}
+
+.page-controls .ctl-slot__name {
+  font-family: var(--font-display);
+  font-weight: 500;
+}
+
+.page-controls .ctl-build + .ctl-build {
+  margin-top: var(--s-4);
+}
+
+.page-controls .ctl-build .ctl-group__title {
+  margin-bottom: var(--s-2);
+}
+
+.page-controls .ctl-path {
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- the rebinding dialog (a <dialog> on <body>) */
+.page-controls-dialog .ctl-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-controls-dialog .ctl-both {
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+.page-controls-dialog .ctl-both strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.page-controls-dialog .ctl-capture__pad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2);
+  min-height: 9.5rem;
+  padding: var(--s-5);
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--r-m);
+  background: var(--well);
+  color: var(--text-2);
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--t-2) var(--ease), box-shadow var(--t-2) var(--ease);
+}
+
+.page-controls-dialog .ctl-capture__pad:focus,
+.page-controls-dialog .ctl-capture__pad:focus-visible {
+  outline: none;
+  border-color: rgb(var(--accent-rgb) / 0.85);
+  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.22), inset 0 0 2rem rgb(var(--accent-rgb) / 0.12);
+}
+
+.page-controls-dialog .ctl-capture__icons {
+  display: flex;
+  gap: var(--s-2);
+  color: var(--accent-text);
+}
+
+.page-controls-dialog .ctl-capture__icons .icon {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.page-controls-dialog .ctl-capture__big {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--title-m);
+}
+
+.page-controls-dialog .ctl-capture__pad:focus .ctl-capture__big {
+  animation: ctl-blink 1.4s var(--ease) infinite;
+}
+
+@keyframes ctl-blink {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+html[data-motion="off"] .page-controls-dialog .ctl-capture__pad:focus .ctl-capture__big {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-controls-dialog .ctl-capture__pad:focus .ctl-capture__big {
+    animation: none;
+  }
+}
+
+.page-controls-dialog .ctl-capture__small {
+  max-width: 44ch;
+  color: var(--text-3);
+  font-size: var(--text-s);
+}
+
+.page-controls-dialog .ctl-capture__msg {
+  min-height: 1.4em;
+  color: var(--warn);
+  font-size: var(--text-s);
+}
+
+.page-controls-dialog .ctl-chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  color: var(--text);
+}
+
+.page-controls-dialog .ctl-chosen > .icon {
+  color: var(--text-3);
+}
+
+.page-controls-dialog .ctl-chosen__does {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-size: var(--title-s);
+}
+
+.page-controls-dialog .ctl-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.page-controls-dialog .ctl-change {
+  display: grid;
+  grid-template-columns: minmax(3.5rem, auto) 1fr;
+  align-items: start;
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--tile);
+}
+
+.page-controls-dialog .ctl-change__was {
+  color: var(--text-3);
+  font-size: var(--text-s);
+}
+
+.page-controls-dialog .ctl-change__now {
+  color: var(--text);
+}

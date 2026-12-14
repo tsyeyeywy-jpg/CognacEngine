@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>COGNAC</title>
+  <!-- The emblem of img/logo.svg: the C, the liquid in it and the light line along the liquid's surface. -->
+  <defs>
+    <linearGradient id="vf-ring" gradientUnits="userSpaceOnUse" x1="36" y1="24" x2="220" y2="232">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="0.5" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vf-liquid" gradientUnits="userSpaceOnUse" x1="0" y1="136" x2="0" y2="188">
+      <stop offset="0" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vf-surface" gradientUnits="userSpaceOnUse" x1="68" y1="0" x2="188" y2="0">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#fff1d6"/>
+      <stop offset="1" stop-color="#ffd27a" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vf-ring)" d="M190 34.73A112 112 0 1 0 190 221.27V168.4A74 74 0 1 1 190 87.6Z"/>
+  <path fill="url(#vf-liquid)" d="M68.54 136H187.46A60 60 0 0 1 68.54 136Z"/>
+  <path fill="url(#vf-surface)" d="M68.54 136H187.46A60 60 0 0 1 186.09 143H69.91A60 60 0 0 1 68.54 136Z"/>
+</svg>

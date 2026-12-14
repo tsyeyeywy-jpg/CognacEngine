@@ -343,8 +343,8 @@ pub(crate) fn probe_view_limit() {
         // have `PORTABLE_VIEWS` (1,000,000) slot indices built in (null slot 999,999, title
         // end 606,782, heap view 606,783). Giving AMD `UNCAPPED_VIEWS` (2,097,152) shifted
         // those slots so lighting & RT shadows read garbage and rendered pitch black!
-        // `LARP_VIEW_HEAP=uncapped` opts back into the larger heap if needed.
-        let uncapped = std::env::var("LARP_VIEW_HEAP")
+        // `COGNAC_VIEW_HEAP=uncapped` opts back into the larger heap if needed.
+        let uncapped = std::env::var("COGNAC_VIEW_HEAP")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("uncapped"));
         // Other vendors keep the larger heap when every replacement has its
         // variant for it (as before the port).
@@ -353,7 +353,7 @@ pub(crate) fn probe_view_limit() {
         if uncapped && missing_wide_variants > 0 {
             tracing::warn!(
                 missing_wide_variants,
-                "LARP_VIEW_HEAP=uncapped: {missing_wide_variants} replacement shaders have no variant for the larger heap; \
+                "COGNAC_VIEW_HEAP=uncapped: {missing_wide_variants} replacement shaders have no variant for the larger heap; \
                  lighting can render wrong with them"
             );
         }
@@ -566,7 +566,7 @@ impl HostHeap {
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
-        let mode = std::env::var("LARP_DESCRIPTOR_STRIPES")
+        let mode = std::env::var("COGNAC_DESCRIPTOR_STRIPES")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
@@ -2079,7 +2079,7 @@ impl HostHeap {
     }
 
     /// What a shader that picks title slot `index` of this view heap reads
-    /// there, in a line (diagnostics, `LARP_DUMP_DRAW_BYTES` `slot@`):
+    /// there, in a line (diagnostics, `COGNAC_DUMP_DRAW_BYTES` `slot@`):
     /// whether the host slot is null (it holds no resource: a null view,
     /// which reads zeros), else the resource it views (dimension, size,
     /// levels, format); the view it was made from, and whether that is the
@@ -2783,13 +2783,13 @@ fn parse_copy_memo(raw: Option<&str>) -> bool {
 }
 
 /// Whether opt-in per-list thread-local buffer copy memoization (`find_in_list`)
-/// is enabled (`LARP_COPY_MEMO`, default off / `0`; `1`/`on`/`true`/`yes` enables).
+/// is enabled (`COGNAC_COPY_MEMO`, default off / `0`; `1`/`on`/`true`/`yes` enables).
 pub(crate) fn copy_memo() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_copy_memo(std::env::var("LARP_COPY_MEMO").ok().as_deref());
+        let on = parse_copy_memo(std::env::var("COGNAC_COPY_MEMO").ok().as_deref());
         if on {
-            tracing::info!("descriptor: LARP_COPY_MEMO=1, per-list weak shadow copy memo enabled");
+            tracing::info!("descriptor: COGNAC_COPY_MEMO=1, per-list weak shadow copy memo enabled");
         }
         on
     })
@@ -2910,7 +2910,7 @@ thread_local! {
 }
 
 /// RAII guard restoring [`MEMO_LIST`] when a bind scope exits.
-/// Holds `None` when `LARP_COPY_MEMO` is disabled so neither entry nor drop
+/// Holds `None` when `COGNAC_COPY_MEMO` is disabled so neither entry nor drop
 /// touches `MEMO_LIST` TLS.
 pub(crate) struct MemoScope(Option<usize>);
 
@@ -2933,7 +2933,7 @@ fn memo_scope_with(list: usize, enabled: bool) -> MemoScope {
 }
 
 /// Scopes [`find_in_list`] lookups on this thread to `list` until dropped.
-/// Returns a no-op guard without touching TLS when `LARP_COPY_MEMO` is off.
+/// Returns a no-op guard without touching TLS when `COGNAC_COPY_MEMO` is off.
 #[inline]
 pub(crate) fn memo_scope(list: usize) -> MemoScope {
     memo_scope_with(list, copy_memo())
@@ -2951,8 +2951,8 @@ pub(crate) fn clear_list_memo(list: usize) {
 
 /// Looks up a title-memory shadow copy via the fed-heap fast path and this
 /// thread's per-list weak [`CopyMemo`] while inside [`memo_scope`] and
-/// `LARP_COPY_MEMO=1`; falls back directly to [`crate::shadow::find`] without
-/// touching TLS when `LARP_COPY_MEMO` is off (default) or outside a bind scope.
+/// `COGNAC_COPY_MEMO=1`; falls back directly to [`crate::shadow::find`] without
+/// touching TLS when `COGNAC_COPY_MEMO` is off (default) or outside a bind scope.
 #[track_caller]
 pub(crate) fn find_in_list(address: u64, len: u64) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
     if !copy_memo() {
@@ -4833,7 +4833,7 @@ mod tests {
         // made already, the host's that the other hardware tests share among
         // them, and every later one then fails to make a device (0x887A0007).
         // So this runs in a process of its own.
-        const CHILD: &str = "LARP_TEST_DEBUG_LAYER_CHILD";
+        const CHILD: &str = "COGNAC_TEST_DEBUG_LAYER_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let out =
                 std::process::Command::new(std::env::current_exe().expect("this test binary"))
@@ -5389,7 +5389,7 @@ mod tests {
     #[ignore = "requires D3D12 with the debug layer (Graphics Tools); run alone"]
     fn a_sampler_record_in_a_heap_of_views_makes_no_sampler() {
         // SAFETY: set before the host is made, on the one test thread that uses it.
-        unsafe { std::env::set_var("LARP_D3D12_DEBUG", "1") };
+        unsafe { std::env::set_var("COGNAC_D3D12_DEBUG", "1") };
         let host = host().expect("a D3D12 host");
         let heap = HostHeap::new(false, 64).expect("a host view heap");
         let _ = host.log_messages();

@@ -1,0 +1,271 @@
+/* Cognac Launcher — styles of the page "Шейдеры", the Shader Center (owner: SHADERS): only inside
+   .page-shaders, and inside the dialogs this page opens (.page-shaders-dialog: shaders.js puts that class on its own
+   <dialog>s, which live at the end of <body>). Tokens of tokens.css only. */
+
+/* ---- banners and notes */
+
+.page-shaders .sc-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.page-shaders .sc-banners:empty,
+.page-shaders .sc-empty:empty {
+  display: none;
+}
+
+.page-shaders .sc-note {
+  max-width: 80ch;
+  margin: 0;
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}
+
+.page-shaders .sc-line {
+  margin: 0;
+  font-size: var(--text-s);
+  line-height: var(--leading);
+  overflow-wrap: anywhere;
+}
+
+/* ---- stats: a long value ("26 123 из 27 456") and its unit wrap instead of leaving the tile */
+
+.page-shaders .sc-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(var(--sc-min, 12rem), 100%), 1fr));
+  align-items: stretch;
+  gap: var(--s-4);
+  min-width: 0;
+}
+
+.page-shaders .sc-stats > * {
+  min-width: 0;
+}
+
+.page-shaders .sc-stats .stat__value {
+  flex-wrap: wrap;
+  row-gap: 0;
+  white-space: normal;
+}
+
+.page-shaders .sc-stats .stat__hint {
+  overflow-wrap: anywhere;
+}
+
+/* ---- readiness: what the numbers were counted for, under them */
+
+.page-shaders .sc-identity {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--line);
+}
+
+.page-shaders .sc-identity .kv__value {
+  overflow-wrap: anywhere;
+}
+
+/* ---- a job of the backend (plan, check, repair, prune): its bar takes the room, the cancel button keeps its own */
+
+.page-shaders .sc-job {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-shaders .sc-job__bar {
+  flex: 1;
+  min-width: 0;
+}
+
+.page-shaders .sc-job .progress__label {
+  overflow-wrap: anywhere;
+}
+
+/* ---- by kind: the families are indented under their kind; why a pipeline is not made, under its count */
+
+.page-shaders .sc-sub {
+  display: inline-block;
+  padding-left: var(--s-4);
+  color: var(--text-2);
+}
+
+.page-shaders .sc-not {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 12rem;
+  max-width: 26rem;
+}
+
+.page-shaders .sc-not__why {
+  color: var(--text-3);
+  font-size: var(--text-s);
+  line-height: 1.4;
+}
+
+/* ---- what cannot be prepared ahead: one note each, side by side where there is room */
+
+.page-shaders .sc-unavailable {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
+  gap: var(--s-4);
+}
+
+.page-shaders .sc-unavailable__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.page-shaders .sc-unavailable__title {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--text-m);
+  line-height: var(--leading-tight);
+}
+
+.page-shaders .sc-unavailable .unavailable {
+  display: flex;
+  max-width: none;
+}
+
+/* The CPU temperature note under the resources: as wide as a line of text, not a control's slot. */
+.page-shaders .card__body > .unavailable {
+  max-width: 64ch;
+}
+
+/* ---- the preparation: its two bars, the processes line and the buttons, on a flat tile */
+
+.page-shaders .sc-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-shaders .sc-progress__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.page-shaders .sc-progress .progress__text {
+  font-family: var(--font-num);
+}
+
+.page-shaders .sc-controls {
+  gap: var(--s-2);
+}
+
+/* An option the backend cannot run now (Full, the ray-traced pass): its reason under the choice, a line wide. */
+.page-shaders .sc-option-off .unavailable {
+  display: flex;
+  max-width: 80ch;
+}
+
+/* ---- the cache: its files, then the four actions, each with what it does */
+
+.page-shaders .sc-cache .kv__value {
+  overflow-wrap: anywhere;
+}
+
+.page-shaders .sc-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--s-4);
+}
+
+.page-shaders .sc-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-shaders .sc-action .field__hint {
+  margin: 0;
+}
+
+.page-shaders .sc-check {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.page-shaders .sc-check p {
+  margin: 0;
+}
+
+.page-shaders .sc-check__head {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--text-m);
+}
+
+.page-shaders .sc-check td:last-child {
+  min-width: 14rem;
+  color: var(--text-2);
+  font-size: var(--text-s);
+}
+
+/* ---- the runs: fourteen columns, so their heads wrap; when over which profile, in one cell */
+
+.page-shaders .sc-runs .table th {
+  min-width: 4.5rem;
+  vertical-align: bottom;
+  white-space: normal;
+}
+
+.page-shaders .sc-run {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  white-space: nowrap;
+}
+
+.page-shaders .sc-run .muted {
+  font-size: var(--text-s);
+  white-space: normal;
+}
+
+/* ---- the preview dialog: the command that would have run, monospace in a sunk well */
+
+.page-shaders-dialog .sc-command {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--well);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}
+
+/* What the start could not carry (the backend's notes), under the command. */
+.page-shaders-dialog .sc-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}

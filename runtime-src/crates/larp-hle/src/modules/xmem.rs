@@ -69,7 +69,7 @@ fn record_reservation(base: usize, size: usize) {
 }
 
 /// Whether reservations are recorded and their releases watched: only when
-/// the title is told its own memory (`LARP_TITLE_MEMORY=title`), so the
+/// the title is told its own memory (`COGNAC_TITLE_MEMORY=title`), so the
 /// default path takes no lock and no hook. Always in this crate's tests.
 fn tracking() -> bool {
     cfg!(test) || report_title_memory()
@@ -238,23 +238,23 @@ fn title_memory() -> larp_gpu::TitleMemory {
     larp_gpu::TitleMemory { heap, physical, reserved }
 }
 
-/// `LARP_TITLE_MEMORY=title`: tell the title its own memory as what it uses
+/// `COGNAC_TITLE_MEMORY=title`: tell the title its own memory as what it uses
 /// ([`title_used`]). Otherwise (`process`, the default) all the process has
 /// committed, as before.
 pub(crate) fn report_title_memory() -> bool {
     static TITLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TITLE.get_or_init(|| {
-        let value = std::env::var("LARP_TITLE_MEMORY").ok();
+        let value = std::env::var("COGNAC_TITLE_MEMORY").ok();
         let title = title_mode(value.as_deref()).unwrap_or_else(|| {
-            tracing::warn!(value = ?value, "LARP_TITLE_MEMORY is neither `title` nor `process`: taken as `process`");
+            tracing::warn!(value = ?value, "COGNAC_TITLE_MEMORY is neither `title` nor `process`: taken as `process`");
             false
         });
-        tracing::info!(title, "title memory: what the title is told it uses (LARP_TITLE_MEMORY=title|process)");
+        tracing::info!(title, "title memory: what the title is told it uses (COGNAC_TITLE_MEMORY=title|process)");
         title
     })
 }
 
-/// What a value of `LARP_TITLE_MEMORY` asks: `Some(true)` for `title`,
+/// What a value of `COGNAC_TITLE_MEMORY` asks: `Some(true)` for `title`,
 /// `Some(false)` for `process` or none, `None` for anything else.
 fn title_mode(value: Option<&str>) -> Option<bool> {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
@@ -1391,21 +1391,21 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 /// Under Wine 64 pages (4 MiB): there every view mapped or taken away costs
 /// a walk of the server's list of views, so fewer and longer views pay. On
 /// Windows a view is cheap and 16 pages (1 MiB) bound what a change of one
-/// page maps again to a quarter. `LARP_TITLE_VIEW_PAGES` (1 to 1024) sets
+/// page maps again to a quarter. `COGNAC_TITLE_VIEW_PAGES` (1 to 1024) sets
 /// it, `64` as under Wine.
 fn view_most() -> usize {
     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
-        let asked = std::env::var("LARP_TITLE_VIEW_PAGES").ok();
+        let asked = std::env::var("COGNAC_TITLE_VIEW_PAGES").ok();
         let pages = parse_view_pages(asked.as_deref(), larp_gpu::on_wine());
         if asked.is_some() {
-            tracing::info!(pages, "physical pages: views of at most this many pages (LARP_TITLE_VIEW_PAGES)");
+            tracing::info!(pages, "physical pages: views of at most this many pages (COGNAC_TITLE_VIEW_PAGES)");
         }
         pages * PAGE
     })
 }
 
-/// `LARP_TITLE_VIEW_PAGES` as pages: 1 to 1024; unset, blank or anything
+/// `COGNAC_TITLE_VIEW_PAGES` as pages: 1 to 1024; unset, blank or anything
 /// else is 64 under Wine and 16 on Windows.
 fn parse_view_pages(value: Option<&str>, wine: bool) -> usize {
     value
@@ -1836,7 +1836,7 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // the card's included (27 GB in one run's gameplay against a limit of
     // 13.5 GB): a title that budgets its streaming from these two figures
     // believes it is far over its limit. The title's own memory
-    // ([`title_used`]) is told with `LARP_TITLE_MEMORY=title`, and then
+    // ([`title_used`]) is told with `COGNAC_TITLE_MEMORY=title`, and then
     // both are logged, to compare.
     // What the title is told, logged at the first asking and at every 1,024th.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -2177,7 +2177,7 @@ mod tests {
         assert!(!reservations().contains_key(&(block as usize)), "forgotten at its free");
     }
 
-    /// `LARP_TITLE_MEMORY` and what the title is told.
+    /// `COGNAC_TITLE_MEMORY` and what the title is told.
     #[test]
     fn the_title_is_told_its_own_memory_only_when_asked_and_known() {
         assert_eq!(title_mode(None), Some(false));
@@ -2472,7 +2472,7 @@ mod tests {
         }
     }
 
-    /// `LARP_TITLE_VIEW_PAGES`: 1 to 1024 pages; anything else is the
+    /// `COGNAC_TITLE_VIEW_PAGES`: 1 to 1024 pages; anything else is the
     /// platform's (64 under Wine, 16 on Windows).
     #[test]
     fn view_pages_from_the_variable() {

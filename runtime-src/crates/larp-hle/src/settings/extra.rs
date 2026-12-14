@@ -42,33 +42,33 @@ pub(super) const STARTS: &[Start] = &[
         key: "vehicle_auto_center",
         store: Store::Controls,
         values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
-        first: Some("LARP_VEHICLE_AUTO_CENTER"),
+        first: Some("COGNAC_VEHICLE_AUTO_CENTER"),
     },
     Start {
         key: "sensitivity",
         store: Store::Controls,
         values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2"), ("3", "3")],
-        first: Some("LARP_MOUSE_SENS"),
+        first: Some("COGNAC_MOUSE_SENS"),
     },
-    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("LARP_MOUSE_INVERT_Y") },
-    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("LARP_WHEEL_SCROLL_INVERT") },
+    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("COGNAC_MOUSE_INVERT_Y") },
+    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("COGNAC_WHEEL_SCROLL_INVERT") },
     Start {
         key: "controls",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
-        first: Some("LARP_CONTROLS"),
+        first: Some("COGNAC_CONTROLS"),
     },
     Start {
         key: "prompts",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
-        first: Some("LARP_PROMPTS"),
+        first: Some("COGNAC_PROMPTS"),
     },
     Start {
         key: "ds_triggers",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
-        first: Some("LARP_DS_TRIGGERS"),
+        first: Some("COGNAC_DS_TRIGGERS"),
     },
     Start {
         key: "ds_trigger_strength",
@@ -79,7 +79,7 @@ pub(super) const STARTS: &[Start] = &[
             ("weak", "look.intensity.weak"),
             ("off", "menu.choice.off"),
         ],
-        first: Some("LARP_DS_TRIGGER_STRENGTH"),
+        first: Some("COGNAC_DS_TRIGGER_STRENGTH"),
     },
     Start {
         key: "ds_lightbar",
@@ -93,13 +93,13 @@ pub(super) const STARTS: &[Start] = &[
             ("magenta", "look.lightbar.magenta"),
             ("white", "look.lightbar.white"),
         ],
-        first: Some("LARP_DS_LIGHTBAR"),
+        first: Some("COGNAC_DS_LIGHTBAR"),
     },
     Start {
         key: "ds_haptics",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
-        first: Some("LARP_DS_HAPTICS"),
+        first: Some("COGNAC_DS_HAPTICS"),
     },
     Start {
         key: "haptics_gain",
@@ -113,22 +113,22 @@ pub(super) const STARTS: &[Start] = &[
             ("12", "+12 dB"),
             ("14", "+14 dB"),
         ],
-        first: Some("LARP_HAPTICS_GAIN_DB"),
+        first: Some("COGNAC_HAPTICS_GAIN_DB"),
     },
-    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
+    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("COGNAC_MFG_UNLOCKER") },
     Start {
         key: "fg_backend",
         store: Store::Menu,
         values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
-        first: Some("LARP_FG_BACKEND"),
+        first: Some("COGNAC_FG_BACKEND"),
     },
     Start {
         key: "perf_overlay",
         store: Store::Menu,
         values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
-        first: Some("LARP_PERF_OVERLAY"),
+        first: Some("COGNAC_PERF_OVERLAY"),
     },
-    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
+    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("COGNAC_NO_ADVISOR") },
     Start {
         key: "panel_shown",
         store: Store::Menu,
@@ -139,7 +139,7 @@ pub(super) const STARTS: &[Start] = &[
         key: "panel_scale",
         store: Store::Menu,
         values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%")],
-        first: Some("LARP_PANEL_SCALE"),
+        first: Some("COGNAC_PANEL_SCALE"),
     },
     Start {
         key: "panel_corner",
@@ -150,28 +150,28 @@ pub(super) const STARTS: &[Start] = &[
             ("bottom-left", "look.corner.bottom_left"),
             ("bottom-right", "look.corner.bottom_right"),
         ],
-        first: Some("LARP_PANEL_CORNER"),
+        first: Some("COGNAC_PANEL_CORNER"),
     },
     Start {
         key: "panel_opacity",
         store: Store::Menu,
         values: &[("50", "50%"), ("0", "0%"), ("25", "25%"), ("75", "75%"), ("100", "100%")],
-        first: Some("LARP_PANEL_OPACITY"),
+        first: Some("COGNAC_PANEL_OPACITY"),
     },
     Start {
         key: "panel_color",
         store: Store::Menu,
         values: &[("black", "look.color.black"), ("plum", "look.color.plum"), ("graphite", "look.color.graphite"), ("navy", "look.color.navy"), ("petrol", "look.color.petrol"), ("forest", "look.color.forest"), ("wine", "look.color.wine"), ("violet", "look.color.violet"), ("brown", "look.color.brown"), ("midnight", "look.color.midnight")],
-        first: Some("LARP_PANEL_COLOR"),
+        first: Some("COGNAC_PANEL_COLOR"),
     },
-    Start { key: "panel_small_detail", store: Store::Menu, values: ON_OFF, first: Some("LARP_PANEL_SMALL_DETAIL") },
+    Start { key: "panel_small_detail", store: Store::Menu, values: ON_OFF, first: Some("COGNAC_PANEL_SMALL_DETAIL") },
     Start {
         key: "display_mode",
         store: Store::Menu,
         values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
-        first: Some("LARP_DISPLAY_MODE"),
+        first: Some("COGNAC_DISPLAY_MODE"),
     },
-    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
+    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("COGNAC_STRETCH") },
     Start {
         key: "stream_budget",
         store: Store::Menu,
@@ -318,7 +318,7 @@ pub(super) fn fixed(i: usize) -> bool {
 
 /// Whether a start option's variable, of the value `value`, chooses for it:
 /// set and not blank. Every reader of these variables takes a blank value
-/// (cmd keeps the space of `set LARP_CONTROLS= && ...`) as unset, so it
+/// (cmd keeps the space of `set COGNAC_CONTROLS= && ...`) as unset, so it
 /// neither fixes the option here nor keeps `larp run` from taking the
 /// menu's choice.
 pub fn env_chooses(value: Option<&std::ffi::OsStr>) -> bool {
@@ -548,7 +548,7 @@ pub(super) fn restart() -> bool {
 
 // ------------------------------------------------------------ shader heap
 
-/// NVIDIA's shader heap for larp.exe as read at the start: none if it
+/// NVIDIA's shader heap for Cognac.exe as read at the start: none if it
 /// could not be read (no NVIDIA driver), else the profile's size in MiB
 /// (none: the driver's default, 512).
 static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
@@ -599,7 +599,7 @@ unsafe extern "system" {
 }
 
 /// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
-/// for larp.exe and the title's executable. True if it was started.
+/// for Cognac.exe and the title's executable. True if it was started.
 pub(super) fn set_heap(mb: u32) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut params = format!("nv-profile --mb {mb}");
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn alt_enter_keeps_the_display_mode_for_the_next_start() {
         if fixed(STARTS.iter().position(|o| o.key == "display_mode").expect("display_mode")) {
-            return; // LARP_DISPLAY_MODE set where the tests run: the option is fixed
+            return; // COGNAC_DISPLAY_MODE set where the tests run: the option is fixed
         }
         let dir = std::env::temp_dir().join(format!("larp-extra-alt-enter-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch folder");

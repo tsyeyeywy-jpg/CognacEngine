@@ -126,19 +126,19 @@ pub fn aux_sources() -> &'static [&'static str] {
     ]
 }
 
-/// The switches the translation of a shader reads (`LARP_...`): part of
+/// The switches the translation of a shader reads (`COGNAC_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
-    "LARP_BVH_FENCES",
-    "LARP_COHERENT_VIEWS",
-    "LARP_DEFER_DISCARDS",
-    "LARP_HEAP_FIRST_LANE",
-    "LARP_HOST_WAVE",
-    "LARP_JOIN_EDGES",
-    "LARP_LOOP_EXIT",
-    "LARP_LOOP_REPORT",
-    "LARP_MESH_EDGE_FLAGS",
-    "LARP_SHADER_FAST",
-    "LARP_SHADER_LOOP_LIMIT",
-    "LARP_SHADER_OPT",
+    "COGNAC_BVH_FENCES",
+    "COGNAC_COHERENT_VIEWS",
+    "COGNAC_DEFER_DISCARDS",
+    "COGNAC_HEAP_FIRST_LANE",
+    "COGNAC_HOST_WAVE",
+    "COGNAC_JOIN_EDGES",
+    "COGNAC_LOOP_EXIT",
+    "COGNAC_LOOP_REPORT",
+    "COGNAC_MESH_EDGE_FLAGS",
+    "COGNAC_SHADER_FAST",
+    "COGNAC_SHADER_LOOP_LIMIT",
+    "COGNAC_SHADER_OPT",
 ];

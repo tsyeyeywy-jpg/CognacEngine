@@ -813,7 +813,7 @@ impl Read {
     /// global barrier here): one of each, in the first one's place. A global
     /// barrier orders all memory, and the barriers of one call act together,
     /// so a second alike orders nothing the first does not
-    /// (`LARP_BARRIER_DEDUP=0` passes every one). How many went.
+    /// (`COGNAC_BARRIER_DEDUP=0` passes every one). How many went.
     fn dedup(&mut self) -> usize {
         if self.kept.len() < 2 || !dedup_on() {
             return 0;
@@ -952,7 +952,7 @@ pub(crate) enum Wait {
     CopyBetween,
     /// After a copy on the card.
     CopyAfter,
-    /// Before the byte dump's copies (`LARP_DUMP_DRAW_BYTES`).
+    /// Before the byte dump's copies (`COGNAC_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
 }
@@ -1029,10 +1029,10 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 }
 
 /// Whether [`Read::dedup`] merges alike global barriers of a title call
-/// (`LARP_BARRIER_DEDUP`, read once: on unless `0` or `off`).
+/// (`COGNAC_BARRIER_DEDUP`, read once: on unless `0` or `off`).
 fn dedup_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| dedup_asked(std::env::var("LARP_BARRIER_DEDUP").ok().as_deref()))
+    *ON.get_or_init(|| dedup_asked(std::env::var("COGNAC_BARRIER_DEDUP").ok().as_deref()))
 }
 
 fn dedup_asked(value: Option<&str>) -> bool {

@@ -46,7 +46,7 @@ pub(crate) fn all() -> Vec<HleModule> {
 }
 
 /// The modules; the title's `VirtualFree` is hooked only when it is told its
-/// own memory (`title_memory`, `LARP_TITLE_MEMORY=title`).
+/// own memory (`title_memory`, `COGNAC_TITLE_MEMORY=title`).
 pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
     let mut all = vec![
         kernel::module(),
@@ -77,17 +77,17 @@ pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
     all
 }
 
-/// `LARP_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
+/// `COGNAC_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
 /// for mod menus (Z-ROX) so controller navigation inside the menu is held back from the title.
 pub(crate) fn trainer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        trainer_said(std::env::var_os("LARP_TRAINER").as_deref())
+        trainer_said(std::env::var_os("COGNAC_TRAINER").as_deref())
             || trainer_said(std::env::var_os("DARNER_TRAINER").as_deref())
     })
 }
 
-/// Whether a value of `LARP_TRAINER` turns it on.
+/// Whether a value of `COGNAC_TRAINER` turns it on.
 fn trainer_said(value: Option<&std::ffi::OsStr>) -> bool {
     value
         .and_then(std::ffi::OsStr::to_str)
@@ -98,7 +98,7 @@ fn trainer_said(value: Option<&std::ffi::OsStr>) -> bool {
 #[test]
 fn the_trainer_switch_ignores_surrounding_whitespace() {
     use std::ffi::OsStr;
-    // cmd keeps the space in `set LARP_TRAINER=1 && larp ...`.
+    // cmd keeps the space in `set COGNAC_TRAINER=1 && larp ...`.
     for on in ["1", "1 ", " 1", "1\r\n"] {
         assert!(trainer_said(Some(OsStr::new(on))), "{on:?} turns it on");
     }

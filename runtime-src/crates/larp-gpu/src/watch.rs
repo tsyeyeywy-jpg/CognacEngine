@@ -565,7 +565,7 @@ struct Guards {
     hot: BTreeMap<usize, std::time::Instant>,
 }
 
-/// Smoothed frame interval in microseconds (`note_frame_us`), used for adaptive `LARP_GUARD_HOT`.
+/// Smoothed frame interval in microseconds (`note_frame_us`), used for adaptive `COGNAC_GUARD_HOT`.
 static RECENT_FRAME_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(16_667);
 
 /// Updates the smoothed frame interval (microseconds) for adaptive Wine hot-block rests.
@@ -591,7 +591,7 @@ enum HotPolicy {
 fn hot_policy() -> &'static HotPolicy {
     static POLICY: OnceLock<HotPolicy> = OnceLock::new();
     POLICY.get_or_init(|| {
-        let given = std::env::var("LARP_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
+        let given = std::env::var("COGNAC_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
         match given {
             Some(ms) if ms > 0.0 && ms.is_finite() => {
                 let keep = std::time::Duration::from_secs_f64(ms.min(10_000.0) / 1000.0);
@@ -620,7 +620,7 @@ fn hot_policy() -> &'static HotPolicy {
 }
 
 /// How long a block the title writes again soon after it was guarded is
-/// left open (`LARP_GUARD_HOT=<ms>`; adaptive `clamp(1.75 * frame_ms, 20, 200)`
+/// left open (`COGNAC_GUARD_HOT=<ms>`; adaptive `clamp(1.75 * frame_ms, 20, 200)`
 /// under Wine unless set, off elsewhere; `0`: off).
 fn hot() -> Option<std::time::Duration> {
     match hot_policy() {

@@ -1466,7 +1466,7 @@ enum Constants {
     /// 16 bytes: the card reads the fed heap's bytes where they are.
     InHeap(u32),
     /// At this byte of a buffer of the host's, on 16 bytes (a raw view's
-    /// rule; 256 with `LARP_OPT_CONSTANTS_16` off) with room for 256-byte
+    /// rule; 256 with `COGNAC_OPT_CONSTANTS_16` off) with room for 256-byte
     /// multiples of the view: a raw view is made of them at a slot of the
     /// list's own.
     At(ID3D12Resource, u64),
@@ -1504,7 +1504,7 @@ fn table_constants(
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
             return Some(Constants::InHeap(units));
         }
-        // No heap view: on 16 bytes (256 with `LARP_OPT_CONSTANTS_16` off)
+        // No heap view: on 16 bytes (256 with `COGNAC_OPT_CONSTANTS_16` off)
         // with the view's room, bound in the card buffer where it is through
         // the raw view the shader reads; else filled from title memory below.
         let align = if crate::perf_flags::CONSTANTS_16.on() { 16 } else { 256 };
@@ -1526,7 +1526,7 @@ fn table_constants(
     // behind a wait for every earlier store; or, inside a piece no program
     // writes, read on the CPU from its system copy.
     // Read where they are on 16 bytes, the raw view's rule, unless
-    // `LARP_OPT_CONSTANTS_16` is off (then 256, a constant buffer view's).
+    // `COGNAC_OPT_CONSTANTS_16` is off (then 256, a constant buffer view's).
     let align: u64 = if crate::perf_flags::CONSTANTS_16.on() { 16 } else { 256 };
     let on_card = |shadow: &std::sync::Arc<crate::shadow::Shadow>, which: usize| {
         shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
@@ -1546,7 +1546,7 @@ fn table_constants(
                 }
             }
             crate::host::CARD_CONSTANTS[which + 1].fetch_add(1, Ordering::Relaxed);
-            "not on the raw view's 16 bytes (256 with LARP_OPT_CONSTANTS_16 off) of the host buffer"
+            "not on the raw view's 16 bytes (256 with COGNAC_OPT_CONSTANTS_16 off) of the host buffer"
         } else if shadow.room(address) < u64::from(size).next_multiple_of(256) {
             crate::host::CARD_CONSTANTS[which + 2].fetch_add(1, Ordering::Relaxed);
             "no room for the view in the host buffer"
@@ -3943,7 +3943,7 @@ impl State {
         }
     }
 
-    /// `LARP_FAST_HEAP_TABLES=0` disables the early `(list.id(), heaps)` cache
+    /// `COGNAC_FAST_HEAP_TABLES=0` disables the early `(list.id(), heaps)` cache
     /// check in `heap_buffers` and `view_shifts` (default: on).
     #[inline]
     fn fast_heap_tables() -> bool {
@@ -4572,7 +4572,7 @@ impl State {
         CELLS_READ.with(|c| c.set((std::ptr::from_ref(list) as usize, target, after)));
     }
 
-    /// With `LARP_DUMP_DRAW_BYTES`, in a frame whose targets are dumped,
+    /// With `COGNAC_DUMP_DRAW_BYTES`, in a frame whose targets are dumped,
     /// after the draw's line in the frame's operations and before the draw:
     /// for each stage whose hash the switch names, the views its program
     /// reads, with where the host holds each one's bytes, to
@@ -4996,7 +4996,7 @@ impl State {
         text
     }
 
-    /// `LARP_WATCH_PICKS` (`crate::pickwatch`): for a stage of `p` that
+    /// `COGNAC_WATCH_PICKS` (`crate::pickwatch`): for a stage of `p` that
     /// is the watched program, the slots it picks by the indices in its
     /// table, each with what the host heap holds there now, and the four
     /// floats of its constants.

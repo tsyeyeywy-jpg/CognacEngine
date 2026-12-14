@@ -383,7 +383,7 @@ pub struct RangeAllocator {
     pub head_b: usize,
 }
 
-/// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
+/// The title's pick of its upscaler (`COGNAC_UPSCALER`, `larp_gpu::dlss`).
 #[derive(Debug, Clone, Copy)]
 pub struct UpscalerMode {
     /// `frame_upscaler_pick_mode() -> u32`: 7 (FidelityFX) when the device

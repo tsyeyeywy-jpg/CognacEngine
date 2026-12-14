@@ -347,12 +347,12 @@ fn add_text_file(entries: &mut Vec<(String, Vec<u8>)>, zip_name: String, path: &
 
 /// Chooses a fresh archive name without replacing an earlier diagnostic bundle.
 fn next_zip_path(out_dir: &Path, stamp: u64) -> PathBuf {
-    let first = out_dir.join(format!("larp-logs-{stamp}.zip"));
+    let first = out_dir.join(format!("Cognac-logs-{stamp}.zip"));
     if !first.exists() {
         return first;
     }
     for suffix in 1u64.. {
-        let candidate = out_dir.join(format!("larp-logs-{stamp}-{suffix}.zip"));
+        let candidate = out_dir.join(format!("Cognac-logs-{stamp}-{suffix}.zip"));
         if !candidate.exists() {
             return candidate;
         }
@@ -516,7 +516,7 @@ fn write_zip_unique_with(
     }
 }
 /// The controls file larp reads, the first of its places that is a file,
-/// in the order `gameinput::mouse` tries them: `LARP_CONTROLS_INI`
+/// in the order `gameinput::mouse` tries them: `COGNAC_CONTROLS_INI`
 /// (`explicit`, trimmed), `<root>\controls.ini`,
 /// `<root>\data\7952987A\controls.ini`, `<bin>\controls.ini`, the working
 /// folder's (`cwd`), then the folder of the title's `settings.ini`
@@ -543,7 +543,7 @@ fn controls_file(
 
 /// The data folders to take each title's `crashes.log` and `settings.ini`
 /// from, with the folder name they get in the zip: the one larp uses
-/// (`configured`, `larp_core::Config`'s: `LARP_DATA_DIR`, else the user's
+/// (`configured`, `larp_core::Config`'s: `COGNAC_DATA_DIR`, else the user's
 /// folder) as `data`, and without the variable (`env_set`) the folder beside
 /// larp as well, which the launchers point the variable at.
 fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'static str, PathBuf)> {
@@ -570,7 +570,7 @@ const PIPELINE_NOTES: [&str; 3] = ["static-samplers.txt", "quad-pipelines.txt", 
 const PIPELINE_NOTE_MAX: u64 = 8 << 20;
 
 /// The pipelines folders to look in, the one in use first: the folder
-/// `larp run` takes, `LARP_PIPELINE_CACHE_DIR` (`env`) else
+/// `larp run` takes, `COGNAC_PIPELINE_CACHE_DIR` (`env`) else
 /// `pipeline_cache_dir` of the title's settings file (`setting`), read as
 /// run reads them (`larp_core::config::pipelines_override`); then
 /// `pipelines` under the cache larp uses (`cache`), and under the `cache`
@@ -627,7 +627,7 @@ fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, root: &Path, bin_dir: &Path) {
 }
 
 pub fn run() -> Result<()> {
-    let exe = std::env::current_exe().context("locating larp.exe")?;
+    let exe = std::env::current_exe().context("locating Cognac.exe")?;
     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let root = bin_dir.parent().unwrap_or(bin_dir);
 
@@ -642,11 +642,11 @@ pub fn run() -> Result<()> {
             add_file(name.to_owned(), &path);
         }
     }
-    // The data folder larp uses, and whether `LARP_DATA_DIR` names it, read
+    // The data folder larp uses, and whether `COGNAC_DATA_DIR` names it, read
     // as larp reads the variable (spaces and quotes trimmed, empty = unset).
     let configured = larp_core::Config::load().ok().map(|c| c.data_dir);
-    let env_set = larp_core::config::env_path("LARP_DATA_DIR").is_some();
-    let explicit = std::env::var("LARP_CONTROLS_INI").ok();
+    let env_set = larp_core::config::env_path("COGNAC_DATA_DIR").is_some();
+    let explicit = std::env::var("COGNAC_CONTROLS_INI").ok();
     let cwd = std::env::current_dir().ok();
     let settings_dir = configured.as_ref().map(|d| d.join("7952987A"));
     if let Some(controls) =
@@ -675,7 +675,7 @@ pub fn run() -> Result<()> {
 
     // 4. the text files beside the compiled pipelines
     let cache = larp_core::Config::load().ok().map(|c| c.cache_dir);
-    let env = std::env::var_os("LARP_PIPELINE_CACHE_DIR");
+    let env = std::env::var_os("COGNAC_PIPELINE_CACHE_DIR");
     let setting = settings_dir
         .as_ref()
         .and_then(|d| larp_hle::settings::layer_value(&d.join("settings.ini"), "pipeline_cache_dir"));
@@ -856,15 +856,15 @@ mod zip_path_tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let first = next_zip_path(&dir, 42);
-        assert_eq!(first.file_name().unwrap(), "larp-logs-42.zip");
+        assert_eq!(first.file_name().unwrap(), "Cognac-logs-42.zip");
         std::fs::write(&first, b"keep this archive").unwrap();
 
         let second = next_zip_path(&dir, 42);
-        assert_eq!(second.file_name().unwrap(), "larp-logs-42-1.zip");
+        assert_eq!(second.file_name().unwrap(), "Cognac-logs-42-1.zip");
         std::fs::write(&second, b"keep this archive too").unwrap();
 
         let third = next_zip_path(&dir, 42);
-        assert_eq!(third.file_name().unwrap(), "larp-logs-42-2.zip");
+        assert_eq!(third.file_name().unwrap(), "Cognac-logs-42-2.zip");
         assert_eq!(std::fs::read(&first).unwrap(), b"keep this archive");
         assert_eq!(std::fs::read(&second).unwrap(), b"keep this archive too");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -875,13 +875,13 @@ mod zip_path_tests {
         let dir = std::env::temp_dir().join(format!("larp-zip-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let first = dir.join("larp-logs-42.zip");
-        let second = dir.join("larp-logs-42-1.zip");
+        let first = dir.join("Cognac-logs-42.zip");
+        let second = dir.join("Cognac-logs-42-1.zip");
         std::fs::write(&first, b"first").unwrap();
         std::fs::write(&second, b"second").unwrap();
 
         let path = write_zip_unique(&dir, 42, &[]).unwrap();
-        assert_eq!(path.file_name().unwrap(), "larp-logs-42-2.zip");
+        assert_eq!(path.file_name().unwrap(), "Cognac-logs-42-2.zip");
         assert_eq!(std::fs::read(first).unwrap(), b"first");
         assert_eq!(std::fs::read(second).unwrap(), b"second");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -904,9 +904,9 @@ mod zip_path_tests {
         .unwrap();
 
         assert_eq!(attempts, 2);
-        assert_eq!(path.file_name().unwrap(), "larp-logs-42-1.zip");
+        assert_eq!(path.file_name().unwrap(), "Cognac-logs-42-1.zip");
         assert_eq!(
-            std::fs::read(dir.join("larp-logs-42.zip")).unwrap(),
+            std::fs::read(dir.join("Cognac-logs-42.zip")).unwrap(),
             b"created by racing process"
         );
         std::fs::remove_dir_all(&dir).unwrap();
@@ -969,7 +969,7 @@ mod encoding_tests {
     /// out before: `fs::read_to_string` refused it and nothing said so.
     #[test]
     fn a_utf16_play_log_is_included_and_redacted() {
-        let text = r"INFO mods: C:\Users\Example Name\Larp\bin\larp.exe".to_owned()
+        let text = r"INFO mods: C:\Users\Example Name\Larp\bin\Cognac.exe".to_owned()
             + "\r\nERROR device removed\r\n";
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
@@ -984,7 +984,7 @@ mod encoding_tests {
         let got = String::from_utf8(entries[0].1.clone()).expect("UTF-8 in the zip");
         assert_eq!(
             got,
-            r"INFO mods: C:\Users\<user>\Larp\bin\larp.exe".to_owned()
+            r"INFO mods: C:\Users\<user>\Larp\bin\Cognac.exe".to_owned()
                 + "\r\nERROR device removed\r\n"
         );
     }
@@ -1028,7 +1028,7 @@ mod place_tests {
         dir
     }
 
-    /// The controls file larp loads, in larp's order: `LARP_CONTROLS_INI`,
+    /// The controls file larp loads, in larp's order: `COGNAC_CONTROLS_INI`,
     /// beside the folder of `bin`, the title's data folder there, then `bin`.
     #[test]
     fn the_controls_file_is_the_one_larp_reads() {
@@ -1054,7 +1054,7 @@ mod place_tests {
         std::fs::write(&elsewhere, "d").unwrap();
         let given = format!(" {} ", elsewhere.display());
         assert_eq!(controls_file(Some(&given), &root, &bin, None, None), Some(elsewhere.clone()));
-        // cmd keeps the quotes of `set LARP_CONTROLS_INI="D:\my keys\controls.ini"`.
+        // cmd keeps the quotes of `set COGNAC_CONTROLS_INI="D:\my keys\controls.ini"`.
         let quoted = format!("\"{}\" ", elsewhere.display());
         assert_eq!(controls_file(Some(&quoted), &root, &bin, None, None), Some(elsewhere.clone()));
         // A path given that is not there: larp goes on to its own places.
@@ -1086,7 +1086,7 @@ mod place_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Without `LARP_DATA_DIR` larp keeps its data in the user's folder
+    /// Without `COGNAC_DATA_DIR` larp keeps its data in the user's folder
     /// (`larp_core::Config`): that one is taken, and the folder beside larp
     /// too, as the launchers use it. With the variable, that folder only.
     #[test]
@@ -1125,7 +1125,7 @@ mod contents_tests {
         let root = scratch("logs");
         let logs = root.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        for name in ["play.log", "stacks.TXT", "larp-logs-1.zip", "frame.png"] {
+        for name in ["play.log", "stacks.TXT", "Cognac-logs-1.zip", "frame.png"] {
             std::fs::write(logs.join(name), name).unwrap();
         }
         let mut entries = Vec::new();
@@ -1157,7 +1157,7 @@ mod contents_tests {
 
     /// The folder `larp run` keeps pipelines in comes first however it was
     /// named: a quoted variable (cmd keeps the quotes of
-    /// `set LARP_PIPELINE_CACHE_DIR="D:\my pso"`), or the settings file's
+    /// `set COGNAC_PIPELINE_CACHE_DIR="D:\my pso"`), or the settings file's
     /// `pipeline_cache_dir` when the variable is
     /// unset or blank; the variable wins over the file, `default` names none.
     #[test]

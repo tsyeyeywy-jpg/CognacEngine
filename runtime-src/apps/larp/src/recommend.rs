@@ -10,7 +10,7 @@ use larp_hle::settings::recommend::{self, Place};
 
 /// The title's `settings.ini`: by the title's executable (its folder's
 /// `MicrosoftGame.config` names the title), else the game folder's
-/// (`LARP_GAME_DIR`), else the one title folder there is under the data
+/// (`COGNAC_GAME_DIR`), else the one title folder there is under the data
 /// folder.
 fn settings_file(exe: Option<&Path>) -> Result<PathBuf> {
     let cfg = larp_core::Config::load()?;
@@ -34,7 +34,7 @@ fn settings_file(exe: Option<&Path>) -> Result<PathBuf> {
         .unwrap_or_default();
     match (titles.pop(), titles.is_empty()) {
         (Some(one), true) => Ok(one.join("settings.ini")),
-        _ => anyhow::bail!("no title found: give the title's executable (`larp recommend <game exe>`) or set LARP_GAME_DIR"),
+        _ => anyhow::bail!("no title found: give the title's executable (`larp recommend <game exe>`) or set COGNAC_GAME_DIR"),
     }
 }
 

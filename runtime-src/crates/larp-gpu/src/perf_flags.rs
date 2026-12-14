@@ -14,7 +14,7 @@ pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
 }
 
 /// Whether a flag's value leaves its optimization on: unset, or anything but
-/// `0` / `off`. The value is trimmed first: `set LARP_OPT_COPY_BATCH=0 ` in a
+/// `0` / `off`. The value is trimmed first: `set COGNAC_OPT_COPY_BATCH=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     value
@@ -26,25 +26,25 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
 #[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_FAST_HEAP_TABLES", "fast heap table cache")
+    env_bool(&ON, "COGNAC_FAST_HEAP_TABLES", "fast heap table cache")
 }
 
 #[inline]
 pub(crate) fn opt_copy_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_COPY_BATCH", "copy-upload batching & coalescing")
+    env_bool(&ON, "COGNAC_OPT_COPY_BATCH", "copy-upload batching & coalescing")
 }
 
 #[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
+    env_bool(&ON, "COGNAC_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
 }
 
 #[inline]
 pub(crate) fn opt_list_reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_LIST_REUSE", "command-list reset/recycle fast path")
+    env_bool(&ON, "COGNAC_OPT_LIST_REUSE", "command-list reset/recycle fast path")
 }
 
 #[inline]
@@ -52,7 +52,7 @@ pub(crate) fn opt_release_held() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(
         &ON,
-        "LARP_OPT_RELEASE_HELD",
+        "COGNAC_OPT_RELEASE_HELD",
         "non-blocking release_held + bounded COM reaper",
     )
 }
@@ -60,7 +60,7 @@ pub(crate) fn opt_release_held() -> bool {
 /// Whether to install the title's native fence wait detour on supported builds.
 pub fn opt_fence_wait() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_FENCE_WAIT", "title fence wait")
+    env_bool(&ON, "COGNAC_OPT_FENCE_WAIT", "title fence wait")
 }
 
 #[inline]
@@ -68,7 +68,7 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(
         &ON,
-        "LARP_OPT_SKIP_UNTOUCHED_LISTS",
+        "COGNAC_OPT_SKIP_UNTOUCHED_LISTS",
         "skip submitting untouched title command lists",
     )
 }
@@ -78,7 +78,7 @@ pub(crate) fn opt_skip_untouched_lists() -> bool {
 /// they idle, as before.
 pub(crate) fn opt_idle_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_IDLE_HEAPS", "idle spare heaps of placed buffers released")
+    env_bool(&ON, "COGNAC_OPT_IDLE_HEAPS", "idle spare heaps of placed buffers released")
 }
 
 /// A switch that can also be set while the title runs: 0 not read yet, 1 off,
@@ -138,9 +138,9 @@ impl Live {
 /// D3D12 places on 16 bytes (`D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT`); 256 is a
 /// constant buffer view's rule. Off, views off 256 bytes are copied on the
 /// card first (a copy between two transitions behind a UAV barrier) or
-/// filled from title memory, as before. `LARP_OPT_CONSTANTS_16`, default on.
+/// filled from title memory, as before. `COGNAC_OPT_CONSTANTS_16`, default on.
 pub(crate) static CONSTANTS_16: Live =
-    Live::new("LARP_OPT_CONSTANTS_16", "table constants read in place on 16 bytes");
+    Live::new("COGNAC_OPT_CONSTANTS_16", "table constants read in place on 16 bytes");
 
 /// Sets [`CONSTANTS_16`] while the title runs (`None`: as the variable
 /// says); the `layer_constants_16` option of `settings.ini`.
@@ -155,10 +155,10 @@ pub fn set_constants_16(on: Option<bool>) {
 /// while the lists are made ready, and a submission that reaches an idle
 /// card waits less for them. The same copies in the same order (what is
 /// queued during the preparation goes at its end, behind these on the copy
-/// queue); the lists still go behind every copy sent. `LARP_OPT_COPY_EARLY`,
+/// queue); the lists still go behind every copy sent. `COGNAC_OPT_COPY_EARLY`,
 /// default on.
 pub(crate) static COPY_EARLY: Live =
-    Live::new("LARP_OPT_COPY_EARLY", "copy-queue copies sent as a submission's preparation starts");
+    Live::new("COGNAC_OPT_COPY_EARLY", "copy-queue copies sent as a submission's preparation starts");
 
 /// Sets [`COPY_EARLY`] while the title runs (`None`: as the variable
 /// says); the `layer_copy_early` option of `settings.ini`.
@@ -178,10 +178,10 @@ pub fn set_copy_early(on: Option<bool>) {
 /// it), and a slot still shows a new texture only once every list that can
 /// read it runs after its copy (`crate::texevents::hold`). The early drain
 /// takes the events' uploads only if the bytes of each are read already,
-/// so that the preparation waits for no read. `LARP_OPT_MIPS_EARLY`,
+/// so that the preparation waits for no read. `COGNAC_OPT_MIPS_EARLY`,
 /// default on.
 pub(crate) static MIPS_EARLY: Live =
-    Live::new("LARP_OPT_MIPS_EARLY", "texture copies sent as a submission's preparation starts");
+    Live::new("COGNAC_OPT_MIPS_EARLY", "texture copies sent as a submission's preparation starts");
 
 /// Sets [`MIPS_EARLY`] while the title runs (`None`: as the variable
 /// says); the `layer_mips_early` option of `settings.ini`.
@@ -198,9 +198,9 @@ pub fn set_mips_early(on: Option<bool>) {
 /// them). Each upload's
 /// bytes go to its own upload memory and the drain takes the uploads in
 /// event order once all are read: the same copies of the same bytes in the
-/// same order. `LARP_OPT_DRAIN_PARALLEL`, default on.
+/// same order. `COGNAC_OPT_DRAIN_PARALLEL`, default on.
 pub(crate) static DRAIN_PARALLEL: Live =
-    Live::new("LARP_OPT_DRAIN_PARALLEL", "a drain's unread texture uploads read on several threads");
+    Live::new("COGNAC_OPT_DRAIN_PARALLEL", "a drain's unread texture uploads read on several threads");
 
 #[cfg(test)]
 mod tests {
@@ -230,7 +230,7 @@ mod tests {
     /// value takes the switch back to the variable's (unset: on).
     #[test]
     fn the_early_texture_copies_follow_their_option_and_then_their_variable() {
-        let variable = flag_on(std::env::var_os("LARP_OPT_MIPS_EARLY").as_deref());
+        let variable = flag_on(std::env::var_os("COGNAC_OPT_MIPS_EARLY").as_deref());
         super::set_mips_early(Some(false));
         assert!(!super::MIPS_EARLY.on());
         super::set_mips_early(Some(true));

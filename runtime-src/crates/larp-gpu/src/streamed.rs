@@ -28,7 +28,7 @@
 //! (a buffer placed in a chunk keeps its file's bind flags, so the GPU may
 //! write one). The pages of a placed chunk that hold only loaded textures'
 //! bytes, which are on the card under their handles from the place on,
-//! have their content given up or are kept clean, as `LARP_STREAM_GIVE_UP`
+//! have their content given up or are kept clean, as `COGNAC_STREAM_GIVE_UP`
 //! and the PC's free memory decide ([`placed`]). The pieces of the buffers whose memory lies
 //! in a chunk are released by the allocator, when the memory comes back to
 //! it (`crate::pager`, `crate::pieces`).
@@ -46,7 +46,7 @@
 //! the address bound.
 //!
 //! Diagnostics builds count it in the frame lines ([`report`]);
-//! `LARP_STREAMED_FINAL_CHECK=1` checks the title's statement
+//! `COGNAC_STREAMED_FINAL_CHECK=1` checks the title's statement
 //! (`crate::finals`).
 
 use std::sync::OnceLock;
@@ -122,7 +122,7 @@ static TOLD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 /// 4 KiB pages that lie wholly inside those of this place's chunks
 /// (`crate::mips::placed_pages`) have their content given up to the system
 /// with the range left committed ([`give_up`]) or are kept, marked clean
-/// ([`keep_softly`]), as `LARP_STREAM_GIVE_UP` and the PC's free memory
+/// ([`keep_softly`]), as `COGNAC_STREAM_GIVE_UP` and the PC's free memory
 /// decide ([`gives_up_now`]). Nothing reads such a page
 /// after the place: its bytes are textures', whose views and objects are
 /// the handles' (a view or an object in a resource's chunk is counted,
@@ -153,7 +153,7 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 }
 
 /// What is done with loaded textures' pages at their place
-/// (`LARP_STREAM_GIVE_UP`, read once): given up at once ([`GiveUp::Always`]:
+/// (`COGNAC_STREAM_GIVE_UP`, read once): given up at once ([`GiveUp::Always`]:
 /// `on`, `1`, the layer's way before), kept ([`GiveUp::Never`]: `off`, `0`),
 /// or given up only while the PC's free memory is low ([`GiveUp::Auto`]:
 /// unset, `auto`, anything else; [`auto_gives_up`]). Under Wine `auto` gives
@@ -194,11 +194,11 @@ fn parse_give_up(value: Option<&str>) -> GiveUp {
 }
 
 /// Whether the streaming arena's free pages kept committed for reuse
-/// (`crate::pager`, `LARP_STREAM_WARM_MB`) are marked clean once released,
+/// (`crate::pager`, `COGNAC_STREAM_WARM_MB`) are marked clean once released,
 /// as loaded textures' pages kept at their place are ([`keep_softly`], with
-/// every `LARP_STREAM_GIVE_UP` mode): on Windows; never under Wine, where a
+/// every `COGNAC_STREAM_GIVE_UP` mode): on Windows; never under Wine, where a
 /// reset drops the pages at once (`madvise(MADV_DONTNEED)`), which would
-/// undo what keeping them warm saves. `LARP_STREAM_WARM_MB=0` keeps no page
+/// undo what keeping them warm saves. `COGNAC_STREAM_WARM_MB=0` keeps no page
 /// warm, so none is left dirty either.
 pub(crate) fn warm_pages_kept_clean() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -263,12 +263,12 @@ fn gives_up_now() -> bool {
     static LOW: AtomicBool = AtomicBool::new(true);
     static FLIPS: AtomicU64 = AtomicU64::new(0);
     let mode = *MODE.get_or_init(|| {
-        let asked = parse_give_up(std::env::var("LARP_STREAM_GIVE_UP").ok().as_deref());
+        let asked = parse_give_up(std::env::var("COGNAC_STREAM_GIVE_UP").ok().as_deref());
         let mode = give_up_on_host(asked, crate::host::on_wine());
         if mode != asked {
             tracing::info!(
                 "streamed memory: loaded textures' pages given up at every place, as before: under Wine kept pages \
-                 cannot be marked clean (LARP_STREAM_GIVE_UP=off keeps them)"
+                 cannot be marked clean (COGNAC_STREAM_GIVE_UP=off keeps them)"
             );
             return mode;
         }
@@ -276,11 +276,11 @@ fn gives_up_now() -> bool {
         match mode {
             GiveUp::Auto => tracing::info!(
                 "streamed memory: loaded textures' pages stay resident at their place while the PC has {floor} MB \
-                 or more free, and are given up below that (LARP_STREAM_GIVE_UP: on gives them up at every place \
+                 or more free, and are given up below that (COGNAC_STREAM_GIVE_UP: on gives them up at every place \
                  as before, off never)"
             ),
-            GiveUp::Always => tracing::info!("streamed memory: loaded textures' pages given up at every place (LARP_STREAM_GIVE_UP)"),
-            GiveUp::Never => tracing::info!("streamed memory: loaded textures' pages always stay resident (LARP_STREAM_GIVE_UP)"),
+            GiveUp::Always => tracing::info!("streamed memory: loaded textures' pages given up at every place (COGNAC_STREAM_GIVE_UP)"),
+            GiveUp::Never => tracing::info!("streamed memory: loaded textures' pages always stay resident (COGNAC_STREAM_GIVE_UP)"),
         }
         mode
     });
@@ -300,7 +300,7 @@ fn gives_up_now() -> bool {
             if LOW.swap(low, Relaxed) != low && asked != u64::MAX && FLIPS.fetch_add(1, Relaxed) < 16 {
                 tracing::info!(
                     free_mb = figures.map_or(0, |(a, _)| a >> 20),
-                    "streamed memory: loaded textures' pages {} (LARP_STREAM_GIVE_UP=auto)",
+                    "streamed memory: loaded textures' pages {} (COGNAC_STREAM_GIVE_UP=auto)",
                     if low { "given up at their place: the PC's free memory is low" } else { "stay resident again" }
                 );
             }
@@ -315,7 +315,7 @@ fn gives_up_now() -> bool {
 /// needs memory without writing them to the page file (their content is then
 /// gone, which nothing needs, [`placed`]). Under Wine `MEM_RESET` drops the
 /// pages at once (`madvise(MADV_DONTNEED)`), the give-up's cost, so there
-/// they are kept as they are, dirty: only with `LARP_STREAM_GIVE_UP=off`
+/// they are kept as they are, dirty: only with `COGNAC_STREAM_GIVE_UP=off`
 /// ([`gives_up_now`]). Counted in [`KEPT`].
 fn keep_softly(pages: &[(usize, usize)]) {
     use windows_sys::Win32::System::Memory::{MEM_RESET, PAGE_NOACCESS, VirtualAlloc};
@@ -476,7 +476,7 @@ pub(crate) fn report(frames: f64) {
     );
     if crate::finals::check::on(Class::Streamed) {
         tracing::debug!(
-            "  streamed chunks checked (LARP_STREAMED_FINAL_CHECK) per frame: {:.0} ranges checksummed again \
+            "  streamed chunks checked (COGNAC_STREAMED_FINAL_CHECK) per frame: {:.0} ranges checksummed again \
              ({:.1} MB read for checksums in all); since the start {} ranges whose title bytes changed while final \
              (expected 0), {} whose bytes could not be read at their first copy (not checked)",
             per(CHECKS),

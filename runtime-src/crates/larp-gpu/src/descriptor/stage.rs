@@ -2357,12 +2357,12 @@ pub(crate) mod ways {
         tracing::debug!("  placed buffer views at the title's making per frame: {}", text(&SEEN, frames));
     }
 
-    /// Behind the report of the card's time (`LARP_CARD_TIMES`): the
+    /// Behind the report of the card's time (`COGNAC_CARD_TIMES`): the
     /// counts since the last report, `frames` being the frames of that time.
     pub(crate) fn report(frames: f64) {
         static SEEN: Mutex<[u64; N]> = Mutex::new([0; N]);
         tracing::info!(
-            "placed buffer views at the title's making (LARP_CARD_TIMES), per frame over {frames:.0} frames: {}",
+            "placed buffer views at the title's making (COGNAC_CARD_TIMES), per frame over {frames:.0} frames: {}",
             text(&SEEN, frames)
         );
     }

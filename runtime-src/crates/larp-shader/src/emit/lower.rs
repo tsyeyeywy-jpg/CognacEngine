@@ -726,7 +726,7 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
-    /// `LARP_LOOP_EXIT` ([`super::loop_exit`]): latches (IR blocks that only jump back to a
+    /// `COGNAC_LOOP_EXIT` ([`super::loop_exit`]): latches (IR blocks that only jump back to a
     /// counted header) whose one predecessor counted the iteration and folded the limit into
     /// its own exit branch ([`Self::folded_latch`]), with the count they carry back.
     latch_next: HashMap<usize, V>,
@@ -2337,14 +2337,14 @@ pub(super) fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `LARP_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD
+/// `COGNAC_COHERENT_VIEWS` (#1119): `1` on, `0` off; unset, on for an AMD
 /// host only (a WGP's two CUs have separate vector caches; NVIDIA's SM does
 /// not, and pays for globally coherent UAVs for nothing). The variable is
 /// read once; the host is asked at each call (it is told when the device
 /// is made).
 pub fn coherent_views_enabled() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| match std::env::var("LARP_COHERENT_VIEWS").as_deref().map(str::trim) {
+    let asked = *ASKED.get_or_init(|| match std::env::var("COGNAC_COHERENT_VIEWS").as_deref().map(str::trim) {
         Ok("0") => Some(false),
         Ok("1") => Some(true),
         _ => None,
@@ -2355,9 +2355,9 @@ pub fn coherent_views_enabled() -> bool {
 /// Whether BVH builder (`is_spilled`) atomic instructions emit a UAV device
 /// memory fence (`dx.op.barrier(2)`): on by default on AMD GPUs (port of
 /// VIctory-Belobug-AMD `72e748ea` / Darner `builder_fences`), off by default
-/// on NVIDIA, and overrideable via `LARP_BVH_FENCES=0|1`.
+/// on NVIDIA, and overrideable via `COGNAC_BVH_FENCES=0|1`.
 pub fn bvh_fences_enabled() -> bool {
-    match std::env::var("LARP_BVH_FENCES").ok().as_deref().map(str::trim) {
+    match std::env::var("COGNAC_BVH_FENCES").ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
         _ => HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed),
@@ -2368,7 +2368,7 @@ pub fn bvh_fences_enabled() -> bool {
 /// scalarize non-constant indices with `dx.op.waveReadLaneFirst.i32` before
 /// the view/sampler heap clamp: on by default on Windows AMD GPUs
 /// (`HOST_IS_AMD && !on_wine()`), off on NVIDIA and under Wine (vkd3d-proton),
-/// and overrideable via `LARP_HEAP_FIRST_LANE=0|1`.
+/// and overrideable via `COGNAC_HEAP_FIRST_LANE=0|1`.
 ///
 /// Table-backed descriptors come from `dx.op.rawBufferLoad.f32` (a VGPR).
 /// On Windows `amdxc64.dll` (RDNA 2, RDNA 3, and RDNA 4 — #151, #636),
@@ -2381,7 +2381,7 @@ pub fn heap_first_lane_enabled() -> bool {
     heap_first_lane_for(
         host_is_amd(),
         super::on_wine(),
-        std::env::var("LARP_HEAP_FIRST_LANE").ok().as_deref(),
+        std::env::var("COGNAC_HEAP_FIRST_LANE").ok().as_deref(),
     )
 }
 
@@ -2412,7 +2412,7 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
+/// bit 2: med3 clamp). Opt-in on NVIDIA via `COGNAC_HOST_FLOAT=1` (or bitmask `1..7`);
 /// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
@@ -2421,7 +2421,7 @@ pub fn host_float_bits() -> u32 {
     }
     static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let bits = *ASKED.get_or_init(|| {
-        std::env::var("LARP_HOST_FLOAT").ok().and_then(|v| {
+        std::env::var("COGNAC_HOST_FLOAT").ok().and_then(|v| {
             let s = v.trim();
             if s == "0" || s.eq_ignore_ascii_case("off") {
                 Some(0)
@@ -2478,7 +2478,7 @@ thread_local! {
 }
 
 /// Whether the host GPU is NVIDIA's: its graphics stages add the host's zero to their
-/// user-data rows (`super::shader::USER_ZERO` says why), and `LARP_HOST_FLOAT` acts only
+/// user-data rows (`super::shader::USER_ZERO` says why), and `COGNAC_HOST_FLOAT` acts only
 /// there ([`host_float_bits`]).
 pub fn set_host_nvidia(nvidia: bool) {
     HOST_NVIDIA.store(nvidia, std::sync::atomic::Ordering::Relaxed);
@@ -2995,7 +2995,7 @@ impl<'a> Lower<'a> {
         // The console runs a group on one CU (shared vector cache); an AMD RDNA host runs it
         // on a WGP (two CUs with separate caches), where a read after the barrier can observe
         // stale bytes rewritten by the other CU (tearing NPC mouths in `0aa7934094794dbf`,
-        // #1119). On for AMD hosts; `LARP_COHERENT_VIEWS=0`/`1` forces it. (Ported from
+        // #1119). On for AMD hosts; `COGNAC_COHERENT_VIEWS=0`/`1` forces it. (Ported from
         // blueoutpost/CNF-Larp-linux-amd.)
         if matches!(x.native.stage, HwStage::Cs)
             && writes_uavs
@@ -5381,7 +5381,7 @@ impl<'a> Lower<'a> {
             return r;
         }
         // A constant with any bit of its magnitude set: never one of two zeros, so the
-        // fix-up below would always give `r` (`LARP_SHADER_FAST` `minmax`).
+        // fix-up below would always give `r` (`COGNAC_SHADER_FAST` `minmax`).
         let nonzero = |v: V| self.s.m.const_bits(v).is_some_and(|bits| bits & 0x7FFF_FFFF != 0);
         if super::shader_fast() & super::FAST_MINMAX != 0 && (nonzero(a) || nonzero(b)) {
             return r;
@@ -5543,13 +5543,19 @@ impl<'a> Lower<'a> {
     /// to a zero either way); an overflow is infinity to nearest, the largest half toward
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts). By
     /// [`Self::f16_nearest`] and [`Self::f16_toward_zero`], the same halves in fewer
-    /// instructions, unless `LARP_SHADER_FAST` leaves out `f16` (`super::shader_fast`): then
+    /// instructions, unless `COGNAC_SHADER_FAST` leaves out `f16` (`super::shader_fast`): then
     /// by [`Self::f16_bit_method`], as every translation did before them.
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         if super::shader_fast() & super::FAST_F16 == 0 {
             return self.f16_bit_method(f, rtz);
         }
-        if native_city_math() {
+        // Only the conversion changes for this second set. Preserve
+        // signed zero handling in min/max and the legacy multiply path.
+        if native_city_math() || (native_half_enabled() && matches!(super::by_hash::current_hash(),
+            0x47ec43235084505f | 0x573d1857e903fab5 | 0x60aa3af524b8e3d4 |
+            0x659fe9cae59dbd88 | 0xa6e15c9b7799fbf5 | 0xb0e293b1b8fa5a77 |
+            0xf8425d3c03df62a0
+        )) {
             return self.native_half_bits(f, rtz);
         }
         if rtz { self.f16_toward_zero(f) } else { self.f16_nearest(f) }
@@ -15421,7 +15427,7 @@ impl<'a> Lower<'a> {
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.latch_next.contains_key(&b) => {
-                // (`LARP_LOOP_EXIT`: counted and limited by the branch that led here)
+                // (`COGNAC_LOOP_EXIT`: counted and limited by the branch that led here)
                 let next = self.latch_next[&b];
                 let c = self.cur;
                 self.counters.get_mut(&t).expect("header").1.push((next, c));
@@ -15527,7 +15533,7 @@ impl<'a> Lower<'a> {
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
-                // (`LARP_LOOP_EXIT`: a latch of its own behind this branch is counted here,
+                // (`COGNAC_LOOP_EXIT`: a latch of its own behind this branch is counted here,
                 // and the limit leaves through the branch's other side, the loop's exit)
                 let cond = if let Some(h) = self.folded_latch(b, taken, not_taken) {
                     let (ok, next) = self.count_ahead(h, pred::IULT);
@@ -15619,7 +15625,7 @@ impl<'a> Lower<'a> {
         over
     }
 
-    /// `LARP_LOOP_EXIT` ([`super::loop_exit`]): the loop header `latch` jumps back to, when IR
+    /// `COGNAC_LOOP_EXIT` ([`super::loop_exit`]): the loop header `latch` jumps back to, when IR
     /// block `latch` is a latch whose only predecessor is `from` (branching to it or to
     /// `other`) and `other` lies outside the loop. `from` then counts the iteration and leaves
     /// through `other` at the limit, as a branch straight back to a header does: the loop keeps
@@ -15746,7 +15752,7 @@ impl<'a> Lower<'a> {
     /// edge, and a contradiction (a lane that skipped an arm is not one that ran it) leaves
     /// the edge dead. A back edge forgets the branches (the loop redefines their
     /// conditions); so does a loop's exit, taken at the iteration limit too (also a forward
-    /// branch into a latch of its own that `LARP_LOOP_EXIT` counts, [`Self::folded_latch`]:
+    /// branch into a latch of its own that `COGNAC_LOOP_EXIT` counts, [`Self::folded_latch`]:
     /// its other side, the loop's exit, takes the lanes the limit stops). A branch the
     /// whole wave takes together (`wide`), and the way out a wave with no lane left takes
     /// behind a branch a stripped form left out ([`Self::exit`]), say nothing of the lane's
@@ -15796,7 +15802,7 @@ impl<'a> Lower<'a> {
                     && self.rpo[not_taken] > self.rpo[q]
                     && !st.wide.contains(&q)
                     && !way
-                    // (`LARP_LOOP_EXIT`: a branch that counts its loop's latch also leaves
+                    // (`COGNAC_LOOP_EXIT`: a branch that counts its loop's latch also leaves
                     // the loop at the limit, whatever its condition says)
                     && !self.latch_next.contains_key(&taken)
                     && !self.latch_next.contains_key(&not_taken)
@@ -17110,7 +17116,7 @@ mod int_image_load_tests {
 
     #[test]
     fn shader_fast_f16_narrows_in_fewer_instructions_and_off_keeps_the_bit_method() {
-        // `LARP_SHADER_FAST`: without `f16` the narrowing of the interpolated half is the bit
+        // `COGNAC_SHADER_FAST`: without `f16` the narrowing of the interpolated half is the bit
         // method's, byte for byte on every run; with it, F. Giesen's form (its bias
         // 0xC800_0FFF and 0.5's bits), in fewer instructions.
         let was = crate::emit::set_test_shader_fast(Some(0));

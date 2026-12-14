@@ -495,14 +495,14 @@ fn available_dlss() -> Result<u32, String> {
 }
 
 /// Where NGX looks for the model `nvngx_dlssg.dll`, as a message says it:
-/// `folder_named` is whether `LARP_DLSS_PATH` names a model folder
+/// `folder_named` is whether `COGNAC_DLSS_PATH` names a model folder
 /// (`crate::dlss::model_folder`); without one NGX has the program's own.
 fn models_place(folder_named: bool) -> &'static str {
     let named = folder_named;
     if named {
-        "the model folder LARP_DLSS_PATH"
+        "the model folder COGNAC_DLSS_PATH"
     } else {
-        "larp.exe's folder, as LARP_DLSS_PATH names no model folder"
+        "Cognac.exe's folder, as COGNAC_DLSS_PATH names no model folder"
     }
 }
 
@@ -703,7 +703,7 @@ mod dlssg_version_tests {
         );
         assert!(
             note.ends_with(
-                "in the model folder LARP_DLSS_PATH; the nvngx_dlssg.dll loaded is version 310.2.1.0"
+                "in the model folder COGNAC_DLSS_PATH; the nvngx_dlssg.dll loaded is version 310.2.1.0"
             ),
             "{note}"
         );
@@ -715,19 +715,19 @@ mod dlssg_version_tests {
             count_note(None, false, || "its version is not known".to_owned()).expect("a note");
         assert!(
             note.ends_with(
-                "nvngx_dlssg.dll in larp.exe's folder, as LARP_DLSS_PATH names no model folder; its version is not known"
+                "nvngx_dlssg.dll in Cognac.exe's folder, as COGNAC_DLSS_PATH names no model folder; its version is not known"
             ),
             "{note}"
         );
-        assert!(!note.contains("the model folder LARP_DLSS_PATH"), "{note}");
+        assert!(!note.contains("the model folder COGNAC_DLSS_PATH"), "{note}");
     }
 
     #[test]
     fn the_models_place_is_the_folder_named_or_the_programs_own() {
-        assert_eq!(models_place(true), "the model folder LARP_DLSS_PATH");
+        assert_eq!(models_place(true), "the model folder COGNAC_DLSS_PATH");
         assert_eq!(
             models_place(false),
-            "larp.exe's folder, as LARP_DLSS_PATH names no model folder"
+            "Cognac.exe's folder, as COGNAC_DLSS_PATH names no model folder"
         );
     }
 
@@ -2049,7 +2049,7 @@ fn to_try(
     (generator == Generator::Dlss).then(|| {
         format!(
             "another version of nvngx_dlssg.dll in {} ({}), or another generator: \
-             LARP_FRAME_GENERATOR=fsr, mvfg or ditto, or the layer's menu (with none named, FSR takes over where it \
+             COGNAC_FRAME_GENERATOR=fsr, mvfg or ditto, or the layer's menu (with none named, FSR takes over where it \
              can)",
             models_place(folder_named),
             dlssg_version()
@@ -2107,7 +2107,7 @@ mod give_up_tests {
         .expect("advice");
         assert!(
             said.starts_with(
-                "another version of nvngx_dlssg.dll in the model folder LARP_DLSS_PATH (the nvngx_dlssg.dll loaded \
+                "another version of nvngx_dlssg.dll in the model folder COGNAC_DLSS_PATH (the nvngx_dlssg.dll loaded \
                  is version 310.2.1.0), or another generator"
             ),
             "{said}"
@@ -2117,7 +2117,7 @@ mod give_up_tests {
             "{said}"
         );
         assert!(
-            said.contains("LARP_FRAME_GENERATOR=fsr, mvfg or ditto"),
+            said.contains("COGNAC_FRAME_GENERATOR=fsr, mvfg or ditto"),
             "{said}"
         );
     }
@@ -2130,7 +2130,7 @@ mod give_up_tests {
         .expect("advice");
         assert!(
             said.starts_with(
-                "another version of nvngx_dlssg.dll in larp.exe's folder, as LARP_DLSS_PATH names no model folder (its \
+                "another version of nvngx_dlssg.dll in Cognac.exe's folder, as COGNAC_DLSS_PATH names no model folder (its \
                  version is not known), or another generator"
             ),
             "{said}"
@@ -2609,11 +2609,11 @@ pub(crate) fn before_resize() {
 }
 
 /// Whether the steps between shown pictures start when the card has made
-/// the first generated one (`LARP_FG_PACE_MADE`, on unless `0`) or at the
+/// the first generated one (`COGNAC_FG_PACE_MADE`, on unless `0`) or at the
 /// title's present, as before.
 fn pace_from_made() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("COGNAC_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Whole-millisecond timeout for the event-driven pacer wait, capped at 250 ms.
@@ -3010,15 +3010,15 @@ struct StreamlineCamera {
 /// before had no usable frame, `Some(None)` when its frame had no camera.
 static SL_EARLIER: Mutex<Option<Option<View>>> = Mutex::new(None);
 
-/// `LARP_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
+/// `COGNAC_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
 /// clip-to-clip transforms and a camera at the origin, as from #590 to
 /// v1.3.0-rc.1, whatever the title's camera is.
 fn streamline_without_camera() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::switch::on("LARP_SLFG_NO_CAMERA");
+        let on = larp_core::switch::on("COGNAC_SLFG_NO_CAMERA");
         if on {
-            tracing::info!("Streamline: the title's camera is not given to frame generation (LARP_SLFG_NO_CAMERA)");
+            tracing::info!("Streamline: the title's camera is not given to frame generation (COGNAC_SLFG_NO_CAMERA)");
         }
         on
     })

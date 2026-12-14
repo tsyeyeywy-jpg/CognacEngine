@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 696 130" role="img" aria-labelledby="vm-title">
+  <title id="vm-title">Cognac</title>
+  <!--
+    The COGNAC wordmark. The letters are drawn for it as outlines; no font is used.
+    Cap height 100 from y = 5, stems 17, bars 15, round letters 1.5 over each line, the point of the A 2 over.
+    C, O and G share one circle (r 51.5) and counter (34 x 36.5); the C and the G end where the circle
+    meets x = centre + 28.5, the G's bar runs from the centre to the circle 3 above the middle.
+    A rule in the brand gradient under the letters.
+    This is wordmark.svg in one colour: currentColor when the file is put into the page itself,
+    and its alpha when it is used as a CSS mask over any fill.
+  -->
+  <g id="vm-cognac" fill="currentColor" fill-rule="evenodd">
+    <path d="M82 12.1A51.5 51.5 0 1 0 82 97.9V74.9A34 36.5 0 1 1 82 35.1Z"/>
+    <path d="M108 55A51.5 51.5 0 1 1 211 55A51.5 51.5 0 1 1 108 55ZM125.5 55A34 36.5 0 1 0 193.5 55A34 36.5 0 1 0 125.5 55Z"/>
+    <path d="M317 12.1A51.5 51.5 0 1 0 339.91 52H286V67H320.61A34 36.5 0 1 1 317 35.1Z"/>
+    <path d="M374 5H397L441 75V5H458V105H435L391 35V105H374Z"/>
+    <path d="M480 105L532 3L584 105H565.26L554.8 84.5H509.2L498.74 105ZM532 39.77L547.92 71H516.08Z"/>
+    <path d="M694 12.1A51.5 51.5 0 1 0 694 97.9V74.9A34 36.5 0 1 1 694 35.1Z"/>
+  </g>
+  <g id="vm-rules" fill="currentColor">
+    <path d="M2 123.8H694V126.2H2Z"/>
+  </g>
+</svg>

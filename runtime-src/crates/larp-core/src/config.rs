@@ -10,13 +10,13 @@ use crate::policy::ensure_outside_repo;
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
-    /// The user's dump of the title (`LARP_GAME_DIR`).
+    /// The user's dump of the title (`COGNAC_GAME_DIR`).
     pub game_dir: Option<PathBuf>,
-    /// Root for all derived data (`LARP_CACHE_DIR`). Always outside the
+    /// Root for all derived data (`COGNAC_CACHE_DIR`). Always outside the
     /// repository.
     pub cache_dir: PathBuf,
     /// What titles write and must keep, persistent local storage
-    /// (`LARP_DATA_DIR`). Never inside the cache, which may be deleted at
+    /// (`COGNAC_DATA_DIR`). Never inside the cache, which may be deleted at
     /// any time.
     pub data_dir: PathBuf,
 }
@@ -24,9 +24,9 @@ pub struct Config {
 impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
-        let cache_dir = env_path("LARP_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
-        let data_dir = env_path("LARP_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
-        Ok(Config { game_dir: env_path("LARP_GAME_DIR"), cache_dir, data_dir })
+        let cache_dir = env_path("COGNAC_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
+        let data_dir = env_path("COGNAC_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
+        Ok(Config { game_dir: env_path("COGNAC_GAME_DIR"), cache_dir, data_dir })
     }
 
     /// Returns `<cache>/<sub>`, creating it, after checking that it is outside the source tree.
@@ -50,14 +50,14 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
 /// What asked for a pipelines folder other than `<cache>/pipelines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelinesFrom {
-    /// `LARP_PIPELINE_CACHE_DIR`.
+    /// `COGNAC_PIPELINE_CACHE_DIR`.
     Env,
     /// `pipeline_cache_dir` in the title's settings file.
     Settings,
 }
 
 /// The pipelines folder asked for and what asked: the environment's
-/// (`LARP_PIPELINE_CACHE_DIR`) before the settings file's
+/// (`COGNAC_PIPELINE_CACHE_DIR`) before the settings file's
 /// (`pipeline_cache_dir`). An empty value, or `default` in the file, asks
 /// for none: `<cache>/pipelines` is then the folder.
 pub fn pipelines_override(env: Option<&OsStr>, setting: Option<&str>) -> Option<(PathBuf, PipelinesFrom)> {
@@ -84,7 +84,7 @@ pub fn env_path(name: &str) -> Option<PathBuf> {
 }
 
 /// An environment value as a path: surrounding spaces and quotes go, as cmd
-/// keeps them (`set LARP_CACHE_DIR="D:\my cache"`); a value that is no
+/// keeps them (`set COGNAC_CACHE_DIR="D:\my cache"`); a value that is no
 /// Unicode is taken as it is. Empty after that, as unset.
 pub fn env_path_value(v: &OsStr) -> Option<PathBuf> {
     let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));
@@ -101,15 +101,15 @@ pub fn cache_dir_at(dir: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `%LOCALAPPDATA%/larp/<name>` (elsewhere the XDG or home cache).
+/// `%LOCALAPPDATA%/Cognac/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = default_base(
         std::env::var_os("LOCALAPPDATA").as_deref(),
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
-    .context("cannot determine a user directory; set LARP_CACHE_DIR and LARP_DATA_DIR")?;
-    Ok(base.join("larp").join(name))
+    .context("cannot determine a user directory; set COGNAC_CACHE_DIR and COGNAC_DATA_DIR")?;
+    Ok(base.join("Cognac").join(name))
 }
 
 /// The folder [`default_dir`] is under: `LOCALAPPDATA`, else
@@ -192,7 +192,7 @@ mod tests {
         );
     }
 
-    /// cmd keeps the quotes of `set LARP_PIPELINE_CACHE_DIR="D:\my pso"` and
+    /// cmd keeps the quotes of `set COGNAC_PIPELINE_CACHE_DIR="D:\my pso"` and
     /// the space before `&&`; the variable is read as the file's value is.
     #[test]
     fn the_environment_value_is_trimmed_and_unquoted() {
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(env_path_value(OsStr::new(r"D:\pso")), Some(PathBuf::from(r"D:\pso")));
     }
 
-    /// cmd keeps the quotes of `set LARP_CACHE_DIR="D:\my pso"`; the value is
+    /// cmd keeps the quotes of `set COGNAC_CACHE_DIR="D:\my pso"`; the value is
     /// read as `pipelines_override` reads it, and quotes alone are as unset.
     #[test]
     fn an_environment_path_value_is_trimmed_and_unquoted() {

@@ -9,9 +9,9 @@ larp can look at your PC and propose the settings that players with the same kin
   - *Not now* changes nothing and asks again at the next start.
   - *Never ask* changes nothing and is remembered (`recommend_prompt = never` in `menu_style.ini` beside `settings.ini`). Writing that line yourself before the first start turns the question off; there is no environment variable for it.
 - **Any time:** F10 > **Recommend settings for my PC** (Display tab of the new look, end of the Picture page of the classic panel). It shows the same review with **Apply** and **Cancel**.
-- **Command line:** `larp.exe recommend [<game exe or folder>]` prints the proposal with the source of each line and changes nothing; `larp.exe recommend --apply` writes it.
+- **Command line:** `Cognac.exe recommend [<game exe or folder>]` prints the proposal with the source of each line and changes nothing; `Cognac.exe recommend --apply` writes it.
 
-An option that an environment variable or the command line fixes (`LARP_UPSCALER_SCALE`, `--stream-budget`, the `--console` the `series-s.cmd` / `series-x.cmd` launchers pass) is shown as fixed and left alone; for the console the advice names the launcher to start instead.
+An option that an environment variable or the command line fixes (`COGNAC_UPSCALER_SCALE`, `--stream-budget`, the `--console` the `series-s.cmd` / `series-x.cmd` launchers pass) is shown as fixed and left alone; for the console the advice names the launcher to start instead.
 
 Only options you can see in F10 and `settings.ini` are proposed. Everything outside larp (the NVIDIA driver's shader heap, OptiScaler, MFG Unlocker, Lossless Scaling, the Windows page file) is **advice text**, never an action.
 
@@ -64,7 +64,7 @@ Rows that are the same for every class:
 | GTX and other NVIDIA cards without ray tracing, Radeon before the RX 6000 | advice only: release builds do not start |
 | Intel Arc A-series | advice only: lacks a D3D12 feature larp needs |
 | Intel Arc B-series | the row for its memory, with a note that only the Arc test build supports it (no reports yet) |
-| A processor's own graphics picked instead of the card | advice: set `larp.exe` to *High performance* in Windows graphics settings |
+| A processor's own graphics picked instead of the card | advice: set `Cognac.exe` to *High performance* in Windows graphics settings |
 | Steam Deck | advice only: no reports yet |
 | Linux / Proton | the same rows as Windows (2 reports, no numbers) |
 

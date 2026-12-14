@@ -5,11 +5,11 @@
 //!    which can cause `0x887A0005` Device Lost crashes.
 //! 2. Whether desktop RAM is running below its SMBIOS rated speed (XMP/EXPO off).
 //!
-//! Set `LARP_NO_ADVISOR=1` to silence.
+//! Set `COGNAC_NO_ADVISOR=1` to silence.
 
 #[cfg(windows)]
 pub fn check(heap: Option<Option<u32>>) {
-    if larp_hle::on_wine() || std::env::var("LARP_NO_ADVISOR").is_ok_and(|v| v.trim() == "1") {
+    if larp_hle::on_wine() || std::env::var("COGNAC_NO_ADVISOR").is_ok_and(|v| v.trim() == "1") {
         return;
     }
 
@@ -27,11 +27,11 @@ pub fn check(heap: Option<Option<u32>>) {
     }
 }
 
-/// The shader heap fix with this `larp.exe` named in full. An administrator
-/// PowerShell starts in `System32`, where a bare `larp.exe` is not found.
+/// The shader heap fix with this `Cognac.exe` named in full. An administrator
+/// PowerShell starts in `System32`, where a bare `Cognac.exe` is not found.
 #[cfg(any(windows, test))]
 fn nv_heap_fix(exe: Option<&std::path::Path>) -> String {
-    let exe = exe.map_or_else(|| "larp.exe".to_owned(), |path| path.display().to_string());
+    let exe = exe.map_or_else(|| "Cognac.exe".to_owned(), |path| path.display().to_string());
     larp_core::i18n::format("advisor.nv_heap_fix", &[&nv_heap_command(&exe)])
 }
 
@@ -148,34 +148,34 @@ mod tests {
     #[test]
     fn heap_command_is_the_bare_path_when_no_quoting_is_needed() {
         assert_eq!(
-            nv_heap_command(r"D:\Games\Larp\bin\larp.exe"),
-            r"D:\Games\Larp\bin\larp.exe nv-profile --mb 2048"
+            nv_heap_command(r"D:\Games\Larp\bin\Cognac.exe"),
+            r"D:\Games\Larp\bin\Cognac.exe nv-profile --mb 2048"
         );
     }
 
     #[test]
     fn heap_command_single_quotes_a_path_with_a_space() {
         assert_eq!(
-            nv_heap_command(r"C:\Games\My Larp\Larp\bin\larp.exe"),
-            r"& 'C:\Games\My Larp\Larp\bin\larp.exe' nv-profile --mb 2048"
+            nv_heap_command(r"C:\Games\My Larp\Larp\bin\Cognac.exe"),
+            r"& 'C:\Games\My Larp\Larp\bin\Cognac.exe' nv-profile --mb 2048"
         );
     }
 
     #[test]
     fn heap_command_keeps_dollar_literal_and_doubles_single_quotes() {
         assert_eq!(
-            nv_heap_command(r"D:\$old\O'Neil\larp.exe"),
-            r"& 'D:\$old\O''Neil\larp.exe' nv-profile --mb 2048"
+            nv_heap_command(r"D:\$old\O'Neil\Cognac.exe"),
+            r"& 'D:\$old\O''Neil\Cognac.exe' nv-profile --mb 2048"
         );
         assert_eq!(
-            nv_heap_command("D:\\a`b\\O\u{2019}s\\larp.exe"),
-            "& 'D:\\a`b\\O\u{2019}\u{2019}s\\larp.exe' nv-profile --mb 2048"
+            nv_heap_command("D:\\a`b\\O\u{2019}s\\Cognac.exe"),
+            "& 'D:\\a`b\\O\u{2019}\u{2019}s\\Cognac.exe' nv-profile --mb 2048"
         );
     }
 
     #[test]
     fn heap_fix_without_a_path_still_gives_a_command() {
-        assert!(super::nv_heap_fix(None).ends_with("larp.exe nv-profile --mb 2048"));
+        assert!(super::nv_heap_fix(None).ends_with("Cognac.exe nv-profile --mb 2048"));
     }
 
     fn type17(mem_size: u16, rated: u16, configured: u16, strings: &[u8]) -> Vec<u8> {

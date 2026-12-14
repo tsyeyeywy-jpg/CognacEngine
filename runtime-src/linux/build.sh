@@ -19,7 +19,7 @@ usage() {
   cat <<'EOF'
 Usage: linux/build.sh [options] [-- cargo-args...]
 
-Cross-compile larp.exe (x86_64-pc-windows-msvc) and shaders on Linux.
+Cross-compile Cognac.exe (x86_64-pc-windows-msvc) and shaders on Linux.
 
 Options:
   --diag               Build with profile 'diag' and '--features diagnostics'
@@ -144,7 +144,7 @@ cd "$REPO_ROOT"
 "${build_cmd[@]}"
 
 profile_dir="$PROFILE"
-exe_path="$REPO_ROOT/target/x86_64-pc-windows-msvc/$profile_dir/larp.exe"
+exe_path="$REPO_ROOT/target/x86_64-pc-windows-msvc/$profile_dir/Cognac.exe"
 dxil_count="$(find "$REPO_ROOT/target/shader-replace" -maxdepth 1 -type f -name '*.dxil' 2>/dev/null | wc -l)"
 
 if [[ ! -f "$exe_path" ]]; then

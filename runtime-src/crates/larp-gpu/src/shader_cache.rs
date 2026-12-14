@@ -46,7 +46,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
 /// and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
-/// `LARP_` switch a translation reads, `larp_shader::SWITCHES`).
+/// `COGNAC_` switch a translation reads, `larp_shader::SWITCHES`).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
@@ -54,7 +54,7 @@ fn build() -> &'static [u8; 32] {
         if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
                 limit,
-                "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
+                "COGNAC_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
         let mut hash = blake3::Hasher::new();
@@ -72,9 +72,9 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
         // for them then), whether AMD BVH atomic fences are active, and the
-        // switches whose default differs under Wine (`LARP_LOOP_EXIT`,
-        // `LARP_JOIN_EDGES`): their names in `SWITCHES` below see only what
-        // the environment says. And the NVIDIA float forms (`LARP_HOST_FLOAT`),
+        // switches whose default differs under Wine (`COGNAC_LOOP_EXIT`,
+        // `COGNAC_JOIN_EDGES`): their names in `SWITCHES` below see only what
+        // the environment says. And the NVIDIA float forms (`COGNAC_HOST_FLOAT`),
         // which are 0 on any other host.
         hash.update(&[
             u8::from(larp_shader::emit::host_uses_wave32()),
@@ -102,11 +102,11 @@ fn build() -> &'static [u8; 32] {
             }
             hash.update(&[0]);
         }
-        // And `LARP_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
+        // And `COGNAC_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
         // included (the host device is made by now, as for the fences above): nothing when
         // it takes no program, so the keys of other hosts stay as they were.
         if let Some(value) = larp_shader::emit::no_live_quads_key() {
-            hash.update(b"LARP_NO_LIVE_QUADS=");
+            hash.update(b"COGNAC_NO_LIVE_QUADS=");
             hash.update(value.as_bytes());
             hash.update(&[0]);
         }

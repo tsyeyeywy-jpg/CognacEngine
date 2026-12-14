@@ -1,5 +1,5 @@
 @echo off
-title VictoriaEngine
+title Cognac
 setlocal EnableExtensions
 set "mode=clear"
 set "label=ts-city-clear"
@@ -19,7 +19,7 @@ if /i "%~1"=="fast" (
     exit /b 2
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\launch.ps1" -SeriesS -VictoriaMode %mode% -Label "%label%" %warm%
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0bin\launch.ps1" -SeriesS -CognacMode %mode% -Label "%label%" %warm%
 set "code=%errorlevel%"
 pause
 exit /b %code%

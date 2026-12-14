@@ -22,7 +22,7 @@
 //! what the system can keep resident, so the cap leaves [`LEFT_FOR_THE_REST`]
 //! of the PC's memory to everything else.
 //!
-//! `LARP_KEEP_RESIDENT=0` (or `off`, `false`, `no`) leaves the system's
+//! `COGNAC_KEEP_RESIDENT=0` (or `off`, `false`, `no`) leaves the system's
 //! default.
 
 use std::sync::Mutex;
@@ -56,7 +56,7 @@ fn wanted(resident: u64, set: u64, total: u64) -> Option<u64> {
     (want >= set.saturating_add(STEP)).then_some(want)
 }
 
-/// The switch: on unless `LARP_KEEP_RESIDENT` says 0, off, false or no.
+/// The switch: on unless `COGNAC_KEEP_RESIDENT` says 0, off, false or no.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     let Some(value) = value else { return true };
     let value = value.to_string_lossy();
@@ -87,9 +87,9 @@ pub(crate) fn second(secs: f64, draws: f64) {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| {
-        let on = flag_on(std::env::var_os("LARP_KEEP_RESIDENT").as_deref()) && !crate::host::on_wine();
+        let on = flag_on(std::env::var_os("COGNAC_KEEP_RESIDENT").as_deref()) && !crate::host::on_wine();
         if !on {
-            tracing::info!("working set: the system's default minimum (LARP_KEEP_RESIDENT)");
+            tracing::info!("working set: the system's default minimum (COGNAC_KEEP_RESIDENT)");
         }
         on
     }) {
@@ -115,7 +115,7 @@ pub(crate) fn second(secs: f64, draws: f64) {
                     resident_mb = resident >> 20,
                     cap_mb = cap(total) >> 20,
                     "working set: the system keeps at least this much of the process resident while memory allows, \
-                     trimming the other processes first (a soft minimum; LARP_KEEP_RESIDENT=0 for the system's default)"
+                     trimming the other processes first (a soft minimum; COGNAC_KEEP_RESIDENT=0 for the system's default)"
                 );
             }
         }

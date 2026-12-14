@@ -145,7 +145,7 @@ chmod +x "$BIN"/*
 REL="$WORK/rel"
 mkdir -p "$REL/linux" "$REL/bin" "$WORK/proton" "$WORK/game"
 cp "$LINUX_SRC/run.sh" "$LINUX_SRC/common.sh" "$REL/linux/"
-printf 'binary\n' > "$REL/bin/larp.exe"
+printf 'binary\n' > "$REL/bin/Cognac.exe"
 printf 'proton\n' > "$WORK/proton/proton"
 printf 'exe\n' > "$WORK/game/game_scarlett_master.exe"
 # An initialized prefix, so that run.sh has nothing to warn about before the
@@ -173,8 +173,8 @@ run_case() {
   LOG="$WORK/log-$name"
   mkdir -p "$LOG"
   [[ -e "$LOG/state" ]] || printf '%s\n' "${INITIAL_STATE:-$INITIAL}" > "$LOG/state"
-  env -i PATH="$BIN" HOME="$WORK/home" LARP_HOME="$WORK/home/larp" \
-    LARP_LINUX_CONFIG=/dev/null LARP_NO_NIX_AUTO=1 LARP_LINUX_GPU=amd \
+  env -i PATH="$BIN" HOME="$WORK/home" COGNAC_HOME="$WORK/home/larp" \
+    COGNAC_LINUX_CONFIG=/dev/null COGNAC_NO_NIX_AUTO=1 COGNAC_LINUX_GPU=amd \
     PROTONPATH="$WORK/proton" LOG="$LOG" XSET_STATE="$LOG/state" \
     "${envs[@]}" \
     bash "$REL/linux/run.sh" --no-tail "$@" "$WORK/game" > "$LOG/out" 2> "$LOG/err"
@@ -193,8 +193,8 @@ start_bg() {
   LOG="$WORK/log-$name"
   mkdir -p "$LOG"
   [[ -e "$LOG/state" ]] || printf '%s\n' "${INITIAL_STATE:-$INITIAL}" > "$LOG/state"
-  env -i PATH="$BIN" HOME="$WORK/home" LARP_HOME="$WORK/home/larp" \
-    LARP_LINUX_CONFIG=/dev/null LARP_NO_NIX_AUTO=1 LARP_LINUX_GPU=amd \
+  env -i PATH="$BIN" HOME="$WORK/home" COGNAC_HOME="$WORK/home/larp" \
+    COGNAC_LINUX_CONFIG=/dev/null COGNAC_NO_NIX_AUTO=1 COGNAC_LINUX_GPU=amd \
     PROTONPATH="$WORK/proton" LOG="$LOG" XSET_STATE="$LOG/state" "$@" \
     bash "$REL/linux/run.sh" --no-tail "$WORK/game" > "$LOG/out" 2> "$LOG/err" &
   pid=$!
@@ -271,13 +271,13 @@ assert_eq "X11 without XDG_SESSION_TYPE: handled as X11" "0 Disabled " "$(xset_d
 
 for value in 0 off OFF false no; do
   run_case "optout-$value" DISPLAY=:fake XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=GNOME \
-    LARP_LINUX_INHIBIT_IDLE="$value" EXPECT_TOOL=never --
-  assert_eq "LARP_LINUX_INHIBIT_IDLE=$value: xset is never called" "" "$(calls)"
-  assert_eq "LARP_LINUX_INHIBIT_IDLE=$value: no inhibitor is started" "" "$(tools_during)"
+    COGNAC_LINUX_INHIBIT_IDLE="$value" EXPECT_TOOL=never --
+  assert_eq "COGNAC_LINUX_INHIBIT_IDLE=$value: xset is never called" "" "$(calls)"
+  assert_eq "COGNAC_LINUX_INHIBIT_IDLE=$value: no inhibitor is started" "" "$(tools_during)"
 done
-printf 'LARP_LINUX_INHIBIT_IDLE=0\n' > "$WORK/optout.env"
-run_case optout-conf DISPLAY=:fake XDG_SESSION_TYPE=x11 LARP_LINUX_CONFIG="$WORK/optout.env" --
-assert_eq "LARP_LINUX_INHIBIT_IDLE=0 in linux.env: xset is never called" "" "$(calls)"
+printf 'COGNAC_LINUX_INHIBIT_IDLE=0\n' > "$WORK/optout.env"
+run_case optout-conf DISPLAY=:fake XDG_SESSION_TYPE=x11 COGNAC_LINUX_CONFIG="$WORK/optout.env" --
+assert_eq "COGNAC_LINUX_INHIBIT_IDLE=0 in linux.env: xset is never called" "" "$(calls)"
 
 # --- Wayland ---------------------------------------------------------------------
 
@@ -358,7 +358,7 @@ victim=$!
 # shellcheck disable=SC2016
 env -i PATH="$BIN" LOG="$WORK" XDG_CURRENT_DESKTOP=GNOME INHIBIT_EXIT=1 \
   bash -c 'source "$1"; larp_inhibit_idle_start 2>/dev/null; sleep 0.5
-    LARP_IDLE_HOLDER_PID="$2"; larp_inhibit_idle_stop' _ "$REL/linux/common.sh" "$victim"
+    COGNAC_IDLE_HOLDER_PID="$2"; larp_inhibit_idle_stop' _ "$REL/linux/common.sh" "$victim"
 sleep 0.2
 assert_eq "an inhibitor that is no longer our child is not killed (stale PID)" "alive" \
   "$(kill -0 "$victim" 2>/dev/null && echo alive || echo killed)"
@@ -391,8 +391,8 @@ assert_eq "bare env -i (no display, desktop or session variables): the game runs
 LOG="$WORK/log-closed-stderr"
 mkdir -p "$LOG"
 printf '%s\n' "$INITIAL" > "$LOG/state"
-env -i PATH="$BIN" HOME="$WORK/home" LARP_HOME="$WORK/home/larp" \
-  LARP_LINUX_CONFIG=/dev/null LARP_NO_NIX_AUTO=1 LARP_LINUX_GPU=amd \
+env -i PATH="$BIN" HOME="$WORK/home" COGNAC_HOME="$WORK/home/larp" \
+  COGNAC_LINUX_CONFIG=/dev/null COGNAC_NO_NIX_AUTO=1 COGNAC_LINUX_GPU=amd \
   PROTONPATH="$WORK/proton" LOG="$LOG" XSET_STATE="$LOG/state" \
   DISPLAY=:fake XDG_SESSION_TYPE=x11 UMU_RC=4 \
   bash "$REL/linux/run.sh" --no-tail "$WORK/game" > "$LOG/out" 2>&-
@@ -528,8 +528,8 @@ kill_x11() {
 # The saved settings are put back even when this launch does not change them.
 kill_x11 kill-optout
 run_case kill-optout DISPLAY=:fake XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$WORK/runtime" \
-  LARP_LINUX_INHIBIT_IDLE=0 --
-assert_eq "SIGKILL on X11, next launch with LARP_LINUX_INHIBIT_IDLE=0: the old settings are restored" \
+  COGNAC_LINUX_INHIBIT_IDLE=0 --
+assert_eq "SIGKILL on X11, next launch with COGNAC_LINUX_INHIBIT_IDLE=0: the old settings are restored" \
   "$INITIAL|" "$(state_after)|$(ls "$WORK/runtime")"
 
 kill_x11 kill-inhibitor

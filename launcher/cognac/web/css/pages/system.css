@@ -1,0 +1,29 @@
+/* Cognac Launcher — page "Оборудование" (owner: MONITOR). Classes sy-*. */
+
+.page-system .sy-two {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+}
+
+.page-system .sy-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: var(--s-1);
+}
+
+.page-system .sy-reason {
+  margin: 0 0 var(--s-3);
+  color: var(--text);
+}
+
+.page-system .sy-tone-ok {
+  color: var(--ok);
+}
+
+.page-system .sy-tone-warn {
+  color: var(--warn);
+}
+
+.page-system .sy-tone-bad {
+  color: var(--bad);
+}

@@ -113,7 +113,7 @@ pub(crate) struct Host {
     /// The size of a render target descriptor, for the slots of the
     /// threads' own view heaps ([`TargetViews`]; the depth heap has one).
     rtv_size: u32,
-    /// With `LARP_D3D12_DEBUG` on: the debug layer's messages.
+    /// With `COGNAC_D3D12_DEBUG` on: the debug layer's messages.
     messages: Option<ID3D12InfoQueue>,
     presenter: Mutex<Option<Presenter>>,
     /// Per-host-queue stack of open PIX `BeginEvent` scopes tagged by
@@ -892,7 +892,7 @@ mod oversized_generation_tests {
             ),
             "{said}"
         );
-        assert!(said.contains("LARP_RESOLUTION=2560x1440"), "{said}");
+        assert!(said.contains("COGNAC_RESOLUTION=2560x1440"), "{said}");
         // 4K in a 1080p window: three quarters.
         assert!(close(
             downscaled((3840, 2160), (1920, 1080)).unwrap().2,
@@ -1089,7 +1089,7 @@ pub(crate) fn copy_line(frames: f64) {
     let mb = |v: u64| v as f64 / 1e6 / frames;
     let class = |k: CopyClass| (n(c[2 * k as usize]), mb(c[2 * k as usize + 1]));
     let [h, o, t, w] = [CopyClass::Heap, CopyClass::Object, CopyClass::Taken, CopyClass::Pieces].map(class);
-    // With `LARP_CARD_TIMES` an INFO line: what the copy queue carries over the bus each frame.
+    // With `COGNAC_CARD_TIMES` an INFO line: what the copy queue carries over the bus each frame.
     macro_rules! copy_say {
         ($($t:tt)*) => {
             if crate::cardzones::times() { tracing::info!($($t)*) } else { tracing::debug!($($t)*) }
@@ -1225,17 +1225,17 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
 }
 
 /// The least free physical RAM, in MiB, for making new host copies
-/// (`LARP_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off).
+/// (`COGNAC_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off).
 /// Ported from Kelvaroq's 0091 host RAM floor: a run there died
 /// `E_OUTOFMEMORY` with commit still showing 1,682 MB free but only
 /// 147 MB of RAM resident — commit charge is not the resource that ran
 /// out.
 fn host_ram_floor_mb() -> u64 {
     static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FLOOR.get_or_init(|| host_ram_floor_from(std::env::var("LARP_HOST_RAM_FLOOR_MB").ok().as_deref()))
+    *FLOOR.get_or_init(|| host_ram_floor_from(std::env::var("COGNAC_HOST_RAM_FLOOR_MB").ok().as_deref()))
 }
 
-/// `LARP_HOST_RAM_FLOOR_MB`'s value: the megabyte count it parses to
+/// `COGNAC_HOST_RAM_FLOOR_MB`'s value: the megabyte count it parses to
 /// (default 768, junk reads as the default).
 fn host_ram_floor_from(value: Option<&str>) -> u64 {
     value
@@ -1345,28 +1345,28 @@ pub(crate) fn started() -> u64 {
     STARTED.load(Ordering::Acquire)
 }
 
-/// `LARP_D3D12_DEBUG`: whether the D3D12 debug layer is asked for. Read once
+/// `COGNAC_D3D12_DEBUG`: whether the D3D12 debug layer is asked for. Read once
 /// per run, so device creation and the pipeline watchdog see one answer.
 pub(crate) fn d3d12_debug_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_D3D12_DEBUG"))
+    *ON.get_or_init(|| larp_core::switch::on("COGNAC_D3D12_DEBUG"))
 }
 
-/// `LARP_D3D12_GBV`: whether GPU-based validation is asked for, which acts
+/// `COGNAC_D3D12_GBV`: whether GPU-based validation is asked for, which acts
 /// only with the debug layer on ([`d3d12_debug_on`]). Read once per run.
 pub(crate) fn d3d12_gbv_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| d3d12_debug_on() && larp_core::switch::on("LARP_D3D12_GBV"))
+    *ON.get_or_init(|| d3d12_debug_on() && larp_core::switch::on("COGNAC_D3D12_GBV"))
 }
 
-/// `LARP_NOTE_BUFFERS=1`: whether host objects of 1 MiB or more are
+/// `COGNAC_NOTE_BUFFERS=1`: whether host objects of 1 MiB or more are
 /// logged as they are made and as they go ([`note_buffer`], [`note_texture`]).
 fn notes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_NOTE_BUFFERS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("COGNAC_NOTE_BUFFERS").is_some_and(|v| v == "1"))
 }
 
-/// `LARP_NOTE_BUFFERS=1`: a log line for each host buffer of 1 MiB or
+/// `COGNAC_NOTE_BUFFERS=1`: a log line for each host buffer of 1 MiB or
 /// more as it is made (what it is for, its size, its address on the card),
 /// and one as the host destroys it ([`Gone`]), to name the objects whose
 /// memory a fault report's address lay in: the report lists every range
@@ -1381,7 +1381,7 @@ pub(crate) fn note_buffer(what: &'static str, buffer: &ID3D12Resource, size: u64
     Gone::attach(buffer, what, format!("size={size} at={at:#x}"));
 }
 
-/// `LARP_NOTE_BUFFERS=1`: as [`note_buffer`], for a host texture of 1 MiB
+/// `COGNAC_NOTE_BUFFERS=1`: as [`note_buffer`], for a host texture of 1 MiB
 /// or more (by the host's allocation size). D3D12 gives a texture no address
 /// on the card: the fault report names its range by the image's size, levels
 /// and format, so its line gives those.
@@ -1810,7 +1810,7 @@ fn bury(finished: u64) {
 }
 
 /// Immediately offloads an already-settled release-only object to `larp-reaper`
-/// when `LARP_OPT_RELEASE_HELD` is active and within budget; else drops inline.
+/// when `COGNAC_OPT_RELEASE_HELD` is active and within budget; else drops inline.
 pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
     if crate::perf_flags::opt_release_held()
         && bytes <= REAPER_BYTE_BUDGET
@@ -2538,7 +2538,7 @@ pub(crate) fn frame_thread() {
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
-/// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
+/// the debug layer's first error, if any (`COGNAC_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     let mut text = what.to_string();
@@ -2559,7 +2559,7 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
             None if host.messages.is_none() => text.push_str(
-                "; no debug layer messages (LARP_D3D12_DEBUG=1, where the D3D12 has the layer; \
+                "; no debug layer messages (COGNAC_D3D12_DEBUG=1, where the D3D12 has the layer; \
                  vkd3d-proton has none, and reports a fault in its own log with VKD3D_CONFIG=fault and \
                  VKD3D_DEBUG=err)",
             ),
@@ -2771,7 +2771,7 @@ fn shader_caps_refusal(missing_barycentrics: bool, missing_mesh_shaders: bool, w
 
 /// Stops the run on a host device missing `SV_Barycentrics` or mesh shaders
 /// (SM 6.6), before `require_ray_queries` runs so cards without these
-/// capabilities are not told `LARP_ALLOW_NO_RT=1` can bypass them.
+/// capabilities are not told `COGNAC_ALLOW_NO_RT=1` can bypass them.
 fn require_shader_caps(device: &ID3D12Device) {
     let barycentrics = barycentrics_supported(device);
     let mesh_shaders = mesh_shaders_supported(device);
@@ -2898,7 +2898,7 @@ fn shader_caps_refusal_names_missing_caps_and_cards() {
             ] {
                 assert!(msg.contains(part), "{part:?} in {msg}");
             }
-            assert!(!msg.contains("LARP_ALLOW_NO_RT"), "{msg}");
+            assert!(!msg.contains("COGNAC_ALLOW_NO_RT"), "{msg}");
             assert!(!msg.contains("nodxr"), "{msg}");
             assert!(!msg.to_ascii_lowercase().contains("dxr"), "{msg}");
             if wine {
@@ -2921,7 +2921,7 @@ enum RayQueries {
     Partial,
     /// The tier could not be read: the run goes on, host ray tracing off.
     Unknown,
-    /// No ray tracing, run anyway (`LARP_ALLOW_NO_RT`).
+    /// No ray tracing, run anyway (`COGNAC_ALLOW_NO_RT`).
     AllowedWithout,
     /// No ray tracing: the run stops before the title stalls or crashes in
     /// its first 3D scene.
@@ -2930,7 +2930,7 @@ enum RayQueries {
 
 /// The verdict for a device whose ray-tracing tier (`D3D12_RAYTRACING_TIER`,
 /// e.g. 11 for 1.1) is `tier` (`None`: the query failed), given
-/// `LARP_ALLOW_NO_RT`.
+/// `COGNAC_ALLOW_NO_RT`.
 fn ray_queries(tier: Option<i32>, allow_without: bool) -> RayQueries {
     match tier {
         None => RayQueries::Unknown,
@@ -2972,7 +2972,7 @@ fn ray_queries_refusal(tier: i32, wine: bool) -> String {
         "host device: unsupported GPU: it reports no DirectX ray tracing (DXR tier {}), and larp needs DXR \
          (tier 1.1 for full lighting); without it the title stalls or crashes once it reaches its first 3D scene. \
          This is a missing GPU capability, not a lost device. GPUs below DXR 1.1 (GTX 10- and 16-series, \
-         RX 5000 / RDNA 1, many integrated GPUs) are not supported: {SUPPORTED_GPUS}. LARP_ALLOW_NO_RT=1 starts \
+         RX 5000 / RDNA 1, many integrated GPUs) are not supported: {SUPPORTED_GPUS}. COGNAC_ALLOW_NO_RT=1 starts \
          the title anyway, with host ray tracing off.{}",
         tier_text(tier),
         if wine { WINE_TIER } else { "" }
@@ -2989,14 +2989,14 @@ fn ray_queries_partial(wine: bool) -> String {
 }
 
 /// Stops the run on a host device with no ray tracing, unless
-/// `LARP_ALLOW_NO_RT` allows it: the title's ray-traced work would otherwise
+/// `COGNAC_ALLOW_NO_RT` allows it: the title's ray-traced work would otherwise
 /// be dropped and the title led into a stall or crash. Warns at tier 1.0 or
 /// when the tier can't be read. `create()` has one caller, `host()`, which
 /// runs this; larp_shader's `Host` makes its own device and is not checked.
 fn require_ray_queries(device: &ID3D12Device) {
     let tier = raytracing_tier(device);
     let wine = on_wine();
-    match ray_queries(tier, larp_core::switch::on("LARP_ALLOW_NO_RT")) {
+    match ray_queries(tier, larp_core::switch::on("COGNAC_ALLOW_NO_RT")) {
         RayQueries::Supported => {}
         RayQueries::Partial => tracing::warn!("{}", ray_queries_partial(wine)),
         RayQueries::Unknown => {
@@ -3004,7 +3004,7 @@ fn require_ray_queries(device: &ID3D12Device) {
         }
         RayQueries::AllowedWithout => tracing::warn!(
             tier = %tier_text(tier.unwrap_or(0)),
-            "host device: no DXR, run anyway (LARP_ALLOW_NO_RT): host ray tracing is off and its work is \
+            "host device: no DXR, run anyway (COGNAC_ALLOW_NO_RT): host ray tracing is off and its work is \
              dropped; expect stalls or a crash in 3D scenes"
         ),
         RayQueries::Refused => {
@@ -3041,7 +3041,7 @@ fn only_a_device_without_ray_tracing_is_refused() {
 #[test]
 fn the_refusal_names_the_tier_the_cards_and_the_way_round() {
     let native = ray_queries_refusal(D3D12_RAYTRACING_TIER_NOT_SUPPORTED.0, false);
-    for part in ["DXR tier 0.0", "tier 1.1", "RX 5000", "LARP_ALLOW_NO_RT=1", "not a lost device", SUPPORTED_GPUS] {
+    for part in ["DXR tier 0.0", "tier 1.1", "RX 5000", "COGNAC_ALLOW_NO_RT=1", "not a lost device", SUPPORTED_GPUS] {
         assert!(native.contains(part), "{part:?} in {native}");
     }
     assert!(!native.contains("vkd3d"), "{native}");
@@ -3229,15 +3229,15 @@ fn create() -> windows::core::Result<Host> {
                 Ok(()) => match &layer {
                     Some(l) => {
                         l.EnableDebugLayer();
-                        tracing::info!("D3D12 debug layer: on (LARP_D3D12_DEBUG)");
+                        tracing::info!("D3D12 debug layer: on (COGNAC_D3D12_DEBUG)");
                     }
                     None => tracing::warn!(
-                        "D3D12 debug layer: not available, no interface (LARP_D3D12_DEBUG)"
+                        "D3D12 debug layer: not available, no interface (COGNAC_D3D12_DEBUG)"
                     ),
                 },
-                Err(e) => tracing::warn!(error = %e, "D3D12 debug layer: not available (LARP_D3D12_DEBUG)"),
+                Err(e) => tracing::warn!(error = %e, "D3D12 debug layer: not available (COGNAC_D3D12_DEBUG)"),
             }
-            // GPU-based validation (`LARP_D3D12_GBV`): out-of-range
+            // GPU-based validation (`COGNAC_D3D12_GBV`): out-of-range
             // descriptor heap indices and the like become messages naming
             // the command instead of page faults. Without state tracking
             // (directly indexed textures are not transitioned).
@@ -3246,10 +3246,10 @@ fn create() -> windows::core::Result<Host> {
             {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
                     d1.SetEnableGPUBasedValidation(true);
-                    tracing::info!("D3D12 debug layer: GPU-based validation on (LARP_D3D12_GBV)");
+                    tracing::info!("D3D12 debug layer: GPU-based validation on (COGNAC_D3D12_GBV)");
                 } else {
                     tracing::warn!(
-                        "D3D12 debug layer: GPU-based validation not available (LARP_D3D12_GBV)"
+                        "D3D12 debug layer: GPU-based validation not available (COGNAC_D3D12_GBV)"
                     );
                 }
                 if let Ok(d2) = l.cast::<ID3D12Debug2>() {
@@ -3268,17 +3268,17 @@ fn create() -> windows::core::Result<Host> {
             {
                 dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                tracing::info!("device-removed data on (LARP_D3D12_DRED): breadcrumbs and page faults");
+                tracing::info!("device-removed data on (COGNAC_D3D12_DRED): breadcrumbs and page faults");
             } else {
-                tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
+                tracing::warn!("device-removed data asked (COGNAC_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
-        // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
+        // Streamline, only on explicit opt-in (`COGNAC_FG_BACKEND=streamline`):
         // loaded before the device. Unset, nothing of it is loaded or run.
         if crate::slfg::backend_streamline() {
             crate::slfg::init();
         }
-        tracing::info!(build = build_name(), "VictoriaEngine build {}", build_name());
+        tracing::info!(build = build_name(), "Cognac build {}", build_name());
         let native = !on_wine();
         // Under Wine, vkd3d-proton's dxil-spirv reads the translated code: one return block.
         larp_shader::emit::set_single_return(!native);
@@ -3307,8 +3307,8 @@ fn create() -> windows::core::Result<Host> {
             .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut o1).cast(), size_of_val(&o1) as u32)
             .is_ok()
         {
-            let override_wave = std::env::var("LARP_HOST_MAX_WAVE")
-                .or_else(|_| std::env::var("LARP_HOST_WAVE"))
+            let override_wave = std::env::var("COGNAC_HOST_MAX_WAVE")
+                .or_else(|_| std::env::var("COGNAC_HOST_WAVE"))
                 .ok()
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .filter(|&w| w >= o1.WaveLaneCountMin && w <= o1.WaveLaneCountMax && w.is_power_of_two());
@@ -3365,26 +3365,26 @@ fn create() -> windows::core::Result<Host> {
         if let Some(programs) = larp_shader::emit::no_live_quads_key() {
             tracing::info!(
                 programs,
-                "shader translation: killed pixels leave at the kill, not with their quad (LARP_NO_LIVE_QUADS; 0 turns it off)"
+                "shader translation: killed pixels leave at the kill, not with their quad (COGNAC_NO_LIVE_QUADS; 0 turns it off)"
             );
         }
         let unread = larp_shader::emit::no_live_quads_unread();
         if !unread.is_empty() {
             tracing::warn!(
                 ?unread,
-                "LARP_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it"
+                "COGNAC_NO_LIVE_QUADS: entries that are no 16-digit shader hash (nor all); the value is read as unset unless all is in it"
             );
         }
         // NVIDIA's graphics stages read user data at rows the driver cannot know
         // (`larp_shader::emit::USER_ZERO`), whichever way the device was chosen;
-        // `LARP_HOST_FLOAT` only acts there too.
+        // `COGNAC_HOST_FLOAT` only acts there too.
         let nvidia = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())
             .is_some_and(|d| d.VendorId == 0x10de);
         larp_shader::emit::set_host_nvidia(nvidia);
         let mut half = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
-        let native_half = native && nvidia && larp_core::switch::on("LARP_CITY_NATIVE_MATH")
+        let native_half = native && nvidia && larp_core::switch::on("COGNAC_CITY_NATIVE_MATH")
             && device.CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS4,
                 (&raw mut half).cast(),
@@ -3396,7 +3396,7 @@ fn create() -> windows::core::Result<Host> {
         if nvidia && larp_shader::emit::host_float_bits() != 0 {
             tracing::info!(
                 bits = larp_shader::emit::host_float_bits(),
-                "NVIDIA float forms enabled (LARP_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
+                "NVIDIA float forms enabled (COGNAC_HOST_FLOAT: FMax/FMin, med3 clamp, legacy_mul)"
             );
         }
         if native {
@@ -3420,7 +3420,7 @@ fn create() -> windows::core::Result<Host> {
                     (false, false, "unknown")
                 }
             };
-            match std::env::var("LARP_UMA").ok().as_deref().map(str::trim) {
+            match std::env::var("COGNAC_UMA").ok().as_deref().map(str::trim) {
                 Some("1" | "on" | "true") => {
                     is_uma = true;
                     source = "env";
@@ -3809,7 +3809,7 @@ pub(crate) struct HostList {
     notes: Mutex<Vec<Note>>,
     /// Open PIX `BeginEvent` depth currently recorded into `list` (for balanced `close`).
     pix_depth: std::sync::atomic::AtomicU32,
-    /// With `LARP_GPU_TIMING`: a GPU timestamp before each noted command
+    /// With `COGNAC_GPU_TIMING`: a GPU timestamp before each noted command
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
     stamps: OnceLock<Option<(ID3D12QueryHeap, ID3D12Resource)>>,
@@ -4314,7 +4314,7 @@ fn record_twin_copy(
     }
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
+/// Whether device-removed data is on (`COGNAC_D3D12_DRED`, in every
 /// build): the runtime keeps each list's commands by kind and how far the
 /// card came in it, and names what a faulting address lies in. A diagnostics
 /// build notes every command for it ([`HostList::note_op`]); a build
@@ -4323,7 +4323,7 @@ fn record_twin_copy(
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_D3D12_DRED"))
+    *ON.get_or_init(|| larp_core::switch::on("COGNAC_D3D12_DRED"))
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -4341,14 +4341,14 @@ static BUDGET_SPENT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::ato
 /// all.
 static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// `LARP_GPU_TIMING`: whether the timing run is on. In every build a
+/// `COGNAC_GPU_TIMING`: whether the timing run is on. In every build a
 /// queue's submissions then wait for the card one by one ([`late`] is off).
 /// In a diagnostics build each list of a submission also runs and is timed
 /// on its own, slow ones logged with their commands (the commands are noted
-/// with `LARP_D3D12_DRED` on). Read once per run.
+/// with `COGNAC_D3D12_DRED` on). Read once per run.
 fn timing_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("LARP_GPU_TIMING"))
+    *ON.get_or_init(|| larp_core::switch::on("COGNAC_GPU_TIMING"))
 }
 
 /// [`timing_on`] for the other modules.
@@ -4393,7 +4393,7 @@ pub(crate) fn heap_kind(resource: &ID3D12Resource) -> String {
 /// Whether host objects are named: with device-removed data on, whose
 /// report names the allocations a page fault hit; with NVIDIA's Aftermath
 /// on (`crate::aftermath`, a build with the `aftermath` feature), whose dump names the resource a faulting
-/// address lay in, alive or destroyed; or with `LARP_NAME_OBJECTS` on
+/// address lay in, alive or destroyed; or with `COGNAC_NAME_OBJECTS` on
 /// (in every build), for a report taken outside the program: the same dump
 /// through Nsight's crash-dump monitor (under vkd3d-proton the names reach
 /// the driver only with `debug_utils` in `VKD3D_CONFIG`).
@@ -4408,7 +4408,7 @@ fn aftermath_wanted() -> bool {
 pub(crate) fn names_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        dred_on() || aftermath_wanted() || larp_core::switch::on("LARP_NAME_OBJECTS")
+        dred_on() || aftermath_wanted() || larp_core::switch::on("COGNAC_NAME_OBJECTS")
     })
 }
 
@@ -5342,7 +5342,7 @@ impl Drop for Deferred {
 }
 
 /// Whether a queue's submissions go to the card without a wait for each:
-/// always but in the timing run (`LARP_GPU_TIMING`, [`timing_on`]), which
+/// always but in the timing run (`COGNAC_GPU_TIMING`, [`timing_on`]), which
 /// waits for every list on its own, in a build without diagnostics too.
 ///
 /// Every submission was prepared, sent, waited for and copied back before
@@ -6443,7 +6443,7 @@ pub(crate) static CONSTANTS_IN_PLACE: std::sync::atomic::AtomicU64 = std::sync::
 /// not copied, so in neither count of copies), and those still copied on
 /// the card: of a piece a program was declared to write, with no scratch
 /// memory; last, of those bound where they are, the ones on 16 bytes and not
-/// on 256 (`LARP_OPT_CONSTANTS_16`: each a copy on the card the 256-byte rule
+/// on 256 (`COGNAC_OPT_CONSTANTS_16`: each a copy on the card the 256-byte rule
 /// made).
 pub(crate) static CARD_CONSTANTS: [std::sync::atomic::AtomicU64; 13] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 13];
@@ -7758,13 +7758,13 @@ fn late_line(frames: f64) {
         );
         let in_place = CONSTANTS_IN_PLACE.swap(0, Ordering::Relaxed) as f64 / frames;
         let c: Vec<f64> = CARD_CONSTANTS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-        // With the card's time summed (`LARP_CARD_TIMES`) the totals go to the
+        // With the card's time summed (`COGNAC_CARD_TIMES`) the totals go to the
         // log at info, the level release builds keep: they size the copies on
-        // the card that `LARP_OPT_CONSTANTS_16` takes out.
+        // the card that `COGNAC_OPT_CONSTANTS_16` takes out.
         if crate::cardzones::times() {
             tracing::info!(
                 "constant views a frame: copied on the card {:.1} (each a copy between three legacy barrier \
-                 calls), read where they are {:.1} ({:.1} of them on 16 bytes and not 256, LARP_OPT_CONSTANTS_16 \
+                 calls), read where they are {:.1} ({:.1} of them on 16 bytes and not 256, COGNAC_OPT_CONSTANTS_16 \
                  {}), in the fed heap's view {:.1}",
                 // [10] and [11] are inside [1] and [4] (a piece's view
                 // still copied on the card is counted there too).
@@ -8084,19 +8084,19 @@ fn hand_back(back: &[Declared]) {
 const INLINE_COPY_MAX_BYTES: u64 = 512 << 10;
 
 /// Whether small non-readback buffer copies in `GRAPHICS` submissions inline
-/// directly on the graphics queue (`LARP_INLINE_SMALL_COPIES=1`, UMA hosts
+/// directly on the graphics queue (`COGNAC_INLINE_SMALL_COPIES=1`, UMA hosts
 /// only; off by default). Off until an inlined copy is ordered against later
 /// copies on the copy queue and against the compute queue: a copy-queue copy
 /// to the same range, or a compute submission, can otherwise run before it.
 fn inline_small_copies(host: &Host) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("LARP_INLINE_SMALL_COPIES").ok().as_deref() == Some("1")) && host.is_uma()
+    *ASKED.get_or_init(|| std::env::var("COGNAC_INLINE_SMALL_COPIES").ok().as_deref() == Some("1")) && host.is_uma()
 }
 
-/// `LARP_SWEEP_SETTLE=1`: restores the legacy 5 s full-GPU settle before `sweep()`.
+/// `COGNAC_SWEEP_SETTLE=1`: restores the legacy 5 s full-GPU settle before `sweep()`.
 fn sweep_settle() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_SWEEP_SETTLE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("COGNAC_SWEEP_SETTLE").is_some_and(|v| v == "1"))
 }
 
 fn copy_runs_emit(
@@ -8490,7 +8490,7 @@ impl Host {
     /// it back behind its writers, and no rule of the title's read so far
     /// orders a CPU write into it against that.
     ///
-    /// Unified path (`LARP_OPT_COPY_BATCH`): drains disjoint `pieces_send`,
+    /// Unified path (`COGNAC_OPT_COPY_BATCH`): drains disjoint `pieces_send`,
     /// `small_send` (non-readback), and `heapfeed` copies into a single
     /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
     fn small_and_heap_send(&self, number: u64, queue: usize) {
@@ -9055,7 +9055,7 @@ impl Host {
     /// left the registry.
     ///
     /// `early`: the call at the start of the submission's preparation
-    /// (`LARP_OPT_MIPS_EARLY`), before the one after its steps. It sends
+    /// (`COGNAC_OPT_MIPS_EARLY`), before the one after its steps. It sends
     /// what is queued by then, but the events' uploads only if every one's
     /// bytes are read already (`crate::texevents::take_read`), so that the
     /// preparation waits for no read. The call after the steps sends what
@@ -9218,13 +9218,29 @@ impl Host {
             texture: ID3D12Resource,
             state: D3D12_RESOURCE_STATES,
         }
+        type Index = std::collections::HashMap<*const Hosted, usize>;
         // (A texture the host had no memory for has no copy and no state.)
-        fn find(seen: &mut Vec<Seen>, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
-            if let Some(i) = seen.iter().position(|s| std::sync::Arc::ptr_eq(&s.hosted, hosted)) {
-                return Some(i);
+        fn find(seen: &mut Vec<Seen>, index: &mut Index, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
+            // The Arcs in seen keep these identities alive throughout the drain.
+            const SMALL: usize = 16;
+            let key = std::sync::Arc::as_ptr(hosted);
+            if seen.len() < SMALL {
+                if let Some(i) = seen.iter().position(|s| std::sync::Arc::ptr_eq(&s.hosted, hosted)) {
+                    return Some(i);
+                }
+            } else {
+                if index.is_empty() {
+                    index.extend(seen.iter().enumerate().map(|(i, s)| (std::sync::Arc::as_ptr(&s.hosted), i)));
+                }
+                if let Some(&i) = index.get(&key) {
+                    return Some(i);
+                }
             }
             let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
             let state = if hosted.ready() { hosted.rest() } else { D3D12_RESOURCE_STATE_COPY_DEST };
+            if seen.len() >= SMALL {
+                index.insert(key, seen.len());
+            }
             seen.push(Seen { hosted: hosted.clone(), texture, state });
             Some(seen.len() - 1)
         }
@@ -9234,11 +9250,45 @@ impl Host {
                 seen[i].state = state;
             }
         }
+        fn publish(shows: &[(u64, std::sync::Arc<Hosted>)], number: u64) {
+            for (handle, hosted) in shows {
+                hosted.set_sent(number);
+                // One exchanged with no drain's copies behind it waited behind
+                // the handle's entry: it is the entry from here on, before the
+                // handle's slots are made again below.
+                crate::texevents::handle_sent(*handle, hosted);
+                // A loaded handle's upload is on the queue ahead of anything
+                // sent from here on (`crate::mips::level_image`).
+                crate::mips::sent(*handle);
+            }
+        }
+        fn rebuild(shows: Vec<(u64, std::sync::Arc<Hosted>)>) {
+            let handles: Vec<u64> = shows.into_iter().map(|(handle, _)| handle).collect();
+            let slots = crate::texevents::slots_showing_batch(&handles);
+            crate::mips::remade(slots.len() as u64);
+            for slot in slots {
+                crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+            }
+        }
+        // Keep the graphics/compute ordering even for a cache-only batch.
         self.graphics_send(crate::queues::SEND_MIP_HANDLES, |_| false);
+        // A previous drain put all these resources in their rest states.
+        // New textures, failed allocations and mixed batches take the full path.
+        if crate::mips::already_resident(&ops) {
+            let shows: Vec<_> = ops.into_iter().map(|op| {
+                let Op::Shows { handle, hosted } = op else { unreachable!() };
+                (handle, hosted)
+            }).collect();
+            publish(&shows, number);
+            rebuild(shows);
+            crate::mips::empty_list_saved();
+            return;
+        }
         let Some((lease, list)) = self.small_list() else {
             fail(format_args!("no host list for the mip handles' copies"));
         };
         crate::cardzones::layer(&list, true, "layer: mip handles' copies");
+        let mut index = Index::new();
         let mut seen: Vec<Seen> = Vec::new();
         let mut shows = Vec::new();
         let mut buffers = Vec::new();
@@ -9252,10 +9302,11 @@ impl Host {
                     match op {
                         Op::Upload { into, buffer, copies } => {
                             buffers.push(buffer.clone());
-                            let Some(i) = find(&mut seen, into) else { continue };
+                            let Some(i) = find(&mut seen, &mut index, into) else { continue };
                             move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
                             if !barriers.is_empty() {
-                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                                list.ResourceBarrier(&barriers);
+                                barriers.clear();
                             }
                             for &(subresource, footprint) in copies {
                                 let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -9272,13 +9323,14 @@ impl Host {
                             }
                         }
                         Op::Copy { from, into, subresources } => {
-                            let (Some(f), Some(i)) = (find(&mut seen, from), find(&mut seen, into)) else {
+                            let (Some(f), Some(i)) = (find(&mut seen, &mut index, from), find(&mut seen, &mut index, into)) else {
                                 continue;
                             };
                             move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
                             move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
                             if !barriers.is_empty() {
-                                list.ResourceBarrier(&std::mem::take(&mut barriers));
+                                list.ResourceBarrier(&barriers);
+                                barriers.clear();
                             }
                             for &(source, destination) in subresources {
                                 let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -9295,7 +9347,7 @@ impl Host {
                             }
                         }
                         Op::Shows { handle, hosted } => {
-                            let _ = find(&mut seen, hosted);
+                            let _ = find(&mut seen, &mut index, hosted);
                             shows.push((*handle, hosted.clone()));
                         }
                     }
@@ -9322,28 +9374,14 @@ impl Host {
         for s in &seen {
             s.hosted.drained();
         }
-        for (handle, hosted) in &shows {
-            hosted.set_sent(number);
-            // One exchanged with no drain's copies behind it waited behind
-            // the handle's entry: it is the entry from here on, before the
-            // handle's slots are made again below.
-            crate::texevents::handle_sent(*handle, hosted);
-            // A loaded handle's upload is on the queue ahead of anything
-            // sent from here on (`crate::mips::level_image`).
-            crate::mips::sent(*handle);
-        }
+        publish(&shows, number);
         keep_small(number, (lease, list), Vec::new());
         self.card_sent(crate::queues::GRAPHICS);
         // Until this submission has finished (it is counted started).
         retire_unique_upload_buffers(buffers);
         drop(seen);
         drop(ops);
-        let handles: Vec<u64> = shows.into_iter().map(|(handle, _)| handle).collect();
-        let slots = crate::texevents::slots_showing_batch(&handles);
-        crate::mips::remade(slots.len() as u64);
-        for slot in slots {
-            crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
-        }
+        rebuild(shows);
     }
 
     /// Ahead of submission `number`'s lists: the uploads of
@@ -11352,7 +11390,7 @@ impl Host {
         // guard in-flight resources via IDLE_FRAMES, refcounts, and deferred
         // retirement (`retire_release`).
         // The AMD/Linux line: behind flights, sweep at most once a second
-        // without the legacy settle (`LARP_SWEEP_SETTLE=1` restores the 5 s one).
+        // without the legacy settle (`COGNAC_SWEEP_SETTLE=1` restores the 5 s one).
         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = now_ms();
@@ -11491,7 +11529,7 @@ impl Host {
         // (`crate::heapfeed`), the taken buffers' and buffer objects'
         // (`crate::shadow::owned_sends`) and the pieces' (`crate::pieces`),
         // to the copy queue now, so that the copy engine moves them while
-        // the lists are made ready (`LARP_OPT_COPY_EARLY`). Each class's in
+        // the lists are made ready (`COGNAC_OPT_COPY_EARLY`). Each class's in
         // the order queued, and no two classes write the same buffer. What
         // is queued from here on goes where it did
         // ([`Host::small_and_heap_send`]), behind these on the copy queue;
@@ -11508,7 +11546,7 @@ impl Host {
         }
         // The texture events' and mip handles' copies queued so far, on the
         // graphics queue ahead of this submission's lists, with the slots
-        // made after them (`LARP_OPT_MIPS_EARLY`, [`Host::texture_send`]):
+        // made after them (`COGNAC_OPT_MIPS_EARLY`, [`Host::texture_send`]):
         // the card runs them while the lists are made ready. What is queued
         // from here on goes where it did, after the lists' steps.
         if crate::perf_flags::MIPS_EARLY.on() {
@@ -11924,7 +11962,7 @@ impl Host {
             working(was_working);
             return Some((submitted, sent));
         }
-        // Diagnostics: each list on its own, timed (`LARP_GPU_TIMING`).
+        // Diagnostics: each list on its own, timed (`COGNAC_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let groups: Vec<&[Option<ID3D12CommandList>]> = if timing_on() {
             firsts
@@ -12123,7 +12161,7 @@ impl Host {
         None
     }
 
-    /// With `LARP_D3D12_DRED`: the faulting address and the allocations
+    /// With `COGNAC_D3D12_DRED`: the faulting address and the allocations
     /// it lies in (by the names we give them) or the title memory copy just
     /// below it; for each list that did not finish, the command it stopped
     /// at and what the draws and dispatches in flight there run (the whole
@@ -12185,7 +12223,7 @@ impl Host {
                 // (0x887A0004), which reads like the removal's reason: it is not.
                 Err(_) if !dred_on() => {
                     text.push_str(
-                        "; no breadcrumbs: device-removed data is off (LARP_D3D12_DRED=1 records the command \
+                        "; no breadcrumbs: device-removed data is off (COGNAC_D3D12_DRED=1 records the command \
                          each list stopped at and the faulting address)",
                     );
                     return text;
@@ -12213,7 +12251,7 @@ impl Host {
             if progress.is_empty() && fault_va.is_none() {
                 text.push_str(
                     "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
+                     lists (on NVIDIA check the shader heap: Cognac.exe nv-profile)",
                 );
             }
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
@@ -13006,7 +13044,7 @@ impl HostList {
     }
 
     /// Records a title PIX `SetMarker` with UTF-16LE NUL-terminated `name`.
-    /// Under `LARP_D3D12_DRED`, keeps `notes` (and timestamp stamps) aligned
+    /// Under `COGNAC_D3D12_DRED`, keeps `notes` (and timestamp stamps) aligned
     /// with D3D12's `D3D12_AUTO_BREADCRUMB_OP_SETMARKER` breadcrumb history.
     pub(crate) fn pix_set_marker(&self, name: &str) {
         let notes = dred_on().then(|| self.notes.lock().unwrap_or_else(|e| e.into_inner()));
@@ -14206,7 +14244,7 @@ struct Gathered {
     to: usize,
     /// The ranges to bring up to date exactly (`Step::Exact`).
     exact: Vec<(usize, usize)>,
-    /// With `LARP_ASK_WHY=1`: the plain refreshes (address, bytes, who
+    /// With `COGNAC_ASK_WHY=1`: the plain refreshes (address, bytes, who
     /// asked) and the exact ones (`crate::askwhy`), in order.
     #[cfg(feature = "diagnostics")]
     members: Vec<(usize, usize, Ask)>,
@@ -14577,7 +14615,7 @@ fn flights_of(line: &Line) -> Vec<&Flight> {
 /// pipelines (the title's programs it binds, and of the layer's own passes
 /// the host ray-tracing builds and position copies) and, for the
 /// first `noted` flights in a diagnostics build, the commands it noted
-/// (`LARP_D3D12_DRED`). `what` heads every line; `error` says them as
+/// (`COGNAC_D3D12_DRED`). `what` heads every line; `error` says them as
 /// errors, else as warnings.
 fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
     macro_rules! say {
@@ -14976,7 +15014,7 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
-/// The swap chain's back buffers: `LARP_SWAP_BUFFERS` (`2..=4`), Streamline's
+/// The swap chain's back buffers: `COGNAC_SWAP_BUFFERS` (`2..=4`), Streamline's
 /// count when active, `3` by default on Wine UMA hosts when frame generation is
 /// active/asked (avoiding backbuffer acquisition stalls), else `2`.
 fn buffers() -> u32 {
@@ -14985,7 +15023,7 @@ fn buffers() -> u32 {
     }
     static ASKED: OnceLock<Option<u32>> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
-        std::env::var("LARP_SWAP_BUFFERS")
+        std::env::var("COGNAC_SWAP_BUFFERS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .map(|n| n.clamp(2, 4))
@@ -14996,7 +15034,7 @@ fn buffers() -> u32 {
     if on_wine()
         && is_uma_if_ready()
         && (crate::dlssfg::generated_each() > 0
-            || std::env::var("LARP_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
+            || std::env::var("COGNAC_FRAME_GENERATION").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "off"))
     {
         3
     } else {
@@ -15041,16 +15079,16 @@ fn downscaled(output: (u32, u32), client: (u32, u32)) -> Option<(f64, f64, f64)>
 }
 
 /// Whether the layer scales a picture smaller than its full-screen window
-/// up to the window itself ([`window_fit`]). `LARP_WINDOW_UPSCALE=0` leaves
+/// up to the window itself ([`window_fit`]). `COGNAC_WINDOW_UPSCALE=0` leaves
 /// it to the swap chain's stretch, as before. Read once.
 fn window_upscale_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("LARP_WINDOW_UPSCALE")
+        let on = !std::env::var("COGNAC_WINDOW_UPSCALE")
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
         tracing::info!(
             on,
-            "present: a picture smaller than its full-screen window is scaled up to it by the layer (Catmull-Rom), not stretched by the swap chain (bilinear) (LARP_WINDOW_UPSCALE=0: off)"
+            "present: a picture smaller than its full-screen window is scaled up to it by the layer (Catmull-Rom), not stretched by the swap chain (bilinear) (COGNAC_WINDOW_UPSCALE=0: off)"
         );
         on
     })
@@ -15116,7 +15154,7 @@ fn monitor_size(hwnd: isize) -> Option<(u32, u32)> {
 fn oversized_generation_warning(output: (u32, u32), client: (u32, u32)) -> Option<String> {
     let (kw, kh, surplus) = downscaled(output, client)?;
     Some(format!(
-        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. Set the output to the window's size: LARP_RESOLUTION={}x{} or the F10 Resolution row (#2445)",
+        "frame generation is making {}x{} frames shown in a {}x{} window, which scales them down (to {:.0}% of their width and {:.0}% of their height): {:.0}% of each generated frame's pixels are made beyond what the window shows, and generating them can lower the frame rate instead of raising it. Set the output to the window's size: COGNAC_RESOLUTION={}x{} or the F10 Resolution row (#2445)",
         output.0,
         output.1,
         client.0,
@@ -15754,6 +15792,7 @@ impl Meter {
                 larp_core::runinfo::set("card memory", line.trim_start());
                 tracing::info!("{line}");
             }
+            crate::mips::traffic_line();
             crate::reflex::line();
             crate::cardzones::report();
             crate::submitzones::report();
@@ -15787,7 +15826,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | VictoriaEngine {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
+        let text = format!(" | Cognac {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -15816,10 +15855,10 @@ impl Meter {
 }
 
 /// The release this executable was built as, for the window's caption and the log: what
-/// `LARP_BUILD` said when it was compiled (a release build sets it, as `v1.2.4-amd`), or
+/// `COGNAC_BUILD` said when it was compiled (a release build sets it, as `v1.2.4-amd`), or
 /// "dev" for any other build.
 pub fn build_name() -> &'static str {
-    match option_env!("LARP_BUILD") {
+    match option_env!("COGNAC_BUILD") {
         Some(name) if !name.trim().is_empty() => name.trim(),
         _ => "dev",
     }
@@ -16016,7 +16055,7 @@ mod meter_tests {
     }
 
     /// Set, to the test's name, in the process [`alone`] starts.
-    const ALONE: &str = "LARP_METER_TEST_ALONE";
+    const ALONE: &str = "COGNAC_METER_TEST_ALONE";
 
     /// Runs `body` as the only test of a process of its own: the test
     /// binary started again for the test `name` of this module, so that no
@@ -16225,7 +16264,7 @@ mod meter_tests {
 
     /// Set in the process [`a_debug_second_leaves_the_host_uncreated`]
     /// starts again for itself.
-    const UNCREATED_CHILD: &str = "LARP_METER_TEST_UNCREATED_CHILD";
+    const UNCREATED_CHILD: &str = "COGNAC_METER_TEST_UNCREATED_CHILD";
 
     /// A logged second at debug level, with the card's times asked for,
     /// creates no host device: its lines read the card's figures only from
@@ -16247,7 +16286,7 @@ mod meter_tests {
             // The second was logged at debug level, with the card's times.
             let lines = texts(&lines.lock().unwrap());
             line(&lines, "indirect mesh dispatches: ");
-            line(&lines, "the card's time by what ran (LARP_CARD_TIMES), ");
+            line(&lines, "the card's time by what ran (COGNAC_CARD_TIMES), ");
             assert!(budget.starts_with("; the card's budget: "), "{budget}");
             assert!(
                 HOST.get().is_none(),
@@ -16262,7 +16301,7 @@ mod meter_tests {
                 "--test-threads=1",
             ])
             .env(UNCREATED_CHILD, "1")
-            .env("LARP_CARD_TIMES", "1")
+            .env("COGNAC_CARD_TIMES", "1")
             .output()
             .expect("the test binary started again");
         let said = format!(
@@ -18037,7 +18076,7 @@ impl Host {
                 }
                 // DXGI forbids ALLOW_TEARING with a nonzero sync interval.
                 static SYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                let vsync = *SYNC.get_or_init(|| std::env::var("LARP_VSYNC").as_deref() == Ok("1"));
+                let vsync = *SYNC.get_or_init(|| std::env::var("COGNAC_VSYNC").as_deref() == Ok("1"));
                 if vsync && !streamline {
                     presented(p.swap_chain.Present(1, DXGI_PRESENT(0)));
                 } else {
@@ -18084,7 +18123,7 @@ impl Host {
                     std::mem::size_of::<windows::core::BOOL>() as u32,
                 )
             });
-            let no_tearing = std::env::var("LARP_NO_TEARING")
+            let no_tearing = std::env::var("COGNAC_NO_TEARING")
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
             // Also disable ALLOW_TEARING automatically if swap chain exceeds monitor resolution
@@ -18180,10 +18219,10 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
-            // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
+            // Apply startup display mode (`COGNAC_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
-            let display_mode = std::env::var("LARP_DISPLAY_MODE")
+            let display_mode = std::env::var("COGNAC_DISPLAY_MODE")
                 .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
                 .unwrap_or_default()
                 .trim()
@@ -18646,7 +18685,7 @@ impl Host {
 
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
     /// (unordered access). Uses `D3D12_HEAP_TYPE_GPU_UPLOAD` when advertised,
-    /// or opt-in NVAPI CPU-visible VRAM (`nvapi_cvv = on` / `LARP_CVV=1`) on
+    /// or opt-in NVAPI CPU-visible VRAM (`nvapi_cvv = on` / `COGNAC_CVV=1`) on
     /// discrete NVIDIA cards whose BAR1 exceeds 256 MiB (e.g. RTX 20 Turing
     /// with expanded BAR1 or Windows 10 / pre-24H2 RTX 30/40/50 with ReBAR).
     pub(crate) fn card_mapped_buffer_as(
@@ -18999,7 +19038,7 @@ impl Host {
 
 /// For adapters without device-removed data (the software one): the last
 /// commands each list of the failed submission noted (with
-/// `LARP_D3D12_DRED`).
+/// `COGNAC_D3D12_DRED`).
 fn last_notes(runs: &[&HostList]) -> String {
     let mut text = String::new();
     for (i, r) in runs.iter().enumerate() {
@@ -19314,10 +19353,10 @@ static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 /// monitor ([`Borderless::stays_short`]).
 #[derive(Clone, Copy)]
 struct Borderless {
-    /// `LARP_BORDERLESS_EXACT`: always cover the whole monitor.
+    /// `COGNAC_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// A swap chain bigger than the monitor, or `LARP_NO_TEARING` /
-    /// `LARP_BORDERLESS_COMPOSED`.
+    /// A swap chain bigger than the monitor, or `COGNAC_NO_TEARING` /
+    /// `COGNAC_BORDERLESS_COMPOSED`.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -19373,9 +19412,9 @@ fn switch_borderless(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
         let m = monitor.rcMonitor;
         // Only trim 1px off borderless height when the swap chain exceeds the monitor's
-        // dimensions (or opted in via LARP_NO_TEARING=1 / LARP_BORDERLESS_COMPOSED=1),
+        // dimensions (or opted in via COGNAC_NO_TEARING=1 / COGNAC_BORDERLESS_COMPOSED=1),
         // keeping full monitor height for normal native-resolution / G-SYNC setups
-        // (avoids Windows 11 taskbar auto-hide regressions). Opt out with LARP_BORDERLESS_EXACT=1.
+        // (avoids Windows 11 taskbar auto-hide regressions). Opt out with COGNAC_BORDERLESS_EXACT=1.
         // Never under Wine, where the trim stops the window counting as full-screen
         // ([`Borderless::stays_short`]); the three switches are then ignored.
         let env_on = |name: &str| {
@@ -19384,10 +19423,10 @@ fn switch_borderless(hwnd: HWND) {
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
         let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed)
-            || env_on("LARP_NO_TEARING")
-            || env_on("LARP_BORDERLESS_COMPOSED");
+            || env_on("COGNAC_NO_TEARING")
+            || env_on("COGNAC_BORDERLESS_COMPOSED");
         let short = Borderless {
-            exact: env_on("LARP_BORDERLESS_EXACT"),
+            exact: env_on("COGNAC_BORDERLESS_EXACT"),
             composed,
             wine: on_wine(),
         }
@@ -19639,7 +19678,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("VictoriaEngine"),
+            w!("Cognac"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -19841,11 +19880,11 @@ pub(crate) mod wait_test_support;
 mod switch_tests {
     /// Set in the process [`child`] starts, to what that process expects
     /// the switches to read as: `on` or `off`.
-    const EXPECT: &str = "LARP_SWITCH_TEST_EXPECT";
+    const EXPECT: &str = "COGNAC_SWITCH_TEST_EXPECT";
 
     /// The switches under test: read once per process, so each value is
     /// tried in a process of its own.
-    const SWITCHES: [&str; 2] = ["LARP_D3D12_DRED", "LARP_NAME_OBJECTS"];
+    const SWITCHES: [&str; 2] = ["COGNAC_D3D12_DRED", "COGNAC_NAME_OBJECTS"];
 
     /// Starts this test binary again for this test, with every switch set to
     /// `value`, and returns what it printed if it passed.
@@ -19883,12 +19922,12 @@ mod switch_tests {
     fn set_switches_read_by_their_words() {
         match std::env::var(EXPECT).as_deref() {
             Ok("on") => {
-                assert!(super::dred_on(), "LARP_D3D12_DRED");
-                assert!(super::names_on(), "LARP_NAME_OBJECTS");
+                assert!(super::dred_on(), "COGNAC_D3D12_DRED");
+                assert!(super::names_on(), "COGNAC_NAME_OBJECTS");
             }
             Ok("off") => {
-                assert!(!super::dred_on(), "LARP_D3D12_DRED");
-                assert!(!super::names_on(), "LARP_NAME_OBJECTS");
+                assert!(!super::dred_on(), "COGNAC_D3D12_DRED");
+                assert!(!super::names_on(), "COGNAC_NAME_OBJECTS");
             }
             Ok(other) => panic!("{EXPECT} is {other:?}"),
             Err(_) => {
@@ -19908,10 +19947,10 @@ mod switch_tests {
 #[cfg(test)]
 mod timing_switch_tests {
     /// Set in the process [`child`] starts, to what that process expects
-    /// `LARP_GPU_TIMING` to read as: `on` or `off`.
-    const EXPECT: &str = "LARP_SWITCH_TEST_EXPECT";
+    /// `COGNAC_GPU_TIMING` to read as: `on` or `off`.
+    const EXPECT: &str = "COGNAC_SWITCH_TEST_EXPECT";
 
-    /// Starts this test binary again for this test, with `LARP_GPU_TIMING`
+    /// Starts this test binary again for this test, with `COGNAC_GPU_TIMING`
     /// set to `value` (the switch is read once per process, so each value is
     /// tried in a process of its own), and returns what it printed if it
     /// did not pass.
@@ -19923,7 +19962,7 @@ mod timing_switch_tests {
                 "--test-threads=1",
             ])
             .env(EXPECT, expect)
-            .env("LARP_GPU_TIMING", value)
+            .env("COGNAC_GPU_TIMING", value)
             .output()
             .expect("the test binary started again");
         let said = format!(
@@ -19939,7 +19978,7 @@ mod timing_switch_tests {
         }
     }
 
-    /// `LARP_GPU_TIMING=0`, `off`, `false`, `no` and an empty value leave
+    /// `COGNAC_GPU_TIMING=0`, `off`, `false`, `no` and an empty value leave
     /// late submission on, as unset does, where they once turned it off in
     /// every build; `1` and `on` turn it off.
     #[test]

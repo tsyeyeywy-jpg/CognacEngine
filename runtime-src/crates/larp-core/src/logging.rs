@@ -1,7 +1,7 @@
 //! One tracing setup for every binary.
 //!
-//! Filter with `LARP_LOG` (falls back to `RUST_LOG`), e.g.
-//! `LARP_LOG=larp_loader=trace,info`. A plain release build logs info
+//! Filter with `COGNAC_LOG` (falls back to `RUST_LOG`), e.g.
+//! `COGNAC_LOG=larp_loader=trace,info`. A plain release build logs info
 //! and above whatever the filter asks for; a build with the `diagnostics`
 //! feature can log every level and by default logs the layer's own debug
 //! lines too.
@@ -23,7 +23,7 @@
 //!   counters, once-per-kind notes, the debugging switches' states, and
 //!   events that come at most a few hundred times a run.
 //! - `trace`: one line per object, call or frame beyond that; shown only
-//!   when `LARP_LOG` asks for it.
+//!   when `COGNAC_LOG` asks for it.
 //!
 //! # Form
 //!
@@ -52,7 +52,7 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
     LevelFilter::INFO
 };
 
-/// The filter without `LARP_LOG`: info, and in a diagnostics build the
+/// The filter without `COGNAC_LOG`: info, and in a diagnostics build the
 /// debug lines of the layer's own crates (every target starting `larp`).
 const DEFAULT: &str = if cfg!(feature = "diagnostics") {
     "info,larp=debug"
@@ -62,7 +62,7 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
 
 pub fn init() {
     let filter = filter(
-        std::env::var("LARP_LOG").ok(),
+        std::env::var("COGNAC_LOG").ok(),
         std::env::var("RUST_LOG").ok(),
     );
     let _ = tracing_subscriber::registry()
@@ -76,9 +76,9 @@ pub fn init() {
         .try_init();
 }
 
-/// The filter `LARP_LOG`'s value asks for, else `RUST_LOG`'s, else
+/// The filter `COGNAC_LOG`'s value asks for, else `RUST_LOG`'s, else
 /// [`DEFAULT`]. Surrounding whitespace goes, as cmd keeps it (`set
-/// LARP_LOG=info && ...` stores `"info "`, which the filter would read as a
+/// COGNAC_LOG=info && ...` stores `"info "`, which the filter would read as a
 /// target named `info `), and an empty value is as unset (the filter reads
 /// it as no level at all, not even errors).
 fn filter(larp: Option<String>, rust: Option<String>) -> EnvFilter {
@@ -109,7 +109,7 @@ mod tests {
         assert_ne!(
             off,
             Some(LevelFilter::OFF),
-            "an empty LARP_LOG must not silence every line"
+            "an empty COGNAC_LOG must not silence every line"
         );
     }
 

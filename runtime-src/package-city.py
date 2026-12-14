@@ -1,17 +1,30 @@
-"""Package a clean, locked City build. Never read a live installation."""
+"""Package a clean, locked City build. Never read a live installation.
+
+    python package-city.py <Cognac-<launcher>-win64-portable.zip> <SDL3 zip | runtime zip> --launcher-sha256 HEX
+
+The launcher archive is the one tools/build_release.py made for this release; its SHA-256 is pinned with
+--launcher-sha256 (printed by build_release.py). SDL3.dll comes from the SDL3 release archive (pinned by its published
+hash below) or from an earlier Cognac runtime archive; either way the DLL and its licence must be the exact
+files pinned below, the ones every runtime since 1.3.1.5 ships.
+"""
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import sys
+import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-SOURCE = 'https://github.com/tsyeyeywy-jpg/VictoriaEngine/tree/runtime-v1.3.1.5/runtime-src'
+RUNTIME_VERSION = '1.4.0.0'
+SOURCE = f'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v{RUNTIME_VERSION}/runtime-src'
+SDL3_SHA256 = '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752'
+SDL3_DLL_SHA256 = '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
+SDL3_LICENSE_SHA256 = '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd'
 PACKAGE = (
-    'victoria-settings.json', 'victoria-runtime.json', 'VictoriaEngine.bat',
+    'cognac-settings.json', 'cognac-runtime.json', 'Cognac.bat',
     'series-s-city-clear.cmd', 'configure.cmd', 'bin/configure.ps1', 'bin/launch.ps1',
-    'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini',
+    'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini', 'tools/presets/settings-metro.ini',
 )
 
 
@@ -22,6 +35,22 @@ def digest(data):
 def verify(path, expected):
     if digest(path.read_bytes()) != expected:
         raise ValueError(f'Unexpected SHA-256 for {path.name}')
+
+
+def sdl_files(path):
+    """SDL3.dll and its licence: from SDL3's own archive (its hash pinned) or an earlier runtime archive."""
+    with ZipFile(path) as z:
+        names = set(z.namelist())
+        if 'SDL3.dll' in names:
+            verify(path, SDL3_SHA256)
+            dll, licence = z.read('SDL3.dll'), z.read('LICENSE.txt')
+        elif 'runtime/bin/SDL3.dll' in names:
+            dll, licence = z.read('runtime/bin/SDL3.dll'), z.read('runtime/bin/SDL3-LICENSE.txt')
+        else:
+            raise ValueError(f'No SDL3.dll in {path.name}')
+    if digest(dll) != SDL3_DLL_SHA256 or digest(licence) != SDL3_LICENSE_SHA256:
+        raise ValueError(f'SDL3.dll or its licence in {path.name} is not the pinned file')
+    return dll, licence
 
 
 def checksums(files):
@@ -36,30 +65,31 @@ def archive(path, prefix, files):
     print(path.name, path.stat().st_size, digest(path.read_bytes()))
 
 
-def main(launcher, sdl):
-    verify(launcher, '288ddf2730836cf1feeff05ed4924bd212ea3158b6463ffe83f1d4a2badf118a')
-    verify(sdl, '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752')
+def main(launcher, sdl, launcher_sha256):
+    verify(launcher, launcher_sha256)
+    match = re.fullmatch(r'Cognac-(\d+\.\d+\.\d+)-win64-portable\.zip', launcher.name)
+    if not match:
+        raise ValueError(f'Not a launcher release archive: {launcher.name}')
+    launcher_version = match.group(1)
     rt = {name: (ROOT / 'package' / name).read_bytes() for name in PACKAGE}
-    exe = (ROOT / 'target/release/VictoriaEngine.exe').read_bytes()
-    rt['bin/VictoriaEngine.exe'] = exe
+    exe = (ROOT / 'target/release/Cognac.exe').read_bytes()
+    rt['bin/Cognac.exe'] = exe
     rt['LICENSE.txt'] = (ROOT / 'LICENSE').read_bytes()
     rt['BUILD.txt'] = (
-        'VictoriaEngine v1.3.1.5 - City\n'
-        f'VictoriaEngine.exe SHA-256: {digest(exe).upper()}\n'
+        f'Cognac v{RUNTIME_VERSION} - City\n'
+        f'Cognac.exe SHA-256: {digest(exe).upper()}\n'
         f'Modified LarpCity / VIctory runtime. GPL-3.0-or-later.\nSource: {SOURCE}\n'
     ).encode()
     rt['README-FIRST.txt'] = (
-        'VictoriaEngine City 1.3.1.5 | Windows x64\n\n'
-        'Select this runtime folder in VictoriaEngine Launcher 1.3.0 or newer.\n'
+        f'Cognac City {RUNTIME_VERSION} | Windows x64\n\n'
+        f'Select this runtime folder in Cognac Launcher {launcher_version} or newer.\n'
         'In Components, install Direct3D 12 Agility and NVIDIA DLSS (default) or AMD FidelityFX for FSR.\n'
         'Select your own game directory and upscaler in Settings. No game files are included.\n'
-        'For batch launches after installing dependencies, run configure.cmd then VictoriaEngine.bat.\n'
+        'For batch launches after installing dependencies, run configure.cmd then Cognac.bat.\n'
         'Keep your data directory when changing versions. Use a new folder for a fresh installation.\n'
         f'Source code and license: {SOURCE}\n'
     ).encode()
-    with ZipFile(sdl) as z:
-        rt['bin/SDL3.dll'] = z.read('SDL3.dll')
-        rt['bin/SDL3-LICENSE.txt'] = z.read('LICENSE.txt')
+    rt['bin/SDL3.dll'], rt['bin/SDL3-LICENSE.txt'] = sdl_files(sdl)
     folder = ROOT / 'target/shader-replace'
     hashes = {}
     for file in sorted(folder.rglob('*')):
@@ -74,26 +104,31 @@ def main(launcher, sdl):
         if '/' not in name:
             hashes[name] = digest(data)
     if len(hashes) != 158 or len([k for k in rt if k.endswith('.dxil')]) != 176:
-        raise ValueError('Expected a complete, clean City 1.3.1.5 shader build')
-    rt['tools/victoria-shaders.json'] = (json.dumps(hashes, indent=2) + '\n').encode()
+        raise ValueError(f'Expected a complete, clean City {RUNTIME_VERSION} shader build')
+    rt['tools/cognac-shaders.json'] = (json.dumps(hashes, indent=2) + '\n').encode()
     for name, data in rt.items():
         if re.search(rb'[a-z]:[\\/]users[\\/]', data.replace(b'\0', b''), re.I):
             raise ValueError(f'Local profile path in {name}')
     dist = launcher.parent
-    standalone = dist / 'VictoriaEngine-runtime-1.3.1.5-win64.zip'
-    bundle = dist / 'VictoriaEngine-1.3.0-with-runtime-1.3.1.5-win64.zip'
+    standalone = dist / f'Cognac-runtime-{RUNTIME_VERSION}-win64.zip'
+    bundle = dist / f'Cognac-{launcher_version}-with-runtime-{RUNTIME_VERSION}-win64.zip'
     archive(standalone, 'runtime/', rt)
     with ZipFile(launcher) as z:
-        files = {name.removeprefix('VictoriaEngine/'): z.read(name) for name in z.namelist()
-                 if name.startswith('VictoriaEngine/') and not name.endswith('/')
-                 and not name.startswith('VictoriaEngine/runtime/') and name != 'VictoriaEngine/SHA256SUMS.txt'}
+        files = {name.removeprefix('Cognac/'): z.read(name) for name in z.namelist()
+                 if name.startswith('Cognac/') and not name.endswith('/')
+                 and not name.startswith('Cognac/runtime/') and name != 'Cognac/SHA256SUMS.txt'}
     files['README.md'] = (ROOT.parent / 'README.md').read_bytes()
     files.update({'runtime/' + k: v for k, v in rt.items()})
     files['runtime/SHA256SUMS.txt'] = checksums(rt)
-    archive(bundle, 'VictoriaEngine/', files)
-    (dist / 'VictoriaEngine-runtime-1.3.1.5-SHA256SUMS.txt').write_bytes(
+    archive(bundle, 'Cognac/', files)
+    (dist / f'Cognac-runtime-{RUNTIME_VERSION}-SHA256SUMS.txt').write_bytes(
         checksums({p.name: p.read_bytes() for p in (bundle, standalone)}))
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('launcher', type=Path)
+    parser.add_argument('sdl', type=Path)
+    parser.add_argument('--launcher-sha256', required=True, help="the launcher archive's SHA-256 (build_release.py)")
+    args = parser.parse_args()
+    main(args.launcher, args.sdl, args.launcher_sha256.lower())

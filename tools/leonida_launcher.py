@@ -35,18 +35,18 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _i18n():
-    """launcher/victora/backend/i18n.py, the texts the user reads, under the one name "victora_i18n" that the
+    """launcher/cognac/backend/i18n.py, the texts the user reads, under the one name "cognac_i18n" that the
     launcher's backend shares (`python -I` leaves that folder off sys.path)."""
-    module = sys.modules.get("victora_i18n")
+    module = sys.modules.get("cognac_i18n")
     if module is None:
-        path = os.path.join(REPO, "launcher", "victora", "backend", "i18n.py")
-        spec = importlib.util.spec_from_file_location("victora_i18n", path)
+        path = os.path.join(REPO, "launcher", "cognac", "backend", "i18n.py")
+        spec = importlib.util.spec_from_file_location("cognac_i18n", path)
         module = importlib.util.module_from_spec(spec)
-        sys.modules["victora_i18n"] = module
+        sys.modules["cognac_i18n"] = module
         try:
             spec.loader.exec_module(module)
         except BaseException:
-            sys.modules.pop("victora_i18n", None)
+            sys.modules.pop("cognac_i18n", None)
             raise
     return module
 

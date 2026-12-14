@@ -42,10 +42,10 @@ larp_to_wine_path() {
 }
 
 # Sources linux.env (variables already set in the environment keep their
-# values), then sets LARP_LINUX_DATA and LARP_LINUX_CACHE where they are still
+# values), then sets COGNAC_LINUX_DATA and COGNAC_LINUX_CACHE where they are still
 # unset. One function, so that a `declare` in linux.env reaches the defaults.
 larp_load_dirs() {
-  local cfg="${LARP_LINUX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/larp/linux.env}"
+  local cfg="${COGNAC_LINUX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/larp/linux.env}"
   local -a saved_names=()
   local -A saved_vals=()
   local var
@@ -57,7 +57,7 @@ larp_load_dirs() {
       saved_names+=("$var")
       saved_vals["$var"]="${!var}"
     fi
-  done < <(compgen -e LARP_ || true; printf '%s\n' WINEPREFIX PROTONPATH GAMEID VKD3D_CONFIG RADV_EXPERIMENTAL AMD_VULKAN_ICD VK_DRIVER_FILES VK_ICD_FILENAMES)
+  done < <(compgen -e COGNAC_ || true; printf '%s\n' WINEPREFIX PROTONPATH GAMEID VKD3D_CONFIG RADV_EXPERIMENTAL AMD_VULKAN_ICD VK_DRIVER_FILES VK_ICD_FILENAMES)
 
   if [[ -f "$cfg" && "$cfg" != "/dev/null" ]]; then
     local allexport_was=0
@@ -74,12 +74,12 @@ larp_load_dirs() {
     export "$var=${saved_vals[$var]}"
   done
 
-  if [[ -n "${LARP_HOME:-}" ]]; then
-    LARP_LINUX_DATA="${LARP_LINUX_DATA:-$LARP_HOME}"
-    LARP_LINUX_CACHE="${LARP_LINUX_CACHE:-$LARP_HOME/cache}"
+  if [[ -n "${COGNAC_HOME:-}" ]]; then
+    COGNAC_LINUX_DATA="${COGNAC_LINUX_DATA:-$COGNAC_HOME}"
+    COGNAC_LINUX_CACHE="${COGNAC_LINUX_CACHE:-$COGNAC_HOME/cache}"
   else
-    LARP_LINUX_DATA="${LARP_LINUX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/larp}"
-    LARP_LINUX_CACHE="${LARP_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/larp}"
+    COGNAC_LINUX_DATA="${COGNAC_LINUX_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/larp}"
+    COGNAC_LINUX_CACHE="${COGNAC_LINUX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/larp}"
   fi
 }
 
@@ -87,26 +87,26 @@ larp_load_config() {
   local repo_root="$1"
   larp_load_dirs
 
-  if larp_is_inside_repo "$LARP_LINUX_DATA" "$repo_root"; then
-    printf 'error: LARP_LINUX_DATA (%s) must be outside the larp repo (%s) because of .larp-root.\n' "$LARP_LINUX_DATA" "$repo_root" >&2
+  if larp_is_inside_repo "$COGNAC_LINUX_DATA" "$repo_root"; then
+    printf 'error: COGNAC_LINUX_DATA (%s) must be outside the larp repo (%s) because of .larp-root.\n' "$COGNAC_LINUX_DATA" "$repo_root" >&2
     return 1
   fi
-  if larp_is_inside_repo "$LARP_LINUX_CACHE" "$repo_root"; then
-    printf 'error: LARP_LINUX_CACHE (%s) must be outside the larp repo (%s) because of .larp-root.\n' "$LARP_LINUX_CACHE" "$repo_root" >&2
+  if larp_is_inside_repo "$COGNAC_LINUX_CACHE" "$repo_root"; then
+    printf 'error: COGNAC_LINUX_CACHE (%s) must be outside the larp repo (%s) because of .larp-root.\n' "$COGNAC_LINUX_CACHE" "$repo_root" >&2
     return 1
   fi
 
-  export WINEPREFIX="${WINEPREFIX:-$LARP_LINUX_DATA/pfx}"
+  export WINEPREFIX="${WINEPREFIX:-$COGNAC_LINUX_DATA/pfx}"
   if larp_is_inside_repo "$WINEPREFIX" "$repo_root"; then
     printf 'error: WINEPREFIX (%s) must be outside the larp repo (%s) because of .larp-root.\n' "$WINEPREFIX" "$repo_root" >&2
     return 1
   fi
 
-  export LARP_LINUX_DATA
-  export LARP_LINUX_CACHE
-  export LARP_LINUX_DLSS_DIR="${LARP_LINUX_DLSS_DIR:-$LARP_LINUX_DATA/dlss}"
-  export LARP_LINUX_FSR_DIR="${LARP_LINUX_FSR_DIR:-$LARP_LINUX_DATA/fsr}"
-  export LARP_LINUX_LOG="${LARP_LINUX_LOG:-$LARP_LINUX_DATA/play.log}"
+  export COGNAC_LINUX_DATA
+  export COGNAC_LINUX_CACHE
+  export COGNAC_LINUX_DLSS_DIR="${COGNAC_LINUX_DLSS_DIR:-$COGNAC_LINUX_DATA/dlss}"
+  export COGNAC_LINUX_FSR_DIR="${COGNAC_LINUX_FSR_DIR:-$COGNAC_LINUX_DATA/fsr}"
+  export COGNAC_LINUX_LOG="${COGNAC_LINUX_LOG:-$COGNAC_LINUX_DATA/play.log}"
 }
 
 # Whether the Proton at $1 can run FSR 4 in place of FSR 3.1.
@@ -187,9 +187,9 @@ larp_using_radv() {
   # RADV manifest is present; treat the host as non-RADV when AMDVLK or
   # AMDGPU-PRO manifests exist without any RADV manifest.
   local -a icd_dirs=()
-  if [[ -n "${LARP_VULKAN_ICD_DIRS+x}" ]]; then
-    if [[ -n "$LARP_VULKAN_ICD_DIRS" ]]; then
-      IFS=':' read -r -a icd_dirs <<< "$LARP_VULKAN_ICD_DIRS" || true
+  if [[ -n "${COGNAC_VULKAN_ICD_DIRS+x}" ]]; then
+    if [[ -n "$COGNAC_VULKAN_ICD_DIRS" ]]; then
+      IFS=':' read -r -a icd_dirs <<< "$COGNAC_VULKAN_ICD_DIRS" || true
     fi
   else
     icd_dirs=(
@@ -283,12 +283,12 @@ larp_ge_proton_fixed() {
 }
 
 # The newest Proton under the given Steam roots' compatibilitytools.d, or the
-# system-wide one ($LARP_SYSTEM_COMPAT_TOOLS, /usr/share/steam/compatibilitytools.d),
+# system-wide one ($COGNAC_SYSTEM_COMPAT_TOOLS, /usr/share/steam/compatibilitytools.d),
 # that can run FSR 4; nothing when there is none. Newest by the folder's name
 # (GE-Proton11-16 before GE-Proton11-3), whichever root it is under.
 larp_find_fsr4_proton() {
   local root cand
-  local system="${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
+  local system="${COGNAC_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
   local tier name
   local use_radv=0
   if larp_using_radv amd; then
@@ -349,7 +349,7 @@ larp_find_proton() {
     "$HOME/.steam/steam"
     "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
   )
-  local system="${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
+  local system="${COGNAC_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
   # Also discover secondary Steam library folders from libraryfolders.vdf (#720).
   local -a library_roots=()
   local -A seen_roots=()
@@ -487,7 +487,7 @@ larp_log_no_first_frame() {
 # folder's name whichever root it is under; nothing (status 1) when none.
 larp_find_fixed_ge_proton() {
   local root name cand
-  local system="${LARP_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
+  local system="${COGNAC_SYSTEM_COMPAT_TOOLS:-/usr/share/steam/compatibilitytools.d}"
   local -a roots=(
     "$HOME/.local/share/Steam/compatibilitytools.d"
     "$HOME/.steam/root/compatibilitytools.d"
@@ -528,7 +528,7 @@ larp_no_first_frame_hint() {
     printf 'note: larp ended before its first frame under %s%s\n' "$name" "${ver:+ ($ver)}"
     printf '      (play.log: "stall: no frame begun ... (frame 1)", and no swap chain was made).\n'
     if larp_ge_proton_fixed "$name"; then
-      printf '      Please report it with the logs (larp.exe zip-logs) and a PROTON_LOG=1 run.\n'
+      printf '      Please report it with the logs (Cognac.exe zip-logs) and a PROTON_LOG=1 run.\n'
     else
       printf '      Seen with Proton Experimental experimental-11.0-20261123b, where GE-Proton 11-17\n'
       printf '      presents on the same machine (#4000). The cause is not known yet.\n'
@@ -545,7 +545,7 @@ larp_no_first_frame_hint() {
 }
 
 larp_detect_gpu() {
-  local override="${LARP_LINUX_GPU:-auto}"
+  local override="${COGNAC_LINUX_GPU:-auto}"
   override="${override,,}"
   case "$override" in
     nvidia|amd)
@@ -554,7 +554,7 @@ larp_detect_gpu() {
       ;;
   esac
 
-  local drm_dir="${LARP_DRM_SYSFS:-/sys/class/drm}"
+  local drm_dir="${COGNAC_DRM_SYSFS:-/sys/class/drm}"
   local vendor_file vendor has_nvidia=0 has_amd=0
   for vendor_file in "$drm_dir"/card*/device/vendor; do
     [[ -r "$vendor_file" ]] || continue
@@ -590,7 +590,7 @@ larp_has_native_d3dcompiler() {
   fi
   [[ "$size" -ge 1000000 ]]
 }
-# Whether the prefix's user.reg (arg 1) reports Windows 11 to larp.exe (Wine's per-program
+# Whether the prefix's user.reg (arg 1) reports Windows 11 to Cognac.exe (Wine's per-program
 # AppDefaults "Version"), as linux/run.sh sets it on AMD for FSR frame generation.
 larp_has_win11_appdefault() {
   [[ -f "$1" ]] || return 1
@@ -677,16 +677,16 @@ larp_collect_pv_paths() {
 # that has not loaded the configuration (build.sh) gets it from a subshell, so
 # that nothing from linux.env reaches its environment.
 larp_cache_dir() {
-  if [[ -n "${LARP_LINUX_CACHE:-}" ]]; then
-    printf '%s\n' "$LARP_LINUX_CACHE"
+  if [[ -n "${COGNAC_LINUX_CACHE:-}" ]]; then
+    printf '%s\n' "$COGNAC_LINUX_CACHE"
   else
-    (larp_load_dirs >/dev/null && printf '%s\n' "$LARP_LINUX_CACHE")
+    (larp_load_dirs >/dev/null && printf '%s\n' "$COGNAC_LINUX_CACHE")
   fi
 }
 
 # Every file of the checkout that flake.nix reads, itself included. All of
 # them sit in the root of the checkout.
-LARP_NIX_FLAKE_FILES=(flake.nix flake.lock)
+COGNAC_NIX_FLAKE_FILES=(flake.nix flake.lock)
 
 # Percent-encodes a path for use in a `path:` flake reference, which is a URL:
 # a space, `#`, `?` or `%` in it would otherwise be misread or rejected.
@@ -711,7 +711,7 @@ larp_url_encode_path() {
 # Nix copies the whole directory of a `path:` flake into the store, one copy
 # per state of the tree: target/, .git and anything untracked, so each change
 # leaves a new copy behind. So the dev shell is evaluated from a copy of
-# LARP_NIX_FLAKE_FILES alone, in <cache dir>/nix-flake/<hash of those files>.
+# COGNAC_NIX_FLAKE_FILES alone, in <cache dir>/nix-flake/<hash of those files>.
 #
 # A copy is filled in a staging.* directory beside it and renamed into place,
 # and the scripts do not write to it again, so those started together or from
@@ -724,7 +724,7 @@ larp_reexec_in_nix() {
   local repo_root="$1"
   local script_path="$2"
   shift 2
-  if [[ "${LARP_NO_NIX_AUTO:-0}" == "1" || "${LARP_IN_NIX_SHELL:-0}" == "1" ]]; then
+  if [[ "${COGNAC_NO_NIX_AUTO:-0}" == "1" || "${COGNAC_IN_NIX_SHELL:-0}" == "1" ]]; then
     return 1
   fi
   if ! command -v nix >/dev/null 2>&1; then
@@ -737,7 +737,7 @@ larp_reexec_in_nix() {
 
   local base sums key flake_dir staging file
   local -a files=()
-  for file in "${LARP_NIX_FLAKE_FILES[@]}"; do
+  for file in "${COGNAC_NIX_FLAKE_FILES[@]}"; do
     if [[ -f "$repo_root/$file" ]]; then
       files+=("$file")
     fi
@@ -768,7 +768,7 @@ larp_reexec_in_nix() {
     [[ -d "$flake_dir" ]] || return 1
   fi
 
-  export LARP_IN_NIX_SHELL=1
+  export COGNAC_IN_NIX_SHELL=1
   exec nix develop "path:$(larp_url_encode_path "$flake_dir")" -c "$script_path" "$@"
 }
 
@@ -776,7 +776,7 @@ larp_reexec_in_nix() {
 # through Wine, which the display server does not count as user activity, and
 # Wine's power-request calls (SetThreadExecutionState, PowerSetRequest) are
 # stubs, so nothing else stops the screensaver or DPMS from blanking the
-# screen mid-game. LARP_LINUX_INHIBIT_IDLE=0 turns this off.
+# screen mid-game. COGNAC_LINUX_INHIBIT_IDLE=0 turns this off.
 #
 # Two mechanisms, each one a no-op where it does not apply:
 #   * GNOME and KDE sessions (Wayland or X11): a session-bus inhibitor, held
@@ -792,14 +792,14 @@ larp_reexec_in_nix() {
 #     $XDG_RUNTIME_DIR, one file per display, so the next launch on that
 #     display restores them after a SIGKILL, whether or not it changes them
 #     again.
-LARP_IDLE_HOLDER_PID=""
-LARP_IDLE_XSET_TIMEOUT=""
-LARP_IDLE_XSET_CYCLE=""
-LARP_IDLE_XSET_DPMS=0
-LARP_IDLE_XSET_SAVED=""
+COGNAC_IDLE_HOLDER_PID=""
+COGNAC_IDLE_XSET_TIMEOUT=""
+COGNAC_IDLE_XSET_CYCLE=""
+COGNAC_IDLE_XSET_DPMS=0
+COGNAC_IDLE_XSET_SAVED=""
 
 larp_inhibit_idle_enabled() {
-  local value="${LARP_LINUX_INHIBIT_IDLE:-1}"
+  local value="${COGNAC_LINUX_INHIBIT_IDLE:-1}"
   value="${value,,}"
   [[ "$value" != "0" && "$value" != "off" && "$value" != "false" && "$value" != "no" ]]
 }
@@ -826,11 +826,11 @@ larp_xset_idle_state() {
 # running child of this shell; a PID that has exited may belong to another
 # process by now.
 larp_idle_holder_running() {
-  [[ -n "$LARP_IDLE_HOLDER_PID" ]] || return 1
+  [[ -n "$COGNAC_IDLE_HOLDER_PID" ]] || return 1
   local running
   running=" $(jobs -pr) "
   running="${running//$'\n'/ }"
-  [[ "$running" == *" $LARP_IDLE_HOLDER_PID "* ]]
+  [[ "$running" == *" $COGNAC_IDLE_HOLDER_PID "* ]]
 }
 
 # Succeeds when the X server's screensaver and DPMS are the ones that blank
@@ -893,23 +893,23 @@ larp_xset_idle_start() {
 
   # What will be changed is recorded first, so that a signal arriving while
   # xset runs still finds it to put back.
-  [[ "$timeout" -eq 0 ]] || { LARP_IDLE_XSET_TIMEOUT="$timeout"; LARP_IDLE_XSET_CYCLE="$cycle"; }
-  [[ "$dpms" != "on" ]] || LARP_IDLE_XSET_DPMS=1
-  [[ -n "$LARP_IDLE_XSET_TIMEOUT" || "$LARP_IDLE_XSET_DPMS" -eq 1 ]] || return 0
+  [[ "$timeout" -eq 0 ]] || { COGNAC_IDLE_XSET_TIMEOUT="$timeout"; COGNAC_IDLE_XSET_CYCLE="$cycle"; }
+  [[ "$dpms" != "on" ]] || COGNAC_IDLE_XSET_DPMS=1
+  [[ -n "$COGNAC_IDLE_XSET_TIMEOUT" || "$COGNAC_IDLE_XSET_DPMS" -eq 1 ]] || return 0
   start="$(larp_proc_start_time "$$")" || start="-"
   if [[ -n "$saved" ]] && printf '%s %s %s %s %s %s\n' "$$" "$start" "$DISPLAY" \
-    "${LARP_IDLE_XSET_TIMEOUT:--}" "${LARP_IDLE_XSET_CYCLE:--}" "$LARP_IDLE_XSET_DPMS" \
+    "${COGNAC_IDLE_XSET_TIMEOUT:--}" "${COGNAC_IDLE_XSET_CYCLE:--}" "$COGNAC_IDLE_XSET_DPMS" \
     > "$saved" 2>/dev/null; then
-    LARP_IDLE_XSET_SAVED="$saved"
+    COGNAC_IDLE_XSET_SAVED="$saved"
   fi
 
-  if [[ -n "$LARP_IDLE_XSET_TIMEOUT" ]] && ! xset s off 2>/dev/null; then
-    LARP_IDLE_XSET_TIMEOUT=""
+  if [[ -n "$COGNAC_IDLE_XSET_TIMEOUT" ]] && ! xset s off 2>/dev/null; then
+    COGNAC_IDLE_XSET_TIMEOUT=""
   fi
-  if [[ "$LARP_IDLE_XSET_DPMS" -eq 1 ]] && ! xset -dpms 2>/dev/null; then
-    LARP_IDLE_XSET_DPMS=0
+  if [[ "$COGNAC_IDLE_XSET_DPMS" -eq 1 ]] && ! xset -dpms 2>/dev/null; then
+    COGNAC_IDLE_XSET_DPMS=0
   fi
-  if [[ -n "$LARP_IDLE_XSET_TIMEOUT" || "$LARP_IDLE_XSET_DPMS" -eq 1 ]]; then
+  if [[ -n "$COGNAC_IDLE_XSET_TIMEOUT" || "$COGNAC_IDLE_XSET_DPMS" -eq 1 ]]; then
     printf 'info: keeping the screen awake while the game runs (xset; restored on exit).\n' >&2
   fi
 }
@@ -942,13 +942,13 @@ larp_inhibit_idle_start() {
     # shellcheck disable=SC2016 # expanded by the inner bash
     "${inhibitor[@]}" bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' _ "$$" \
       >/dev/null 2>&1 &
-    LARP_IDLE_HOLDER_PID=$!
+    COGNAC_IDLE_HOLDER_PID=$!
     # Without a session bus the tool fails at once.
     sleep 0.5
     if larp_idle_holder_running; then
       printf 'info: keeping the screen awake while the game runs (%s).\n' "$tool" >&2
     else
-      LARP_IDLE_HOLDER_PID=""
+      COGNAC_IDLE_HOLDER_PID=""
       printf 'info: %s exited at once, so it is not keeping the screen awake.\n' "$tool" >&2
     fi
   elif [[ -n "$tool" ]]; then
@@ -957,7 +957,7 @@ larp_inhibit_idle_start() {
 
   # A desktop that holds an inhibitor manages the X server's settings itself;
   # a launcher still running on this display has already changed them.
-  if [[ -z "$LARP_IDLE_HOLDER_PID" && "$saved_owned" -eq 0 ]] && larp_xset_applies; then
+  if [[ -z "$COGNAC_IDLE_HOLDER_PID" && "$saved_owned" -eq 0 ]] && larp_xset_applies; then
     larp_xset_idle_start "$saved"
   fi
   return 0
@@ -968,20 +968,20 @@ larp_inhibit_idle_stop() {
   if larp_idle_holder_running; then
     # Not waited for: an inhibitor that ignored SIGTERM must not keep the
     # launcher from exiting; its watchdog ends within a second of that.
-    kill "$LARP_IDLE_HOLDER_PID" 2>/dev/null || true
+    kill "$COGNAC_IDLE_HOLDER_PID" 2>/dev/null || true
   fi
-  LARP_IDLE_HOLDER_PID=""
-  if [[ -n "$LARP_IDLE_XSET_TIMEOUT" ]]; then
-    xset s "$LARP_IDLE_XSET_TIMEOUT" "$LARP_IDLE_XSET_CYCLE" 2>/dev/null || true
-    LARP_IDLE_XSET_TIMEOUT=""
+  COGNAC_IDLE_HOLDER_PID=""
+  if [[ -n "$COGNAC_IDLE_XSET_TIMEOUT" ]]; then
+    xset s "$COGNAC_IDLE_XSET_TIMEOUT" "$COGNAC_IDLE_XSET_CYCLE" 2>/dev/null || true
+    COGNAC_IDLE_XSET_TIMEOUT=""
   fi
-  if [[ "$LARP_IDLE_XSET_DPMS" -eq 1 ]]; then
+  if [[ "$COGNAC_IDLE_XSET_DPMS" -eq 1 ]]; then
     xset +dpms 2>/dev/null || true
-    LARP_IDLE_XSET_DPMS=0
+    COGNAC_IDLE_XSET_DPMS=0
   fi
-  if [[ -n "$LARP_IDLE_XSET_SAVED" ]]; then
-    rm -f "$LARP_IDLE_XSET_SAVED"
-    LARP_IDLE_XSET_SAVED=""
+  if [[ -n "$COGNAC_IDLE_XSET_SAVED" ]]; then
+    rm -f "$COGNAC_IDLE_XSET_SAVED"
+    COGNAC_IDLE_XSET_SAVED=""
   fi
   return 0
 }

@@ -496,7 +496,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
                         ", committed for it {} (at most {}), {outside} pages committed for an access outside an \
                          allocation, {refused} commits refused, {commits:.1} commits ({commit_ms:.3} ms) and \
                          {decommits:.1} decommits ({decommit_ms:.3} ms) a frame; freed pages kept committed {} \
-                         (LARP_WC_WARM_MB), {warm_hits:.1} allocations a frame on them alone",
+                         (COGNAC_WC_WARM_MB), {warm_hits:.1} allocations a frame on them alone",
                         mb(now),
                         mb(most),
                         mb(warm)

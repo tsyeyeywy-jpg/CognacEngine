@@ -34,7 +34,7 @@ pub(crate) fn run(log: Option<PathBuf>) -> Result<()> {
         Some(path) => path,
         None => {
             let cwd = std::env::current_dir().context("locating the current folder")?;
-            let exe = std::env::current_exe().context("locating larp.exe")?;
+            let exe = std::env::current_exe().context("locating Cognac.exe")?;
             find_log(&cwd, exe.parent().unwrap_or(&cwd)).context(
                 "No logs/play.log found in the current folder, beside the executable or at the package root. Use --log FILE for a custom location.",
             )?
@@ -286,11 +286,11 @@ fn summarize(log: &str) -> Result<String> {
         }
     }
     let Some(last) = events.iter().rposition(Option::is_some) else {
-        bail!("no timestamped LARP startup markers found (use a launcher log with INFO messages)");
+        bail!("no timestamped Cognac startup markers found (use a launcher log with INFO messages)");
     };
     let first = first.context("no timestamped lines")?;
     let secs = |end: u64, start: u64| (end - start) as f64 / 1000.0;
-    let mut lines = String::from("LARP Startup Report\n");
+    let mut lines = String::from("Cognac Startup Report\n");
     if system.iter().any(Option::is_some) {
         lines.push_str("\nSystem\n");
         for ((_, label), value) in SYSTEM_FIELDS.into_iter().zip(system) {
@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn takes_a_3d_sample_after_render_setup_and_shows_observed_outcome() {
         let log = format!(
-            "cpu            Intel Core i9-14900K\ngpu            Test GPU, 16376 MB of its own memory\nmemory         /home/private\nlaunch         --execute; LARP_CACHE_DIR=/tmp/secret\n{LOG}{}",
+            "cpu            Intel Core i9-14900K\ngpu            Test GPU, 16376 MB of its own memory\nmemory         /home/private\nlaunch         --execute; COGNAC_CACHE_DIR=/tmp/secret\n{LOG}{}",
             concat!(
                 "2026-12-08T12:05:21Z INFO larp_gpu::host: 30.0 fps, 33.3 ms/frame (0.0 ms preparing), 10 draws/frame; the card about 15% busy\n",
                 "\x1b[2m2026-12-08T12:05:29Z\x1b[0m INFO larp_gpu::host: 26.4 fps, 37.8 ms/frame (8.6 ms preparing), 6934 draws/frame; dropped per frame: 0; the card about 64% busy\n",
@@ -470,7 +470,7 @@ mod tests {
         let report = summarize(&log).unwrap();
         assert!(report.contains("Intel Core i9-14900K"));
         assert!(!report.contains("private"));
-        assert!(!report.contains("LARP_CACHE_DIR"));
+        assert!(!report.contains("COGNAC_CACHE_DIR"));
         assert!(!report.contains("secret"));
         assert!(!report.contains("700 draws/frame"));
         assert!(report.contains("Test GPU, 16376 MB"));

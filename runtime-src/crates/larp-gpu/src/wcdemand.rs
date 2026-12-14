@@ -22,7 +22,7 @@
 //! neighbouring range meanwhile commits its own pages again before its
 //! caller has the address.
 //!
-//! Up to a budget (`LARP_WC_WARM_MB`, [`warm_budget`]) a free's pages stay
+//! Up to a budget (`COGNAC_WC_WARM_MB`, [`warm_budget`]) a free's pages stay
 //! committed instead ([`Warm`]): the title allocates and frees in this heap
 //! every frame, and a page given back costs a decommit (which flushes its
 //! translation on every processor that runs a thread of the process), a
@@ -135,12 +135,12 @@ impl Warm {
     }
 }
 
-/// The most bytes of freed pages kept committed (`LARP_WC_WARM_MB`, read
+/// The most bytes of freed pages kept committed (`COGNAC_WC_WARM_MB`, read
 /// once; `0` or `off`: none, every free gives its pages back as before;
 /// unset or unreadable: 256 MB; at most 4 GiB).
 fn warm_budget() -> usize {
     static BUDGET: OnceLock<usize> = OnceLock::new();
-    *BUDGET.get_or_init(|| parse_warm_mb(std::env::var("LARP_WC_WARM_MB").ok().as_deref()) << 20)
+    *BUDGET.get_or_init(|| parse_warm_mb(std::env::var("COGNAC_WC_WARM_MB").ok().as_deref()) << 20)
 }
 
 /// [`warm_budget`]'s variable read, in MiB.

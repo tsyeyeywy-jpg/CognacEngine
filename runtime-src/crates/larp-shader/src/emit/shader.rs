@@ -1196,7 +1196,7 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
-        // (`LARP_JOIN_EDGES`: one exit block for a loop whose exits all lead
+        // (`COGNAC_JOIN_EDGES`: one exit block for a loop whose exits all lead
         // to one join, as DXC writes them; before the latches are made one)
         if super::join_edges() {
             self.m.skip_empty_edges();
@@ -1343,7 +1343,7 @@ mod tests {
     use super::*;
     use crate::emit::lower::{heap_first_lane_for, with_lane_pairs};
 
-    /// Pure decision table for `LARP_HEAP_FIRST_LANE`: on by default on Windows
+    /// Pure decision table for `COGNAC_HEAP_FIRST_LANE`: on by default on Windows
     /// AMD only, off on NVIDIA and under Wine, and explicitly overrideable.
     #[test]
     fn heap_first_lane_decision_table() {

@@ -273,7 +273,7 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
     let text = if matches!(s.target, Target::OutputSize { .. }) {
-        ["LARP_NATIVE_OUTPUT", "LARP_NATIVE_SIZE", var]
+        ["COGNAC_NATIVE_OUTPUT", "COGNAC_NATIVE_SIZE", var]
             .into_iter()
             .find_map(|name| std::env::var(name).ok())?
     } else {
@@ -380,7 +380,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
-        // Blank (cmd keeps the space of `set LARP_UPSCALER= && ...`): unset,
+        // Blank (cmd keeps the space of `set COGNAC_UPSCALER= && ...`): unset,
         // as the start options' variables take it (`extra::env_chooses`).
         None if text.trim().is_empty() => None,
         None => {
@@ -728,7 +728,7 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 /// Returns the explicitly requested output resolution `(width, height)` from
-/// `LARP_RESOLUTION` or `settings.ini`, or `None` when left at default.
+/// `COGNAC_RESOLUTION` or `settings.ini`, or `None` when left at default.
 pub fn requested_resolution() -> Option<(u32, u32)> {
     let guard = state();
     let s = guard.as_ref()?;
@@ -1251,9 +1251,9 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(was)
                     ));
                 }
-                if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
+                if o.def.env == Some("COGNAC_FRAME_RATE") && o.env.is_some() && was != v {
                     println!(
-                        "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
+                        "frame rate     the title's settings held a cap of {was} frames a second: made {v} (COGNAC_FRAME_RATE)"
                     );
                 }
             }
@@ -1279,8 +1279,8 @@ pub unsafe fn applying(block: *mut u8) {
     }
 }
 
-/// A `set <key> <value>` step of the input script (`LARP_INPUT_SCRIPT`,
-/// `LARP_INPUT_LIVE`): the option's index in [`SETTINGS`] and the choice
+/// A `set <key> <value>` step of the input script (`COGNAC_INPUT_SCRIPT`,
+/// `COGNAC_INPUT_LIVE`): the option's index in [`SETTINGS`] and the choice
 /// its value names (`default` the title's own), or what is wrong.
 pub(crate) fn script_setting(key: &str, value: &str) -> Result<(usize, Pick), String> {
     let index = SETTINGS
@@ -1807,7 +1807,7 @@ mod tests {
     /// `upscaler_mode` read from a variable of its own, so no other test
     /// or the user's environment can race it.
     fn scale_from_env(value: &str) -> Option<(String, f64)> {
-        const VAR: &str = "LARP_TEST_663_UPSCALER_SCALE";
+        const VAR: &str = "COGNAC_TEST_663_UPSCALER_SCALE";
         let def = SETTINGS
             .iter()
             .find(|s| s.target == Target::UpscalerScale)
@@ -1850,7 +1850,7 @@ mod tests {
     fn the_hdr_switch_takes_off_and_on_from_its_variable() {
         {
             let key = "hdr";
-            const VAR: &str = "LARP_TEST_CAMERA_SWITCH";
+            const VAR: &str = "COGNAC_TEST_CAMERA_SWITCH";
             for off in ["0", "off", " OFF ", "false", "no"] {
                 assert_eq!(from_env(key, VAR, off), Some(0.0), "{key}={off:?}");
             }
@@ -1865,8 +1865,8 @@ mod tests {
 
     #[test]
     fn a_number_field_keeps_its_variables_range() {
-        // `LARP_FRAME_RATE` is a field too, and no switch.
-        const VAR: &str = "LARP_TEST_CAMERA_FRAME_RATE";
+        // `COGNAC_FRAME_RATE` is a field too, and no switch.
+        const VAR: &str = "COGNAC_TEST_CAMERA_FRAME_RATE";
         assert_eq!(from_env("frame_rate", VAR, "144"), Some(144.0));
         assert_eq!(from_env("frame_rate", VAR, "off"), None);
         assert_eq!(from_env("frame_rate", VAR, "0"), None);
@@ -1874,7 +1874,7 @@ mod tests {
 
     #[test]
     fn the_hdr_nits_variables_take_any_number_within_their_range() {
-        const VAR: &str = "LARP_TEST_CAMERA_NITS";
+        const VAR: &str = "COGNAC_TEST_CAMERA_NITS";
         assert_eq!(from_env("hdr_paper_white", VAR, " 203 "), Some(203.0));
         assert_eq!(from_env("hdr_paper_white", VAR, "175.5"), Some(175.5));
         assert_eq!(from_env("hdr_paper_white", VAR, "20"), Some(80.0));
@@ -1914,11 +1914,11 @@ mod tests {
         assert_eq!(scale_from_env("junk"), None);
     }
 
-    /// `s` read from a variable of its own (`LARP_TEST_ENV_<key>`), so no
+    /// `s` read from a variable of its own (`COGNAC_TEST_ENV_<key>`), so no
     /// other test or the user's environment can race it.
     fn own_env(def: &Setting, value: &str) -> Option<(String, f64)> {
         let var: &'static str =
-            Box::leak(format!("LARP_TEST_ENV_{}", def.key.to_ascii_uppercase()).into_boxed_str());
+            Box::leak(format!("COGNAC_TEST_ENV_{}", def.key.to_ascii_uppercase()).into_boxed_str());
         let s = Setting {
             env: Some(var),
             ..*def
@@ -1935,7 +1935,7 @@ mod tests {
     /// takes, and a blank variable counts as unset.
     #[test]
     fn env_warning_lists_values_the_variable_takes() {
-        // `resolution` also reads LARP_NATIVE_OUTPUT/LARP_NATIVE_SIZE first.
+        // `resolution` also reads COGNAC_NATIVE_OUTPUT/COGNAC_NATIVE_SIZE first.
         for def in SETTINGS
             .iter()
             .filter(|s| s.env.is_some() && !matches!(s.target, Target::OutputSize { .. }))

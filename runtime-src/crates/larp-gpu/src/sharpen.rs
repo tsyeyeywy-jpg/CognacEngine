@@ -77,6 +77,16 @@ pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
 }
 
+// The alternate filter occupies the existing post-DLSS pass. No extra
+// texture, queue submission or copy. Keep SDR and stock profiles on NIS.
+const CITY_DETAIL: &str = include_str!("city_detail.hlsl");
+const CITY_BLOCK: u32 = 16;
+
+fn city_detail(hdr: bool) -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    hdr && *ENABLED.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL"))
+}
+
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");
 const NIS_SCALER: &str = include_str!("nis/NIS_Scaler.h");
 
@@ -106,7 +116,7 @@ static MADE: AtomicU64 = AtomicU64::new(0);
 
 fn give_up(why: String) {
     if GIVEN_UP.set(why.clone()).is_ok() {
-        tracing::warn!("sharpening: NVIDIA Image Scaling given up for the run; DLSS's picture is not sharpened: {why}");
+        tracing::warn!("sharpening: post-DLSS filter given up for the run; DLSS's picture is not sharpened: {why}");
     }
 }
 
@@ -183,13 +193,16 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
         src_norm: norm,
         input_viewport: [0, 0, width, height],
         output_viewport: [0, 0, width, height],
-        reserved: [0.0; 2],
+        reserved: [sharpness.clamp(0.0, 1.0), 0.0],
     }
 }
 
 /// The shader's source: NIS's options ahead of its main file, its header
 /// in the place the main file includes it.
 fn source(hdr: bool) -> String {
+    if city_detail(hdr) {
+        return CITY_DETAIL.to_owned();
+    }
     let options = format!(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {BLOCK}\n\
          #define NIS_BLOCK_HEIGHT {BLOCK}\n#define NIS_THREAD_GROUP_SIZE {THREADS}\n",
@@ -382,7 +395,8 @@ impl Pass {
             format = desc.Format.0,
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
-            "sharpening: NVIDIA Image Scaling on DLSS's picture; a texture DLSS writes in the output's place made for the upscaled size and the output's format"
+            filter = if city_detail(hdr) { "Cognac City Detail" } else { "NVIDIA Image Scaling" },
+            "sharpening: post-DLSS filter"
         );
         *copy = Some(made.clone());
         Some(made)
@@ -516,9 +530,11 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
         Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
     };
-    crate::cardzones::own(list, "layer: NIS sharpening of DLSS's picture");
+    let city = city_detail(hdr);
+    let block = if city { CITY_BLOCK } else { BLOCK };
+    crate::cardzones::own(list, if city { "layer: Cognac City Detail" } else { "layer: NIS sharpening of DLSS's picture" });
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "NIS sharpening (ours): DLSS's picture in our texture, sharpened into the output".to_owned());
+    list.note_op(|| "Post-DLSS sharpening: DLSS's picture in our texture, sharpened into the output".to_owned());
     let l = &list.list;
     // SAFETY: an open list; slots of our heap; the output, live, and our
     // texture, which the list keeps ([`ahead`]); our heap, root signature
@@ -534,7 +550,7 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
         l.SetPipelineState(pipeline);
         l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
         l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
-        l.Dispatch(width.div_ceil(BLOCK), height.div_ceil(BLOCK), 1);
+        l.Dispatch(width.div_ceil(block), height.div_ceil(block), 1);
     }
     state.after_foreign(list);
     PASSES.fetch_add(1, Relaxed);
@@ -557,6 +573,9 @@ pub fn status() -> String {
     }
     match crate::dlss::upscaler() {
         crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
+            if city_detail(HDR.load(Relaxed)) {
+                return "Cognac City Detail (HDR)".to_owned();
+            }
             let mode = if HDR.load(Relaxed) {
                 larp_core::i18n::text("status.sharpen_mode_hdr")
             } else {
@@ -577,7 +596,7 @@ pub(crate) fn report(frames: f64) {
         return;
     }
     tracing::debug!(
-        "  sharpening (NIS on DLSS's picture) per frame: {:.2} passes; strength {:.2}; since the start {} textures made \
+        "  sharpening (post-DLSS) per frame: {:.2} passes; strength {:.2}; since the start {} textures made \
          for DLSS to write in the output's place{}",
         PASSES.swap(0, Relaxed) as f64 / frames,
         strength(),
@@ -589,6 +608,17 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn city_detail_compiles_with_the_runtime_compiler() {
+        use windows::core::s;
+        assert_eq!(std::mem::offset_of!(Config, output_viewport) + 8, 96);
+        assert_eq!(std::mem::offset_of!(Config, reserved), 104);
+        let params = config(0.4, 2560, 1440, true);
+        assert_eq!(params.output_viewport, [0, 0, 2560, 1440]);
+        assert_eq!(params.reserved[0], 0.4);
+        crate::host::compile(CITY_DETAIL, s!("main"), s!("cs_5_1")).unwrap();
+    }
 
     fn output(width: u64, height: u32) -> D3D12_RESOURCE_DESC {
         D3D12_RESOURCE_DESC { Width: width, Height: height, ..Default::default() }
@@ -618,7 +648,7 @@ mod tests {
     /// to wait on, and nothing writes our texture between them. In a frame,
     /// the first drains the title's work ahead of DLSS (where no barrier of
     /// ours stood before), and the second DLSS's writes (as the copy's first
-    /// barrier did). A game A/B under `LARP_CARD_TIMES` sums the stretches
+    /// barrier did). A game A/B under `COGNAC_CARD_TIMES` sums the stretches
     /// `layer: upscaler (DLSS)`, `layer: DLSS upscaling` and `layer: NIS
     /// sharpening of DLSS's picture` (which held the copy before).
     #[test]

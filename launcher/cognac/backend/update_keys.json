@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "about": "Public Ed25519 keys whose signature of update-manifest.json the launcher accepts (backend/updates.py). Only public keys belong here; the private key never enters the repository, a release or a user's build. tools/release_sign.py keygen prints the entry to add.",
+  "keys": [
+    {
+      "id": "91e8788eec662a80",
+      "public": "a7c73e5d30fd533985606c64098888a04fd15fe29df854416381be13600cccf3",
+      "added": "2026-12-14",
+      "note": "Cognac release key 1"
+    }
+  ]
+}

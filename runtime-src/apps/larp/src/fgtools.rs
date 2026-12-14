@@ -4,7 +4,7 @@
 //!
 //! - A file is taken for one of the tools by its version resource alone
 //!   ([`identify`]: `ProductName` / `OriginalFilename`), never by its name:
-//!   `winmm.dll` and `dxgi.dll` beside `larp.exe` are proxy names that any mod
+//!   `winmm.dll` and `dxgi.dll` beside `Cognac.exe` are proxy names that any mod
 //!   uses.
 //! - `OptiScaler.ini` beside OptiScaler says what it does with frame
 //!   generation ([`parse_ini`], [`Route`]). With `FGInput=dlssg` (or
@@ -275,9 +275,9 @@ pub struct Found {
 }
 
 /// Where MFG Unlocker is looked for when nobody asked for it: larp's own
-/// folders only (`<bin>\mfg`, `<root>\mfg`, then beside `larp.exe`). The
+/// folders only (`<bin>\mfg`, `<root>\mfg`, then beside `Cognac.exe`). The
 /// folders under `%LOCALAPPDATA%` are another program's or an older
-/// install's: those are used only when asked for (`LARP_MFG_UNLOCKER=1`).
+/// install's: those are used only when asked for (`COGNAC_MFG_UNLOCKER=1`).
 fn unlocker_places(bin: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![bin.join("mfg")];
     if let Some(root) = bin.parent() {
@@ -291,7 +291,7 @@ fn unlocker_places(bin: &Path) -> Vec<PathBuf> {
     places
 }
 
-/// The tools in `bin` (the folder of `larp.exe`). `identify` is [`identify`];
+/// The tools in `bin` (the folder of `Cognac.exe`). `identify` is [`identify`];
 /// `read` reads a text file.
 pub fn find_in(
     bin: &Path,
@@ -315,7 +315,7 @@ pub fn find_in(
     }
 }
 
-/// The tools beside this `larp.exe`, looked for once.
+/// The tools beside this `Cognac.exe`, looked for once.
 pub fn found() -> &'static Found {
     static FOUND: std::sync::OnceLock<Found> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
@@ -363,7 +363,7 @@ pub struct Run<'a> {
     pub unlocker: bool,
     /// The card (`larp_hle::mfg::arch`).
     pub arch: Arch,
-    /// `LARP_FG_BACKEND`, where the user named a backend.
+    /// `COGNAC_FG_BACKEND`, where the user named a backend.
     pub backend: Option<&'a str>,
     /// Streamline's files: found, or the first one missing and where it was
     /// looked for (`larp_hle::slfg::find_runtime`).
@@ -377,7 +377,7 @@ const GUIDE: &str = "docs/frame-generation.md";
 ///
 /// - OptiScaler answering for DLSS-G (`Route::ThroughStreamline`): the
 ///   Streamline backend is picked unless the user named a backend; a missing
-///   Streamline file, or `LARP_FG_BACKEND=ngx`, is warned of, since
+///   Streamline file, or `COGNAC_FG_BACKEND=ngx`, is warned of, since
 ///   OptiScaler then never sees frame generation.
 /// - OptiScaler generating by itself: said, with what to set in F10.
 /// - A DLSS preset forced in `OptiScaler.ini`: said (it is OptiScaler's
@@ -400,7 +400,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
             say(
                 Level::Info,
                 format!(
-                    "OptiScaler is beside larp.exe without an OptiScaler.ini: it generates no frames until its menu (Insert) or that file says so ({GUIDE})"
+                    "OptiScaler is beside Cognac.exe without an OptiScaler.ini: it generates no frames until its menu (Insert) or that file says so ({GUIDE})"
                 ),
             );
             plan.note = Some(
@@ -420,7 +420,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
                     say(
                         Level::Info,
                         format!(
-                            "OptiScaler is beside larp.exe with frame generation off in OptiScaler.ini ([FrameGen] Enabled={}, FGInput={input}, FGOutput={output}): larp's frame generation is as without it",
+                            "OptiScaler is beside Cognac.exe with frame generation off in OptiScaler.ini ([FrameGen] Enabled={}, FGInput={input}, FGOutput={output}): larp's frame generation is as without it",
                             ini.enabled.map_or("auto".to_owned(), |b| b.to_string())
                         ),
                     );
@@ -445,7 +445,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
                         say(
                             Level::Warn,
                             format!(
-                                "OptiScaler: LARP_FG_BACKEND={} keeps frame generation on larp's own NGX path, where OptiScaler (FGInput={input}) sees none: unset it, or set it to streamline ({GUIDE})",
+                                "OptiScaler: COGNAC_FG_BACKEND={} keeps frame generation on larp's own NGX path, where OptiScaler (FGInput={input}) sees none: unset it, or set it to streamline ({GUIDE})",
                                 run.backend.unwrap_or_default().trim()
                             ),
                         );
@@ -458,7 +458,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
                         say(
                             Level::Warn,
                             format!(
-                                "OptiScaler: Streamline's {} was not found (looked in: {}), so frame generation stays on larp's own NGX path, where OptiScaler (FGInput={input}) sees none\n  put sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll in the streamline folder beside larp.exe ({GUIDE})",
+                                "OptiScaler: Streamline's {} was not found (looked in: {}), so frame generation stays on larp's own NGX path, where OptiScaler (FGInput={input}) sees none\n  put sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll in the streamline folder beside Cognac.exe ({GUIDE})",
                                 missing.file,
                                 if searched.is_empty() {
                                     "no folder".to_owned()
@@ -469,7 +469,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
                         );
                     } else if run.backend.is_none() {
                         plan.streamline = true;
-                        say(Level::Info, "frame generation: Streamline backend picked for OptiScaler (LARP_FG_BACKEND is not set); in F10 set the frame generator to DLSS and frame generation on".to_owned());
+                        say(Level::Info, "frame generation: Streamline backend picked for OptiScaler (COGNAC_FG_BACKEND is not set); in F10 set the frame generator to DLSS and frame generation on".to_owned());
                     }
                 }
                 Route::ItsOwn => {
@@ -501,7 +501,7 @@ pub fn plan(optiscaler: Option<Option<&OptiScaler>>, run: Run) -> Plan {
         say(
             Level::Warn,
             format!(
-                "MFG Unlocker on an RTX 20/30 card without OptiScaler answering for DLSS frame generation: the unlocker's own DLSS-G start can fail on these cards (its message: \"DLSS frame generation could not start on this GPU\", #4478), and its XeSS route needs OptiScaler\n  add OptiScaler beside larp.exe with [FrameGen] Enabled=true, FGInput=dlssg, FGOutput=xefg, or set the frame generator to FSR ({GUIDE})"
+                "MFG Unlocker on an RTX 20/30 card without OptiScaler answering for DLSS frame generation: the unlocker's own DLSS-G start can fail on these cards (its message: \"DLSS frame generation could not start on this GPU\", #4478), and its XeSS route needs OptiScaler\n  add OptiScaler beside Cognac.exe with [FrameGen] Enabled=true, FGInput=dlssg, FGOutput=xefg, or set the frame generator to FSR ({GUIDE})"
             ),
         );
     }
@@ -713,7 +713,7 @@ mod tests {
     fn nothing_is_found_in_a_stock_folder_or_under_the_wrong_product() {
         assert_eq!(tools(&[], None), Found::default());
         // OptiScaler installed as winmm.dll is not an unlocker, and the
-        // unlocker's folders come before a winmm.dll beside larp.exe.
+        // unlocker's folders come before a winmm.dll beside Cognac.exe.
         let found = tools(
             &[
                 ("bin/winmm.dll", Tool::OptiScaler),
@@ -790,7 +790,7 @@ mod tests {
         assert!(
             warnings(&ngx)
                 .iter()
-                .any(|w| w.contains("LARP_FG_BACKEND=ngx")),
+                .any(|w| w.contains("COGNAC_FG_BACKEND=ngx")),
             "{:?}",
             ngx.lines
         );
@@ -799,7 +799,7 @@ mod tests {
         assert!(
             !warnings(&streamline)
                 .iter()
-                .any(|w| w.contains("LARP_FG_BACKEND")),
+                .any(|w| w.contains("COGNAC_FG_BACKEND")),
             "{:?}",
             streamline.lines
         );

@@ -1,0 +1,29 @@
+/* Cognac Launcher — page "Установка" (owner: INSTALL). Classes in-*. */
+
+.page-install .in-two {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
+  margin-bottom: var(--s-4);
+}
+
+.page-install .in-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: var(--s-1);
+}
+
+.page-install .in-note {
+  font-size: var(--text-xs);
+  margin-top: var(--s-1);
+}
+
+.page-install .in-h {
+  margin: var(--s-4) 0 var(--s-2);
+  font-size: var(--text-s);
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.page-install .in-job {
+  margin: var(--s-2) 0;
+}

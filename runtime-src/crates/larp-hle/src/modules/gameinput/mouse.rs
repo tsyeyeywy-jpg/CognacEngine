@@ -1,9 +1,9 @@
-//! Full Mouse & Keyboard support for `larp` (`LARP_CONTROLS=auto|mnk|pad`).
+//! Full Mouse & Keyboard support for `larp` (`COGNAC_CONTROLS=auto|mnk|pad`).
 //!
 //! - Raw Input (`WM_INPUT`) mouse look mapped smoothly to the right analog stick
 //! - Mouse buttons: LMB = Right Trigger (Shoot/Gas), RMB = Left Trigger (Aim/Brake),
 //!   MMB = Right Stick Click, XButton1 = LB, XButton2 = RB
-//! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`LARP_WHEEL_SENS`, `LARP_WHEEL_SCROLL_INVERT`)
+//! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`COGNAC_WHEEL_SENS`, `COGNAC_WHEEL_SCROLL_INVERT`)
 //! - Natural PC action-game keybinds + customizable `controls.ini` beside `larp`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
@@ -13,7 +13,7 @@
 //!   Raw Input look does not stall at the window edges (#1063)
 //! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
 //!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes.
-//!   With `LARP_MAP_MOUSE=wheel` it stays captured there (no cursor): the wheel
+//!   With `COGNAC_MAP_MOUSE=wheel` it stays captured there (no cursor): the wheel
 //!   zooms and the buttons press what they press in play
 
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ pub enum ControlsMode {
 pub fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = std::env::var("LARP_CONTROLS")
+        let v = std::env::var("COGNAC_CONTROLS")
             .or_else(|_| std::env::var("DARNER_CONTROLS"))
             .unwrap_or_default()
             .trim()
@@ -101,19 +101,19 @@ static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
-/// `lmb_melee` / `LARP_LMB_MELEE` (off by default): on foot and unarmed, the
+/// `lmb_melee` / `COGNAC_LMB_MELEE` (off by default): on foot and unarmed, the
 /// left mouse button also presses X (melee). Needs the weapon read
 /// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
 static LMB_MELEE: AtomicBool = AtomicBool::new(false);
-/// `ads_sensitivity` / `LARP_ADS_SENS` (1.0 by default: no change): the look
+/// `ads_sensitivity` / `COGNAC_ADS_SENS` (1.0 by default: no change): the look
 /// sensitivity multiplier while aiming a weapon on foot (stick and direct camera).
 static ADS_SENS_BITS: AtomicU32 = AtomicU32::new(0);
 /// Aiming a weapon on foot now (set by `mnk_pad`).
 static ARMED_AIMING: AtomicBool = AtomicBool::new(false);
-/// `walk_scale` / `LARP_WALK_SCALE`: the left stick's length while the walk key is held.
+/// `walk_scale` / `COGNAC_WALK_SCALE`: the left stick's length while the walk key is held.
 static WALK_SCALE_BITS: AtomicU32 = AtomicU32::new(0);
 const DEFAULT_WALK_SCALE: f32 = 0.4;
-/// Vehicle camera auto-center mode (`vehicle_auto_center` / `LARP_VEHICLE_AUTO_CENTER`).
+/// Vehicle camera auto-center mode (`vehicle_auto_center` / `COGNAC_VEHICLE_AUTO_CENTER`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AutoCenterMode {
@@ -162,7 +162,7 @@ impl AutoCenterMode {
 }
 
 static VEHICLE_AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
-/// `keyboard_driving` / `LARP_KEYBOARD_DRIVING` (on by default in Classic PC; `crate::vehicle`).
+/// `keyboard_driving` / `COGNAC_KEYBOARD_DRIVING` (on by default in Classic PC; `crate::vehicle`).
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
 /// The capture was let go because the world map opened; taken back when it closes.
 static MAP_RELEASED: AtomicBool = AtomicBool::new(false);
@@ -174,7 +174,7 @@ const MENU_CAP_F10_PENDING: u8 = 1;
 const MENU_CAP_OPEN: u8 = 2;
 static MENU_CAPTURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MENU_CAP_IDLE);
 /// True while the player holds `right_stick_mouse` (default Alt) under
-/// `LARP_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
+/// `COGNAC_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Cached map-open flag updated every 8 ms poll so high-rate `WM_INPUT` packets
 /// avoid calling `mapmouse::is_map_active()` during live captured gameplay (with
@@ -366,7 +366,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "right_stick_mouse",
         aliases: &["rightstickmouse"],
         label: "Mouse -> Right stick",
-        about: "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+        about: "Hold under COGNAC_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
         default_text: "Alt",
     },
     ControlMeta {
@@ -401,7 +401,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "walk",
         aliases: &[],
         label: "Walk (hold)",
-        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
+        about: "Hold to walk slowly: the left stick is shortened to walk_scale (COGNAC_WALK_SCALE, 0.4). Unbound unless set here or by COGNAC_WALK_KEY.",
         default_text: "none",
     },
     ControlMeta {
@@ -578,7 +578,7 @@ struct Bindings {
     /// Vehicle handbrake key when `keyboard_driving = 1` (default Space -> Xbox A,
     /// yielding back to Xbox X in Cinematic Camera so holding Space enables Auto Drive).
     handbrake_vk: u8,
-    /// Modifier held under `LARP_MOUSE_CAMERA=direct` to steer the analog Right Stick
+    /// Modifier held under `COGNAC_MOUSE_CAMERA=direct` to steer the analog Right Stick
     /// with the mouse (carjacking, lockpicking, fishing; default Alt).
     right_stick_mouse_vk: u8,
     /// Keyboard fallback for the right stick (default I/K/J/L).
@@ -587,7 +587,7 @@ struct Bindings {
     right_stick_left: Vec<u8>,
     right_stick_right: Vec<u8>,
     /// Held: walk (the left stick shortened to `walk_scale`). None unless
-    /// `walk` in controls.ini or `LARP_WALK_KEY` names keys.
+    /// `walk` in controls.ini or `COGNAC_WALK_KEY` names keys.
     walk_vks: Vec<u8>,
     /// Held while driving (`keyboard_driving`): sounds the horn (presses LS). None by default.
     horn_vks: Vec<u8>,
@@ -823,10 +823,10 @@ struct LiveStore {
 }
 
 /// The places a `controls.ini` is looked for, in order: `searched` (the
-/// environment's, the Larp folder's, the folder of `larp.exe`, the working
+/// environment's, the Larp folder's, the folder of `Cognac.exe`, the working
 /// folder), then the folder of the title's `settings.ini` (its data folder,
-/// by `LARP_DATA_DIR` or in the user's folder), each place once (the folder
-/// of `larp.exe` is often the working folder).
+/// by `COGNAC_DATA_DIR` or in the user's folder), each place once (the folder
+/// of `Cognac.exe` is often the working folder).
 /// The first of `candidates` that can be read, with its text (an empty
 /// file counts: it is the user's, and says "no custom keys"); and the
 /// places tried, in order, up to and with it.
@@ -859,7 +859,7 @@ fn place_key(path: &std::path::Path) -> String {
 
 fn default_controls_save_path() -> PathBuf {
     // Spaces and cmd's quotes trimmed, as for the folder variables.
-    if let Some(explicit) = larp_core::config::env_path("LARP_CONTROLS_INI") {
+    if let Some(explicit) = larp_core::config::env_path("COGNAC_CONTROLS_INI") {
         return explicit;
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -877,12 +877,12 @@ fn default_controls_save_path() -> PathBuf {
     PathBuf::from("controls.ini")
 }
 
-/// The walk keys: `walk` in controls.ini, else `LARP_WALK_KEY`, else none.
+/// The walk keys: `walk` in controls.ini, else `COGNAC_WALK_KEY`, else none.
 fn walk_keys(custom: &HashMap<String, String>) -> Vec<u8> {
     let raw = custom
         .get("walk")
         .cloned()
-        .or_else(|| std::env::var("LARP_WALK_KEY").ok())
+        .or_else(|| std::env::var("COGNAC_WALK_KEY").ok())
         .unwrap_or_default();
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -1088,16 +1088,16 @@ fn sync_atomics(s: &LiveStore) {
 fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
-        let mut sens = std::env::var("LARP_MOUSE_SENS")
+        let mut sens = std::env::var("COGNAC_MOUSE_SENS")
             .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
-        let mut invert_y = std::env::var("LARP_MOUSE_INVERT_Y")
+        let mut invert_y = std::env::var("COGNAC_MOUSE_INVERT_Y")
             .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
             .is_ok_and(|v| v.trim() == "1");
-        let mut wheel_inv = std::env::var("LARP_WHEEL_SCROLL_INVERT")
+        let mut wheel_inv = std::env::var("COGNAC_WHEEL_SCROLL_INVERT")
             .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
             .is_ok_and(|v| v.trim() == "1");
         let mut auto_center = default_vehicle_auto_center();
@@ -1107,7 +1107,7 @@ fn store() -> &'static Mutex<LiveStore> {
         let mut raw_text = String::new();
         let mut loaded_path: Option<PathBuf> = None;
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(explicit) = larp_core::config::env_path("LARP_CONTROLS_INI") {
+        if let Some(explicit) = larp_core::config::env_path("COGNAC_CONTROLS_INI") {
             candidates.push(explicit);
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -1137,7 +1137,7 @@ fn store() -> &'static Mutex<LiveStore> {
         if loaded_path.is_none() {
             tracing::warn!(
                 searched = %tried.join("; "),
-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
+                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set COGNAC_CONTROLS_INI to its full path"
             );
         }
 
@@ -1170,7 +1170,7 @@ fn store() -> &'static Mutex<LiveStore> {
         let on_off = |v: &str| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
         let keyboard_driving = if let Some(v) = custom.get("keyboard_driving") {
             on_off(v)
-        } else if let Ok(v) = std::env::var("LARP_KEYBOARD_DRIVING") {
+        } else if let Ok(v) = std::env::var("COGNAC_KEYBOARD_DRIVING") {
             v.trim() == "1"
         } else {
             // Preserve the resolved option if the user later changes profile or rebinds a key.
@@ -1189,30 +1189,30 @@ fn store() -> &'static Mutex<LiveStore> {
         let lmb_melee = custom
             .get("lmb_melee")
             .map(|v| on_off(v))
-            .unwrap_or_else(|| std::env::var("LARP_LMB_MELEE").is_ok_and(|v| on_off(v.trim())));
+            .unwrap_or_else(|| std::env::var("COGNAC_LMB_MELEE").is_ok_and(|v| on_off(v.trim())));
         let ads_sens = custom
             .get("ads_sensitivity")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .or_else(|| env_f32("LARP_ADS_SENS"))
+            .or_else(|| env_f32("COGNAC_ADS_SENS"))
             .unwrap_or(1.0)
             .clamp(0.1, 2.0);
         let walk_scale = custom
             .get("walk_scale")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .or_else(|| env_f32("LARP_WALK_SCALE"))
+            .or_else(|| env_f32("COGNAC_WALK_SCALE"))
             .unwrap_or(DEFAULT_WALK_SCALE)
             .clamp(0.1, 0.95);
         let flight_mouse = custom
             .get("flight_mouse")
             .map(|v| on_off(v))
-            .unwrap_or_else(|| std::env::var("LARP_FLIGHT_MOUSE").is_ok_and(|v| on_off(v.trim())));
+            .unwrap_or_else(|| std::env::var("COGNAC_FLIGHT_MOUSE").is_ok_and(|v| on_off(v.trim())));
         let drag_range = custom
             .get("stick_drag_range")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .or_else(|| env_f32("LARP_STICK_DRAG_RANGE"))
+            .or_else(|| env_f32("COGNAC_STICK_DRAG_RANGE"))
             .unwrap_or(DEFAULT_DRAG_RANGE)
             .clamp(50.0, 5000.0);
         FLIGHT_MOUSE.store(flight_mouse, Ordering::Relaxed);
@@ -1329,7 +1329,7 @@ pub(crate) fn live_enabled() -> bool {
 
 pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
     if controls_mode() == ControlsMode::Pad {
-        return Err("fixed by LARP_CONTROLS=pad".to_owned());
+        return Err("fixed by COGNAC_CONTROLS=pad".to_owned());
     }
     mutate_and_save(|s| {
         s.enabled = on;
@@ -1911,7 +1911,7 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
 }
 
 fn default_vehicle_auto_center() -> AutoCenterMode {
-    std::env::var("LARP_VEHICLE_AUTO_CENTER")
+    std::env::var("COGNAC_VEHICLE_AUTO_CENTER")
         .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
         .ok()
         .and_then(|v| AutoCenterMode::parse(&v))
@@ -2071,7 +2071,7 @@ pub(super) fn discard_motion() {
     reset_look_filter();
 }
 
-/// The saved look sensitivity (`controls.ini` `sensitivity`, `LARP_MOUSE_SENS`;
+/// The saved look sensitivity (`controls.ini` `sensitivity`, `COGNAC_MOUSE_SENS`;
 /// 1.0 by default). Used by F10 Controls and the `[` / `]` adjustment; this is
 /// never multiplied by `ads_sensitivity`.
 pub fn look_sensitivity() -> f32 {
@@ -2125,7 +2125,7 @@ fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
     (x / len * scale, y / len * scale)
 }
 
-/// Vehicle camera auto-center mode (`vehicle_auto_center`, `LARP_VEHICLE_AUTO_CENTER`).
+/// Vehicle camera auto-center mode (`vehicle_auto_center`, `COGNAC_VEHICLE_AUTO_CENTER`).
 pub fn vehicle_auto_center_mode() -> AutoCenterMode {
     let _ = load_config();
     AutoCenterMode::from_u8(VEHICLE_AUTO_CENTER_MODE.load(Ordering::Relaxed))
@@ -2137,7 +2137,7 @@ pub fn vehicle_auto_center() -> bool {
 }
 
 /// Whether keyboard driving is asked for (`keyboard_driving`,
-/// `LARP_KEYBOARD_DRIVING`; on by default in Classic PC). `crate::vehicle::keyboard_driving`
+/// `COGNAC_KEYBOARD_DRIVING`; on by default in Classic PC). `crate::vehicle::keyboard_driving`
 /// says whether it is on.
 pub fn keyboard_driving_wanted() -> bool {
     let _ = load_config();
@@ -2605,7 +2605,7 @@ struct MapRoute {
 }
 
 /// [`MapRoute`] of `message` while the map is open. With
-/// `LARP_MAP_MOUSE=wheel` (`wheel_only`) the mouse is never let go and the
+/// `COGNAC_MAP_MOUSE=wheel` (`wheel_only`) the mouse is never let go and the
 /// map gets the wheel alone: moves, raw input and the buttons stay on the
 /// captured path, as in play.
 #[cfg(windows)]
@@ -2957,7 +2957,7 @@ pub fn handle_window_message(
                 if deliberate_motion(dx, dy) {
                     super::note_input(super::LastInput::KeyboardMouse);
                 }
-                // The direct camera's share (LARP_MOUSE_CAMERA=direct; nothing otherwise).
+                // The direct camera's share (COGNAC_MOUSE_CAMERA=direct; nothing otherwise).
                 if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
                     crate::mousehook::add_motion(dx, dy);
                 }
@@ -3245,10 +3245,10 @@ const DRAG_DEAD_ZONE: f32 = 0.24;
 const DRAG_REST: f32 = 0.02;
 const DEFAULT_DRAG_RANGE: f32 = 400.0;
 
-/// `stick_drag_range` / `LARP_STICK_DRAG_RANGE`: mouse counts from the center
+/// `stick_drag_range` / `COGNAC_STICK_DRAG_RANGE`: mouse counts from the center
 /// to a full stick (400 by default: about half an inch at 800 DPI).
 static DRAG_RANGE_BITS: AtomicU32 = AtomicU32::new(0);
-/// `flight_mouse` / `LARP_FLIGHT_MOUSE` (off by default): in the pilot's seat
+/// `flight_mouse` / `COGNAC_FLIGHT_MOUSE` (off by default): in the pilot's seat
 /// (with flight keys bound) the mouse flies (pitch / roll on the left stick)
 /// instead of turning the camera, like the classic PC "mouse control for flying".
 static FLIGHT_MOUSE: AtomicBool = AtomicBool::new(false);
@@ -3469,7 +3469,7 @@ fn keyboard_right_stick(cfg: &Bindings, keys: &[KeyState], mb: u32, flying: bool
     )
 }
 
-/// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
+/// Builds a `PadState` from PC Mouse & Keyboard when `COGNAC_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
 
@@ -3597,7 +3597,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         let mut d = DRAG.lock().unwrap_or_else(|e| e.into_inner());
         advance_drags(&mut d, left_drag_held, right_drag_held, dx, dy, drag_range(), invert_y)
     };
-    // With the direct camera (LARP_MOUSE_CAMERA=direct) live, the mouse turns the camera
+    // With the direct camera (COGNAC_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
     let (mut rx, mut ry) = if let Some(r) = right_drag {
@@ -3612,7 +3612,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     } else if !rs_mouse_held && crate::mousehook::camera_live() {
         (0.0, 0.0)
     } else if crate::mapmouse::wheel_only() && MAP_OPEN_HINT.load(Ordering::Relaxed) {
-        // On the map with `LARP_MAP_MOUSE=wheel` the mouse moves nothing.
+        // On the map with `COGNAC_MAP_MOUSE=wheel` the mouse moves nothing.
         (0.0, 0.0)
     } else {
         smooth_mouse_stick(dx, dy, sens, invert_y)
@@ -3809,9 +3809,9 @@ mod tests {
     fn reset_leaves_vehicle_auto_center_to_the_launcher() {
         // The settings store and launcher environment are process-wide. Give each
         // case its own test process and a real controls.ini with an old override.
-        const CASE: &str = "LARP_TEST_RESET_CAMERA_EXPECTED";
+        const CASE: &str = "COGNAC_TEST_RESET_CAMERA_EXPECTED";
         if let Ok(expected) = std::env::var(CASE) {
-            let ini = PathBuf::from(std::env::var_os("LARP_CONTROLS_INI").unwrap());
+            let ini = PathBuf::from(std::env::var_os("COGNAC_CONTROLS_INI").unwrap());
             assert!(ini.starts_with(std::env::temp_dir()));
             assert_eq!(controls_path(), ini);
             assert_eq!(vehicle_auto_center_mode(), AutoCenterMode::Auto);
@@ -3831,8 +3831,8 @@ mod tests {
             std::fs::write(&ini, "vehicle_auto_center = auto\n").unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", thread.name().unwrap(), "--nocapture"])
-                .env("LARP_VEHICLE_AUTO_CENTER", value)
-                .env("LARP_CONTROLS_INI", &ini)
+                .env("COGNAC_VEHICLE_AUTO_CENTER", value)
+                .env("COGNAC_CONTROLS_INI", &ini)
                 .env(CASE, expected)
                 .output()
                 .unwrap();
@@ -3860,7 +3860,7 @@ mod tests {
     #[test]
     fn walk_key_is_unbound_by_default_and_read_from_controls_ini() {
         let none = build_bindings(&parse_ini_text("sprint = SHIFT\n"));
-        if std::env::var("LARP_WALK_KEY").is_err() {
+        if std::env::var("COGNAC_WALK_KEY").is_err() {
             assert!(none.walk_vks.is_empty());
         }
         let cfg = build_bindings(&parse_ini_text("walk = G, Mouse4\n"));
@@ -4137,7 +4137,7 @@ mod tests {
             wm::WM_XBUTTONDOWN,
             wm::WM_XBUTTONUP,
         ];
-        // `LARP_MAP_MOUSE=wheel`: the wheel goes to the map and only there
+        // `COGNAC_MAP_MOUSE=wheel`: the wheel goes to the map and only there
         // (the play handling, which makes D-pad presses of it, never sees it).
         assert_eq!(map_route(true, wm::WM_MOUSEWHEEL), MapRoute { let_go: false, to_map: true });
         // Moves, raw input, the buttons and the focus stay on the captured
@@ -4493,8 +4493,8 @@ mod tests {
     #[test]
     fn example_controls_ini_leaves_the_variables_their_options() {
         // A line in controls.ini wins over its variable (`store`), and the
-        // Keyboard + Mouse launchers set LARP_KEYBOARD_DRIVING=1 and
-        // LARP_VEHICLE_AUTO_CENTER=0: a copy of the example must not undo them.
+        // Keyboard + Mouse launchers set COGNAC_KEYBOARD_DRIVING=1 and
+        // COGNAC_VEHICLE_AUTO_CENTER=0: a copy of the example must not undo them.
         let example = parse_ini_text(include_str!("../../../../../docs/controls.example.ini"));
         for key in ["sensitivity", "mouse_sensitivity", "invert_y", "wheel_invert", "vehicle_auto_center", "keyboard_driving"] {
             assert_eq!(example.get(key), None, "{key}");

@@ -1,7 +1,7 @@
 //! AMD's FidelityFX runtime on the host: the loader
 //! `amd_fidelityfx_loader_dx12.dll` and the effect libraries beside it
 //! (`amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_framegeneration_dx12.dll`),
-//! from the folder `LARP_FSR_PATH` names. FSR upscaling ([`crate::dlss`])
+//! from the folder `COGNAC_FSR_PATH` names. FSR upscaling ([`crate::dlss`])
 //! and FSR frame generation ([`crate::dlssfg`]) call it through [`api`].
 //!
 //! The runtime is loaded and called by function pointer, not linked:
@@ -14,7 +14,7 @@
 //!
 //! A second runtime of the same API is DittoSR ([`Library::Ditto`]): one
 //! DLL, `amd_fidelityfx_dx12.dll` of its build, from the folder
-//! `LARP_DITTOSR_PATH` names, else `dittosr\` beside `larp.exe`. It answers
+//! `COGNAC_DITTOSR_PATH` names, else `dittosr\` beside `Cognac.exe`. It answers
 //! the upscaler itself and, with `frame_gen=1` in the `dittosr.ini` beside
 //! it, frame generation with a context of its own (prepare and dispatch
 //! alone, as [`crate::fsrfg`] drives it). Without AMD's DLL beside it (as
@@ -63,7 +63,7 @@ pub const STATE_COMPUTE_READ: u32 = 1 << 2;
 pub const STATE_PIXEL_COMPUTE_READ: u32 = (1 << 3) | (1 << 2);
 
 /// `ffxOverrideVersion`: forces a specific FidelityFX provider version ID
-/// (e.g. forcing FSR 3.1.x on RDNA 4 via `LARP_FSR_VERSION=3`).
+/// (e.g. forcing FSR 3.1.x on RDNA 4 via `COGNAC_FSR_VERSION=3`).
 #[repr(C)]
 pub struct OverrideVersion {
     pub header: Header,
@@ -358,8 +358,8 @@ pub fn provider(library: Library, context: &mut Context) -> Option<String> {
 }
 
 /// Loads a runtime once the host device is made: AMD's from
-/// `LARP_FSR_PATH`, DittoSR's from `LARP_DITTOSR_PATH` (else `dittosr\`
-/// beside `larp.exe`). Ok: the line to print, with the versions offered on
+/// `COGNAC_FSR_PATH`, DittoSR's from `COGNAC_DITTOSR_PATH` (else `dittosr\`
+/// beside `Cognac.exe`). Ok: the line to print, with the versions offered on
 /// this device; Err: why it is not there. Calling again returns the first
 /// answer.
 pub fn prepare(library: Library) -> Result<String, String> {
@@ -367,7 +367,7 @@ pub fn prepare(library: Library) -> Result<String, String> {
     ANSWER[library.index()].get_or_init(|| load(library)).clone()
 }
 
-/// Resolves `<exe_dir>\<dir_name>` as a fallback folder beside `larp.exe`.
+/// Resolves `<exe_dir>\<dir_name>` as a fallback folder beside `Cognac.exe`.
 fn beside_exe(dir_name: &str) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("the executable's folder is not known ({e})"))?;
     let beside = exe.parent().map(|d| d.join(dir_name)).ok_or("the executable has no folder")?;
@@ -384,18 +384,18 @@ fn library_path(library: Library) -> Result<String, String> {
 fn library_path_in(library: Library, named: impl Fn(&str) -> Option<String>) -> Result<String, String> {
     match library {
         Library::Amd => {
-            let folder = match named("LARP_FSR_PATH") {
+            let folder = match named("COGNAC_FSR_PATH") {
                 Some(folder) => folder,
                 None => beside_exe("fsr")?,
             };
             let dll = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
-            if named("LARP_FSR_PATH").is_none() && !std::path::Path::new(&dll).is_file() {
-                return Err("LARP_FSR_PATH unset (and no fsr\\ folder beside the executable)".to_owned());
+            if named("COGNAC_FSR_PATH").is_none() && !std::path::Path::new(&dll).is_file() {
+                return Err("COGNAC_FSR_PATH unset (and no fsr\\ folder beside the executable)".to_owned());
             }
             Ok(dll)
         }
         Library::Ditto => {
-            let folder = match named("LARP_DITTOSR_PATH") {
+            let folder = match named("COGNAC_DITTOSR_PATH") {
                 Some(folder) => folder,
                 None => beside_exe("dittosr")?,
             };
@@ -425,7 +425,7 @@ fn effects_beside(loader: &str) -> Vec<std::path::PathBuf> {
 
 /// Loads the effect libraries that sit beside the loader at `loader`, so the
 /// loader finds them already loaded. It asks for them by name alone, and a
-/// bare name is looked for beside `larp.exe`, not beside the loader: from any
+/// bare name is looked for beside `Cognac.exe`, not beside the loader: from any
 /// other folder the runtime offered no upscaler and no frame generation.
 fn load_effects_beside(loader: &str) {
     use windows_sys::Win32::System::LibraryLoader::{
@@ -524,9 +524,9 @@ mod path_tests {
     #[test]
     fn a_quoted_folder_variable_names_the_folder_inside_the_quotes() {
         // As `library_path` reads it: cmd keeps the quotes of
-        // `set LARP_DITTOSR_PATH="D:\My Games\dittosr"`.
+        // `set COGNAC_DITTOSR_PATH="D:\My Games\dittosr"`.
         let quoted = |var: &str| {
-            (var == "LARP_DITTOSR_PATH")
+            (var == "COGNAC_DITTOSR_PATH")
                 .then(|| larp_core::config::env_path_value(r#" "D:\My Games\dittosr\" "#.as_ref()))
                 .flatten()
                 .map(|p| p.display().to_string())

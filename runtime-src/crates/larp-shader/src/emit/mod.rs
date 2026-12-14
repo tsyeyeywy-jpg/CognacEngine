@@ -141,7 +141,7 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
-/// With the `diagnostics` feature, `LARP_SHADER_LOOP_LIMIT` (decimal or
+/// With the `diagnostics` feature, `COGNAC_SHADER_LOOP_LIMIT` (decimal or
 /// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
 /// every lane of a full-screen pass still runs for seconds (2^20 times a
 /// 4K screen is about 10^13 iterations); a much lower limit shows whether
@@ -151,7 +151,7 @@ pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
-            parse_loop_limit(std::env::var("LARP_SHADER_LOOP_LIMIT").ok().as_deref())
+            parse_loop_limit(std::env::var("COGNAC_SHADER_LOOP_LIMIT").ok().as_deref())
         } else {
             lower::LOOP_LIMIT
         }
@@ -159,7 +159,7 @@ pub fn loop_limit() -> u32 {
 }
 
 /// Whether a lane stopped by the iteration limit ([`loop_limit`]) says so:
-/// with the `diagnostics` feature and `LARP_LOOP_REPORT` set (not `0`),
+/// with the `diagnostics` feature and `COGNAC_LOOP_REPORT` set (not `0`),
 /// the back edge that stops it stores the program's hash and the loop
 /// header's console offset into the host's report buffer
 /// ([`loop_report_slot`], `shader::Shader::report_loop`), and the host says
@@ -173,7 +173,7 @@ pub fn loop_limit() -> u32 {
 pub fn loop_report() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        cfg!(feature = "diagnostics") && std::env::var_os("LARP_LOOP_REPORT").is_some_and(|v| v != "0")
+        cfg!(feature = "diagnostics") && std::env::var_os("COGNAC_LOOP_REPORT").is_some_and(|v| v != "0")
     })
 }
 
@@ -208,7 +208,7 @@ fn windows_switch(name: &str) -> bool {
     }
 }
 
-/// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
+/// `COGNAC_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
 /// branch whose other side leaves the loop) meets its iteration limit ([`loop_limit`]) in that
 /// branch and leaves through the loop's own exit, as a loop whose branch goes straight back
 /// already does, instead of returning from the program at the latch. That return inside each
@@ -220,10 +220,10 @@ fn windows_switch(name: &str) -> bool {
 /// ([`crate::SWITCHES`], and its value as this host takes it). Ported from cool_fox 6becc5fc2.
 pub fn loop_exit() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| windows_switch("LARP_LOOP_EXIT"))
+    *ON.get_or_init(|| windows_switch("COGNAC_LOOP_EXIT"))
 }
 
-/// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
+/// `COGNAC_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
 /// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
@@ -233,14 +233,14 @@ pub fn loop_exit() -> bool {
 /// takes it). Ported from cool_fox 1e316adbe.
 pub fn join_edges() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| windows_switch("LARP_JOIN_EDGES"))
+    *ON.get_or_init(|| windows_switch("COGNAC_JOIN_EDGES"))
 }
 
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
 /// clean-up fault, and for measuring what the clean-up is worth.
-/// `LARP_SHADER_OPT`:
+/// `COGNAC_SHADER_OPT`:
 /// - unset: every pass.
 /// - `0`: none (the module as the lowering made it).
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
@@ -255,14 +255,14 @@ pub fn join_edges() -> bool {
 /// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
+    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("COGNAC_SHADER_OPT").ok().as_deref()))
 }
 
 /// Faster forms of what the lowering emits, each giving the same results bit for bit as
 /// the form it replaces (each is checked against it on the CPU: `lower.rs` `f16_tests`,
 /// `shifted_tests`; the f16 forms also on an RTX 3060 over all 2^32 f32 inputs). Ported
 /// from the v1.2.5 work tree (`perf/freezes-textures-water-v125`), where they were
-/// measured. `LARP_SHADER_FAST`, for telling a fault of one from the translator's and
+/// measured. `COGNAC_SHADER_FAST`, for telling a fault of one from the translator's and
 /// for measuring what each is worth:
 /// - unset or unreadable: [`FAST_DEFAULT`] (every form below).
 /// - `none`, `off` or `0`: none (the translation as before them, byte for byte).
@@ -278,7 +278,7 @@ pub fn shader_fast() -> u32 {
         return bits;
     }
     static FAST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *FAST.get_or_init(|| parse_shader_fast(std::env::var("LARP_SHADER_FAST").ok().as_deref()))
+    *FAST.get_or_init(|| parse_shader_fast(std::env::var("COGNAC_SHADER_FAST").ok().as_deref()))
 }
 
 #[cfg(test)]
@@ -305,11 +305,11 @@ pub const FAST_MINMAX: u32 = 2;
 /// would pass 2^32, as one unsigned maximum of the offset and the sum instead of a compare
 /// and a select (`lower.rs` `shifted`): the same value for every offset and shift.
 pub const FAST_UMAX: u32 = 8;
-/// The forms [`shader_fast`] takes when `LARP_SHADER_FAST` is unset: every one, each
+/// The forms [`shader_fast`] takes when `COGNAC_SHADER_FAST` is unset: every one, each
 /// exact.
 pub const FAST_DEFAULT: u32 = FAST_F16 | FAST_MINMAX | FAST_UMAX;
 
-/// `LARP_SHADER_FAST`'s value; [`FAST_DEFAULT`] when it is unset or unreadable.
+/// `COGNAC_SHADER_FAST`'s value; [`FAST_DEFAULT`] when it is unset or unreadable.
 fn parse_shader_fast(value: Option<&str>) -> u32 {
     let Some(v) = value.map(str::trim) else { return FAST_DEFAULT };
     match v.to_ascii_lowercase().as_str() {
@@ -339,11 +339,11 @@ fn parse_shader_fast(value: Option<&str>) -> u32 {
 
 /// Whether pixel-shader discard calls are deferred to a unified exit block.
 /// This is an opt-in workaround for an AMD RDNA 2 DXIL compiler miscompile;
-/// it leaves translations unchanged unless LARP_DEFER_DISCARDS=1.
+/// it leaves translations unchanged unless COGNAC_DEFER_DISCARDS=1.
 pub fn defer_pixel_discards() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("LARP_DEFER_DISCARDS").is_ok_and(|value| {
+        std::env::var("COGNAC_DEFER_DISCARDS").is_ok_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "1" | "true" | "on"
@@ -352,7 +352,7 @@ pub fn defer_pixel_discards() -> bool {
     })
 }
 
-/// `LARP_SHADER_OPT`'s value; every pass when it is unset or
+/// `COGNAC_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
     let parsed = value
@@ -364,7 +364,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
     parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
 }
 
-/// `LARP_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
+/// `COGNAC_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
 /// unreadable or 0.
 fn parse_loop_limit(value: Option<&str>) -> u32 {
     let parsed = value
@@ -596,7 +596,7 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
     sites::counted() && Container::parse(container).is_ok_and(|c| sites::has_bodies(by_hash::hash(&c)))
 }
 
-/// What `LARP_NO_LIVE_QUADS` says of the pixel programs whose killed lanes go on with their
+/// What `COGNAC_NO_LIVE_QUADS` says of the pixel programs whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]): which of them are translated with those lanes
 /// leaving at the kill instead ([`structure::without_live_quads`]).
 ///
@@ -625,7 +625,7 @@ enum NoLiveQuads {
     Named(Vec<u64>),
 }
 
-/// The words for every program and for none, as `LARP_NO_LIVE_QUADS` takes them (case aside).
+/// The words for every program and for none, as `COGNAC_NO_LIVE_QUADS` takes them (case aside).
 const NO_LIVE_QUADS_ALL: [&str; 5] = ["1", "on", "all", "true", "yes"];
 const NO_LIVE_QUADS_NONE: [&str; 5] = ["0", "off", "none", "false", "no"];
 
@@ -634,7 +634,7 @@ fn parse_no_live_quads(value: Option<&str>) -> NoLiveQuads {
     read_no_live_quads(value).0
 }
 
-/// [`NoLiveQuads`] of a `LARP_NO_LIVE_QUADS` value, and the entries of a list that are no
+/// [`NoLiveQuads`] of a `COGNAC_NO_LIVE_QUADS` value, and the entries of a list that are no
 /// program hash and no word for every program, as written (for the log, [`no_live_quads_unread`]).
 fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
     let v = value.map(str::trim).unwrap_or_default();
@@ -703,20 +703,20 @@ impl NoLiveQuads {
 
 fn no_live_quads_read() -> &'static (NoLiveQuads, Vec<String>) {
     static ASKED: std::sync::OnceLock<(NoLiveQuads, Vec<String>)> = std::sync::OnceLock::new();
-    ASKED.get_or_init(|| read_no_live_quads(std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref()))
+    ASKED.get_or_init(|| read_no_live_quads(std::env::var("COGNAC_NO_LIVE_QUADS").ok().as_deref()))
 }
 
 fn no_live_quads() -> &'static NoLiveQuads {
     &no_live_quads_read().0
 }
 
-/// The entries of `LARP_NO_LIVE_QUADS` that were not read (no program hash, no word for every
+/// The entries of `COGNAC_NO_LIVE_QUADS` that were not read (no program hash, no word for every
 /// program), as written: for the log, which this crate does not write.
 pub fn no_live_quads_unread() -> &'static [String] {
     &no_live_quads_read().1
 }
 
-/// `LARP_NO_LIVE_QUADS` as it comes out on this host ([`NoLiveQuads`]), for the translation
+/// `COGNAC_NO_LIVE_QUADS` as it comes out on this host ([`NoLiveQuads`]), for the translation
 /// cache's key and the log: `all`, a list of hashes, or nothing. The host's vendor is read
 /// at each call (`set_host_amd`, when the host device is made), not kept.
 pub fn no_live_quads_key() -> Option<String> {
@@ -727,13 +727,13 @@ pub fn no_live_quads_key() -> Option<String> {
 /// device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the programs go
 /// to vkd3d-proton and RADV/ACO, which run the first form, and the other form there gives the
 /// quad partners of killed lanes undefined derivatives (rainbow glass and lamps on an RX 9070 XT
-/// under Proton). As `LARP_LOOP_EXIT` and `LARP_JOIN_EDGES`, measured on Windows only.
+/// under Proton). As `COGNAC_LOOP_EXIT` and `COGNAC_JOIN_EDGES`, measured on Windows only.
 fn live_quads_host() -> bool {
     lower::host_is_amd() && !on_wine()
 }
 
 /// [`translate`] with every pixel program's killed lanes leaving at the kill, whatever
-/// `LARP_NO_LIVE_QUADS` says: the form [`NoLiveQuads`] picks, for tools and tests.
+/// `COGNAC_NO_LIVE_QUADS` says: the form [`NoLiveQuads`] picks, for tools and tests.
 pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
     let native = translated_program(&c)?;
@@ -745,7 +745,7 @@ pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, Shader
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
 /// leaving at the kill ([`structure::without_live_quads`]), as before they went on; so is
-/// one `LARP_NO_LIVE_QUADS` takes ([`NoLiveQuads`]), without the first form being tried.
+/// one `COGNAC_NO_LIVE_QUADS` takes ([`NoLiveQuads`]), without the first form being tried.
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
@@ -1263,12 +1263,12 @@ fn widen_with(
 
 /// The bits of a corner's vertex index in a mesh primitive export. The hardware's export
 /// gives each corner ten bits: a 9-bit index and above it the corner's edge flag (bits 9,
-/// 19 and 29), which is no part of the index. `LARP_MESH_EDGE_FLAGS=1` reads it so;
+/// 19 and 29), which is no part of the index. `COGNAC_MESH_EDGE_FLAGS=1` reads it so;
 /// without it all ten bits are taken as the index, and a primitive with an edge flag set
 /// names a vertex past the declared count and is culled.
 fn corner_index_mask() -> u32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("LARP_MESH_EDGE_FLAGS").is_some_and(|v| v == "1")) {
+    if *ON.get_or_init(|| std::env::var_os("COGNAC_MESH_EDGE_FLAGS").is_some_and(|v| v == "1")) {
         0x1FF
     } else {
         0x3FF

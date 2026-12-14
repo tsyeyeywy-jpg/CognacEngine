@@ -44,7 +44,7 @@ pub enum Source {
 
 const SOURCES: usize = 4;
 
-// Windowed at present by the optional fault-site watch. These count
+// Windowed at present when frame logging is enabled. These count
 // requested output sizes at completion, not page faults or physical IO.
 static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static ACTIVITY: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];

@@ -1,4 +1,4 @@
-# VictoriaEngine City launch entry point. The launcher supplies -GameDirectory.
+# Cognac City launch entry point. The launcher supplies -GameDirectory.
 # The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap and the
 # stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
@@ -10,12 +10,26 @@
 param(
     [switch]$Intro, [switch]$SeriesS, [switch]$CardTimes,
     [string[]]$Set = @(), [string]$Label = '',
-    [ValidateSet('clear', 'fast', 'stages')][string]$VictoriaMode,
+    [ValidateSet('clear', 'fast', 'stages')][string]$CognacMode,
     [string]$GameDirectory, [switch]$WarmCache, [switch]$Launcher
 )
 $ErrorActionPreference = 'Stop'
 $bin = $PSScriptRoot
 $here = Split-Path -Parent $bin
+
+# Files of the package's former name (VictoriaEngine) take the new one once, with what they hold.
+foreach ($pair in @(@('victoria-settings.json', 'cognac-settings.json'), @('victoria-runtime.json', 'cognac-runtime.json'))) {
+    $former = Join-Path $here $pair[0]
+    $now = Join-Path $here $pair[1]
+    if ((Test-Path -LiteralPath $former -PathType Leaf) -and -not (Test-Path -LiteralPath $now)) {
+        # UTF-8 without a BOM: the launcher reads these files as plain UTF-8 JSON.
+        $moved = (Get-Content -Raw -Encoding UTF8 -LiteralPath $former) -replace 'VictoriaEngine', 'Cognac'
+        [IO.File]::WriteAllText($now, $moved, (New-Object Text.UTF8Encoding($false)))
+        Rename-Item -LiteralPath $former -NewName ($pair[0] + '.old')
+    }
+}
+# A switch of the former name (VICTORIA_*), from user.env, user.ps1 or -Set, is read as COGNAC_*.
+function ConvertTo-CognacName([string]$name) { $name -replace '^(LARP|VICTORIA)_', 'COGNAC_' }
 
 if ($GameDirectory) {
     $gameDir = $GameDirectory
@@ -48,34 +62,34 @@ if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
 }
 
 # Only these switches: none taken over from the shell this is started in.
-Get-ChildItem env:LARP_* | ForEach-Object { Remove-Item "env:$($_.Name)" }
-$env:LARP_CACHE_DIR = Join-Path $here 'cache'
-$env:LARP_KEEP_DRAWN_PIPELINES = '1'
-$env:LARP_KEEP_DRAWN_SIBLINGS = '1'
-$env:LARP_KEEP_WORLD_LOAD = '1'
-$env:LARP_WARM_MANIFEST = '1'
-$env:LARP_DATA_DIR = Join-Path $here 'data'
-$env:LARP_FRAME_RATE = $opt['frame_rate']
-$env:LARP_DLSS_PATH = Join-Path $bin 'dlss'
-$env:LARP_FSR_PATH = Join-Path $bin 'fsr'
-$env:LARP_DS_TRIGGERS = '1'
-$env:LARP_PROMPTS = 'auto'
-$env:LARP_CITY_NATIVE_MATH = '1'
+Get-ChildItem env: | Where-Object { $_.Name -match '^(COGNAC|VICTORIA|LARP)_' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
+$env:COGNAC_CACHE_DIR = Join-Path $here 'cache'
+$env:COGNAC_KEEP_DRAWN_PIPELINES = '1'
+$env:COGNAC_KEEP_DRAWN_SIBLINGS = '1'
+$env:COGNAC_KEEP_WORLD_LOAD = '1'
+$env:COGNAC_WARM_MANIFEST = '1'
+$env:COGNAC_DATA_DIR = Join-Path $here 'data'
+$env:COGNAC_FRAME_RATE = $opt['frame_rate']
+$env:COGNAC_DLSS_PATH = Join-Path $bin 'dlss'
+$env:COGNAC_FSR_PATH = Join-Path $bin 'fsr'
+$env:COGNAC_DS_TRIGGERS = '1'
+$env:COGNAC_PROMPTS = 'auto'
+$env:COGNAC_CITY_NATIVE_MATH = '1'
 # Optional: uncomment to enable MFGUnlocker (DLSS FG on RTX 30-series) or HDR10 output:
-# $env:LARP_MFG_UNLOCKER = '1'
-# $env:LARP_HDR = '1'
+# $env:COGNAC_MFG_UNLOCKER = '1'
+# $env:COGNAC_HDR = '1'
 
 $logs = Join-Path $here 'logs'
-New-Item -ItemType Directory -Force $env:LARP_CACHE_DIR, $env:LARP_DATA_DIR, $logs | Out-Null
+New-Item -ItemType Directory -Force $env:COGNAC_CACHE_DIR, $env:COGNAC_DATA_DIR, $logs | Out-Null
 # The launcher and the batch files share the same save, logs and cache directories.
 $lockPath = Join-Path $logs 'runtime.lock'
 try {
     $runtimeLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 } catch [IO.IOException] {
-    throw "Cannot lock this VictoriaEngine installation. Close its running game or prewarm session ($lockPath)."
+    throw "Cannot lock this Cognac installation. Close its running game or prewarm session ($lockPath)."
 }
 $log = Join-Path $logs $(if ($WarmCache) { 'prewarm.log' } else { 'play.log' })
-$env:LARP_FRAME_TIMES = Join-Path $logs 'frames.csv'
+$env:COGNAC_FRAME_TIMES = Join-Path $logs 'frames.csv'
 Set-Location $here
 
 try {
@@ -95,7 +109,7 @@ try {
                     Write-Warning "user.env: skipped, not NAME=value: $userLine"
                     continue
                 }
-                $userName = $Matches[1]
+                $userName = ConvertTo-CognacName $Matches[1]
                 $userValue = $Matches[2]
                 if ($userValue -match '^"(.*)"$' -or $userValue -match "^'(.*)'$") { $userValue = $Matches[1] }
                 # An empty value takes the variable away.
@@ -115,23 +129,28 @@ try {
             Write-Warning "user.ps1, line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message) The game starts all the same."
         }
         $ErrorActionPreference = 'Stop'
+        Get-ChildItem env: | Where-Object { $_.Name -match '^(LARP|VICTORIA)_' } | ForEach-Object {
+            $name = ConvertTo-CognacName $_.Name
+            Set-Item -LiteralPath "env:$name" -Value $_.Value
+            Remove-Item -LiteralPath "env:$($_.Name)"
+        }
         Set-Location -LiteralPath $here
     }
     if ($CardTimes) {
-        $env:LARP_CARD_TIMES = '1'
+        $env:COGNAC_CARD_TIMES = '1'
         $env:RUST_LOG = 'info'
     }
     $setHere = @()
-    if ($VictoriaMode) {
-        # VictoriaEngine diagnostics: retain actual render size and GPU/PSO counters for City runs.
+    if ($CognacMode) {
+        # Cognac diagnostics: retain actual render size and GPU/PSO counters for City runs.
         $env:RUST_LOG = 'info'
-        $env:LARP_CACHE_DIR = Join-Path $here 'cache'
-        $env:LARP_PIPELINE_CACHE_DIR = Join-Path $env:LARP_CACHE_DIR 'pipelines'
-        $env:LARP_DATA_DIR = Join-Path $here 'data'
-        $configFile = Join-Path $here 'victoria-settings.json'
+        $env:COGNAC_CACHE_DIR = Join-Path $here 'cache'
+        $env:COGNAC_PIPELINE_CACHE_DIR = Join-Path $env:COGNAC_CACHE_DIR 'pipelines'
+        $env:COGNAC_DATA_DIR = Join-Path $here 'data'
+        $configFile = Join-Path $here 'cognac-settings.json'
         $cfg = Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile | ConvertFrom-Json
         $allowed = @{
-            profile='city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
+            profile='metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
             sharp='0|0.2|0.3|0.4|0.5|0.6'; fg='off|2x'; af='8x|16x'
@@ -139,59 +158,75 @@ try {
             mips='512|1024|1536|2048|2560'; warm='0|1'
         }
         foreach ($key in $allowed.Keys) {
-            if ($cfg.$key -isnot [string] -or $cfg.$key -cnotin $allowed[$key].Split('|')) { throw "Invalid VictoriaEngine setting: $key" }
+            if ($cfg.$key -isnot [string] -or $cfg.$key -cnotin $allowed[$key].Split('|')) { throw "Invalid Cognac setting: $key" }
         }
-        $presetName = if ($cfg.profile -eq 'city') {'settings-city-v2.ini'} else {'settings-city-clear.ini'}
+        # The game options of a profile (tools/presets): settings-city-clear.ini keeps the title's own water,
+        # particle and lighting quality, mirrors medium (Quality, and the older "classic"); settings-city-v2.ini
+        # lowers those for frame time and keeps full textures (City Clear, Balanced, Performance, Stable 25, City).
+        # The render scale, frame cap and pacing come from cognac-settings.json (the launcher sets them with a profile).
+        $cityPreset = $cfg.profile -notin @('quality', 'classic')
+        $presetName = if ($cfg.profile -eq 'metro') {
+            'settings-metro.ini'
+        } elseif ($cityPreset) {
+            'settings-city-v2.ini'
+        } else {
+            'settings-city-clear.ini'
+        }
         $preset = Join-Path $here "tools/presets/$presetName"
-        $profile = Join-Path $env:LARP_DATA_DIR '7952987A/settings-ab.ini'
+        $profile = Join-Path $env:COGNAC_DATA_DIR '7952987A/settings-ab.ini'
         New-Item -ItemType Directory -Force (Split-Path -Parent $profile) | Out-Null
         Copy-Item -LiteralPath $preset -Destination $profile
         $SeriesS = ($cfg.console -eq 'series-s')
         if ($cfg.intro -eq '1') { $Intro = $true }
         $scale = $cfg.scale
         $profileSwitches = @()
-        if ($VictoriaMode -eq 'fast') {
+        if ($cfg.profile -eq 'metro') {
+            $profileSwitches += 'COGNAC_CITY_DETAIL=1'
+        }
+        if ($CognacMode -eq 'fast') {
             $scale = '0.375'
-            if ($cfg.profile -eq 'classic') {
+            if (-not $cityPreset) {
                 Add-Content -LiteralPath $profile -Value 'water_reflection_res_x = 256', 'water_reflection_res_y = 128' -Encoding ascii
             }
-        } elseif ($VictoriaMode -eq 'stages') {
-            $profileSwitches += 'LARP_SUBMIT_STAGES=1'
+        } elseif ($CognacMode -eq 'stages') {
+            $profileSwitches += 'COGNAC_SUBMIT_STAGES=1'
         }
         # Let the memory manager use distinct render targets when the adapter has room.
-        if ($cfg.profile -eq 'city') { Remove-Item Env:LARP_ALIAS_SHARE -ErrorAction SilentlyContinue }
-        $env:LARP_MFG_UNLOCKER = '0'
+        if ($cityPreset) { Remove-Item Env:COGNAC_ALIAS_SHARE -ErrorAction SilentlyContinue }
+        $env:COGNAC_MFG_UNLOCKER = '0'
         $opt['frame_rate'] = $cfg.cap
         $profileSwitches += @(
-            'LARP_CITY_FPS=ab', "LARP_RESOLUTION=$($cfg.output)", "LARP_UPSCALER=$($cfg.upscaler)",
-            "LARP_UPSCALER_SCALE=$scale", "LARP_DLSS_PRESET=$($cfg.preset)", 'LARP_TEXTURE_DETAIL=0',
-            "LARP_ANISOTROPY=$($cfg.af)", "LARP_SHARPENING=$($cfg.sharp)", "LARP_FRAME_GENERATION=$($cfg.fg)",
-            "LARP_DISPLAY_MODE=$($cfg.mode)", "LARP_FRAME_RATE=$($cfg.cap)", "LARP_KEPT_MIPS_MB=$($cfg.mips)",
-            "LARP_WARM_MANIFEST=$($cfg.warm)", "LARP_DS_TRIGGERS=$($cfg.triggers)", "LARP_PROMPTS=$($cfg.prompts)"
+            'COGNAC_CITY_FPS=ab', "COGNAC_RESOLUTION=$($cfg.output)", "COGNAC_UPSCALER=$($cfg.upscaler)",
+            "COGNAC_UPSCALER_SCALE=$scale", "COGNAC_DLSS_PRESET=$($cfg.preset)", 'COGNAC_TEXTURE_DETAIL=0',
+            "COGNAC_ANISOTROPY=$($cfg.af)", "COGNAC_SHARPENING=$($cfg.sharp)", "COGNAC_FRAME_GENERATION=$($cfg.fg)",
+            "COGNAC_DISPLAY_MODE=$($cfg.mode)", "COGNAC_FRAME_RATE=$($cfg.cap)", "COGNAC_KEPT_MIPS_MB=$($cfg.mips)",
+            "COGNAC_WARM_MANIFEST=$($cfg.warm)", "COGNAC_DS_TRIGGERS=$($cfg.triggers)", "COGNAC_PROMPTS=$($cfg.prompts)"
         )
-        if ($cfg.hdr -eq '1') { $profileSwitches += 'LARP_HDR=1' }
-        if ($cfg.controls -ne 'auto') { $profileSwitches += "LARP_CONTROLS=$($cfg.controls)" }
-        if ($cfg.mods -eq '0') { $profileSwitches += 'LARP_NO_MODS=1' }
-        if ($cfg.fg -eq '2x') { $profileSwitches += 'LARP_FRAME_GENERATOR=fsr' }
-        if ($cfg.vsync -eq '1') { $profileSwitches += 'LARP_VSYNC=1' }
-        if ($cfg.vsync -eq '1' -or $cfg.tearing -eq '0') { $profileSwitches += 'LARP_NO_TEARING=1' }
-        if ($cfg.pacing -eq '1') { $profileSwitches += 'LARP_EVEN_PACING=1' }
-        Write-Host "VictoriaEngine $($cfg.profile) | $($cfg.output) x $scale | $($cfg.upscaler) | $($cfg.cap) FPS"
+        if ($cfg.hdr -eq '1') { $profileSwitches += 'COGNAC_HDR=1' }
+        if ($cfg.controls -ne 'auto') { $profileSwitches += "COGNAC_CONTROLS=$($cfg.controls)" }
+        if ($cfg.mods -eq '0') { $profileSwitches += 'COGNAC_NO_MODS=1' }
+        if ($cfg.fg -eq '2x') { $profileSwitches += 'COGNAC_FRAME_GENERATOR=fsr' }
+        if ($cfg.vsync -eq '1') { $profileSwitches += 'COGNAC_VSYNC=1' }
+        if ($cfg.vsync -eq '1' -or $cfg.tearing -eq '0') { $profileSwitches += 'COGNAC_NO_TEARING=1' }
+        if ($cfg.pacing -eq '1') { $profileSwitches += 'COGNAC_EVEN_PACING=1' }
+        Write-Host "Cognac $($cfg.profile) | $($cfg.output) x $scale | $($cfg.upscaler) | $($cfg.cap) FPS"
         $Set = $profileSwitches + $Set
     }
     foreach ($item in ($Set | ForEach-Object { $_ -split '[,;]' })) {
         $item = $item.Trim()
         if (-not $item) { continue }
         if ($item -notmatch '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { throw "-Set: not NAME=VALUE: $item" }
-        if ($Matches[2]) { Set-Item -LiteralPath "env:$($Matches[1])" -Value $Matches[2] }
-        elseif (Test-Path -LiteralPath "env:$($Matches[1])") { Remove-Item -LiteralPath "env:$($Matches[1])" }
-        $setHere += $item
+        $name = ConvertTo-CognacName $Matches[1]
+        $value = $Matches[2]
+        if ($value) { Set-Item -LiteralPath "env:$name" -Value $value }
+        elseif (Test-Path -LiteralPath "env:$name") { Remove-Item -LiteralPath "env:$name" }
+        $setHere += "$name=$value"
     }
     if ($WarmCache) {
-        $env:LARP_PRELOAD = '1'
+        $env:COGNAC_PRELOAD = '1'
         $env:RUST_LOG = 'info'
-        Remove-Item Env:LARP_FRAME_TIMES -ErrorAction SilentlyContinue
-        $setHere += 'LARP_PRELOAD=1'
+        Remove-Item Env:COGNAC_FRAME_TIMES -ErrorAction SilentlyContinue
+        $setHere += 'COGNAC_PRELOAD=1'
     }
     if ($setHere.Count) { Write-Host "for this start only: $($setHere -join ' ')" }
     if ($Label -and $Label -notmatch '^[A-Za-z0-9_.-]{1,40}$') { throw "-Label: letters, digits, _ . - only (at most 40): $Label" }
@@ -203,18 +238,43 @@ try {
     if (-not $Intro) { $args_ += '-skipToIIS' }
     # Display the build name in the same console used by the batch launchers.
     $buildFile = Join-Path $here 'BUILD.txt'
-    $buildName = 'VictoriaEngine'
+    $buildName = 'Cognac'
     if (Test-Path -LiteralPath $buildFile) { $buildName = Get-Content -LiteralPath $buildFile -TotalCount 1 }
     Write-Host "===== $buildName ====="
     Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
     Write-Host "Runtime: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
-    Write-Host "cache: $($env:LARP_CACHE_DIR)"
+    Write-Host "cache: $($env:COGNAC_CACHE_DIR)"
     Write-Host "log:  $log"
     if ($Launcher) {
         Write-Output "@leonida log=$log"
         if ($WarmCache) { Write-Output '@leonida stage=pipelines' }
     }
-    $p = Start-Process -FilePath (Join-Path $bin 'VictoriaEngine.exe') -ArgumentList $args_ -NoNewWindow -PassThru `
+    # NVIDIA keeps the shader heap per program name: the profile made for VictoriaEngine.exe does not cover
+    # Cognac.exe, and without it a 12 GB card runs on the driver's 512 MiB heap (device removed in the city).
+    # Asked once, with Windows' administrator prompt; a refusal starts the game all the same.
+    $cognacExe = Join-Path $bin 'Cognac.exe'
+    if (-not $WarmCache) {
+        # Windows PowerShell turns a native program's stderr into errors: read it with them allowed.
+        $heap = ''
+        try {
+            $ErrorActionPreference = 'Continue'
+            $heap = (& $cognacExe nv-profile 2>&1 | Out-String)
+        } catch {
+        } finally {
+            $ErrorActionPreference = 'Stop'
+        }
+        if ($heap -match 'in no profile, shader heap not set') {
+            Write-Host 'NVIDIA: Cognac.exe has no shader heap profile yet; asking Windows for administrator rights to set 2048 MiB once.'
+            try {
+                $nv = Start-Process -FilePath $cognacExe -ArgumentList 'nv-profile', '--mb', '2048', '--driver-cache', 'off' `
+                    -Verb RunAs -Wait -PassThru
+                Write-Host "nv-profile exit $($nv.ExitCode)"
+            } catch {
+                Write-Warning "NVIDIA shader heap not set ($($_.Exception.Message)). In an administrator PowerShell: & '$cognacExe' nv-profile --mb 2048"
+            }
+        }
+    }
+    $p = Start-Process -FilePath $cognacExe -ArgumentList $args_ -NoNewWindow -PassThru `
         -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $p.Handle
     if ($Launcher -and -not $WarmCache) { Write-Output "@leonida stage=run pid=$($p.Id)" }
@@ -228,7 +288,7 @@ try {
         $done = Select-String -LiteralPath $log -SimpleMatch 'pipelines: preload done, leaving' | Select-Object -Last 1
         $line = if ($done) { $done.Line -replace '\x1b\[[0-9;]*m', '' } else { '' }
         if ($line -match '\bblobs_not_written=0\b') {
-            Write-Host 'VictoriaEngine pipeline cache is ready.'
+            Write-Host 'Cognac pipeline cache is ready.'
             if ($Launcher) { Write-Output '@leonida stage=end verdict=prepared' }
         } else {
             Write-Warning 'Pipeline prewarm ended without confirming that all blobs were written. See prewarm.log.'
@@ -244,7 +304,7 @@ try {
         if (-not $WarmCache -and (Test-Path -LiteralPath $framesFile) -and (Get-Item -LiteralPath $framesFile).LastWriteTime -ge $started) {
             Copy-Item -LiteralPath $framesFile -Destination $runDir
         }
-        $exe = Join-Path $bin 'VictoriaEngine.exe'
+        $exe = Join-Path $bin 'Cognac.exe'
         $digest = [Security.Cryptography.SHA256]::Create()
         try {
             $stream = [IO.File]::OpenRead($exe)

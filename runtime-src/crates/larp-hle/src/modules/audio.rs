@@ -60,7 +60,7 @@ struct Block {
     layout: Layout,
     /// From the non-cached heap (`APU_ALLOC_NONCACHED`).
     non_cached: bool,
-    /// Held in the process's working set (`LARP_AUDIO_LOCK`).
+    /// Held in the process's working set (`COGNAC_AUDIO_LOCK`).
     locked: bool,
 }
 
@@ -200,7 +200,7 @@ fn heap_free(ptr: *mut u8) {
 }
 
 
-/// An opt-in `LARP_*` switch: set (`1`, `on`, `true`) means on; unset, `0`,
+/// An opt-in `COGNAC_*` switch: set (`1`, `on`, `true`) means on; unset, `0`,
 /// `off` or `false` means off.
 fn env_switch_on(name: &str) -> bool {
     match std::env::var(name) {
@@ -215,7 +215,7 @@ fn env_switch_on(name: &str) -> bool {
     }
 }
 
-/// Whether a `LARP_*` switch, given as the environment would return it, is on.
+/// Whether a `COGNAC_*` switch, given as the environment would return it, is on.
 #[cfg(test)]
 fn env_switch_on_value(var: Option<&str>) -> bool {
     match var {
@@ -231,17 +231,17 @@ fn env_switch_on_value(var: Option<&str>) -> bool {
 }
 
 /// Whether APU heap blocks stay in the process's working set
-/// (`LARP_AUDIO_LOCK=1`: yes). The title's XMA input and rings live on this
+/// (`COGNAC_AUDIO_LOCK=1`: yes). The title's XMA input and rings live on this
 /// heap; when a long session has paged most of larp's committed memory out,
 /// a burst of new voices (a camera move) waits on those pages and the mixer
 /// misses its deadline, which is heard as crackle. Locking the heap keeps
 /// those pages resident. Off until asked; at most 1 GiB is locked.
 fn audio_lock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| env_switch_on("LARP_AUDIO_LOCK"))
+    *ON.get_or_init(|| env_switch_on("COGNAC_AUDIO_LOCK"))
 }
 
-/// Locked APU heap bytes so far (`LARP_AUDIO_LOCK`).
+/// Locked APU heap bytes so far (`COGNAC_AUDIO_LOCK`).
 static AUDIO_LOCKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const AUDIO_LOCK_CAP: usize = 1 << 30;
 
@@ -281,7 +281,7 @@ fn lock_audio_pages(ptr: *mut u8, size: usize) -> bool {
             if size >= 1 << 20 {
                 tracing::info!(
                     mb = size >> 20,
-                    "audio heap kept in the working set (LARP_AUDIO_LOCK)"
+                    "audio heap kept in the working set (COGNAC_AUDIO_LOCK)"
                 );
             }
         } else {
@@ -1149,13 +1149,13 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
     true
 }
 
-/// `LARP_XMA_DUMP=<dir>`: saves the context words (`<n>-<index>.ctx`)
+/// `COGNAC_XMA_DUMP=<dir>`: saves the context words (`<n>-<index>.ctx`)
 /// and input buffer 0 (`.xma`) of the first 32 voices enabled, to test
 /// the decoder on a title's streams outside the title.
 #[cfg(feature = "diagnostics")]
 fn dump_input(index: u32, context: ContextWords) {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let Some(dir) = std::env::var_os("LARP_XMA_DUMP") else {
+    let Some(dir) = std::env::var_os("COGNAC_XMA_DUMP") else {
         return;
     };
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1173,19 +1173,19 @@ fn dump_input(index: u32, context: ContextWords) {
     let _ = std::fs::write(dir.join(format!("{n:02}-{index}.xma")), input.unwrap_or_default());
 }
 
-/// The ms of `LARP_VOICE_LOG=<ms>`, shared with the Opus decoder's log.
+/// The ms of `COGNAC_VOICE_LOG=<ms>`, shared with the Opus decoder's log.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn voice_log_ms() -> Option<u128> {
     static MS: OnceLock<Option<u128>> = OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("LARP_VOICE_LOG")
+        std::env::var("COGNAC_VOICE_LOG")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|&ms| ms > 0)
     })
 }
 
-/// `LARP_VOICE_LOG=<ms>`: every `ms`, a line per enabled voice with the
+/// `COGNAC_VOICE_LOG=<ms>`: every `ms`, a line per enabled voice with the
 /// samples per channel decoded into its ring and taken from it by the title
 /// since it was enabled. A voice heard while these stand still would hold a
 /// lip sync clip that follows its play position.
@@ -1231,9 +1231,9 @@ fn voice_log(xma: &Xma) {
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from. The thread runs at
-/// `LARP_XMA_PRIORITY=<-2..2>` (not given: above normal), above the GPU's
+/// `COGNAC_XMA_PRIORITY=<-2..2>` (not given: above normal), above the GPU's
 /// helper and submission threads, which run below normal
-/// (`LARP_PIPELINE_HOLD_PRIORITY=normal` raises the compilation workers to
+/// (`COGNAC_PIPELINE_HOLD_PRIORITY=normal` raises the compilation workers to
 /// normal only while the game is held at its menu). On a CPU of 8 cores
 /// their ten-odd threads once starved the decoder: a voice's output ring
 /// ran dry under a submission's load and the audio lagged and stuttered
@@ -1245,11 +1245,11 @@ fn wake_decoder() {
     static PARKED: AtomicBool = AtomicBool::new(false);
     static DIRTY: AtomicBool = AtomicBool::new(false);
     let Some(thread) = DECODER.get_or_init(|| {
-        let priority = std::env::var("LARP_XMA_PRIORITY")
+        let priority = std::env::var("COGNAC_XMA_PRIORITY")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map_or(1, |p| p.clamp(-2, 2));
-        tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
+        tracing::info!(priority, "XMA decoder: thread (COGNAC_XMA_PRIORITY)");
         decoder_thread(std::thread::Builder::new()
             .name("larp XMA decoder".into())
             .spawn(move || {

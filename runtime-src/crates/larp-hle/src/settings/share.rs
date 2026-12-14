@@ -123,7 +123,7 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
 /// The export's text.
 pub(super) fn render(entries: &[Entry]) -> String {
     let mut out = String::from(
-        "; VictoriaEngine settings export (F10 menu). Share this file and import it with\n\
+        "; Cognac settings export (F10 menu). Share this file and import it with\n\
          ; F10 > Import settings (Picture tab; Display tab in the new look).\n\
          ; Never in it: folders (pipeline cache), paths, DLLs, device names,\n\
          ; memory budgets. Unknown keys are ignored and invalid values skipped.\n\n",
@@ -423,7 +423,7 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
     let mut controls = std::mem::take(&mut plan.controls);
     if controls.enabled.is_some() && mouse::controls_mode() == mouse::ControlsMode::Pad {
         controls.enabled = None;
-        plan.skipped.push((format!("{CONTROLS_SECTION}.enabled"), "fixed by LARP_CONTROLS=pad".to_owned()));
+        plan.skipped.push((format!("{CONTROLS_SECTION}.enabled"), "fixed by COGNAC_CONTROLS=pad".to_owned()));
     }
     let controls_count = controls.count();
     // Read before the import changes them: what runs now against what is asked.

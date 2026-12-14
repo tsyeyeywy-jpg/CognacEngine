@@ -55,7 +55,7 @@ const _: () = assert!(
 
 impl Watch {
     pub(super) fn start() -> Option<Self> {
-        if std::env::var("LARP_FAULT_SITES").as_deref() != Ok("1") || crate::host::on_wine() {
+        if std::env::var("COGNAC_FAULT_SITES").as_deref() != Ok("1") || crate::host::on_wine() {
             return None;
         }
         let buf = vec![[0; 4]; 8192];
@@ -68,7 +68,7 @@ impl Watch {
             return None;
         }
         tracing::info!(
-            "fault sites enabled (LARP_FAULT_SITES): sampled working set additions per present"
+            "fault sites enabled (COGNAC_FAULT_SITES): sampled working set additions per present"
         );
         Some(Self {
             buf,
@@ -96,10 +96,6 @@ impl Watch {
             None
         };
         let now = io();
-        let activity = crate::memsrc::activity();
-        if report {
-            tracing::info!("fault activity frame {frame}: bytes [DS title, DS mip buffer, DS cache subset, save writes] {activity:?}");
-        }
         let delta = now
             .zip(self.before)
             .map(|((r, w), (a, b))| (r.saturating_sub(a), w.saturating_sub(b)));

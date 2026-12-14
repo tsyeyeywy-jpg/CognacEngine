@@ -1,4 +1,4 @@
-//! Where every thread is: `LARP_STACKS=<seconds>[,<seconds>...]` prints
+//! Where every thread is: `COGNAC_STACKS=<seconds>[,<seconds>...]` prints
 //! each thread's unwound stack as `module+rva` that many seconds after
 //! [`dump_stacks_on_schedule`], to find what a title waits on.
 
@@ -30,10 +30,10 @@ thread_local! {
     static COPY: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(vec![0; COPY_BYTES + COPY_SLACK]);
 }
 
-/// Reads `LARP_STACKS` and, if set, starts a thread that prints every
+/// Reads `COGNAC_STACKS` and, if set, starts a thread that prints every
 /// thread's stack at each listed time (seconds from now).
 pub fn dump_stacks_on_schedule() {
-    let Ok(list) = std::env::var("LARP_STACKS") else {
+    let Ok(list) = std::env::var("COGNAC_STACKS") else {
         return;
     };
     let times = parse_times(&list);
@@ -46,7 +46,7 @@ pub fn dump_stacks_on_schedule() {
     });
 }
 
-/// Parses the comma-separated seconds of `LARP_STACKS` into sorted
+/// Parses the comma-separated seconds of `COGNAC_STACKS` into sorted
 /// durations. Non-finite or overflowing values saturate to
 /// [`std::time::Duration::MAX`] instead of panicking (which would kill the
 /// dump thread and print no stacks at all); finite negatives clamp to

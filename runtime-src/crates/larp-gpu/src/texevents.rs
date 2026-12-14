@@ -3834,7 +3834,7 @@ pub(crate) fn take() -> Option<Drained> {
 /// [`take`] where the drain reads nothing: what waits, only if every
 /// upload's bytes are read already (by the texture thread); else none, and
 /// all of it stays for the next [`take`] (`Host::texture_send` at the start
-/// of a submission's preparation, `LARP_OPT_MIPS_EARLY`, which a preparation
+/// of a submission's preparation, `COGNAC_OPT_MIPS_EARLY`, which a preparation
 /// must not wait in: the drain at its end reads them).
 pub(crate) fn take_read() -> Option<Drained> {
     take_as(false)

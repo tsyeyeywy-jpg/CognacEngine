@@ -5,7 +5,7 @@
 //! the process whole: a probe on an RTX 3060 (driver 610.88) saw two views
 //! the size of the two files, grown with them (16 MB each after 300
 //! pipelines). On the PC whose run this was written for, the files of the
-//! game's `larp.exe` had grown to 8 and 4 GiB, and the process held about
+//! game's `Cognac.exe` had grown to 8 and 4 GiB, and the process held about
 //! 8 GB more in its working set than its private memory (18.5 against
 //! 10.6 GB) with 2 GB free on a 32 GB PC. Under such pressure the system
 //! drops the views' pages first (clean, file backed) and the driver reads
@@ -31,7 +31,7 @@
 //! what turns the driver's cache off for larp (`larp nv-profile
 //! --driver-cache off`, as administrator). Under Wine, or with larp's own
 //! blobs off or kept only in process, it says nothing of turning it off.
-//! `LARP_DRIVER_CACHE_WATCH=0` (or `off`, `false`, `no`) stops the thread.
+//! `COGNAC_DRIVER_CACHE_WATCH=0` (or `off`, `false`, `no`) stops the thread.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -79,7 +79,7 @@ fn says(mapped: u64, said: u64) -> bool {
     if said == 0 { mapped >= SAY_FROM } else { mapped >= said.saturating_add(SAY_STEP) }
 }
 
-/// The switch: on unless `LARP_DRIVER_CACHE_WATCH` says 0, off, false or no.
+/// The switch: on unless `COGNAC_DRIVER_CACHE_WATCH` says 0, off, false or no.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.and_then(|v| v.to_str()).map(str::trim).is_none_or(|v| {
         v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("no")
@@ -117,7 +117,7 @@ static LOOKED: OnceLock<()> = OnceLock::new();
 pub(crate) fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if !flag_on(std::env::var_os("LARP_DRIVER_CACHE_WATCH").as_deref()) {
+        if !flag_on(std::env::var_os("COGNAC_DRIVER_CACHE_WATCH").as_deref()) {
             return;
         }
         let _ = std::thread::Builder::new().name("larp driver cache watch".into()).spawn(run);
@@ -163,8 +163,8 @@ fn tell(seen: &Seen) {
          sample of their pages). larp keeps every pipeline's blob itself and a pipeline loads from its blob without \
          that cache, so here it holds the same code a second time in the PC's memory, and under memory pressure its \
          pages are read back from the disk while a pipeline is made. `larp nv-profile --driver-cache off` (from an \
-         administrator prompt) turns it off for larp.exe; its files in %LOCALAPPDATA%\\NVIDIA\\DXCache can be deleted \
-         then (LARP_DRIVER_CACHE_WATCH=0 for no watch)"
+         administrator prompt) turns it off for Cognac.exe; its files in %LOCALAPPDATA%\\NVIDIA\\DXCache can be deleted \
+         then (COGNAC_DRIVER_CACHE_WATCH=0 for no watch)"
     );
 }
 

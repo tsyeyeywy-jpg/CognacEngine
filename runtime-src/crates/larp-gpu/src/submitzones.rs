@@ -13,7 +13,7 @@
 //! A reader of the trace finds the frames by "the title's present".
 //!
 //! The same places, stages, waits and host calls are timed without a
-//! profiler, in any build, when `LARP_SUBMIT_STAGES` is set and not 0 (the
+//! profiler, in any build, when `COGNAC_SUBMIT_STAGES` is set and not 0 (the
 //! clock, [`clocked`]): each report ([`report`]) says the milliseconds per
 //! frame spent in each and its longest single stretch. A place entered
 //! inside a stage counts for itself, not for the stage; waits and host
@@ -103,7 +103,7 @@ thread_local! {
     static NOW_IN: Cell<Option<(Place, Instant)>> = const { Cell::new(None) };
 }
 
-/// Whether the places are timed without a profiler (`LARP_SUBMIT_STAGES`
+/// Whether the places are timed without a profiler (`COGNAC_SUBMIT_STAGES`
 /// set and not 0 or `off`): the clock.
 #[inline]
 pub(crate) fn clocked() -> bool {
@@ -113,12 +113,12 @@ pub(crate) fn clocked() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("LARP_SUBMIT_STAGES").is_ok_and(|value| {
+        let on = std::env::var("COGNAC_SUBMIT_STAGES").is_ok_and(|value| {
             let value = value.trim();
             !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("off")
         });
         if on {
-            tracing::info!("submission stages are timed (LARP_SUBMIT_STAGES)");
+            tracing::info!("submission stages are timed (COGNAC_SUBMIT_STAGES)");
         }
         on
     })

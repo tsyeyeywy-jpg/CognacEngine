@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="vl-title">
+  <title id="vl-title">COGNAC</title>
+  <!--
+    The COGNAC emblem: a C cut like the wordmark's (it ends at 0.553 of its radius right of its centre), and in
+    its counter amber liquid standing below the middle, a light line along the liquid's surface.
+    Grid: 256 x 256. tools/make_icon.py draws the same shapes (EMBLEM, svg_paths).
+  -->
+  <defs>
+    <linearGradient id="vl-ring" gradientUnits="userSpaceOnUse" x1="36" y1="24" x2="220" y2="232">
+      <stop offset="0" stop-color="#ffd27a"/>
+      <stop offset="0.5" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vl-liquid" gradientUnits="userSpaceOnUse" x1="0" y1="136" x2="0" y2="188">
+      <stop offset="0" stop-color="#f59e3b"/>
+      <stop offset="1" stop-color="#c2532d"/>
+    </linearGradient>
+    <linearGradient id="vl-surface" gradientUnits="userSpaceOnUse" x1="68" y1="0" x2="188" y2="0">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#fff1d6"/>
+      <stop offset="1" stop-color="#ffd27a" stop-opacity="0.75"/>
+    </linearGradient>
+  </defs>
+  <path id="vl-c" fill="url(#vl-ring)" d="M190 34.73A112 112 0 1 0 190 221.27V168.4A74 74 0 1 1 190 87.6Z"/>
+  <path id="vl-drink" fill="url(#vl-liquid)" d="M68.54 136H187.46A60 60 0 0 1 68.54 136Z"/>
+  <path id="vl-shine" fill="url(#vl-surface)" d="M68.54 136H187.46A60 60 0 0 1 186.09 143H69.91A60 60 0 0 1 68.54 136Z"/>
+</svg>

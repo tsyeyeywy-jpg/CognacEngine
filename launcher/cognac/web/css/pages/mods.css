@@ -1,0 +1,311 @@
+/* Cognac Launcher — styles of the page "Моды" (owner: LIBRARY): only inside .page-mods, and inside the
+   dialogs this page opens (.page-mods-dialog: mods.js puts that class on its own <dialog>s, which live at the end of
+   <body>, outside the page). Tokens of tokens.css only. */
+
+.page-mods .mods-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.page-mods .mods-banners:empty {
+  display: none;
+}
+
+.page-mods .mods-banner-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  margin-top: var(--s-1);
+}
+
+.page-mods .mods-banner-list li {
+  position: relative;
+  padding-left: var(--s-4);
+  overflow-wrap: anywhere;
+}
+
+.page-mods .mods-banner-list li::before {
+  content: "";
+  position: absolute;
+  top: 0.62em;
+  left: var(--s-1);
+  width: 0.35rem;
+  height: 0.35rem;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.page-mods .mods-banner-list li[data-tone="bad"]::before {
+  background: var(--bad);
+  opacity: 1;
+}
+
+.page-mods .mods-banner-list li[data-tone="warn"]::before {
+  background: var(--warn);
+  opacity: 1;
+}
+
+.page-mods .mods-banner-list + .muted {
+  margin-top: var(--s-2);
+}
+
+/* ---- filter row */
+
+.page-mods .mods-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+
+.page-mods .mods-tools[hidden] {
+  display: none;
+}
+
+.page-mods .mods-tools .input {
+  flex: 1 1 16rem;
+  max-width: 28rem;
+}
+
+/* ---- a mod's card */
+
+.page-mods .mods-card {
+  height: 100%;
+}
+
+.page-mods .mods-card .card__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.page-mods .mods-card .card__subtitle {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.page-mods .mods-card[data-enabled="false"] .card__title {
+  color: var(--text-2);
+}
+
+.page-mods .mods-card[data-enabled="false"] .card__icon {
+  opacity: 0.6;
+}
+
+.page-mods .mods-card__desc {
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+  overflow-wrap: anywhere;
+}
+
+.page-mods .mods-card__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.page-mods .mods-card__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}
+
+.page-mods .mods-card__notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.page-mods .mods-card__notes .icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.2em;
+  color: var(--info);
+}
+
+.page-mods .mods-card__notes li[data-tone="warn"] .icon {
+  color: var(--warn);
+}
+
+.page-mods .mods-card__notes li[data-tone="bad"] .icon {
+  color: var(--bad);
+}
+
+.page-mods .mods-card__notes li[data-tone="bad"] {
+  color: var(--text);
+}
+
+.page-mods .mods-card__foot {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+
+.page-mods .mods-card__state {
+  font-family: var(--font-display);
+  font-size: var(--text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.page-mods .mods-card__state[data-on="true"] {
+  color: var(--ok);
+}
+
+/* ---- how mods work */
+
+.page-mods .mods-sample {
+  margin: var(--s-3) 0 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--well);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.page-mods .mods-info__p {
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}
+
+.page-mods .mods-info__p + .mods-info__p {
+  margin-top: var(--s-2);
+}
+
+.page-mods .mods-info__p + .row {
+  margin-top: var(--s-4);
+}
+
+.page-mods .kv .mono {
+  overflow-wrap: anywhere;
+}
+
+/* ---- the page's dialogs: a mod's details, the guides */
+
+.page-mods-dialog .mods-detail__h {
+  margin-top: var(--s-2);
+  font-size: var(--title-s);
+}
+
+.page-mods-dialog .mods-detail__notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+}
+
+.page-mods-dialog .mods-detail__notes li {
+  padding-left: var(--s-3);
+  border-left: 2px solid var(--info);
+  color: var(--text-2);
+}
+
+.page-mods-dialog .mods-detail__notes li[data-tone="warn"] {
+  border-left-color: var(--warn);
+}
+
+.page-mods-dialog .mods-detail__notes li[data-tone="bad"] {
+  border-left-color: var(--bad);
+  color: var(--text);
+}
+
+.page-mods-dialog .mono {
+  overflow-wrap: anywhere;
+}
+
+.page-mods-dialog .mods-doc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  color: var(--text-2);
+  font-size: var(--text-m);
+  line-height: var(--leading);
+}
+
+.page-mods-dialog .mods-doc__h {
+  margin-top: var(--s-3);
+  color: var(--text);
+}
+
+.page-mods-dialog h3.mods-doc__h {
+  font-size: var(--title-m);
+}
+
+.page-mods-dialog h4.mods-doc__h {
+  font-size: var(--title-s);
+}
+
+.page-mods-dialog h5.mods-doc__h {
+  font-family: var(--font-display);
+  font-size: var(--text-m);
+}
+
+.page-mods-dialog .mods-doc__p {
+  overflow-wrap: anywhere;
+}
+
+.page-mods-dialog .mods-doc__code {
+  padding: 0.05em 0.35em;
+  border-radius: var(--r-xs);
+  background: var(--tile-hover);
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
+}
+
+.page-mods-dialog .mods-doc__pre {
+  margin: 0;
+  padding: var(--s-3) var(--s-4);
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--well);
+  color: var(--text);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre;
+}
+
+.page-mods-dialog .mods-doc__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding-left: var(--s-5);
+  list-style: disc;
+}
+
+.page-mods-dialog .mods-doc__list.is-ordered {
+  list-style: decimal;
+}
+
+.page-mods-dialog .mods-doc__list li::marker {
+  color: var(--accent-text);
+}
+
+.page-mods-dialog .mods-doc__ref {
+  color: var(--accent-text);
+}
+
+.page-mods-dialog .mods-doc__table td,
+.page-mods-dialog .mods-doc__table th {
+  overflow-wrap: anywhere;
+}

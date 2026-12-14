@@ -372,7 +372,7 @@ pub const SETTINGS: &[Setting] = &[
             c("it", 10.0),
         ],
         when: When::Now,
-        env: Some("LARP_LANGUAGE"),
+        env: Some("COGNAC_LANGUAGE"),
     },
     Setting {
         key: "resolution",
@@ -398,7 +398,7 @@ pub const SETTINGS: &[Setting] = &[
             c("1280x720", size(1280, 720)),
         ],
         when: When::Start("the title makes its window and back buffers at this size once, at start"),
-        env: Some("LARP_RESOLUTION"),
+        env: Some("COGNAC_RESOLUTION"),
     },
     Setting {
         key: "frame_rate",
@@ -411,17 +411,17 @@ pub const SETTINGS: &[Setting] = &[
         target: field(0x660, Kind::U32),
         choices: &[c("25", 25.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("240", 240.0)],
         when: When::Now,
-        env: Some("LARP_FRAME_RATE"),
+        env: Some("COGNAC_FRAME_RATE"),
     },
     Setting {
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside larp.exe, or LARP_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside Cognac.exe, or COGNAC_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
         when: When::Reset,
-        env: Some("LARP_UPSCALER"),
+        env: Some("COGNAC_UPSCALER"),
     },
     Setting {
         key: "upscaler_mode",
@@ -438,7 +438,7 @@ pub const SETTINGS: &[Setting] = &[
             c("ultra performance", 1.0 / 3.0),
         ],
         when: When::Reset,
-        env: Some("LARP_UPSCALER_SCALE"),
+        env: Some("COGNAC_UPSCALER_SCALE"),
     },
     Setting {
         key: "upscaler_sharpening",
@@ -460,7 +460,7 @@ pub const SETTINGS: &[Setting] = &[
             c("1", 1.0),
         ],
         when: When::Now,
-        env: Some("LARP_SHARPENING"),
+        env: Some("COGNAC_SHARPENING"),
     },
     Setting {
         key: "hud_placement",
@@ -470,7 +470,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::HudPlacement,
         choices: &[c("centered", 0.0), c("screen edges", 1.0)],
         when: When::Now,
-        env: Some("LARP_HUD_PLACEMENT"),
+        env: Some("COGNAC_HUD_PLACEMENT"),
     },
     Setting {
         key: "hud_scale",
@@ -480,7 +480,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::HudScale,
         choices: &[c("50%", 0.5), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5)],
         when: When::Now,
-        env: Some("LARP_HUD_SCALE"),
+        env: Some("COGNAC_HUD_SCALE"),
     },
     Setting {
         key: "exposure",
@@ -504,7 +504,7 @@ pub const SETTINGS: &[Setting] = &[
             c("+2.0", 2.0),
         ],
         when: When::Now,
-        env: Some("LARP_EXPOSURE"),
+        env: Some("COGNAC_EXPOSURE"),
     },
     Setting {
         key: "hdr",
@@ -514,7 +514,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::HdrOutput,
         choices: SWITCH,
         when: When::Start("the display is told to the title, and the swap chain's colour space chosen, once at start"),
-        env: Some("LARP_HDR"),
+        env: Some("COGNAC_HDR"),
     },
     Setting {
         key: "hdr_paper_white",
@@ -534,7 +534,7 @@ pub const SETTINGS: &[Setting] = &[
             c("500", 500.0),
         ],
         when: When::Now,
-        env: Some("LARP_HDR_PAPER_WHITE"),
+        env: Some("COGNAC_HDR_PAPER_WHITE"),
     },
     Setting {
         key: "hdr_peak_nits",
@@ -552,7 +552,7 @@ pub const SETTINGS: &[Setting] = &[
             c("4000", 4000.0),
         ],
         when: When::Start("the display is told to the title once, at start"),
-        env: Some("LARP_HDR_MAX_NITS"),
+        env: Some("COGNAC_HDR_MAX_NITS"),
     },
     Setting {
         key: "frame_generation",
@@ -562,7 +562,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
-        env: Some("LARP_FRAME_GENERATION"),
+        env: Some("COGNAC_FRAME_GENERATION"),
     },
     Setting {
         key: "frame_generator",
@@ -572,7 +572,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
         when: When::Now,
-        env: Some("LARP_FRAME_GENERATOR"),
+        env: Some("COGNAC_FRAME_GENERATOR"),
     },
     Setting {
         key: "reflex",
@@ -582,7 +582,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::Reflex,
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
-        env: Some("LARP_REFLEX"),
+        env: Some("COGNAC_REFLEX"),
     },
     Setting {
         key: "antilag2",
@@ -592,7 +592,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::AntiLag2,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
-        env: Some("LARP_ANTILAG2"),
+        env: Some("COGNAC_ANTILAG2"),
     },
     Setting {
         key: "texture_detail",
@@ -602,7 +602,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::TextureDetail,
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
-        env: Some("LARP_TEXTURE_DETAIL"),
+        env: Some("COGNAC_TEXTURE_DETAIL"),
     },
     Setting {
         key: "anisotropy",
@@ -612,7 +612,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::Anisotropy,
         choices: &[c("game", 0.0), c("8x", 8.0), c("16x", 16.0)],
         when: When::Start("heap samplers are made as the title writes them, the most at its start"),
-        env: Some("LARP_ANISOTROPY"),
+        env: Some("COGNAC_ANISOTROPY"),
     },
     Setting {
         key: "nvapi_cvv",
@@ -622,7 +622,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::NvapiCvv,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("host GPU upload buffers are chosen once at device startup"),
-        env: Some("LARP_CVV"),
+        env: Some("COGNAC_CVV"),
     },
     Setting {
         key: "layer_copy_early",
@@ -632,7 +632,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::CopyEarly,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
-        env: Some("LARP_OPT_COPY_EARLY"),
+        env: Some("COGNAC_OPT_COPY_EARLY"),
     },
     Setting {
         key: "layer_mips_early",
@@ -642,7 +642,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::MipsEarly,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
-        env: Some("LARP_OPT_MIPS_EARLY"),
+        env: Some("COGNAC_OPT_MIPS_EARLY"),
     },
     Setting {
         key: "layer_constants_16",
@@ -652,7 +652,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::Constants16,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
-        env: Some("LARP_OPT_CONSTANTS_16"),
+        env: Some("COGNAC_OPT_CONSTANTS_16"),
     },
     Setting {
         key: "first_person",
@@ -662,7 +662,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
-        env: Some("LARP_FIRST_PERSON"),
+        env: Some("COGNAC_FIRST_PERSON"),
     },
     fov("fov_third_on_foot", "FOV: third person, on foot", "Width of the view behind the character on foot, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdOnFoot),
     fov("fov_third_vehicle", "FOV: third person, vehicle", "Width of the view behind a vehicle you are in, in horizontal degrees at 16:9. Default is the title's own. Game build 1.0.2.1 only. The number is exact for the title's normal view; where its camera is wider or tighter, so is yours.", FovView::ThirdVehicle),
@@ -706,7 +706,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::WeatherFix,
         choices: SWITCH,
         when: When::Start("the hook is placed once, before the title starts"),
-        env: Some("LARP_WEATHER_FIX"),
+        env: Some("COGNAC_WEATHER_FIX"),
     },
     Setting {
         key: "scaling_mode",
@@ -930,16 +930,16 @@ mod picture_effect_tests {
     #[test]
     fn the_hdr_rows_are_the_variables_and_their_ranges() {
         let hdr = option("hdr");
-        assert_eq!((hdr.target, hdr.env), (Target::HdrOutput, Some("LARP_HDR")));
+        assert_eq!((hdr.target, hdr.env), (Target::HdrOutput, Some("COGNAC_HDR")));
         assert!(matches!(hdr.when, When::Start(_)));
         assert_eq!(hdr.target.layer_default(), Some("off"));
         let white = option("hdr_paper_white");
-        assert_eq!((white.target, white.env, white.when), (Target::HdrPaperWhite, Some("LARP_HDR_PAPER_WHITE"), When::Now));
+        assert_eq!((white.target, white.env, white.when), (Target::HdrPaperWhite, Some("COGNAC_HDR_PAPER_WHITE"), When::Now));
         assert!(white.choices.iter().all(|c| (80.0..=500.0).contains(&c.value)));
         // The default the layer has with nothing set is among the choices.
         assert!(white.choices.iter().any(|c| c.value == 150.0));
         let peak = option("hdr_peak_nits");
-        assert_eq!((peak.target, peak.env), (Target::HdrPeakNits, Some("LARP_HDR_MAX_NITS")));
+        assert_eq!((peak.target, peak.env), (Target::HdrPeakNits, Some("COGNAC_HDR_MAX_NITS")));
         assert!(matches!(peak.when, When::Start(_)));
         assert!(peak.choices.iter().all(|c| (200.0..=10_000.0).contains(&c.value)));
         for s in [hdr, white, peak] {
@@ -955,7 +955,7 @@ mod weather_fix_tests {
     #[test]
     fn the_weather_fix_is_a_switch_of_the_menu_the_file_and_its_variable_read_at_start() {
         let s = SETTINGS.iter().find(|s| s.key == "weather_fix").expect("weather_fix is no option");
-        assert_eq!((s.target, s.env), (Target::WeatherFix, Some("LARP_WEATHER_FIX")));
+        assert_eq!((s.target, s.env), (Target::WeatherFix, Some("COGNAC_WEATHER_FIX")));
         assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
         // The hook is placed before the title runs, or not at all.
         assert!(matches!(s.when, When::Start(_)));

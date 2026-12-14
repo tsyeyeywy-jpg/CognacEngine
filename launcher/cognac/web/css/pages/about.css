@@ -1,0 +1,156 @@
+/* Cognac Launcher — styles of the page "О лаунчере" (owner: SETTINGS): only inside .page-about. */
+
+.page-about .about {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-5);
+}
+
+/* ------------------------------------------------------------------ the emblem */
+
+.page-about .about-hero {
+  overflow: hidden;
+  background-image:
+    radial-gradient(42rem 22rem at 0% 0%, rgb(var(--grad-a-rgb) / 0.16), transparent 62%),
+    radial-gradient(38rem 24rem at 100% 100%, rgb(var(--grad-c-rgb) / 0.18), transparent 62%);
+}
+
+.page-about .about-hero > .card__body {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-5) var(--s-7);
+  padding: var(--s-6);
+}
+
+.page-about .about-hero__art {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 9.5rem;
+  aspect-ratio: 1;
+}
+
+.page-about .about-hero__logo {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 0.75rem 2rem rgb(var(--grad-b-rgb) / 0.45));
+}
+
+.page-about .about-hero__text {
+  display: flex;
+  flex: 1 1 22rem;
+  flex-direction: column;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.page-about .about-hero__word {
+  display: block;
+  width: min(28rem, 100%);
+  height: auto;
+}
+
+.page-about .about-hero__name {
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--text-l);
+}
+
+.page-about .about-hero__lead {
+  max-width: 72ch;
+  color: var(--text-2);
+  line-height: var(--leading);
+}
+
+.page-about .about-hero__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* ------------------------------------------------------------------ versions */
+
+.page-about .about-build {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.page-about .about-features {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+}
+
+.page-about .about-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  max-width: 100%;
+}
+
+.page-about .about-copy__text {
+  min-width: 0;
+  color: var(--accent-text);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ what it is, credits, licence */
+
+.page-about .about-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding-left: 1.2rem;
+  list-style: disc;
+  color: var(--text-2);
+  line-height: var(--leading);
+}
+
+.page-about .about-list li::marker {
+  color: var(--accent-text);
+}
+
+.page-about .about-credits {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(24rem, 100%), 1fr));
+  gap: var(--s-3);
+}
+
+.page-about .about-credit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-about .about-credit__text {
+  color: var(--text-2);
+  font-size: var(--text-s);
+  line-height: var(--leading);
+  overflow-wrap: anywhere;
+}
+
+.page-about .about-credit__links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.page-about .about-text {
+  max-width: 80ch;
+  color: var(--text-2);
+  line-height: var(--leading);
+}
+
+.page-about .about-note {
+  color: var(--text-3);
+  font-size: var(--text-s);
+}

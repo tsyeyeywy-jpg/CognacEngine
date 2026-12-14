@@ -1,5 +1,5 @@
 //! Relate write-watch calls and copy input to the existing copy queue report.
-//! Only active with LARP_CARD_TIMES. Counters sample concurrent work, so a
+//! Only active with COGNAC_CARD_TIMES. Counters sample concurrent work, so a
 //! batch can start in one window and reach the queue in the next.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 

@@ -33,7 +33,7 @@
 //! for it, so that pieces gather in few heaps and the others empty. A heap
 //! with every piece free is released, but for the spares of each kind kept
 //! empty for the next buffers (one of the card's memory, up to three of each
-//! kind of the PC's while the PC has 4 GiB free, `LARP_PC_HEAP_SPARES`:
+//! kind of the PC's while the PC has 4 GiB free, `COGNAC_PC_HEAP_SPARES`:
 //! [`spares_most`]): made and let go every frame, they would
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
@@ -42,7 +42,7 @@
 //! it, no other heap of its kind emptied) goes too ([`trim_idle`], once a
 //! second). When the PC has at least 4 GiB free, one spare of each system
 //! memory kind stays ready for later bursts: creating a new 128 MiB heap can
-//! stall the thread that needs it. `LARP_OPT_IDLE_HEAPS=0` skips the sweep.
+//! stall the thread that needs it. `COGNAC_OPT_IDLE_HEAPS=0` skips the sweep.
 //! A heap's number stays its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
@@ -275,6 +275,74 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
         }
         Some(growth)
     };
+    grow(device, kind, len)
+}
+
+fn room_for_upload_spare(ram: Option<(u64, u64)>, commit: Option<(u64, u64)>) -> bool {
+    matches!(ram, Some((available, total)) if available >= 8 << 30 && total >= 24 << 30)
+        && matches!(commit, Some((used, limit)) if limit.saturating_sub(used) >= 8 << 30)
+}
+
+/// Move a single 128 MiB system-memory upload heap creation off the first
+/// world frame. Only prime a pool already in use, once per process. This is
+/// a normal spare: existing trimming and pressure rules continue to apply.
+pub(crate) fn warm_upload() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(host) = crate::host::host_if_initialized() else { return };
+        if crate::host::on_wine() || host.nvidia_device_id().is_none()
+            || !room_for_upload_spare(crate::host::physical_ram(), crate::host::system_commit()) {
+            return;
+        }
+        let i = Kind::Upload as usize;
+        if spares_most(i, || crate::host::physical_ram().map(|p| p.0)) < 2 {
+            return;
+        }
+        let _growth = PC_GROW[i].lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let pool = &pools()[i];
+            if pool.refused || !pool.heaps.iter().any(Option::is_some) || pool.heaps.iter().flatten().any(Heap::empty) {
+                return;
+            }
+        }
+        let start = std::time::Instant::now();
+        if grow(&host.device, Kind::Upload, 0).is_some() {
+            tracing::info!("world load: prepared one 128 MiB upload spare in {} us", start.elapsed().as_micros());
+        }
+    });
+}
+
+#[test]
+fn upload_spare_checks_physical_and_commit_headroom() {
+    let large = Some((9 << 30, 31 << 30));
+    assert!(room_for_upload_spare(large, large));
+    assert!(!room_for_upload_spare(Some((9 << 30, 16 << 30)), large));
+    assert!(!room_for_upload_spare(Some((5 << 30, 31 << 30)), large));
+    assert!(!room_for_upload_spare(large, Some((26 << 30, 32 << 30))));
+    assert!(!room_for_upload_spare(large, None));
+    assert!(!room_for_upload_spare(None, large));
+}
+
+#[test]
+#[ignore = "requires an isolated D3D12 adapter test process"]
+fn prepared_upload_heap_reuses_the_same_memory() {
+    let host = crate::host::host().expect("D3D12");
+    let start = std::time::Instant::now();
+    let (heap, index, _) = grow(&host.device, Kind::Upload, 0).unwrap();
+    let cold = start.elapsed();
+    let start = std::time::Instant::now();
+    let (reuse, next, offset) = take(&host.device, Kind::Upload, HEAP).unwrap();
+    let warm = start.elapsed();
+    assert_eq!((next, offset), (index, 0));
+    assert_eq!(heap, reuse);
+    put_back(Kind::Upload as usize, index, 0, HEAP);
+    eprintln!("128 MiB D3D12 upload heap: create {cold:?}, reuse {warm:?}");
+}
+
+/// A zero length requests an empty spare. Failure to speculate must
+/// never disable subsequent allocations for this pool.
+#[track_caller]
+fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
         Properties: match kind {
@@ -292,9 +360,13 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
     let mut heap: Option<ID3D12Heap> = None;
+    let start = std::time::Instant::now();
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
     let Some(heap) = made.ok().and(heap) else {
+        if len == 0 {
+            return None;
+        }
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         if !pool.refused {
@@ -303,6 +375,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
         }
         return None;
     };
+    let elapsed = start.elapsed();
+    if elapsed.as_millis() >= 8 {
+        tracing::info!("placed heap 128 MiB kind {} (0 GPU, 1 upload, 2 readback, 3 shared), warm {}, create {} us",
+            kind as usize, len == 0, elapsed.as_micros());
+    }
     crate::made::at("heap of placed buffers", HEAP);
     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
     crate::residency::set_heap(
@@ -314,7 +391,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     let made = Heap {
         heap: heap.clone(),
         free: Free::first_taken(HEAP, len),
-        empty_since: None,
+        empty_since: (len == 0).then(crate::host::moment),
     };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
@@ -404,7 +481,7 @@ fn heaps_going(other_spares: usize, most: usize) -> usize {
 
 /// How many empty heaps (spares) a kind keeps for the next buffers: one of
 /// the card's memory; of the PC's memory (upload, read-back, shared), up to
-/// `LARP_PC_HEAP_SPARES` (default [`PC_SPARES`]; `1` is the one spare of
+/// `COGNAC_PC_HEAP_SPARES` (default [`PC_SPARES`]; `1` is the one spare of
 /// before) while the PC has [`SPARES_FREE`] or more free (`free`, asked only
 /// here), up to two from 3 to 4 GiB, and one under 3 GiB. A new heap
 /// of PC memory costs the thread that makes it a page fault for each of its 4 KiB pages inside the
@@ -421,11 +498,11 @@ fn spares_most(kind: usize, free: impl FnOnce() -> Option<u64>) -> usize {
         return 1;
     }
     let most = *ASKED.get_or_init(|| {
-        let most = parse_spares(std::env::var("LARP_PC_HEAP_SPARES").ok().as_deref());
+        let most = parse_spares(std::env::var("COGNAC_PC_HEAP_SPARES").ok().as_deref());
         tracing::info!(
             most,
             "placed buffers: empty heaps of the PC's memory kept for the next buffers, each kind, while the PC has 4 GiB \
-             free; up to two from 3 to 4 GiB (LARP_PC_HEAP_SPARES; 1 keeps one)"
+             free; up to two from 3 to 4 GiB (COGNAC_PC_HEAP_SPARES; 1 keeps one)"
         );
         most
     });
@@ -444,7 +521,7 @@ fn spares_for(kind: usize, most: usize, free: impl FnOnce() -> Option<u64>) -> u
     }
 }
 
-/// `LARP_PC_HEAP_SPARES`: a count from 1 to 8; unset, empty or anything else
+/// `COGNAC_PC_HEAP_SPARES`: a count from 1 to 8; unset, empty or anything else
 /// is [`PC_SPARES`].
 fn parse_spares(value: Option<&str>) -> usize {
     value.and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1..=8).contains(n)).unwrap_or(PC_SPARES)
@@ -472,7 +549,7 @@ const SPARES_PAIR_FREE: u64 = 3 << 30;
 /// (`0`): that budget bounds the upload memory it holds back, and a heap
 /// waits there only until the thread runs; a whole heap is larger than the
 /// budget and would otherwise always be released here. With
-/// `LARP_OPT_RELEASE_HELD=0` (no reaper) it is released here, as before.
+/// `COGNAC_OPT_RELEASE_HELD=0` (no reaper) it is released here, as before.
 fn release(kind: usize, h: Heap, idle: bool) {
     let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
     crate::hostmem::heap_of_pieces_gone(place, HEAP);
@@ -498,7 +575,7 @@ fn idle_spare_floor(kind: usize, free: Option<u64>) -> usize {
 /// idle floor, and any beyond the current capacity ([`spares_most`]).
 /// Called once a second before a submission starts ([`crate::host`]).
 /// Only empty heaps leave their pool, under its lock, as in [`put_back`].
-/// `LARP_OPT_IDLE_HEAPS=0` skips this sweep.
+/// `COGNAC_OPT_IDLE_HEAPS=0` skips this sweep.
 pub(crate) fn trim_idle() {
     if !crate::perf_flags::opt_idle_heaps() {
         return;
