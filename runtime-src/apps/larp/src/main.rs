@@ -70,7 +70,7 @@ static HEAP: larp_gpu::Counting<larp_gpu::memsrc::Big<mimalloc::MiMalloc>> =
 #[derive(Parser)]
 #[command(
     name = "Cognac",
-    version = "1.4.0.0",
+    version = "1.5.0.0",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {

@@ -38,7 +38,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 APP_TREES = ("launcher/cognac", "launcher/native/fonts")
 APP_FILES = ("tools/leonida_launcher.py", "tools/leonida_mods.py", "tools/leonida_saves.py", "tools/report_paths.py",
-             "tools/analyze_frames.py", "tools/adopt_install.py", "tools/compare_ab.py",
+             "tools/analyze_frames.py", "tools/adopt_install.py", "tools/compare_ab.py", "tools/release_gate.py",
              "viewer/serve.py", "LICENSE", "README.md", "CognacLauncher.bat")
 DOCS = ("cognac_install.md", "cognac_runtimes.md", "cognac_troubleshooting.md", "cognac_launcher.md",
         "modding.md", "lua-modding.md", "WebView2-LICENSE.txt")
@@ -52,10 +52,10 @@ DLL_SKIP = re.compile(r"^(_test|_ctypes_test|xxlimited|_xxtestfuzz|_xxinterpchan
 
 RUNTIME_README = """A runtime may be put here.
 
-The launcher contains no runtime. A runtime is what starts the game: a Leonida package (the folder with
-scripts\\play-d3d12.ps1 and d3d12\\target\\play\\leonida.exe), a VIctory checkout, or a runtime executable with the
-.cmd it came with. Put its folder inside this one (for example runtime\\Leonida\\...), and the launcher finds it at
-its next start. Or add it from anywhere in Settings -> Runtime.
+This launcher package contains no runtime. A runtime is what starts the game: the Cognac runtime of the same
+release (the folder with bin\\Cognac.exe and cognac-runtime.json), or the package of another project (Leonida,
+VIctory, a fork, or a runtime program with the .cmd it came with). Put its folder inside this one, and the launcher
+finds it at its next start. Or add it from anywhere in Settings -> Runtime.
 
 Each runtime comes from its own project, under its own licence. See docs\\cognac_runtimes.md.
 """
