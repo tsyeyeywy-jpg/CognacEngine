@@ -530,6 +530,10 @@ mod wndproc_tests {
 
     #[test]
     fn subclassed_ansi_window_forwards_paint_and_cleans_up_without_window_props() {
+        // Its window registers the mouse, as the title's does.
+        let _mouse = crate::modules::gameinput::mouse::MOUSE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         PAINT_COUNT.store(0, Ordering::SeqCst);
         CUSTOM_COUNT.store(0, Ordering::SeqCst);
 
