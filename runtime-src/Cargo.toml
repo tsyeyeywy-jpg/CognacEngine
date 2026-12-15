@@ -39,6 +39,9 @@ iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "d
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
+# BCPack: its encoder makes the streams our decoder is tested on (MIT OR
+# Apache-2.0). Pinned: the hashes in `larp-formats` are of its streams.
+fast-bcpack = "=0.2.0"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
 # The `larp` binary's global allocator (MIT; Microsoft's mimalloc, built

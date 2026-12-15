@@ -11,6 +11,10 @@
 //! endpoints and indices against them. The models, the index rank tables,
 //! the BC7 control codes and the dictionaries are constants of the format,
 //! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]).
+//!
+//! The storage module keeps decoded blocks across runs and builds
+//! (`larp-hle`, `dstorage/store.rs`), under a name that changes with their
+//! bytes and not with this source ([`DECODED_BY`]).
 
 use std::cell::RefCell;
 use std::fmt;
@@ -37,11 +41,6 @@ const ROUND_BYTES: usize = 8;
 
 /// The tables larp ships with (see [`Tables::parse`]).
 const BUILTIN: &[u8] = include_bytes!("bcpack-tables.bin");
-
-/// What decides this decoder's output: its source and its tables. The
-/// storage module's store of decoded results is valid only for the decoder
-/// that filled it, and is emptied when either changes.
-pub const IDENTITY: [&[u8]; 2] = [include_bytes!("bcpack.rs"), BUILTIN];
 
 /// Bytes of the table file (see [`Tables::parse`]).
 pub const TABLES_SIZE: usize = MODELS * BUCKETS * 2
@@ -284,6 +283,60 @@ impl Tables {
 /// default: that reading differs from the console's decoder.
 pub fn old_bc7_reading() -> bool {
     std::env::var_os("COGNAC_BCPACK_OLD_BC7").is_some_and(|v| v == "1")
+}
+
+/// The name of what this decoder writes, for whoever keeps it across builds:
+/// the storage module's store of decoded blocks (`larp-hle`,
+/// `dstorage/store.rs`) carries these 32 bytes in its files, and one that
+/// carries others is emptied.
+///
+/// It stands for the output of [`decode`] and for nothing else. Give it another
+/// value, and take the old ones off the lists of [`decoded_by`], in the commit
+/// that changes an output byte, and in no other: every player's store is emptied
+/// by it, and textures come late until that has filled again (hundreds of
+/// megabytes, minutes of driving). Another decoder that writes the same bytes
+/// keeps the name. The test `the_name_stands_for_what_the_decoder_writes`
+/// holds the two together.
+///
+/// Until 15 December 2026 the bytes were computed: the BLAKE3 of this file's
+/// text, the tables and the reading of the BC7 dictionary. A changed comment
+/// emptied the store, and so did a checkout with other line endings, so that the
+/// one decoder went by two names. This is the one of the builds players have
+/// (commit 4d34859 from a checkout with CRLF line endings).
+pub const DECODED_BY: [u8; 32] = hex(b"47eae02f9fde4006659b42a569d97cbac76653b565780fc47f7120c885532bd4");
+
+/// The names that stand for what [`decode`] writes: the first to write down,
+/// both good to read (the second is the same decoder from a checkout with LF
+/// line endings). With the BC7 dictionary read the old way
+/// ([`old_bc7_reading`]) the blocks differ, and so do the names.
+pub fn decoded_by(old_bc7: bool) -> &'static [[u8; 32]; 2] {
+    static NOW: [[u8; 32]; 2] = [
+        DECODED_BY,
+        hex(b"913d4d43c67dbb2f2f571ee9a1410152cccdbc719021a02a92637f1b0de8fa62"),
+    ];
+    static OLD_BC7: [[u8; 32]; 2] = [
+        hex(b"32a898788668aae14a50a3b9526fa7f8540f16273db6a0bddd5ce06295c2563c"),
+        hex(b"11806b0dfac062dae670a49c59b9b0fe3b25e7fbbe4794d8d951d910a9fe0234"),
+    ];
+    if old_bc7 { &OLD_BC7 } else { &NOW }
+}
+
+/// 32 bytes written as 64 lower-case hexadecimal digits.
+const fn hex(digits: &[u8; 64]) -> [u8; 32] {
+    const fn digit(c: u8) -> u8 {
+        match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            _ => panic!("not a hexadecimal digit"),
+        }
+    }
+    let mut bytes = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        bytes[i] = digit(digits[2 * i]) << 4 | digit(digits[2 * i + 1]);
+        i += 1;
+    }
+    bytes
 }
 
 const MAX_RETAINED_RECORDS: usize = 8 << 20;
@@ -1215,6 +1268,85 @@ fn bc6<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fast_bcpack::{encode, format::Mode};
+
+    /// FNV-1a of `bytes`, going on from `hash`.
+    fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+        bytes.iter().fold(hash, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// The names of the output and the output itself, pinned together: what the
+    /// decoder writes for fixed streams of every format, with BC6H modes and BC7
+    /// control codes drawn from all there are, references to the dictionaries and
+    /// to earlier blocks, and fragments of one symbol up to a thousand.
+    ///
+    /// The seeds are of streams that the decoder before 15 December 2026 took as
+    /// well: these are the bytes it wrote, the ones players have stored.
+    ///
+    /// If the names changed and `written` did not, put them back: the blocks
+    /// players have stored are still good. If `written` changed and `packed` (the
+    /// streams themselves) did not, the decoder writes other bytes than the
+    /// stored ones. That is a mistake, or, if it was meant, [`DECODED_BY`] needs
+    /// a new value in the same commit and the old ones go. If `packed` changed,
+    /// only the test's streams are others: check the new ones with the decoder as
+    /// it was, and pin them here.
+    #[test]
+    fn the_name_stands_for_what_the_decoder_writes() {
+        let text = |name: &[u8; 32]| name.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(
+            [false, true].map(|old_bc7| decoded_by(old_bc7).each_ref().map(text)),
+            [
+                [
+                    "47eae02f9fde4006659b42a569d97cbac76653b565780fc47f7120c885532bd4",
+                    "913d4d43c67dbb2f2f571ee9a1410152cccdbc719021a02a92637f1b0de8fa62",
+                ],
+                [
+                    "32a898788668aae14a50a3b9526fa7f8540f16273db6a0bddd5ce06295c2563c",
+                    "11806b0dfac062dae670a49c59b9b0fe3b25e7fbbe4794d8d951d910a9fe0234",
+                ],
+            ]
+        );
+        assert_eq!(decoded_by(false)[0], DECODED_BY);
+        // Blocks, and the most symbols in a fragment.
+        const SIZES: [(usize, usize); 4] = [(64, 17), (257, 1024), (1000, 5), (4096, 300)];
+        const START: u64 = 0xcbf2_9ce4_8422_2325;
+        let maker = fast_bcpack::Tables::parse(BUILTIN).unwrap();
+        let found = [
+            (1, Mode::Bc1, false, [1, 1, 1, 1]),
+            (3, Mode::Bc3, false, [3, 1, 1, 1]),
+            (4, Mode::Bc4, false, [1, 1, 1, 1]),
+            (5, Mode::Bc5, false, [3, 1, 1, 1]),
+            (6, Mode::Bc6h, false, [3, 1, 5, 1]),
+            (7, Mode::Bc7, false, [3, 1, 5, 1]),
+            (7, Mode::Bc7, true, [3, 1, 5, 1]),
+        ]
+        .map(|(bc, mode, old_bc7, seeds)| {
+            let tables = Tables::parse_with(BUILTIN, old_bc7).unwrap();
+            let (mut packed, mut written) = (START, START);
+            for (seed, (blocks, fragment)) in seeds.into_iter().zip(SIZES) {
+                let (stream, _) = encode::synthetic(mode, seed, blocks, fragment, &maker);
+                let mut out = vec![0; blocks * mode.block_bytes()];
+                let done = decode(bc, &stream, &mut out, &tables);
+                assert_eq!(done, Ok(()), "BC{bc}, {blocks} blocks");
+                packed = fnv(packed, &stream);
+                written = fnv(written, &out);
+            }
+            let reading = if old_bc7 { " read the old way" } else { "" };
+            format!("BC{bc}{reading}: packed {packed:016x}, written {written:016x}")
+        });
+        assert_eq!(
+            found,
+            [
+                "BC1: packed d311a3229835c37b, written 169af2438bec8536",
+                "BC3: packed f150f81affe778b2, written e0e79332f2012ca8",
+                "BC4: packed 6cf3ed8f1d794542, written aa3c9aafe7e764c2",
+                "BC5: packed 343231fdfb0bd09a, written d98d572a6249c60c",
+                "BC6: packed 47ef96c14c9a9454, written 9a98aaca32dbeda8",
+                "BC7: packed 8defa71ce2357d8d, written 0e2d5e5097e33e6e",
+                "BC7 read the old way: packed 8defa71ce2357d8d, written 9f1b3f0bb1402d28",
+            ]
+        );
+    }
 
     /// The BC7 dictionary as the console's decoder reads it: the word after
     /// the widths is pixel 0's index (the widths again in all entries but the

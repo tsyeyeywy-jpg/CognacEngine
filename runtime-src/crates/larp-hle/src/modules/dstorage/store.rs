@@ -13,9 +13,9 @@
 //! after another (magic, path length, key, path, decoded bytes), and
 //! `index.bin`, one fixed record per entry (key, where its data record
 //! starts, its lengths, the decoded bytes' CRC-32, the record's own CRC-32),
-//! written after the data record. Both start with the store's identity: a
-//! magic and the BLAKE3 of the store's format, the BCPack decoder's source
-//! and tables, and this module's sources; another identity empties both.
+//! written after the data record. Both start with a magic and the name of
+//! the decoder's output they hold ([`bcpack::decoded_by`]); a store with a
+//! name that is not on that list, or with two names, is emptied.
 //! At the start the index is read whole: a record whose CRC fails or that
 //! points past the data is ignored, a torn record at the end and data no
 //! record names (a run killed while writing) are cut off. A hit reads the
@@ -37,6 +37,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 
+use larp_formats::bcpack;
+
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
 /// `COGNAC_DSTORAGE_CACHE_CHECK=1`, diagnostics builds: a hit is decoded
@@ -47,10 +49,12 @@ pub(crate) fn check() -> bool {
         && *CHECK.get_or_init(|| std::env::var_os("COGNAC_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
 }
 
+/// Stands for everything but the decoder's output, which has a name of its
+/// own ([`bcpack::DECODED_BY`]): the layout of the two files, what a key means
+/// and the stages before the decoder (`super::unpacked_source`). A change to one
+/// of them that makes an old entry wrong takes another magic.
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
-/// The layout of the two files.
-const FORMAT: u32 = 1;
-/// Magic and identity.
+/// Magic and name.
 const HEADER: u64 = 48;
 const KEY: usize = 48;
 /// Key, data offset, path length, decoded length, decoded CRC, own CRC.
@@ -247,22 +251,6 @@ pub(crate) fn open(dir: PathBuf) {
     }
 }
 
-/// The store's identity: its format and the decoder (its source and
-/// tables), which fix an entry's bytes. A change to what a key means or
-/// to the stages before the decoder (`super::unpacked_source`) raises
-/// [`FORMAT`].
-fn identity() -> [u8; 32] {
-    let mut hash = blake3::Hasher::new();
-    hash.update(&FORMAT.to_le_bytes());
-    for part in larp_formats::bcpack::IDENTITY {
-        hash.update(&(part.len() as u64).to_le_bytes());
-        hash.update(part);
-    }
-    // the A/B switch changes what the decoder writes for BC7
-    hash.update(&[u8::from(larp_formats::bcpack::old_bc7_reading())]);
-    *hash.finalize().as_bytes()
-}
-
 /// The open data and index files and where each ends.
 struct Files {
     data: std::fs::File,
@@ -326,9 +314,16 @@ fn write_all_at(file: &std::fs::File, mut bytes: &[u8], mut at: u64) -> std::io:
     Ok(())
 }
 
-/// Opens the two files (emptied if another identity made them) and reads
-/// the index.
+/// Opens the two files (emptied if they hold another decoder's output) and
+/// reads the index.
 fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
+    load_named(store, dir, bcpack::decoded_by(bcpack::old_bc7_reading()))
+}
+
+/// [`load`], with the `names` a store is kept with. The first is what a new
+/// store gets; one that is kept keeps the name it has, which an older build
+/// may look for.
+fn load_named(store: &Store, dir: &Path, names: &[[u8; 32]]) -> std::io::Result<Files> {
     let open = |name: &str| {
         OpenOptions::new()
             .read(true)
@@ -340,14 +335,21 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
             .open(dir.join(name))
     };
     let (data, index) = (open("data.bin")?, open("index.bin")?);
-    let mut header = [0u8; HEADER as usize];
-    header[..16].copy_from_slice(MAGIC);
-    header[16..].copy_from_slice(&identity());
-    let ours = |file: &std::fs::File| {
+    let header = |file: &std::fs::File| {
         let mut found = [0u8; HEADER as usize];
-        read_all_at(file, &mut found, 0).is_ok() && found == header
+        read_all_at(file, &mut found, 0).ok().map(|()| found)
     };
-    if !(ours(&data) && ours(&index)) {
+    let ours = match (header(&data), header(&index)) {
+        (Some(of_data), Some(of_index)) => {
+            let (magic, name) = of_data.split_at(MAGIC.len());
+            of_data == of_index && magic == MAGIC && names.iter().any(|n| n == name)
+        }
+        _ => false,
+    };
+    if !ours {
+        let mut header = [0u8; HEADER as usize];
+        header[..MAGIC.len()].copy_from_slice(MAGIC);
+        header[MAGIC.len()..].copy_from_slice(&names[0]);
         let had = data.metadata()?.len();
         data.set_len(0)?;
         index.set_len(0)?;
@@ -1065,6 +1067,147 @@ mod tests {
         assert_eq!(reloaded_files.data_end, expected_data_end);
         assert_eq!(w_small.get_from(&reloaded).expect("reloaded small").bytes(), small.as_slice());
         assert_eq!(w_large.get_from(&reloaded).expect("reloaded large").bytes(), large.as_slice());
+    }
+
+    /// Makes a store in `dir` whose files carry `data` and `index` as names,
+    /// with one entry, and gives what asks for the entry.
+    fn a_store_named(dir: &Path, file: &FileId, data: [u8; 32], index: [u8; 32]) -> (Key, Vec<u8>) {
+        let store = Store::new(dir, 16 << 20);
+        let mut files = load_named(&store, dir, &[data]).expect("make a store");
+        let payload: Vec<u8> = (0..5000u32).map(|i| (i.wrapping_mul(29) >> 3) as u8).collect();
+        let entry = make_entry(file, 0x3000, payload.clone());
+        append_entry(&store, &mut files, &entry, &mut Vec::new()).expect("write an entry");
+        write_all_at(&files.index, &index, MAGIC.len() as u64).expect("name the index");
+        (entry.key, payload)
+    }
+
+    /// The first 48 bytes of both files.
+    fn headers(dir: &Path) -> [Vec<u8>; 2] {
+        ["data.bin", "index.bin"].map(|name| {
+            let mut bytes = std::fs::read(dir.join(name)).expect("read a file of the store");
+            bytes.truncate(HEADER as usize);
+            bytes
+        })
+    }
+
+    fn header_named(name: [u8; 32]) -> Vec<u8> {
+        [&MAGIC[..], &name].concat()
+    }
+
+    /// Opens the store in `dir` as a run does; whether it still has the entry.
+    /// A store that was emptied must be a whole new one.
+    fn still_served(dir: &Path, file: &FileId, names: &[[u8; 32]], (key, payload): &(Key, Vec<u8>)) -> bool {
+        READER.with(|c| c.borrow_mut().open = None);
+        let store = Store::new(dir, 16 << 20);
+        let mut files = load_named(&store, dir, names).expect("open the store");
+        let served = Wanted { key: *key, file }.get_from(&store).map(|s| s.bytes().to_vec());
+        match served {
+            Some(bytes) => {
+                assert_eq!(&bytes, payload);
+                true
+            }
+            None => {
+                assert_eq!((files.data_end, files.index_end), (HEADER, HEADER));
+                assert_eq!(headers(dir), [header_named(names[0]), header_named(names[0])]);
+                assert_eq!(std::fs::metadata(dir.join("data.bin")).unwrap().len(), HEADER);
+                let entry = make_entry(file, 0x3000, payload.clone());
+                append_entry(&store, &mut files, &entry, &mut Vec::new()).expect("write into the new store");
+                assert!(Wanted { key: *key, file }.get_from(&store).is_some());
+                false
+            }
+        }
+    }
+
+    /// The name players' stores carry, and the builds they may go back to look
+    /// for.
+    #[test]
+    fn a_new_store_gets_the_name_players_have() {
+        let dir = TempDir::new("new");
+        load(&Store::new(&dir.0, 16 << 20), &dir.0).expect("make a store");
+        let name = "47eae02f9fde4006659b42a569d97cbac76653b565780fc47f7120c885532bd4";
+        for header in headers(&dir.0) {
+            assert_eq!(header.len(), 48);
+            assert_eq!(&header[..16], b"larp dstorage\0\0\0");
+            let found: String = header[16..].iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(found, name);
+        }
+    }
+
+    /// A player's store carries the name of a build from a checkout with CRLF
+    /// line endings, one of ours may carry the LF one: the same decoder, and an
+    /// update must not throw either away. The name stays in the files, so that
+    /// the older build finds its store again.
+    #[test]
+    fn a_store_by_the_same_decoder_is_kept_and_keeps_its_name() {
+        let file = fake_file("G:\\data\\kept.rpf");
+        for old_bc7 in [false, true] {
+            let names = bcpack::decoded_by(old_bc7);
+            for &name in names {
+                let dir = TempDir::new("kept");
+                let entry = a_store_named(&dir.0, &file, name, name);
+                for _ in 0..2 {
+                    assert!(still_served(&dir.0, &file, names, &entry), "old BC7 reading {old_bc7}");
+                    assert_eq!(headers(&dir.0), [header_named(name), header_named(name)]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_store_by_another_decoder_is_emptied() {
+        let file = fake_file("G:\\data\\other.rpf");
+        let (now, old_bc7) = (bcpack::decoded_by(false), bcpack::decoded_by(true));
+        let mut nearly = now[0];
+        nearly[31] ^= 1;
+        for name in [[0; 32], [0xff; 32], nearly, old_bc7[0], old_bc7[1]] {
+            let dir = TempDir::new("other");
+            let entry = a_store_named(&dir.0, &file, name, name);
+            assert!(!still_served(&dir.0, &file, now, &entry));
+        }
+        for &name in now {
+            let dir = TempDir::new("other-reading");
+            let entry = a_store_named(&dir.0, &file, name, name);
+            assert!(!still_served(&dir.0, &file, old_bc7, &entry));
+        }
+        // The right name after another magic, in either file.
+        for spoilt in ["data.bin", "index.bin"] {
+            let dir = TempDir::new("magic");
+            let entry = a_store_named(&dir.0, &file, now[0], now[0]);
+            let path = dir.0.join(spoilt);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            assert!(!still_served(&dir.0, &file, now, &entry), "{spoilt}");
+        }
+    }
+
+    /// Two good names, but not the same one: the index is not the data's.
+    #[test]
+    fn two_files_with_different_names_are_emptied() {
+        let file = fake_file("G:\\data\\mixed.rpf");
+        let names = bcpack::decoded_by(false);
+        let [crlf, lf] = *names;
+        for [data, index] in [[crlf, lf], [lf, crlf], [crlf, [7; 32]], [[7; 32], crlf]] {
+            let dir = TempDir::new("mixed");
+            let entry = a_store_named(&dir.0, &file, data, index);
+            assert_eq!(headers(&dir.0), [header_named(data), header_named(index)]);
+            assert!(!still_served(&dir.0, &file, names, &entry));
+        }
+    }
+
+    #[test]
+    fn files_cut_off_in_their_header_are_emptied() {
+        let file = fake_file("G:\\data\\cut.rpf");
+        let names = bcpack::decoded_by(false);
+        for cut in ["data.bin", "index.bin"] {
+            for len in [0, 15, 16, HEADER - 1] {
+                let dir = TempDir::new("cut");
+                let entry = a_store_named(&dir.0, &file, names[0], names[0]);
+                let path = dir.0.join(cut);
+                OpenOptions::new().write(true).open(&path).unwrap().set_len(len).unwrap();
+                assert!(!still_served(&dir.0, &file, names, &entry), "{cut}, {len} bytes");
+            }
+        }
     }
 
     #[test]
