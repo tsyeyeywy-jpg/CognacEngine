@@ -1256,6 +1256,18 @@ def _worker_module():
     return common.load_by_path("cognac_update_worker", str(HERE / "update_worker.py"))
 
 
+def other_job(ctx) -> str | None:
+    """The title of another job the launcher does now (a copy of saves, a backup, a mod); None when there is none. A
+    launcher that is replaced ends, and such a job would end with it, half done. The quiet ones only look."""
+    return next((str(job.get("title") or job["name"]) for job in ctx.jobs.list()
+                 if job["state"] == "running" and job["name"] != "updates" and not job.get("quiet")), None)
+
+
+def _wait_for(title: str | None) -> str:
+    return tr('The launcher restarts for its update, and this is still running: {0}. Wait for it to end or cancel it.',
+              title or "—")
+
+
 def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
     """Downloads and checks the launcher archive, then starts update_worker.py and asks the launcher to end."""
     lm = manifest["launcher"]
@@ -1282,6 +1294,8 @@ def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
         shutil.copytree(root / "python", worker / "python", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(HERE / "update_worker.py", worker / "update_worker.py")
         ctx.require_no_game(tr('update the launcher'))
+        if other_job(ctx):                  # started while the archive was downloaded
+            raise UpdateError(_wait_for(other_job(ctx)))
         ctx.update_pending = True
         subprocess.Popen([str(worker / "python" / "python.exe"), "-I", str(worker / "update_worker.py"),
                           str(root), str(os.getpid()), asset["sha256"], lm["version"], "--health"],
@@ -1374,6 +1388,8 @@ def apply(ctx, body: dict) -> dict:
     if getattr(ctx, "update_pending", False):
         raise ApiError(Msg('The launcher update has already started.'), status=409)
     ctx.require_no_game(tr('install updates'))
+    if what in ("all", "launcher") and other_job(ctx):
+        raise ApiError(_wait_for(other_job(ctx)), status=409)
     manifest = None if what in ("rollback", "repair") else _need_manifest(ctx)
 
     def work(progress):

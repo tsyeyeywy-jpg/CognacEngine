@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import zipfile
@@ -113,7 +114,7 @@ class Ctx:
         self.can_run, self.isolated = True, False
         self.store, self.events, self.modules = {}, [], {}
         self.bus = SimpleNamespace(publish=lambda *a: self.events.append(a))
-        self.jobs = SimpleNamespace(running=lambda name=None: False)
+        self.jobs = SimpleNamespace(running=lambda name=None: False, list=lambda: [])
         self.require_no_game = lambda what: None
 
     def module(self, name):
@@ -408,6 +409,58 @@ class Check(unittest.TestCase):
                 u.save_settings(ctx, {"interval_min": 5})
             u.snooze(ctx, {"key": "1.4.1+None", "hours": 24})
             self.assertIn("1.4.1+None", u.load_settings(ctx)["snoozed"])
+
+
+class TheLauncherEndsForItsUpdate(unittest.TestCase):
+    """A launcher that replaces itself ends, and what it is doing ends with it: a copy of the saves, a backup, a mod."""
+
+    def context(self, root, *jobs):
+        ctx = Ctx(root, [])
+        ctx.update_test_mode, ctx.update_exit = True, threading.Event()
+        ctx.started = []
+        ctx.jobs = SimpleNamespace(running=lambda name=None: False, list=lambda: list(jobs),
+                                   start=lambda name, work, **kw: ctx.started.append(name) or "job-1")
+        return ctx
+
+    def test_no_launcher_update_while_another_job_runs(self):
+        copying = {"name": "install-migrate-data", "title": "Copying the data folder", "state": "running", "quiet": False}
+        done, probe = dict(copying, state="done"), dict(copying, name="hardware-probe", quiet=True)
+        with folder() as root, mock.patch.dict(u._state, {"manifest": manifest_for()}):
+            for what, jobs, starts in (("all", [copying], False), ("launcher", [copying], False),
+                                       ("runtime", [copying], True), ("all", [done, probe], True)):
+                ctx = self.context(root, *jobs)
+                if starts:
+                    self.assertEqual(u.apply(ctx, {"what": what, "consent": True}), {"job": "job-1"}, what)
+                    continue
+                with self.assertRaises(u.ApiError) as caught:
+                    u.apply(ctx, {"what": what, "consent": True})
+                self.assertEqual((caught.exception.status, ctx.started), (409, []))
+                self.assertIn("Copying the data folder", caught.exception.message)
+
+    def test_nor_when_one_was_started_during_the_download(self):
+        with folder() as base:
+            root = base / "Cognac"
+            (root / "python").mkdir(parents=True)
+            (root / "python" / "python.exe").write_bytes(b"python")
+            archive = launcher_zip(base / "Cognac-1.9.0-win64-portable.zip", "1.9.0")
+            data = archive.read_bytes()
+            manifest = {"launcher": {"version": "1.9.0", "min_version_for_update": "1.3.0", "asset": {
+                "name": archive.name, "url": "x", "size": len(data), "sha256": sha(data)}}}
+            running = []
+            ctx = self.context(root)
+            ctx.jobs.list = lambda: running
+
+            def download(url, path, *a, **k):
+                path.write_bytes(data)
+                running.append({"name": "library-backup", "title": "A copy of the saves", "state": "running", "quiet": False})
+
+            with mock.patch.object(u, "download", download), mock.patch.object(u, "portable", lambda ctx: True), \
+                    mock.patch.object(u.subprocess, "Popen") as popen, self.assertRaises(u.UpdateError) as caught:
+                u.stage_launcher_update(ctx, manifest, lambda *a: None)
+            self.assertIn("A copy of the saves", str(caught.exception))
+            popen.assert_not_called()
+            self.assertFalse(ctx.update_pending)
+            self.assertFalse(ctx.update_exit.is_set())
 
 
 class RuntimeArchive(unittest.TestCase):
