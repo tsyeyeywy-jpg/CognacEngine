@@ -285,16 +285,22 @@
     // edge in the lower four was stored as one value, an 8 x 8-pixel block.
     (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
 
-    // CS_RayPrePass_Opaque_SSR and CS_RayPrePass_Alpha (8 x 8 threads, one console wave, one dword
-    // of LDS), two of the ray pre-passes of the screen-space reflections: car paint, glass. Run
-    // stripped (`ir::without_skips`: 54 and 20 skips left out) on a host of 32-lane waves, their
-    // masks came out in 4 x 4 stair steps, small square blocks in reflections; run as the console
-    // runs them, every skip kept and the two host waves exchanging, the squares were gone (frontier
-    // 96e6ddc, larp PR #4059; via SousaTrashBin/larp 959b4f0 and VGLALALA/vodka-rdna #39,
-    // c72843e4). That is their report: which left-out skip made the steps is not known, and nobody
-    // has compared the two forms on this project's card. (The other four pre-passes, Opaque,
-    // Alpha_SSR, Water and Water_SSR, translate with their skips and need no rule.)
+    // CS_RayPrePass_Alpha (8 x 8 threads, one console wave, one dword of LDS), the ray pre-pass of
+    // the screen-space reflections for glass. Without a rule it runs stripped (`ir::without_skips`:
+    // 20 skips left out) on a host of 32-lane waves; here it runs as the console runs it, every
+    // skip kept and the two host waves exchanging. What is shown: on an RTX 3060, outside the
+    // game, with made-up inputs, both forms write the same bits, and this one takes 0.51 to 0.94
+    // of the stripped form's GPU time. What is only reported, upstream: run stripped, this pass
+    // and CS_RayPrePass_Opaque_SSR gave masks in 4 x 4 stair steps, small square blocks in
+    // reflections (frontier 96e6ddc, larp PR #4059; via SousaTrashBin/larp 959b4f0 and
+    // VGLALALA/vodka-rdna #39, c72843e4).
     // Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), emit/by_hash/whole.rs.
-    (0x7168_dd78_1ca7_efb9, Rule::WaveWide),
+    //
+    // VODKA gives CS_RayPrePass_Opaque_SSR (0x7168dd781ca7efb9) the same rule. Not so here: in the
+    // same test its two forms write the same bits too, and the exchanging one takes 1.26 to 1.49
+    // of the stripped form's time (30 group barriers against 6). Should a run of the game show the
+    // steps in the reflections of opaque surfaces, its line is `(0x7168_dd78_1ca7_efb9,
+    // Rule::WaveWide)`. (The other four pre-passes, Opaque, Alpha_SSR, Water and Water_SSR,
+    // translate with their skips and need no rule.)
     (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide),
 ]
