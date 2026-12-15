@@ -96,7 +96,7 @@ Write-Host "1. the default settings: the owner's picture, everything experimenta
 $r = Start-Launch @('-Label', 't1', '-SeriesS')
 Check 'default start: exit 0' ($r.code -eq 0)
 Check 'default start: the dummy was started as run <title> --execute --console series-s -- -skipToIIS' (($r.args -join '|') -eq ('run|' + (Join-Path $game 'game_scarlett_master.exe') + '|--execute|--console|series-s|--|-skipToIIS'))
-foreach ($want in "COGNAC_CACHE_DIR=$(Join-Path $pkg 'cache')", "COGNAC_DATA_DIR=$(Join-Path $pkg 'data')", "COGNAC_DLSS_PATH=$(Join-Path $pkg 'bin\dlss')", 'COGNAC_RESOLUTION=2560x1440', 'COGNAC_UPSCALER=dlss', 'COGNAC_UPSCALER_SCALE=0.667', 'COGNAC_DLSS_PRESET=K', 'COGNAC_SHARPENING=0.4', 'COGNAC_ANISOTROPY=16x', 'COGNAC_FRAME_GENERATION=off', 'COGNAC_TEXTURE_DETAIL=0', 'COGNAC_DISPLAY_MODE=borderless', 'COGNAC_FRAME_RATE=120', 'COGNAC_WARM_MANIFEST=1', 'COGNAC_CONTROLS=mnk', 'NO_COLOR=1') {
+foreach ($want in "COGNAC_CACHE_DIR=$(Join-Path $pkg 'cache')", "COGNAC_DATA_DIR=$(Join-Path $pkg 'data')", "COGNAC_DLSS_PATH=$(Join-Path $pkg 'bin\dlss')", 'COGNAC_RESOLUTION=2560x1440', 'COGNAC_UPSCALER=dlss', 'COGNAC_UPSCALER_SCALE=0.667', 'COGNAC_DLSS_PRESET=K', 'COGNAC_SHARPENING=1', 'COGNAC_ANISOTROPY=16x', 'COGNAC_FRAME_GENERATION=off', 'COGNAC_TEXTURE_DETAIL=0', 'COGNAC_DISPLAY_MODE=borderless', 'COGNAC_FRAME_RATE=120', 'COGNAC_WARM_MANIFEST=1', 'COGNAC_CONTROLS=mnk', 'NO_COLOR=1') {
     Check "default start: $want" ($r.env -contains $want)
 }
 foreach ($never in 'COGNAC_FRAME_WARP=', 'COGNAC_NEURAL_RENDERING=', 'COGNAC_RR=', 'COGNAC_SAFE_MODE=', 'COGNAC_SUBRENDER_WORKERS=', 'COGNAC_FRAME_GENERATOR=', 'COGNAC_MFG_UNLOCKER=', 'COGNAC_PRELOAD=', 'COGNAC_CITY_FPS=', 'COGNAC_MIP_BIAS=', 'LARP_', 'VICTORIA_') {
@@ -180,6 +180,11 @@ Set-Settings @{ anisotropy_all = 'off'; texture_pace = 'on' }
 $r = Start-Launch @('-Label', 't7c', '-SeriesS')
 Check 'option lines: off is written too, and user-settings.ini wins' ($r.code -eq 0 -and (Last 'anisotropy_all') -eq 'off' -and (Last 'texture_pace') -eq 'off' -and @(Ini | Where-Object { $_ -ceq 'texture_pace = on' }).Count -eq 1)
 Remove-Item -LiteralPath (Join-Path $pkg 'user-settings.ini')
+# The strengths of RCAS the launcher offers from this script's own table, beside the older ones.
+Set-Settings @{ sharp = '0.8' }
+$r = Start-Launch @('-Label', 't7s', '-SeriesS')
+Check 'sharpness: 0.8 is passed as it is' ($r.code -eq 0 -and $r.env -contains 'COGNAC_SHARPENING=0.8')
+Set-Settings @{ anisotropy_all = 'off'; texture_pace = 'on' }
 # A runtime that does not declare the features gets neither line, and is said so.
 $features = [IO.File]::ReadAllText((Join-Path $pkg 'cognac-features.json'))
 [IO.File]::WriteAllText((Join-Path $pkg 'cognac-features.json'), ($features -replace ',\s*"anisotropy-all",\s*"texture-pace"', ''))

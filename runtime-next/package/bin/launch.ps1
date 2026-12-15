@@ -230,7 +230,9 @@ try {
             profile='metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
-            sharp='0|0.2|0.3|0.4|0.5|0.6'; af='8x|16x'
+            # The package ships sharp = 1: RCAS here, NIS in the stable package, and by measurement RCAS 1 (its
+            # full lobe) sharpens about as NIS 0.4 does; RCAS 0.4 is visibly softer.
+            sharp='0|0.2|0.3|0.4|0.5|0.6|0.8|1'; af='8x|16x'
             controls='auto|mnk|pad'; prompts='auto|keys|xbox|playstation'; triggers='0|1'; mods='0|1'; intro='0|1'
             mips='512|1024|1536|2048|2560'; warm='0|1'
         }

@@ -155,6 +155,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PANEL_SCALE",
     "LARP_OVERLAY_THEME",
     "LARP_DLSS_PRESET",
+    // The strength and the filter of the layer's own pass on DLSS's picture.
+    "LARP_SHARPENING", "LARP_SHARPENER",
     "LARP_XESS_FG",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "LARP_FRAME_RATE",
@@ -958,7 +960,7 @@ mod tests {
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
             "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_FRAME_TIMES",
-            "LARP_ANISOTROPY",
+            "LARP_ANISOTROPY", "LARP_SHARPENING", "LARP_SHARPENER",
             "LARP_FRAME_RATE", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",

@@ -1470,6 +1470,30 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    /// Every strength the Cognac package's script lets through (its own list,
+    /// `bin\launch.ps1`) is a row this file takes, and the filter gets it as
+    /// it is; 1, which the package ships, is the most there is.
+    #[test]
+    fn the_packages_sharpness_reaches_the_filter_as_it_is() {
+        let script = include_str!("../../../package/bin/launch.ps1");
+        let list = script.split_once("sharp='").and_then(|(_, rest)| rest.split_once('\'')).expect("the script's list").0;
+        let texts: Vec<&str> = list.split('|').collect();
+        assert_eq!((texts.first(), texts.last()), (Some(&"0"), Some(&"1")));
+        for text in texts {
+            let file = file::File::parse(&format!("[picture]\nupscaler_sharpening = {text}\n"));
+            let mut opts = options(Path::new("settings.ini"), &file);
+            let row = opts.iter_mut().find(|o| o.def.target == Target::Sharpening).unwrap();
+            assert_eq!(row.def.env, Some("LARP_SHARPENING"));
+            row.env = None;
+            let asked = row.written().unwrap_or_else(|| panic!("{text} is not a row's value"));
+            assert_eq!(asked, text.parse::<f64>().unwrap());
+            ours(Target::Sharpening, Some(asked));
+            assert_eq!(larp_gpu::sharpen::strength(), asked as f32, "{text}");
+        }
+        ours(Target::Sharpening, Some(1.5));
+        assert_eq!(larp_gpu::sharpen::strength(), 1.0);
+    }
+
     #[test]
     fn anisotropy_takes_a_choice_or_a_number_and_a_new_file_leaves_the_titles() {
         for (text, value) in [
