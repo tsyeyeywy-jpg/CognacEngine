@@ -32,6 +32,7 @@ PACKAGE = (
     'tools/gpu_stats.py',
     'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini', 'tools/presets/settings-metro.ini',
     'tools/presets/settings-metro-plus.ini',
+    'THIRD-PARTY-LICENSES.txt',     # third-party-licenses.py writes it
 )
 # The folders of replacement programs and where apps/larp/build.rs puts each one's outputs, below target/shader-replace.
 SHADER_SETS = (('shaders/replace', ''),)

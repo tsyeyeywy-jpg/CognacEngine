@@ -86,6 +86,18 @@ class PackageRuntime(unittest.TestCase):
         self.assertEqual(set(json.loads(rt["tools/cognac-shaders.json"])), {n for n in shaders if "/" not in n})
         self.assertIn(city.RUNTIME_VERSION, rt["BUILD.txt"].decode())
 
+    def test_the_licences_of_what_is_compiled_in_go_along(self):
+        self.assertIn("THIRD-PARTY-LICENSES.txt", city.runtime_files(self.root, "1.5.0"))
+        text = (REPO / "runtime-src/package/THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")
+        lock = (REPO / "runtime-src/Cargo.lock").read_text(encoding="utf-8")
+        locked = set(re.findall(r'name = "([^"]+)"\r?\nversion = "([^"]+)"', lock))
+        named = set(re.findall(r"(?m)^  ([a-z0-9_-]+) (\d+\.\S+)  \(", text))
+        self.assertGreater(len(named), 50)
+        self.assertEqual(named - locked, set(), "another version is built now: run runtime-src/third-party-licenses.py")
+        for part in ("fast-bcpack 0.2.0", "libdeflate 1.27", "D3D12 Memory Allocator", "NVIDIA Image Scaling"):
+            self.assertGreaterEqual(text.count(part), 2, f"{part}: named, and its terms")
+        self.assertNotRegex(text, r"(?i)[a-z]:[\\/]users[\\/]")
+
     def test_a_missing_or_left_over_output_stops_the_package(self):
         (self.out / f"heap-2097152/{HEAP}.dxil").unlink()
         self.refused("missing, heap-2097152/")
