@@ -102,6 +102,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_IN_WORLD_PIPELINE_WORKERS",
     "LARP_HITCH_MS",
     "LARP_FRAME_TIMES",
+    // A patch of the title's camera (`larp` hooks, `turn_limit`).
+    "LARP_TURN_LIMIT",
     // Reaches heap samplers only, never the static ones of root signatures.
     "LARP_ANISOTROPY",
     "LARP_RR_PREWARM_SR",
@@ -960,7 +962,7 @@ mod tests {
             "LARP_CAPTURE_FRAMES",
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
-            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_FRAME_TIMES",
+            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_FRAME_TIMES", "LARP_TURN_LIMIT",
             "LARP_ANISOTROPY", "LARP_INPUT_LIVE", "LARP_SHARPENING", "LARP_SHARPENER",
             "LARP_FRAME_RATE", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
