@@ -77,7 +77,8 @@ def read_frames(path: Path) -> list[Frame]:
                 translated=int(_num(row, "translated")),
                 present_ms=_num(row, "present_us", 1e-3),
                 extra={k: _num(row, k) for k in ("title_commit_kb", "title_heap_kb", "layer_big_kb", "pc_made_kb",
-                                                 "guard_faults", "first_binds", "remapped", "title_wait_us")
+                                                 "guard_faults", "first_binds", "remapped", "title_wait_us",
+                                                 "tex_send_us", "heap_pass_us")
                        if k in row},
             ))
     return frames
@@ -206,11 +207,11 @@ def print_fault_sources(src: dict) -> None:
 #   windows     sliding windows of 1, 5 and 30 s by time: median and worst window, time below 20 and 25 FPS
 #   scenes      every frame between a scene's bounds counts, also one with few draw calls
 #
-# The frames.csv columns, one row per present, written by larp-gpu frametimes.rs: schema "frames-21", and "frames-20"
-# of builds before the last column. New columns are added at the end; every reader goes by name.
+# The frames.csv columns, one row per present, written by larp-gpu frametimes.rs: schema "frames-22", and "frames-20"
+# of builds before the last two columns. New columns are added at the end; every reader goes by name.
 # Times are microseconds, sizes KiB, the rest are counts of that one frame.
 METHOD_ID = "tz-1"
-SCHEMA_NAME = "frames-21"
+SCHEMA_NAME = "frames-22"
 SCHEMA = {
     "frame": "index of the present, from 1", "t_us": "time of the present since the first one, us",
     "interval_us": "time since the previous present, us (empty on the first row)", "draws": "draw calls",
@@ -222,6 +223,7 @@ SCHEMA = {
     "title_commit_kb": "the title's commit, KiB", "title_heap_kb": "the title's heap, KiB",
     "first_binds": "pipelines bound for the first time",
     "tex_send_us": "time the submitting thread spent sending streamed textures before the lists, us (not in prep_us)",
+    "heap_pass_us": "time a recording thread spent bringing the buffer views picked by index up to date, us",
 }
 REQUIRED_COLUMNS = ("frame", "t_us", "interval_us", "draws")
 HITCH_THRESHOLDS_MS = (50.0, 66.7, 100.0, 200.0, 250.0, 500.0)
