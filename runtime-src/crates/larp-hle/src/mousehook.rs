@@ -305,15 +305,15 @@ impl Turning {
     /// An ask at `now` that turns the view by `degrees`: the degrees a second
     /// of it, if a fast turn begins with it and is to be marked.
     fn ask(&mut self, now: u64, clock: u32, degrees: f32) -> Option<f32> {
+        let first = self.at == 0;
         let apart = now.saturating_sub(self.at);
-        if self.at != 0 && same_tick(apart, clock, self.clock) {
-            // The second camera of a blend turns by the same.
+        // The second camera of a blend turns by the same.
+        if !first && same_tick(apart, clock, self.clock) {
             return None;
         }
-        let goes_on = self.at != 0 && apart <= STALE_US;
         (self.at, self.clock) = (now, clock);
-        if !goes_on {
-            (self.speed, self.fast) = (0.0, false);
+        // There is nothing to take its time from.
+        if first {
             return None;
         }
         let apart = apart as f32;
@@ -519,7 +519,7 @@ fn look() -> std::sync::MutexGuard<'static, Look> {
 
 /// Writes what the asks left for the log: where a fast turn began, and once a
 /// minute, if the mouse turned the view, how evenly its motion came. No thread
-/// of the title's waits for the log: the 8 ms poll calls it, and once a second
+/// of the title's waits for the log: the 8 ms poll calls it, and now and then
 /// the thread of the mouse's reports, for when the poll has no use for the mouse
 /// (a controller turns the view).
 pub fn log_motion() {
@@ -934,8 +934,8 @@ mod tests {
         let flick = [(120, 8_333, 0.0), (60, 8_333, 3.333), (120, 8_333, 0.0)];
         assert_eq!(marks(&flick), [(123, 400)]);
         // One mark for a long turn, whatever a slow frame in it does, and though
-        // it slows down to 80 for a while.
-        let long = [(20, FRAME, 0.0), (40, FRAME, 10.0), (1, 300_000, 60.0), (40, FRAME, 4.0), (40, FRAME, 10.0)];
+        // it slows down to 80 for longer than marks are apart.
+        let long = [(20, FRAME, 0.0), (40, FRAME, 10.0), (1, 300_000, 60.0), (120, FRAME, 4.0), (40, FRAME, 10.0)];
         assert_eq!(marks(&long), [(22, 200)]);
     }
 
@@ -948,11 +948,11 @@ mod tests {
         let steps = [(1, FRAME, 2.333), (1, FRAME, 0.0)];
         let steps: Vec<_> = std::iter::repeat_n(steps, 300).flatten().collect();
         assert_eq!(marks(&steps), []);
-        // The first ask after a menu has the motion of no known time.
+        // The first ask after a menu: much at once, but over a long time.
         let menu = [(60, FRAME, 0.0), (1, 4_000_000, 90.0), (60, FRAME, 0.0)];
         assert_eq!(marks(&menu), []);
-        // The very first one too.
-        assert_eq!(marks(&[(1, 900_000, 90.0)]), []);
+        // The very first one, over no known time.
+        assert_eq!(marks(&[(1, 900_000, 900.0)]), []);
     }
 
     #[test]
