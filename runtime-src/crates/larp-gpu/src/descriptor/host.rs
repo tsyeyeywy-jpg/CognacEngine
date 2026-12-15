@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::{VIEW_TAG, View, view_at};
 use crate::host::host;
 
+pub(super) mod gray;
 mod stripes;
 use stripes::Stripes;
 
@@ -26,7 +27,7 @@ struct MadeStripe(Mutex<()>);
 /// (`0` = non-null or texture-specific null, `1` = null CBV, `2` = null buffer
 /// SRV, `3` = null typed buffer UAV of unsigned channels, `4` = default null
 /// 2D SRV, `5` = null raw buffer UAV, `6` = null typed buffer UAV of float
-/// channels).
+/// channels, `8` to `11` = no null view but the gray texel, [`gray`]).
 const NULL_KIND_OTHER: u8 = 0;
 const NULL_KIND_CBV: u8 = 1;
 const NULL_KIND_BUF_SRV: u8 = 2;
@@ -34,6 +35,7 @@ const NULL_KIND_BUF_UAV: u8 = 3;
 const NULL_KIND_DEFAULT_SRV: u8 = 4;
 const NULL_KIND_BUF_UAV_RAW: u8 = 5;
 const NULL_KIND_BUF_UAV_FLOAT: u8 = 6;
+const NULL_KIND_GRAY: u8 = 8;
 
 fn null_kind_for(view: &View) -> u8 {
     let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
@@ -143,7 +145,8 @@ pub(crate) struct HostHeap {
 /// that record names another texture now ([`HostHeap::make_from`]): a key
 /// no record has (generation 0, which no record of a table entry carries
 /// and no record of another kind can: their generations carry the kind's
-/// bits), and not 0, which is a slot that shows nothing.
+/// bits), and not 0, which is a slot that shows nothing. The key too of a
+/// slot that shows the gray texel ([`gray`]).
 const REMADE_AWAY: u64 = u32::MAX as u64;
 
 /// Who makes a title slot's host slot ([`HostHeap::mirror_by`]).
@@ -1307,7 +1310,12 @@ impl HostHeap {
         if key == 0 {
             return;
         }
-        match view_at(key as u32, (key >> 32) as u32) {
+        let view = view_at(key as u32, (key >> 32) as u32);
+        // (Only a slot that shows a texture of the registry is unmade.)
+        if view.as_ref().is_some_and(|view| self.show_gray(index, view)) {
+            return self.keep(index, None);
+        }
+        match view {
             Some(view) => {
                 null_for(&view, self.cpu(index));
                 self.null_kind[index as usize]
@@ -1513,7 +1521,7 @@ impl HostHeap {
         } else {
             make(view, self.cpu(index))
         };
-        if kept.is_none() {
+        if kept.is_none() && !gray::show(view, self.cpu(index)) {
             null_for(view, self.cpu(index));
         }
         self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
@@ -1528,9 +1536,11 @@ impl HostHeap {
     }
 
     /// Makes slot `index` (as [`HostHeap::make_held`]) a null view of the
-    /// kind `view` is.
+    /// kind `view` is (or the gray texel for it, [`gray`]).
     pub(crate) fn make_null_for(&self, index: u32, view: &View) {
-        null_for(view, self.cpu(index));
+        if !gray::show(view, self.cpu(index)) {
+            null_for(view, self.cpu(index));
+        }
         self.set_shift(index, 0);
     }
 
@@ -1718,7 +1728,8 @@ impl HostHeap {
     /// `made` keeps the key of the record each slot was last made from: 0
     /// for a slot null or left for later, [`REMADE_AWAY`] for one that
     /// shows a view made from its record although that record names
-    /// another texture now (kept on it by a hold, `crate::texevents::hold`):
+    /// another texture now (kept on it by a hold, `crate::texevents::hold`)
+    /// or the gray texel ([`gray`]):
     /// any making of the record makes the slot, and a record of no view
     /// makes it null.
     fn make_from(&self, index: u32, handle: u64, by: By, again: bool) -> Option<View> {
@@ -1904,6 +1915,10 @@ impl HostHeap {
                             #[cfg(feature = "diagnostics")]
                             super::RECORDS[super::REMADE_KEPT].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         }
+                        // (Kept on nothing: gray, if the option asks for it.)
+                        if gray::asked() && !self.keeps(index) {
+                            self.show_gray(index, &view);
+                        }
                         return Some(view);
                     }
                     crate::texevents::Hold::Make(m, found) => (making, judged) = (m, Some(found)),
@@ -2008,7 +2023,9 @@ impl HostHeap {
                 make(&view, self.cpu(index))
             };
             let mut skip_keep_none = false;
-            if kept.is_none() && !self.sampler {
+            if kept.is_none() && event && self.show_gray(index, &view) {
+                // The gray texel stands for the null view.
+            } else if kept.is_none() && !self.sampler {
                 let wanted = null_kind_for(&view);
                 if crate::perf_flags::opt_view_mirror()
                     && prev_made == 0

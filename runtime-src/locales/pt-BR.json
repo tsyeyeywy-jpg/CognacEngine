@@ -400,6 +400,8 @@
         "setting.graphics_quality_preset.label": "Predefinição gráfica",
         "setting.grass_lod.about": "Escala de distância do detalhe da grama.",
         "setting.grass_lod.label": "Distância de detalhe da grama",
+        "setting.gray_textures.about": "Experimental: uma superfície cuja textura ainda está carregando aparece em cinza uniforme em vez de preta. Vale para as texturas que chegarem a partir de então. Ainda não confirmado no jogo.",
+        "setting.gray_textures.label": "Cinza enquanto carrega textura",
         "setting.hair_gpu_memory_budget.about": "Orçamento de memória de cabelo na placa.",
         "setting.hair_gpu_memory_budget.label": "Orçamento de memória de cabelo",
         "setting.hair_simulation_quality.about": "Qualidade da simulação de cabelo.",

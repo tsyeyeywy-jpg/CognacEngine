@@ -11,6 +11,7 @@ use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, T
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
 pub(crate) mod host;
+pub use host::gray::{ask as ask_gray_textures, status as gray_textures_status};
 #[cfg(test)]
 mod placed_tests;
 #[cfg(test)]

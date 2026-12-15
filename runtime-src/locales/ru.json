@@ -398,6 +398,8 @@
     "setting.graphics_quality_preset.label": "Пресет графики",
     "setting.grass_lod.about": "Масштаб дальности прорисовки травы.",
     "setting.grass_lod.label": "Дальность травы",
+    "setting.gray_textures.about": "Эксперимент: поверхность, текстура которой ещё загружается, показывается ровным серым цветом вместо чёрного. Действует на текстуры, подгружаемые после переключения. В игре пока не проверено.",
+    "setting.gray_textures.label": "Серые текстуры при загрузке",
     "setting.hair_gpu_memory_budget.about": "Бюджет видеопамяти под волосы.",
     "setting.hair_gpu_memory_budget.label": "Память под волосы",
     "setting.hair_simulation_quality.about": "Качество физики волос.",

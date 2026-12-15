@@ -404,6 +404,8 @@
         "setting.graphics_quality_preset.label": "Préréglage graphique",
         "setting.grass_lod.about": "Échelle de distance des détails de l'herbe.",
         "setting.grass_lod.label": "Distance détails herbe",
+        "setting.gray_textures.about": "Expérimental : une surface dont la texture se charge encore s'affiche en gris uni au lieu de noir. S'applique aux textures qui arrivent à partir de ce moment. Pas encore confirmé en jeu.",
+        "setting.gray_textures.label": "Gris pendant le chargement",
         "setting.hair_gpu_memory_budget.about": "Budget mémoire des cheveux sur la carte graphique.",
         "setting.hair_gpu_memory_budget.label": "Budget VRAM cheveux",
         "setting.hair_simulation_quality.about": "Qualité de la simulation des cheveux.",

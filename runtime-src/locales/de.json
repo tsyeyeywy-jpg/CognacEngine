@@ -404,6 +404,8 @@
         "setting.graphics_quality_preset.label": "Grafik-Preset",
         "setting.grass_lod.about": "Distanzskala der Grasdetails.",
         "setting.grass_lod.label": "Gras-Detaildistanz",
+        "setting.gray_textures.about": "Experimentell: eine Fläche, deren Textur noch lädt, erscheint gleichmäßig grau statt schwarz. Gilt für Texturen, die ab dann geladen werden. Im Spiel noch nicht bestätigt.",
+        "setting.gray_textures.label": "Grau, solange Texturen laden",
         "setting.hair_gpu_memory_budget.about": "Speicherbudget für Haare auf der Grafikkarte.",
         "setting.hair_gpu_memory_budget.label": "Haar-Speicherbudget",
         "setting.hair_simulation_quality.about": "Qualität der Haarsimulation.",

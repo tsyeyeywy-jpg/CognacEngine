@@ -368,6 +368,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::LensFlares
         | Target::AnisotropyAll
         | Target::TexturePace
+        | Target::GrayTextures
         | Target::GameClock
         | Target::WeatherFix => switch_value(&text),
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
@@ -454,6 +455,7 @@ fn env_values(s: &Setting) -> String {
         | Target::LensFlares
         | Target::AnisotropyAll
         | Target::TexturePace
+        | Target::GrayTextures
         | Target::GameClock
         | Target::WeatherFix => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
@@ -492,6 +494,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Anisotropy => larp_gpu::sampler::ask_anisotropy(value.unwrap_or(0.0) as u32),
         Target::AnisotropyAll => larp_gpu::sampler::ask_anisotropy_all(value == Some(1.0)),
         Target::TexturePace => pace::set(value == Some(1.0)),
+        Target::GrayTextures => larp_gpu::descriptor::ask_gray_textures(value == Some(1.0)),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         // Default: as the variable says (unset: on).
         Target::CopyEarly => larp_gpu::set_copy_early(value.map(|v| v >= 0.5)),
@@ -565,6 +568,7 @@ fn ours_status(target: Target) -> String {
         Target::Anisotropy => larp_gpu::sampler::anisotropy_status(),
         Target::AnisotropyAll => larp_gpu::sampler::anisotropy_all_status(),
         Target::TexturePace => pace::status(live()),
+        Target::GrayTextures => larp_gpu::descriptor::gray_textures_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
         Target::GameClock => crate::weather::clock::status(),
@@ -1161,6 +1165,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Anisotropy
             | Target::AnisotropyAll
             | Target::TexturePace
+            | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
             | Target::NvapiCvv
@@ -1227,6 +1232,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Anisotropy
             | Target::AnisotropyAll
             | Target::TexturePace
+            | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
             | Target::NvapiCvv
@@ -1985,7 +1991,7 @@ mod tests {
     #[test]
     fn the_texture_switches_are_at_default_in_a_new_settings_file() {
         let file = file::File::parse(&file::default_text());
-        for key in ["anisotropy_all", "texture_pace"] {
+        for key in ["anisotropy_all", "texture_pace", "gray_textures"] {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
             assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);

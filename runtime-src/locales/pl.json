@@ -400,6 +400,8 @@
         "setting.graphics_quality_preset.label": "Preset graficzny",
         "setting.grass_lod.about": "Skala zasięgu szczegółów trawy.",
         "setting.grass_lod.label": "Zasięg szczegółów trawy",
+        "setting.gray_textures.about": "Eksperymentalne: powierzchnia, której tekstura jeszcze się wczytuje, jest jednolicie szara zamiast czarnej. Dotyczy tekstur wczytywanych od tej chwili. Jeszcze niepotwierdzone w grze.",
+        "setting.gray_textures.label": "Szarość podczas wczytywania",
         "setting.hair_gpu_memory_budget.about": "Budżet pamięci karty graficznej na włosy.",
         "setting.hair_gpu_memory_budget.label": "Budżet pamięci włosów",
         "setting.hair_simulation_quality.about": "Jakość symulacji włosów.",

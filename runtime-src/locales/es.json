@@ -402,6 +402,8 @@
         "setting.graphics_quality_preset.label": "Preajuste de calidad gráfica",
         "setting.grass_lod.about": "Escala de distancia del detalle de la hierba.",
         "setting.grass_lod.label": "Distancia de detalle de hierba",
+        "setting.gray_textures.about": "Experimental: una superficie cuya textura aún se está cargando se muestra gris uniforme en lugar de negra. Se aplica a las texturas que lleguen a partir de entonces. Aún sin confirmar en el juego.",
+        "setting.gray_textures.label": "Gris mientras cargan texturas",
         "setting.hair_gpu_memory_budget.about": "Memoria de la tarjeta para el pelo.",
         "setting.hair_gpu_memory_budget.label": "Memoria para el pelo",
         "setting.hair_simulation_quality.about": "Calidad de la simulación del pelo.",

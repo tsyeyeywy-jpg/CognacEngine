@@ -401,6 +401,8 @@
         "setting.graphics_quality_preset.label": "Grafik ön ayarı",
         "setting.grass_lod.about": "Çimen ayrıntısı mesafe ölçeği.",
         "setting.grass_lod.label": "Çimen ayrıntı mesafesi",
+        "setting.gray_textures.about": "Deneysel: dokusu hâlâ yüklenen bir yüzey siyah yerine düz gri gösterilir. O andan sonra gelen dokular için geçerlidir. Oyunda henüz doğrulanmadı.",
+        "setting.gray_textures.label": "Doku yüklenirken gri",
         "setting.hair_gpu_memory_budget.about": "Ekran kartında saç için bellek bütçesi.",
         "setting.hair_gpu_memory_budget.label": "Saç bellek bütçesi",
         "setting.hair_simulation_quality.about": "Saç simülasyonu kalitesi.",

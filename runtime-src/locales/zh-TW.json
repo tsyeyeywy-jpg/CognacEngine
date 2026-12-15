@@ -403,6 +403,8 @@
         "setting.graphics_quality_preset.label": "畫質預設",
         "setting.grass_lod.about": "草地細節的距離縮放。",
         "setting.grass_lod.label": "草地細節距離",
+        "setting.gray_textures.about": "實驗性：紋理仍在載入的表面顯示為均勻的灰色，而不是黑色。對此後載入的紋理生效。尚未在遊戲中確認。",
+        "setting.gray_textures.label": "紋理載入時顯示灰色",
         "setting.hair_gpu_memory_budget.about": "顯示卡上的毛髮視訊記憶體預算。",
         "setting.hair_gpu_memory_budget.label": "毛髮記憶體預算",
         "setting.hair_simulation_quality.about": "毛髮物理模擬品質。",

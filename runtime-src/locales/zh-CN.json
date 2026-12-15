@@ -404,6 +404,8 @@
         "setting.graphics_quality_preset.label": "画质预设",
         "setting.grass_lod.about": "草地细节的距离缩放。",
         "setting.grass_lod.label": "草地细节距离",
+        "setting.gray_textures.about": "实验性：纹理仍在加载的表面显示为均匀的灰色，而不是黑色。对此后加载的纹理生效。尚未在游戏中确认。",
+        "setting.gray_textures.label": "纹理加载时显示灰色",
         "setting.hair_gpu_memory_budget.about": "显卡上的毛发显存预算。",
         "setting.hair_gpu_memory_budget.label": "毛发显存预算",
         "setting.hair_simulation_quality.about": "毛发物理模拟品质。",

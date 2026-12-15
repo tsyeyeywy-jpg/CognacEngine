@@ -77,6 +77,9 @@ pub enum Target {
     /// The title's texture detail upgrades a frame raised with the frame
     /// time (`larp_hle::settings`' `pace`): 0 off, 1 on.
     TexturePace,
+    /// A placed texture on its way shown gray, not black
+    /// (`larp_gpu::descriptor::ask_gray_textures`): 0 off, 1 on.
+    GrayTextures,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
@@ -150,7 +153,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
-            Target::AnisotropyAll | Target::TexturePace => Some("off"),
+            Target::AnisotropyAll | Target::TexturePace | Target::GrayTextures => Some("off"),
             Target::NvapiCvv | Target::MipsOffThread | Target::PipelinePrewarm => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
             Target::Language => Some("auto"),
@@ -185,6 +188,7 @@ impl Target {
             | Target::Anisotropy
             | Target::AnisotropyAll
             | Target::TexturePace
+            | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
             | Target::NvapiCvv
@@ -696,6 +700,18 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: None,
     },
+    // Off by default: not seen in the game yet. The plan is at
+    // `larp_gpu`'s `descriptor/host/gray.rs`.
+    Setting {
+        key: "gray_textures",
+        page: Page::Picture,
+        label: "Gray while textures load",
+        about: "Experimental: a surface whose texture is still loading is shown plain gray instead of black. Applies to textures that come in from then on. Not yet confirmed in game.",
+        target: Target::GrayTextures,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
@@ -1140,6 +1156,15 @@ mod texture_row_tests {
         let paced = SETTINGS.iter().find(|s| s.key == "texture_upgrades_a_frame").expect("the field's option");
         assert_eq!(paced.target, Target::Field { at: 0x560, kind: Kind::I32 });
         assert_eq!(paced.when, When::Now);
+    }
+
+    #[test]
+    fn gray_textures_are_a_switch_of_the_menu_and_the_file_off_by_default() {
+        let s = SETTINGS.iter().find(|s| s.key == "gray_textures").expect("gray_textures is no option");
+        assert_eq!((s.target, s.env, s.when), (Target::GrayTextures, None, When::Now));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(s.target.layer_default(), Some("off"));
+        assert!(!s.target.in_block());
     }
 }
 
