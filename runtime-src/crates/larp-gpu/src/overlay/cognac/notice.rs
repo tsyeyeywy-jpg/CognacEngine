@@ -107,7 +107,11 @@ impl State {
     fn feed(&mut self, card: Option<[u64; 2]>, pc: Option<[u64; 2]>, now: Instant) -> [Option<String>; 2] {
         let log_card = self.card.feed(card.is_some_and(card_short), now);
         let log_pc = self.pc.feed(pc.is_some_and(pc_short), now);
-        self.memory = Memory { card, pc, card_short: self.card.since, pc_short: self.pc.since };
+        // A second in which the layer was just asking the system has no
+        // figures of the card's (`crate::cardmem::last_figures`): a notice
+        // that stands keeps those before.
+        let last = self.memory.card.filter(|_| self.card.since.is_some());
+        self.memory = Memory { card: card.or(last), pc, card_short: self.card.since, pc_short: self.pc.since };
         [card.filter(|_| log_card).map(card_line), pc.filter(|_| log_pc).map(pc_line)]
     }
 }
@@ -163,6 +167,17 @@ pub(super) struct HeldUp {
     /// The most one was held up by, in microseconds, and when the last was.
     pub(super) longest_us: u64,
     pub(super) last: Option<Instant>,
+}
+
+/// The panel marks frames held up for this long after the last of them. The
+/// count stays, but a pause of an hour ago, or of the loading screen, is no
+/// fault of now.
+const MARKED: Duration = Duration::from_secs(10);
+
+impl HeldUp {
+    pub(super) fn marked(&self, now: Instant) -> bool {
+        self.last.is_some_and(|at| now.saturating_duration_since(at) < MARKED)
+    }
 }
 
 static HELD_UP: Mutex<HeldUp> = Mutex::new(HeldUp { frames: 0, longest_us: 0, last: None });
@@ -303,6 +318,28 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_that_stands_keeps_its_figures_through_a_second_without_any() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut state = State::new();
+        let full = Some([11_000 << 20, 11_264 << 20]);
+        // No notice yet: nothing to keep.
+        state.feed(full, None, at(0));
+        state.feed(None, None, at(1));
+        assert_eq!(state.memory.card, None);
+        for s in 2..20 {
+            state.feed(full, None, at(s));
+        }
+        state.feed(None, None, at(20));
+        assert_eq!((state.memory.card, state.memory.card_short), (full, Some(at(0))));
+        // Gone for good: the notice ends, and its figures with it.
+        for s in 21..36 {
+            state.feed(None, None, at(s));
+        }
+        assert_eq!((state.memory.card, state.memory.card_short), (None, None));
+    }
+
+    #[test]
     fn the_system_answers_the_memory_question() {
         let [available, commit] = pc_memory().expect("GlobalMemoryStatusEx answers");
         assert!(available > 0 && commit > 0);
@@ -321,6 +358,15 @@ mod tests {
         assert_eq!(held_up_by(300_000, 0, 60_000), 0);
         // An ordinary frame of a slow scene, before its typical one is known.
         assert_eq!(held_up_by(60_000, 50_000, 0), 0);
+    }
+
+    #[test]
+    fn frames_held_up_are_marked_for_a_while_and_not_for_good() {
+        let at = Instant::now();
+        let h = HeldUp { frames: 3, longest_us: 245_000, last: Some(at) };
+        assert!(h.marked(at) && h.marked(at + Duration::from_secs(9)));
+        assert!(!h.marked(at + MARKED) && !h.marked(at + Duration::from_secs(3600)));
+        assert!(!HeldUp::default().marked(at));
     }
 
     #[test]

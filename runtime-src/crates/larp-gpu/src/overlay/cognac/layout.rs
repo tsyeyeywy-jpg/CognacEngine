@@ -155,7 +155,7 @@ impl Paint<'_> {
         self.row(240.0, text("f9.why.row"), &words::why(&s.limit), TEXT);
         self.row(257.0, text("f9.ram.row"), &words::pc_memory(&s.left), short_color(s.left.pc_short.is_some(), TEXT));
         self.row(274.0, text("f9.pipelines.row"), &words::pipelines(&s.held_up, s.pipeline.pending),
-                 count_color(s.held_up.frames));
+                 short_color(s.held_up.marked(std::time::Instant::now()), TEXT));
         self.row(291.0, words::REFLEX, &s.reflex.said(), if s.reflex == words::Reflex::On { GOOD } else { TEXT });
 
         self.heading(204.0 + LIMIT, "SYSTEM / RENDER");
@@ -242,7 +242,8 @@ fn limit_color(limit: Limit) -> [u8; 3] {
     }
 }
 
-/// Memory that has been short for a while ([`super::notice`]) is marked.
+/// Memory that has been short for a while, and frames held up just now
+/// ([`super::notice`]), are marked.
 fn short_color(short: bool, usual: [u8; 3]) -> [u8; 3] {
     if short { WARN } else { usual }
 }
@@ -303,7 +304,7 @@ mod tests {
                 longest_stall: 82_000, last_stall: Some((82_000, Cause::Pipeline)), bottlenecks: [1, 3, 0, 0, 0, 2] },
             limit: Verdict { limit: Limit::Mixed, share: 9.6, ms: 5.7, busy: Some(99.0), pace_us: 8_333 },
             left: Memory { card: Some([7 << 30, 11 << 30]), pc: Some([10 << 30, 21 << 30]), ..Memory::default() },
-            held_up: HeldUp { frames: 3, longest_us: 244_100, last: None },
+            held_up: HeldUp { frames: 3, longest_us: 244_100, last: Some(std::time::Instant::now()) },
             cpu: Cpu { usage: Some(18.4), threads: Some((17, 64)), hottest: Some((1634, "game-render".to_owned(), 72.5)) },
             memory: Some((7 << 30, 9 << 30)),
             vram: Some(Vram { used: 7 << 30, budget: 11 << 30, available: 4 << 30, shared: 640 << 20,

@@ -320,9 +320,14 @@ mod tests {
         for (language, said) in in_every_language("f9.notice.pipelines", &["9999", "99999", "23:59:59"]) {
             assert!(display_width(&said) <= MENU, "{language}: {} columns: {said}", display_width(&said));
         }
-        // The row's label beside its value.
+        // The row's label beside its value, which has the room up to the edge.
         for (language, label) in in_every_language("f9.menu.label", &[]) {
             assert!(display_width(&label) <= 31, "{language}: {label}");
+        }
+        for limit in ["gpu", "cpu", "pipelines", "streaming", "memory", "cap", "mixed", "little"] {
+            for (language, state) in in_every_language(&format!("f9.limit.{limit}"), &[]) {
+                assert!(display_width(&state) <= 41, "{language}: {} columns: {state}", display_width(&state));
+            }
         }
     }
 
