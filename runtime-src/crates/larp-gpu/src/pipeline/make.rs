@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+mod cold;
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
@@ -71,6 +73,11 @@ pub(crate) struct Pending {
     /// ([`created`]): made at normal priority and kept, as the title draws
     /// it within seconds.
     in_play: AtomicBool,
+    /// Its place in the list of the title's creations this start read, and
+    /// how many creations from there the nearest one drawn in an earlier run
+    /// is ([`cold::note_listed`]); [`cold::UNKNOWN`] for one not in the list.
+    listed_at: AtomicU32,
+    drawn_off: AtomicU32,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -119,6 +126,8 @@ impl Pending {
             world: AtomicBool::new(false),
             sibling: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
+            listed_at: AtomicU32::new(cold::UNKNOWN),
+            drawn_off: AtomicU32::new(cold::UNKNOWN),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -143,6 +152,8 @@ impl Pending {
             world: AtomicBool::new(false),
             sibling: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
+            listed_at: AtomicU32::new(cold::UNKNOWN),
+            drawn_off: AtomicU32::new(cold::UNKNOWN),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -1362,6 +1373,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let nth = SAID.fetch_add(1, Ordering::Relaxed) + 1;
         if nth <= 16 || nth.is_power_of_two() {
             let (from_blob, compiled) = super::blobs::in_play_counts();
+            let [list_index, drawn_distance] = cold::place_of(p);
             tracing::info!(
                 ms = waited.as_millis() as u64,
                 made_by_this_thread = here,
@@ -1385,6 +1397,9 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
                 compiled_driver_ms = format_args!("{:.1}", compiled.total_ms),
                 compiled_longest_ms = format_args!("{:.1}", compiled.longest_ms),
                 blocked_ms_total = format_args!("{:.3}", blocked_ms()),
+                world = p.world.load(Ordering::Relaxed),
+                list_index,
+                drawn_distance,
                 "pipeline: a draw or dispatch waited for its pipeline in play"
             );
         }
@@ -2102,6 +2117,8 @@ fn listed() {
                 variants += 1;
             }
         }
+        // For the log, with the workers at the queue already.
+        cold::note_listed(&listed);
         drop(listed);
         let without_shader = match read {
             Some(Ok(read)) => {
@@ -2321,6 +2338,7 @@ fn progress() {
                         worker_priority_boosts = BOOSTS.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
+                    cold::tell();
                     if quad_prewarm() {
                         tracing::info!(
                             quad_variants_at_creation = QUAD_AT_CREATION.load(Ordering::Relaxed),
@@ -4288,7 +4306,7 @@ mod tests {
         assert_eq!(v1.queue_state.load(Ordering::Relaxed), MAKING);
     }
 
-    fn shader(stage: &'static str, name: &str) -> Arc<Shader> {
+    pub(super) fn shader(stage: &'static str, name: &str) -> Arc<Shader> {
         Arc::new(Shader {
             stage,
             hash: name.to_owned(),
