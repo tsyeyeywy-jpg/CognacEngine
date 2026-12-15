@@ -9,6 +9,7 @@ python -I tools\release_sign.py keygen
 ```
 
 - Закрытый ключ сохраняется в `%USERPROFILE%\.cognac\update-signing-key.txt`. Папку внутри репозитория команда отклоняет, существующий ключ не перезаписывает. Сделайте офлайн-копию: потерянный ключ не позволит подписать обновление для уже выпущенных лаунчеров.
+- Ключ, созданный до переименования проекта, лежит в `%USERPROFILE%\.victoriaengine\`. Инструменты ищут новую папку, поэтому укажите путь сами: `--key <файл>` есть у `make_release.py` и `release_sign.py`.
 - Команда печатает строку `{"id": "...", "public": "..."}`. Её нужно добавить в `"keys"` файла `launcher/cognac/backend/update_keys.json` **до** сборки лаунчера. Лаунчер без ключа не примет ни одного обновления.
 - Для GitHub Actions: Settings → Secrets and variables → Actions → `COGNAC_UPDATE_SIGNING_KEY` = содержимое файла ключа (64 hex-символа).
 
