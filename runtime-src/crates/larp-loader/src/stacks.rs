@@ -170,9 +170,25 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
     if status != 0 || info.teb.is_null() {
         return (frames, (0, 0));
     }
-    // SAFETY: the TEB of a live thread of this process: its NT_TIB holds
-    // the stack base at +8 and the stack limit at +0x10.
-    let (high, low) = unsafe { (info.teb.add(1).read(), info.teb.add(2).read()) };
+    // Its NT_TIB holds the stack base at +8 and the stack limit at +0x10.
+    // Read through the kernel: a thread that has ended since the query has
+    // taken its TEB with it, and a plain read of that would end the game.
+    let mut bounds = [0usize; 2];
+    // SAFETY: writes `bounds`, whose size is passed; a missing page fails the
+    // call.
+    let there = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            info.teb.wrapping_add(1).cast(),
+            bounds.as_mut_ptr().cast(),
+            size_of::<[usize; 2]>(),
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    if !there {
+        return (frames, (info.priority, info.base_priority));
+    }
+    let [high, low] = bounds;
     // SAFETY: zeroed is a valid CONTEXT.
     let mut context = Aligned(unsafe { std::mem::zeroed() });
     context.0.ContextFlags = CONTEXT_FULL_AMD64;
