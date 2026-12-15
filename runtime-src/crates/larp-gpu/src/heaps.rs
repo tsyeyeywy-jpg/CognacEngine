@@ -69,6 +69,12 @@
 //! `needs_room` and `request_growth`, whose comments credit iPixzl/larp's
 //! upload burst handling and otormund's vodka #677.
 //!
+//! **A heap refused is asked for again.** What a heap is refused for is
+//! mostly the memory of that moment (the PC's commit in a loading burst, the
+//! card's in a dense street). A buffer that finds no room then is committed,
+//! as before, and [`REFUSED_REST_MS`] later the next one asks for a heap
+//! again ([`Growth`]).
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
 //! The driver call that makes a heap is made with no lock held; the heap is
 //! installed under the lock afterwards, its number looked for again there
@@ -80,6 +86,7 @@ use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use windows::Win32::Foundation::E_OUTOFMEMORY;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
@@ -223,8 +230,8 @@ impl Free {
 struct Pool<H = ID3D12Heap> {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap<H>>>,
-    /// Said once: no more heaps of this kind can be made.
-    refused: bool,
+    /// Whether it may be given another heap.
+    growth: Growth,
     /// Where its next heap stands (upload memory's alone, the others'
     /// stays [`Ahead::Idle`]).
     ahead: Ahead,
@@ -234,7 +241,55 @@ unsafe impl Send for Pool {}
 
 impl<H> Pool<H> {
     const fn new() -> Pool<H> {
-        Pool { heaps: Vec::new(), refused: false, ahead: Ahead::Idle }
+        Pool { heaps: Vec::new(), growth: Growth::Ready, ahead: Ahead::Idle }
+    }
+}
+
+/// Whether a kind may be given another heap.
+///
+/// One refused for want of memory is asked for again a moment later: the
+/// memory comes back when the burst that took it ends. Before, a single
+/// refusal had every buffer of its kind that found no room committed for the
+/// rest of the run, each an allocation of the graphics kernel's made and let
+/// go every frame; and ray tracing's memory ([`tiles`]), which is had in no
+/// other way, stayed refused. Any other error says that the host makes no such
+/// heaps, and that stands.
+///
+/// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// `crates/larp-gpu/src/heaps.rs`, `Growth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Growth {
+    /// It may.
+    Ready,
+    /// The last one was refused for want of memory: not before this time
+    /// ([`crate::host::now_ms`]).
+    RetryAfter(u64),
+    /// The host makes none: never.
+    Unsupported,
+}
+
+/// How long a kind that was refused a heap for want of memory asks for none.
+const REFUSED_REST_MS: u64 = 1_000;
+
+impl Growth {
+    /// Whether a heap may be asked for now. `now` is asked only where the
+    /// answer hangs on it.
+    fn allowed(self, now: impl FnOnce() -> u64) -> bool {
+        match self {
+            Growth::Ready => true,
+            Growth::RetryAfter(at) => now() >= at,
+            Growth::Unsupported => false,
+        }
+    }
+
+    /// After a heap was refused at `now` with `error` (`None`: no error and
+    /// no heap).
+    fn failed(self, error: Option<HRESULT>, now: u64) -> Growth {
+        if self != Growth::Unsupported && error == Some(E_OUTOFMEMORY) {
+            Growth::RetryAfter(now.saturating_add(REFUSED_REST_MS))
+        } else {
+            Growth::Unsupported
+        }
     }
 }
 
@@ -305,11 +360,23 @@ impl<H: Clone> Pool<H> {
         h.empty_since = None;
         Some((h.heap.clone(), i, at))
     }
+
+    /// The piece of `len` bytes a buffer gets of the heaps there are, or
+    /// `Some(None)` where they have no room and no heap may be made now
+    /// ([`Growth`]); `None`: a heap is to be made for it.
+    fn offer(&mut self, len: u64, now: impl FnOnce() -> u64) -> Option<Option<HeldPiece<H>>> {
+        let piece = self.take_piece(len);
+        (piece.is_some() || !self.growth.allowed(now)).then_some(piece)
+    }
 }
 
 impl<H> Pool<H> {
-    /// A heap just made is the pool's from now on: its number.
+    /// A heap just made is the pool's from now on: its number. One could be
+    /// made, so the next may be asked for.
     fn install(&mut self, made: Heap<H>) -> usize {
+        if self.resting() {
+            self.growth = Growth::Ready;
+        }
         match self.heaps.iter().position(Option::is_none) {
             Some(i) => {
                 self.heaps[i] = Some(made);
@@ -320,6 +387,19 @@ impl<H> Pool<H> {
                 self.heaps.len() - 1
             }
         }
+    }
+
+    /// The last heap asked for was refused for want of memory.
+    fn resting(&self) -> bool {
+        matches!(self.growth, Growth::RetryAfter(_))
+    }
+
+    /// A heap that a buffer needed was refused at `now` with `error`: whether
+    /// that is to be said (the first since one was made, or the last).
+    fn refused(&mut self, error: Option<HRESULT>, now: u64) -> bool {
+        let before = self.growth;
+        self.growth = before.failed(error, now);
+        before == Growth::Ready || (before != self.growth && self.growth == Growth::Unsupported)
     }
 
     /// How many pieces of the largest size ([`MOST`]) the heaps' free space
@@ -338,9 +418,17 @@ impl<H> Pool<H> {
     }
 
     /// After a piece was taken: whether the next heap is to be asked for
-    /// ([`Ahead::ask`]).
-    fn asks_ahead(&mut self, now: impl FnOnce() -> u64) -> bool {
-        !self.refused && self.ahead != Ahead::Asked && self.room(AHEAD_ROOM) < AHEAD_ROOM && self.ahead.ask(now)
+    /// ([`Ahead::ask`]). Not while the kind rests after a refusal ([`Growth`]);
+    /// after that, yes: the heap is then made on its own thread and not by the
+    /// next buffer that finds no room.
+    fn asks_ahead(&mut self, now: impl Fn() -> u64) -> bool {
+        self.ahead != Ahead::Asked && self.wants_one(&now) && self.ahead.ask(now)
+    }
+
+    /// Whether the room is low enough for a heap made ahead, and one may be
+    /// asked for.
+    fn wants_one(&self, now: impl FnOnce() -> u64) -> bool {
+        self.growth.allowed(now) && self.room(AHEAD_ROOM) < AHEAD_ROOM
     }
 }
 
@@ -355,16 +443,13 @@ static PC_GROW: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     let index = kind as usize;
-    // The piece, or none where no more heaps can be made; none at all where
-    // the heaps there are have no room. One of upload memory that leaves
-    // little room asks for the next heap, with the lock let go.
+    // The piece, or none where no heap may be made now; none at all where
+    // one is to be made. One of upload memory that leaves little room asks
+    // for the next heap, with the lock let go.
     let of_the_heaps_there_are = || {
         let (piece, ahead) = {
             let pool = &mut pools()[index];
-            let piece = pool.take_piece(len);
-            if piece.is_none() && !pool.refused {
-                return None;
-            }
+            let piece = pool.offer(len, crate::host::now_ms)?;
             let ahead = kind == Kind::Upload && piece.is_some() && pool.asks_ahead(crate::host::now_ms);
             (piece, ahead)
         };
@@ -435,10 +520,7 @@ fn make_ahead() {
         return rest(AHEAD_REST_MS);
     }
     let _growth = PC_GROW[index].lock().unwrap_or_else(|e| e.into_inner());
-    let wanted = {
-        let pool = &pools()[index];
-        !pool.refused && pool.room(AHEAD_ROOM) < AHEAD_ROOM
-    };
+    let wanted = pools()[index].wants_one(crate::host::now_ms);
     if wanted && grow(&host.device, Kind::Upload, 0).is_none() {
         return rest(AHEAD_REST_MS);
     }
@@ -478,7 +560,10 @@ pub(crate) fn warm_upload() {
         let _growth = PC_GROW[i].lock().unwrap_or_else(|e| e.into_inner());
         {
             let pool = &pools()[i];
-            if pool.refused || !pool.heaps.iter().any(Option::is_some) || pool.heaps.iter().flatten().any(Heap::empty) {
+            if !pool.growth.allowed(crate::host::now_ms)
+                || !pool.heaps.iter().any(Option::is_some)
+                || pool.heaps.iter().flatten().any(Heap::empty)
+            {
                 return;
             }
         }
@@ -580,15 +665,22 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     let start = std::time::Instant::now();
     // SAFETY: plain creation.
     let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
         if len == 0 {
             return None;
         }
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        if !pool.refused {
-            pool.refused = true;
-            tracing::warn!(kind = kind as usize, "no heap for placed buffers: buffers of this kind are committed from now on");
+        let (say, again) = {
+            let pool = &mut pools()[kind as usize];
+            (pool.refused(error, crate::host::now_ms()), pool.resting())
+        };
+        if say {
+            tracing::warn!(
+                kind = kind as usize,
+                ?error,
+                "no heap for placed buffers: buffers of this kind that find no room are committed {}",
+                if again { "until one can be made, which is tried again every second" } else { "from now on" }
+            );
         }
         return None;
     };
@@ -610,7 +702,14 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
         free: Free::first_taken(HEAP, len),
         empty_since: (len == 0).then(crate::host::moment),
     };
-    let number = pools()[kind as usize].install(made);
+    let (number, again) = {
+        let pool = &mut pools()[kind as usize];
+        let again = pool.resting();
+        (pool.install(made), again)
+    };
+    if again {
+        tracing::info!(kind = kind as usize, "placed buffers: a heap could be made again after one was refused");
+    }
     Some((heap, number, 0))
 }
 
@@ -1067,6 +1166,8 @@ pub(crate) fn counts() -> [u64; 5] {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL};
+
     use super::*;
 
     #[test]
@@ -1203,7 +1304,7 @@ mod tests {
         assert!(!pool.asks_ahead(never));
         assert_eq!(pool.take_piece(MOST), Some((2, 1, 0)));
         // A kind no more heaps can be made of asks for none.
-        pool.refused = true;
+        pool.growth = Growth::Unsupported;
         while pool.take_piece(MOST).is_some() {}
         assert_eq!(pool.room(1), 0);
         assert!(!pool.asks_ahead(never));
@@ -1232,6 +1333,96 @@ mod tests {
         assert_eq!(pool.heaps[0].as_ref().map(|h| h.free.bytes), Some(HEAP / 2));
         assert_eq!(pool.room(1), 0);
         assert!(pool.asks_ahead(never));
+    }
+
+    /// Want of memory is of the moment: one refusal does not end a kind's
+    /// heaps for the run. (As VODKA's
+    /// `transient_memory_pressure_does_not_disable_a_pool_for_the_session`.)
+    #[test]
+    fn a_heap_refused_for_want_of_memory_is_asked_for_again_a_second_later() {
+        let no_memory = Some(E_OUTOFMEMORY);
+        assert!(Growth::Ready.allowed(never));
+        let rests = Growth::Ready.failed(no_memory, 100);
+        assert!(!rests.allowed(|| 1_099));
+        assert!(rests.allowed(|| 1_100));
+        // Refused once more: a second more.
+        assert_eq!(rests.failed(no_memory, 1_100), Growth::RetryAfter(2_100));
+        // Any other error, or neither an error nor a heap: the host makes none.
+        let others = [E_INVALIDARG, E_NOTIMPL, windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED];
+        for error in others.map(Some).into_iter().chain([None]) {
+            let unsupported = rests.failed(error, 1_100);
+            assert!(!unsupported.allowed(|| u64::MAX), "{error:?}");
+            assert_eq!(unsupported.failed(no_memory, 1_200), Growth::Unsupported);
+            assert_eq!(Growth::Ready.failed(error, 1_100), Growth::Unsupported);
+        }
+    }
+
+    /// The way of the buffers ([`take`]) through a want of memory: those that
+    /// find room in the heaps there are take it all the while, the others are
+    /// committed, one a second asks for a heap, and once it is made all is as
+    /// before.
+    #[test]
+    fn a_pool_goes_through_a_want_of_memory_and_comes_back() {
+        let no_memory = Some(E_OUTOFMEMORY);
+        let mut pool = Pool::<u32>::new();
+        assert_eq!(pool.offer(MOST, never), None, "its first heap is to be made");
+        pool.install(numbered(1, HEAP - STEP));
+        assert_eq!(pool.offer(MOST, never), None, "no room: the next one is");
+        assert!(pool.refused(no_memory, 10_000), "said");
+        assert_eq!(pool.offer(MOST, || 10_999), Some(None), "committed, and no heap is asked for");
+        assert_eq!(pool.offer(STEP, never), Some(Some((1, 0, HEAP - STEP))), "there is room for this one");
+        assert_eq!(pool.offer(STEP, || 10_999), Some(None));
+        // Every second one asks, and as long as none is to be had it is not
+        // said again.
+        for second in 11..15 {
+            assert_eq!(pool.offer(MOST, || second * 1_000), None);
+            assert!(!pool.refused(no_memory, second * 1_000));
+            assert_eq!(pool.offer(MOST, || second * 1_000 + 999), Some(None));
+        }
+        assert_eq!(pool.offer(MOST, || 15_000), None);
+        assert_eq!(pool.install(numbered(2, MOST)), 1);
+        assert_eq!(pool.growth, Growth::Ready);
+        assert_eq!(pool.offer(MOST, never), Some(Some((2, 1, MOST))));
+        // The next want of memory is said as the first was; a host that makes
+        // none any more, once.
+        assert!(pool.refused(no_memory, 20_000));
+        assert!(pool.refused(None, 21_000) && !pool.refused(None, 22_000));
+        assert!(!pool.refused(no_memory, 23_000));
+        assert_eq!(pool.offer(HEAP, || u64::MAX), Some(None));
+    }
+
+    /// The thread that makes the next upload heap ahead: asked for nothing
+    /// while the kind rests after a refusal, and again after it, so that the
+    /// heap is not made by a buffer a frame waits for. What that thread cannot
+    /// have is its own affair: it does not keep a buffer that needs a heap from
+    /// asking.
+    #[test]
+    fn the_next_heap_is_asked_for_ahead_again_after_a_refusal() {
+        let no_memory = Some(E_OUTOFMEMORY);
+        let mut pool = Pool::<u32>::new();
+        pool.install(numbered(1, 3 * MOST));
+        assert!(pool.refused(no_memory, 10_000));
+        assert!(pool.take_piece(STEP).is_some());
+        assert!(pool.room(AHEAD_ROOM) < AHEAD_ROOM && !pool.asks_ahead(|| 10_999));
+        assert_eq!(pool.ahead, Ahead::Idle);
+        assert!(!pool.wants_one(|| 10_999), "nor made by the thread, asked just before the refusal");
+        assert!(pool.asks_ahead(|| 11_000));
+        assert_eq!(pool.ahead, Ahead::Asked);
+        // Made there: an empty heap like any other, and the kind's rest ends.
+        assert!(pool.wants_one(|| 11_000));
+        assert_eq!(pool.install(numbered(2, 0)), 1);
+        pool.ahead = Ahead::Idle;
+        assert_eq!(pool.growth, Growth::Ready);
+        assert_eq!(pool.offer(MOST, never), Some(Some((2, 1, 0))));
+        // Not to be had there (the PC's memory is short of what a heap made
+        // ahead asks for): a buffer with no room has one made all the same.
+        pool.ahead = Ahead::Rests(60_000);
+        assert_eq!(pool.offer(HEAP, never), None);
+        // A host that makes none: never asked ahead either.
+        pool.ahead = Ahead::Idle;
+        pool.growth = Growth::Unsupported;
+        while pool.take_piece(MOST).is_some() {}
+        assert!(!pool.asks_ahead(|| u64::MAX) && !pool.wants_one(|| u64::MAX));
     }
 
     #[test]
