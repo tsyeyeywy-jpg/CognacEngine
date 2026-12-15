@@ -80,3 +80,17 @@ The table rests on what these players measured and wrote up in settings-by-spec.
 Bob (the pinned RTX 4060 preset), Tissma, absolute974, dinkz, i_love_me, greendope, ProcyonVan, maraciuca, neru21, kman, cookie, Felizardo, GhostEmu, kurotodev, ken, 5mso, un_registered, gabo, larper1, juwe1, BeaverBrown, Ben, Kwoopy, grzyb3k00, BrotulaGoblin, bazq, Malo, makifushi, StargazerBittern, kumul, JonnyF, ST4R20RD, Slingevent, domino, Nando, Ashisonline, kenaz, sleemo, sasa, Lander, DiatonicBoa, B1rd, hmls, DuckJunco, XeroxHood, Blackthoven, Hooligan, Lorz, Gust, Teoras, snip3x, senS1312, LightFeather, Lighter, xsii_y, lopez, z_cell, brnfhz, suaz, Mykro, pendrzz, everbane, trippn, gabwzn, MorphoHamster, Huhuhu, Abdo, MaxGabi9, Laavi, kob.
 
 If your card is missing or a row is wrong for you, post your settings and numbers in settings-by-spec: a row moves when independent reports agree.
+
+## Options that wait for a test in the game
+
+These rows of the `F10` menu (Picture page) and of `settings.ini` are off, or stand at the older choice, because nobody has compared them in the game yet. Nothing proposes them; the launcher's profile `metro-plus` turns the first five on, to be compared with `metro`.
+
+| Row | Choices, default first | What it is for | What to look at |
+|---|---|---|---|
+| `upscaler_sharpener` | `nis`, `rcas` | AMD's RCAS sharpens the same at every brightness; NVIDIA's filter leaves most of a dark scene alone. At a middling brightness RCAS at `1` is about NVIDIA's at `0.4`. | night streets and interiors; no halos by day |
+| `dlss_reactive_mask` | `off`, `on` | gives DLSS the mask the game draws for its own upscaler (particles, glass, water) | no trails behind smoke and rain, no more flicker |
+| `anisotropy_all` | `off`, `on` | the strength of Anisotropic filtering for repeating textures the game filters without it | roads and walls at a slant; the card's time |
+| `texture_pace` | `off`, `on` | as many textures sharpen each second at a low frame rate as at the console's 30 | a fast drive: sharp textures sooner, frames no longer |
+| `pipeline_prewarm` | `off`, `512`, `1024`, `2048` | readies pipelines close to those drawn before in the background (NVIDIA under Windows) | fewer pauses of 0.1 to 2 s at first sights; ten minutes and more for each side |
+| `layer_mips_off_thread` | `off`, `on` | makes streamed textures on the thread that read them | `tex_send_us` in `frames.csv` while driving |
+| `game_clock` | `off`, `on` | the game's time and weather in the F9 panel (read only) | the in-game phone and the sky |

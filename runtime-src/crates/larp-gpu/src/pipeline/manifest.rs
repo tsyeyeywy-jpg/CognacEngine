@@ -191,6 +191,26 @@ const RUNTIME_ONLY: &[&str] = &[
     // Where it has the card report another name, the blobs' folder is
     // another one, and that is in the identity.
     "COGNAC_MFG_UNLOCKER",
+    // Which library makes the generated frames, behind the title's own.
+    "COGNAC_FRAME_GENERATOR",
+    // The title's world and its threads: the weather, the time of day (`larp_hle`
+    // weather), how many threads record its lists and whether its dispatches
+    // go to a compute queue (`larp` subrender). The same pipelines, set on
+    // another list or under another sky.
+    "COGNAC_WEATHER_FIX",
+    "COGNAC_WEATHER",
+    "COGNAC_TIME_OF_DAY",
+    "COGNAC_SUBRENDER_WORKERS",
+    "COGNAC_ASYNC_COMPUTE",
+    // What the launch script says of a start without the experimental
+    // features (what it turns off with it counts by itself).
+    "COGNAC_SAFE_MODE",
+    // Captures for looking at, the read buffers' cap and who lets go of the
+    // submissions' memory: never a pipeline.
+    "COGNAC_CAPTURE_WORLD",
+    "COGNAC_CAPTURE_WORLD_EVERY",
+    "COGNAC_MIP_POOL_MB",
+    "COGNAC_OPT_RELEASE_HELD",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["COGNAC_PRELOAD_", "COGNAC_LOG_"];
@@ -1061,6 +1081,12 @@ mod tests {
             ("COGNAC_CITY_DETAIL", "1"),
             ("COGNAC_NO_MODS", "1"),
             ("COGNAC_WINDOW_UPSCALE", "0"),
+            ("COGNAC_SAFE_MODE", "1"),
+            ("COGNAC_WEATHER", "rain"),
+            ("COGNAC_TIME_OF_DAY", "night"),
+            ("COGNAC_ASYNC_COMPUTE", "1"),
+            ("COGNAC_SUBRENDER_WORKERS", "5"),
+            ("COGNAC_CAPTURE_WORLD", "1"),
         ] {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
@@ -1100,7 +1126,7 @@ mod tests {
         }
         // Whole names only: a longer name that starts with one still counts.
         assert!(affects_blobs(OsStr::new("COGNAC_INPUT_SCRIPT_2")));
-        assert!(affects_blobs(OsStr::new("COGNAC_CAPTURE_WORLD")));
+        assert!(affects_blobs(OsStr::new("COGNAC_CAPTURE_2")));
     }
 
     /// A run with its data, captures and input script somewhere else (as a
