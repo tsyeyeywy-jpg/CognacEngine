@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use larp_game::settings::{Page, Target, When};
+use larp_gpu::overlay::perf::{self, Diagnosis};
 use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
@@ -185,6 +186,23 @@ pub(super) struct Menu {
     pub(super) review: Option<super::recommend::Review>,
     /// The first start's question waits for the title's first poll of its input.
     pub(super) prompt_due: bool,
+    /// What limits the frame rate, as the menu last showed it.
+    pub(super) diagnosis: Diagnosis,
+    /// While the cursor is on that row: when it was last looked at, and
+    /// whether the classic panel shows it.
+    watching: Option<(Instant, bool)>,
+}
+
+/// How often the row of what limits the frame rate is looked at again while
+/// the cursor is on it and no key is pressed.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether that row is painted again for `now`. The classic panel is a few
+/// lines of text and follows every figure. The new look is a picture the size
+/// of the output, painted in the title's frame, and would show up in what is
+/// measured: it follows what is said, not the figures.
+fn repaint(classic: bool, shown: &Diagnosis, now: &Diagnosis) -> bool {
+    shown != now && (classic || shown.state != now.state || shown.notices.len() != now.notices.len())
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -268,11 +286,12 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
-    let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == target)
-        .collect();
-    // The first page ends with the menu's style (the way to the new look) and
-    // the export and import of the settings.
+    // The first page begins with what limits the frame rate: the menu opens on
+    // it, and what is short is seen with no row searched for.
+    let mut list: Vec<usize> = if page == TAB_PICTURE { vec![DIAGNOSIS_ROW] } else { Vec::new() };
+    list.extend((0..s.opts.len()).filter(|&i| s.opts[i].def.page == target));
+    // It ends with the menu's style (the way to the new look) and the export
+    // and import of the settings.
     if page == TAB_PICTURE {
         list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
     }
@@ -286,10 +305,19 @@ const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
 /// The recommended settings for this PC, reviewed before anything changes.
 const RECOMMEND_ROW: usize = usize::MAX - 3;
+/// What limits the frame rate and what is short (`larp_gpu::overlay::perf`):
+/// a row to read, with nothing to choose.
+const DIAGNOSIS_ROW: usize = usize::MAX - 4;
 
 /// Whether a row of a page is one of these and no option.
 fn special(o: usize) -> bool {
-    o >= RECOMMEND_ROW
+    o >= DIAGNOSIS_ROW
+}
+
+/// Whether the classic panel's cursor is on what limits the frame rate.
+fn on_diagnosis(s: &State) -> bool {
+    let page = s.menu.page;
+    on_page(s, page).get(s.menu.cursor[page]) == Some(&DIAGNOSIS_ROW)
 }
 
 /// Where `pick` stands in an option's picks: the default first.
@@ -553,6 +581,13 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     if act != 0 {
         act_on(s, act);
         if s.menu.open {
+            show(s);
+        }
+    } else if let Some((at, classic)) = s.menu.watching
+        && now.duration_since(at) >= WATCH_EVERY
+    {
+        s.menu.watching = Some((now, classic));
+        if repaint(classic, &s.menu.diagnosis, &perf::diagnosis()) {
             show(s);
         }
     }
@@ -1264,14 +1299,18 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &mut State) {
+    s.menu.watching = None;
     if s.menu.review.is_some() {
         super::recommend::show(s);
         return;
     }
+    s.menu.diagnosis = perf::diagnosis();
     if !classic(s) && super::look::show(s) {
+        s.menu.watching = super::look::on_diagnosis(s).then(|| (Instant::now(), false));
         return;
     }
     show_classic(s);
+    s.menu.watching = on_diagnosis(s).then(|| (Instant::now(), true));
 }
 
 /// The classic panel for the menu as it stands.
@@ -1304,6 +1343,18 @@ fn show_classic(s: &State) {
             continue;
         };
         let selected = top + slot == at;
+        if o == DIAGNOSIS_ROW {
+            // Nothing to choose, so nothing takes effect: its value has the
+            // when-column too.
+            rows.push(row(
+                if selected { Band::Selected } else { Band::Plain },
+                vec![
+                    span(LABEL_AT, larp_core::i18n::text("f9.menu.label"), if selected { Tone::Heading } else { Tone::Text }),
+                    span(VALUE_AT, s.menu.diagnosis.state.clone(), Tone::Value),
+                ],
+            ));
+            continue;
+        }
         if special(o) {
             let tone = if selected { Tone::Heading } else { Tone::Text };
             let (label, value, when) = match o {
@@ -1370,6 +1421,7 @@ fn show_classic(s: &State) {
         (None, Some(STYLE_ROW)) => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         (None, Some(EXPORT_ROW)) => wrap(&larp_core::i18n::format("look.share.export.about", &[&share::FILE_NAME]), (COLUMNS - 2) as usize),
         (None, Some(RECOMMEND_ROW)) => wrap(larp_core::i18n::text("recommend.row.about"), (COLUMNS - 2) as usize),
+        (None, Some(DIAGNOSIS_ROW)) => wrap(&s.menu.diagnosis.about, (COLUMNS - 2) as usize),
         (None, Some(_)) => wrap(larp_core::i18n::text("look.share.import.about"), (COLUMNS - 2) as usize),
         (None, None) => Vec::new(),
     };
@@ -1377,7 +1429,7 @@ fn show_classic(s: &State) {
     for line in about.into_iter().take(ABOUT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
-    let (effect, effect_tone, state_line) = match selected {
+    let (effect, mut effect_tone, mut state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
                 larp_core::i18n::format("menu.effect.env", &[&var, text]),
@@ -1402,6 +1454,13 @@ fn show_classic(s: &State) {
         None => (String::new(), Tone::Dim, String::new()),
     };
     let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
+    if special_row == Some(DIAGNOSIS_ROW) {
+        // What is short, a line each: these rows and the one under them.
+        let mut notices = s.menu.diagnosis.notices.iter().cloned();
+        effect = notices.by_ref().take(EFFECT_ROWS).collect();
+        effect_tone = Tone::Later;
+        state_line = notices.next().unwrap_or_default();
+    }
     effect.resize(EFFECT_ROWS, String::new());
     for line in effect.into_iter().take(EFFECT_ROWS) {
         rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
@@ -1444,6 +1503,44 @@ mod page_name_tests {
                 "{key} is in no locale"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod diagnosis_tests {
+    use super::*;
+
+    fn diagnosis(state: &str, about: &str, notices: usize) -> Diagnosis {
+        Diagnosis { state: state.into(), about: about.into(), notices: vec!["short".into(); notices] }
+    }
+
+    #[test]
+    fn the_first_page_opens_on_what_limits_the_frame_rate() {
+        let s = super::super::State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: vec![],
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        assert_eq!(on_page(&s, TAB_PICTURE), [DIAGNOSIS_ROW, STYLE_ROW, EXPORT_ROW, IMPORT_ROW, RECOMMEND_ROW]);
+        assert!(on_page(&s, TAB_PICTURE).into_iter().all(special) && !special(DIAGNOSIS_ROW - 1));
+        assert!(on_diagnosis(&s), "a menu never moved in is on it");
+        assert!(on_page(&s, TAB_CONTROLS).is_empty() && on_page(&s, TAB_UNTESTED).is_empty());
+    }
+
+    #[test]
+    fn the_row_is_painted_again_for_new_figures_but_a_picture_only_for_a_new_state() {
+        let shown = diagnosis("graphics card (GPU)", "21.3 ms", 0);
+        for classic in [true, false] {
+            assert!(!repaint(classic, &shown, &shown.clone()), "nothing new");
+            assert!(repaint(classic, &shown, &diagnosis("mixed load", "21.3 ms", 0)));
+            assert!(repaint(classic, &shown, &diagnosis("graphics card (GPU)", "21.3 ms", 1)), "a notice");
+        }
+        let figures = diagnosis("graphics card (GPU)", "22.0 ms", 0);
+        assert!(repaint(true, &shown, &figures) && !repaint(false, &shown, &figures));
     }
 }
 

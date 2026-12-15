@@ -29,6 +29,7 @@
 //! `COGNAC_SESSION_WATCH=0` (or `off`, `false`, `no`) writes none.
 
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Draws a frame from which a sample counts as the world.
 const WORLD_DRAWS: f64 = 1000.0;
@@ -359,6 +360,17 @@ impl Watch {
     }
 }
 
+/// Whether a line that repeats may be written at `now`: the first time, and
+/// then once `quiet` has passed since it last was. `last` is taken to `now`
+/// when it may.
+pub(crate) fn due(last: &mut Option<Instant>, now: Instant, quiet: Duration) -> bool {
+    let due = last.is_none_or(|at| now.saturating_duration_since(at) >= quiet);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     value
         .and_then(|v| v.to_str())
@@ -581,6 +593,23 @@ mod tests {
         for off in ["0", "off", "FALSE", " no "] {
             assert!(!flag_on(Some(OsStr::new(off))));
         }
+    }
+
+    #[test]
+    fn a_line_that_repeats_waits_out_its_quiet_time() {
+        let (start, quiet, mut last) = (Instant::now(), Duration::from_secs(60), None);
+        let written: Vec<u64> =
+            (0..200).filter(|&s| due(&mut last, start + Duration::from_secs(s), quiet)).collect();
+        assert_eq!(written, [0, 60, 120, 180]);
+        // One asked for now and then: the quiet time runs from the last written.
+        let mut last = None;
+        let at = |s| start + Duration::from_secs(s);
+        assert!(due(&mut last, at(10), quiet));
+        assert!(!due(&mut last, at(69), quiet));
+        assert!(due(&mut last, at(500), quiet));
+        assert!(!due(&mut last, at(559), quiet));
+        // A moment before the last (two threads' clocks read in turn).
+        assert!(!due(&mut last, at(499), quiet));
     }
 
     #[test]

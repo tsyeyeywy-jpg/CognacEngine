@@ -5,6 +5,7 @@
 mod layout;
 mod limit;
 mod metrics;
+mod notice;
 #[cfg(test)]
 mod recorded;
 mod words;
@@ -41,10 +42,16 @@ static DRAW_CALLS: AtomicU64 = AtomicU64::new(0);
 static STREAM_WAIT: AtomicU64 = AtomicU64::new(0);
 static OUTPUT: AtomicU64 = AtomicU64::new(0);
 static FORMAT: AtomicU32 = AtomicU32::new(0);
-static BASE_US: AtomicU32 = AtomicU32::new(16_667);
+/// The typical frame of the scene on the screen, in microseconds; 0 from the
+/// panel's opening until the worker has measured one ([`typical`] takes that
+/// for its least).
+static BASE_US: AtomicU32 = AtomicU32::new(0);
 static GPU_BUSY: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static GPU_MS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static CPU_PREP: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+/// What limits the frame rate as the panel last said it, for the settings
+/// menu ([`diagnosis`]); it stays once the panel is closed.
+static SAID: Mutex<Option<limit::Said>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Cause {
@@ -116,11 +123,13 @@ pub(super) fn visible() -> bool {
 pub(super) fn changed(show: bool) {
     if show {
         START.store(HEAD.load(Acquire), Release);
-        BASE_US.store(16_667, Relaxed);
+        BASE_US.store(0, Relaxed);
         DRAW_CALLS.store(0, Relaxed);
         for value in [&GPU_BUSY, &GPU_MS, &CPU_PREP] {
             value.store(f32::NAN.to_bits(), Relaxed);
         }
+        notice::opened();
+        *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
         VISIBLE.store(true, Release);
         if let Some(worker) = worker() {
             worker.unpark();
@@ -169,6 +178,17 @@ pub(super) fn second(busy: Option<f64>, mean_ms: f64, prep_ms: f64) {
     CPU_PREP.store((prep_ms as f32).to_bits(), Relaxed);
 }
 
+/// Once a second, the panel shown or not: the memory left ([`notice`]).
+pub(super) fn look_at_memory() {
+    notice::second();
+}
+
+/// What the settings menu says of the frame rate and of what is short.
+pub(super) fn diagnosis() -> super::perf::Diagnosis {
+    let said = *SAID.lock().unwrap_or_else(|e| e.into_inner());
+    words::diagnosis(said, visible(), &notice::held_up(), &notice::memory())
+}
+
 pub(super) fn streaming_waited(us: u64) {
     if visible() {
         STREAM_WAIT.fetch_add(us, Relaxed);
@@ -195,6 +215,7 @@ pub(super) fn frame(interval: Option<u32>) {
     let [pipe, gpu, fence, stream, prep] = std::array::from_fn(|i| now.wait[i].saturating_sub(before.wait[i]));
     let faults = u64::from((now.faults as u32).wrapping_sub(before.faults as u32));
     let cause = Cause::classify_with_faults(us, [pipe, gpu.max(fence), stream, prep], faults);
+    notice::frame(us, pipe, BASE_US.load(Relaxed));
     DRAW_CALLS.store(now.draws.saturating_sub(before.draws), Relaxed);
     // The title's present meter is the sole writer. A sample and its tag
     // are published in one atomic word, including across a ring wrap.
@@ -619,6 +640,9 @@ fn work() {
         let timing = window.read();
         let said = limit::next(limited, verdict(&mut window, &mut looks), Instant::now());
         limited = Some(said);
+        if super::perf::session() == token {
+            *SAID.lock().unwrap_or_else(|e| e.into_inner()) = limited;
+        }
         let layout = layout::Layout::for_output(output);
         if pool.first().is_some_and(|p| p.output != output) {
             pool.clear();

@@ -137,9 +137,30 @@ pub(crate) fn presented() {
 
 /// The frame meter's latest second: busy share, mean interval, and CPU submission preparation.
 pub(crate) fn second(busy: Option<f64>, mean_ms: f64, prep_ms: f64) {
+    super::cognac::look_at_memory();
     if size() == Size::Medium {
         super::cognac::second(busy, mean_ms, prep_ms);
     }
+}
+
+/// What the settings menu says of the frame rate, in the layer's language.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Diagnosis {
+    /// What limits it, in a few words.
+    pub state: String,
+    /// The figures that rests on and since when it stands; with the full
+    /// panel closed, what it last was or that nothing was measured.
+    pub about: String,
+    /// What has been short for a while or held frames up, a sentence each.
+    /// They inform: nothing is changed by them.
+    pub notices: Vec<String>,
+}
+
+/// What limits the frame rate, as the full panel last measured it (it
+/// measures only while it shows), and the memory that is short (looked at
+/// once a second either way).
+pub fn diagnosis() -> Diagnosis {
+    super::cognac::diagnosis()
 }
 
 pub(crate) fn frame(interval: Option<u32>) {

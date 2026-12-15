@@ -11,7 +11,7 @@ const PAD: f32 = 14.0;
 const ROW: f32 = 17.0;
 /// The height of the section on what limits the frame rate: its heading and
 /// its rows. The sections under it stand this much lower.
-const LIMIT: f32 = 23.0 + 2.0 * ROW;
+const LIMIT: f32 = 23.0 + 4.0 * ROW;
 const BACKDROP: [u8; 3] = [18, 21, 27];
 const TEXT: [u8; 3] = [229, 237, 244];
 const MUTED: [u8; 3] = [156, 172, 188];
@@ -153,6 +153,9 @@ impl Paint<'_> {
         self.heading(204.0, text("f9.limit.title"));
         self.row(223.0, text("f9.limit.row"), words::state(s.limit.limit), limit_color(s.limit.limit));
         self.row(240.0, text("f9.why.row"), &words::why(&s.limit), TEXT);
+        self.row(257.0, text("f9.ram.row"), &words::pc_memory(&s.left), short_color(s.left.pc_short.is_some(), TEXT));
+        self.row(274.0, text("f9.pipelines.row"), &words::pipelines(&s.held_up, s.pipeline.pending),
+                 count_color(s.held_up.frames));
 
         self.heading(204.0 + LIMIT, "SYSTEM / RENDER");
         self.split(223.0 + LIMIT, ("CPU process", &number(s.cpu.usage.map(|v| v as f32), 1, "%"), TEXT),
@@ -170,7 +173,7 @@ impl Paint<'_> {
         self.split(291.0 + LIMIT, ("RAM resident", &ram, TEXT), ("Private commit", &commit, TEXT));
 
         self.heading(312.0 + LIMIT, "GRAPHICS MEMORY");
-        self.memory(331.0 + LIMIT, s.vram.as_ref());
+        self.memory(331.0 + LIMIT, s.vram.as_ref(), short_color(s.left.card_short.is_some(), GOOD));
 
         self.heading(474.0 + LIMIT, "SHADERS / PIPELINES");
         let p = &s.pipeline;
@@ -209,10 +212,10 @@ impl Paint<'_> {
                    ("Unknown stalls", &t.bottlenecks[Cause::Unknown as usize].to_string(), TEXT));
     }
 
-    fn memory(&mut self, y: f32, mem: Option<&Vram>) {
+    fn memory(&mut self, y: f32, mem: Option<&Vram>, available: [u8; 3]) {
         let value = |f: fn(&Vram) -> u64| mem.map_or("N/A".to_owned(), |m| bytes(f(m)));
         self.split(y, ("Local allocated", &value(|m| m.used), TEXT), ("Local budget", &value(|m| m.budget), TEXT));
-        self.split(y + ROW, ("Available VRAM", &value(|m| m.available), GOOD), ("Shared GPU", &value(|m| m.shared), TEXT));
+        self.split(y + ROW, ("Available VRAM", &value(|m| m.available), available), ("Shared GPU", &value(|m| m.shared), TEXT));
         self.split(y + ROW * 2.0, ("Atlas / alias", &value(|m| m.atlas), [237, 195, 120]),
                    ("Graphics heap", &value(|m| m.heap), [137, 197, 244]));
         self.split(y + ROW * 3.0, ("Texture objects", &value(|m| m.objects), [249, 164, 115]),
@@ -236,6 +239,11 @@ fn limit_color(limit: Limit) -> [u8; 3] {
         Limit::Pipelines | Limit::Streaming | Limit::Memory => HOT,
         Limit::NotEnough(_) => DIM,
     }
+}
+
+/// Memory that has been short for a while ([`super::notice`]) is marked.
+fn short_color(short: bool, usual: [u8; 3]) -> [u8; 3] {
+    if short { WARN } else { usual }
 }
 
 fn utilization(value: Option<f32>) -> [u8; 3] {
@@ -280,11 +288,14 @@ mod tests {
     fn panel_rasterizes_at_each_output_size() {
         use crate::overlay::cognac::limit::Verdict;
         use crate::overlay::cognac::metrics::{Cpu, Pipeline};
+        use crate::overlay::cognac::notice::{HeldUp, Memory};
         let snapshot = Snapshot {
             timing: super::super::Timings { current: Some(60.0), average: Some(57.0), last_ms: Some(16.7),
                 low: Some(54.0), low_tenth: Some(48.0), longest: Some(82.0), stutters: 4, severe: 1,
                 longest_stall: 82_000, last_stall: Some((82_000, Cause::Pipeline)), bottlenecks: [1, 3, 0, 0, 0, 2] },
             limit: Verdict { limit: Limit::Mixed, share: 9.6, ms: 5.7, busy: Some(99.0), pace_us: 8_333 },
+            left: Memory { card: Some([7 << 30, 11 << 30]), pc: Some([10 << 30, 21 << 30]), ..Memory::default() },
+            held_up: HeldUp { frames: 3, longest_us: 244_100, last: None },
             cpu: Cpu { usage: Some(18.4), threads: Some((17, 64)), hottest: Some((1634, "game-render".to_owned(), 72.5)) },
             memory: Some((7 << 30, 9 << 30)),
             vram: Some(Vram { used: 7 << 30, budget: 11 << 30, available: 4 << 30, shared: 640 << 20,

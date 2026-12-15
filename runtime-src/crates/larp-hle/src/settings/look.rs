@@ -64,6 +64,9 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving.
     KeyboardDriving,
+    /// What limits the frame rate and what is short: to read, with nothing to
+    /// choose.
+    Diagnosis,
 }
 
 struct Section {
@@ -108,7 +111,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+advisor"]),
             (
                 "look.section.panels",
-                &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
+                &["*diagnosis", "+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
             ),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
@@ -205,6 +208,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if k == "*keyboard_driving" {
                                 return Some(Item::KeyboardDriving);
                             }
+                            if k == "*diagnosis" {
+                                return Some(Item::Diagnosis);
+                            }
                             if let Some(key) = k.strip_prefix('+') {
                                 return super::extra::start(key).map(Item::Start);
                             }
@@ -244,6 +250,14 @@ fn tabs(s: &State) -> Vec<Tab> {
 
 fn rows(tab: &Tab) -> Vec<Item> {
     tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect()
+}
+
+/// Whether the cursor is on what limits the frame rate.
+pub(super) fn on_diagnosis(s: &State) -> bool {
+    let tabs = tabs(s);
+    let tab = s.menu.look.tab.min(tabs.len() - 1);
+    let at = s.menu.look.row.get(tab).copied().unwrap_or(0);
+    rows(&tabs[tab]).get(at) == Some(&Item::Diagnosis)
 }
 
 fn t(key: &str) -> &str {
@@ -303,7 +317,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import | Item::Recommend => {}
+        Item::Restart | Item::Export | Item::Import | Item::Recommend | Item::Diagnosis => {}
     }
 }
 
@@ -385,6 +399,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     super::recommend::open(s, false);
                 }
             }
+            Some(Item::Diagnosis) => {}
             Some(Item::Restart) => {
                 if act & CONFIRM != 0 {
                     if !armed {
@@ -660,6 +675,14 @@ fn view(s: &mut State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Diagnosis => Line::Row {
+                    label: t("f9.menu.label").to_owned(),
+                    value: s.menu.diagnosis.state.clone(),
+                    values: vec![s.menu.diagnosis.state.clone()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::KeyboardDriving => {
                     let on = mouse::keyboard_driving_wanted();
                     // (Never pending a restart: it applies at once, or this build does not have it.)
@@ -793,6 +816,12 @@ fn view(s: &mut State) -> View {
             t("look.restart.about").to_owned(),
             Vec::new(),
             Vec::new(),
+        ),
+        Some(Item::Diagnosis) => (
+            t("f9.menu.label").to_owned(),
+            s.menu.diagnosis.about.clone(),
+            Vec::new(),
+            s.menu.diagnosis.notices.clone(),
         ),
         Some(Item::KeyboardDriving) => (
             t("controls.keyboard_driving.label").to_owned(),
@@ -1849,6 +1878,13 @@ mod tests {
         for key in ["look.section.weather", "setting.weather_fix.label", "setting.weather_fix.about"] {
             assert_ne!(larp_core::i18n::text(key), key, "{key} has no text");
         }
+    }
+
+    #[test]
+    fn the_panels_section_begins_with_what_limits_the_frame_rate() {
+        let hud = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.hud").expect("the panels' tab");
+        let panels = hud.1.iter().find(|(title, _)| *title == "look.section.panels").expect("the panels' section").1;
+        assert_eq!(panels[..2], ["*diagnosis", "+panel_shown"], "beside the panel that measures it");
     }
 
     #[test]

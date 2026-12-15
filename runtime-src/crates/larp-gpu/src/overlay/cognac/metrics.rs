@@ -13,6 +13,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::limit::Verdict;
+use super::notice::{self, HeldUp, Memory};
 use super::{CPU_PREP, DRAW_CALLS, GPU_BUSY, GPU_MS, Relaxed, Timings};
 
 #[derive(Clone, Default)]
@@ -57,6 +58,9 @@ pub(super) struct Snapshot {
     pub(super) timing: Timings,
     /// What limits the frame rate.
     pub(super) limit: Verdict,
+    /// The memory left, and the frames a wait for a pipeline held up.
+    pub(super) left: Memory,
+    pub(super) held_up: HeldUp,
     pub(super) cpu: Cpu,
     pub(super) memory: Option<(u64, u64)>,
     pub(super) vram: Option<Vram>,
@@ -106,6 +110,8 @@ impl System {
         Snapshot {
             timing,
             limit,
+            left: notice::memory(),
+            held_up: notice::held_up(),
             cpu: self.state.clone(),
             memory: self.memory,
             vram: self.vram,
