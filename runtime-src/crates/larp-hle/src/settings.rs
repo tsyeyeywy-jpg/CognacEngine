@@ -357,6 +357,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| *v == 0.0 || (2.0..=16.0).contains(v)),
         },
         Target::NvapiCvv
+        | Target::ReactiveMask
         | Target::CopyEarly
         | Target::MipsEarly
         | Target::Constants16
@@ -440,6 +441,7 @@ fn env_values(s: &Setting) -> String {
         Target::FirstPerson => format!("{}, or 0 or 1", names()),
         Target::Anisotropy => format!("{}, or 0, 2, 4, 8, 16", names()),
         Target::NvapiCvv
+        | Target::ReactiveMask
         | Target::CopyEarly
         | Target::MipsEarly
         | Target::Constants16
@@ -474,6 +476,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Sharpener => larp_gpu::sharpen::ask_sharpener(value.unwrap_or(0.0) as u32),
+        Target::ReactiveMask => larp_gpu::dlss::ask_reactive_mask(value == Some(1.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => larp_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -547,6 +550,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
+        Target::ReactiveMask => larp_gpu::dlss::reactive_mask_status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
@@ -1137,6 +1141,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::ReactiveMask
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1199,6 +1204,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::ReactiveMask
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1573,6 +1579,21 @@ mod tests {
         assert!(file.entries().any(|e| e.key == "upscaler_sharpener" && parse(s, e.value) == Some(None)));
         let at = |key: &str| SETTINGS.iter().position(|s| s.key == key);
         assert_eq!(at("upscaler_sharpener"), at("upscaler_sharpening").map(|i| i + 1));
+    }
+
+    #[test]
+    fn the_reactive_mask_is_a_switch_of_the_layers_own_and_off_in_a_new_file() {
+        let s = SETTINGS.iter().find(|s| s.key == "dlss_reactive_mask").expect("the option is there");
+        for (text, pick) in [("off", Some(0)), ("ON", Some(1)), ("1", Some(1)), ("default", None)] {
+            assert_eq!(parse(s, text), Some(pick), "{text}");
+        }
+        assert!(env(s).is_none());
+        let mut block = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        // SAFETY: our block, BLOCK_SIZE bytes, on this thread only.
+        unsafe { put(block.as_mut_ptr().cast::<u8>(), s.target, 1.0) };
+        assert!(block.iter().all(|&b| b == 0));
+        let file = file::File::parse(&file::default_text());
+        assert!(file.entries().any(|e| e.key == "dlss_reactive_mask" && parse(s, e.value) == Some(None)));
     }
 
     /// The hold writes only when the title's value differs from what was

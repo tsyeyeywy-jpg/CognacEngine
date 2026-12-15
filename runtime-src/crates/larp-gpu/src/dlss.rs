@@ -57,9 +57,11 @@ use windows::core::Interface;
 
 use crate::object::This;
 
+mod reactive;
 mod silent;
 mod unready;
 
+pub use reactive::{ask as ask_reactive_mask, status as reactive_mask_status};
 pub(crate) use silent::presented;
 use silent::Step;
 use unready::Unready;
@@ -1131,6 +1133,19 @@ struct Feature {
     /// Made to find the exposure itself (the context's flag, or a dispatch
     /// without an exposure texture).
     auto_exposure: bool,
+    /// Its parameter map holds a mask of the title's ([`Feature::bias`]).
+    masked: AtomicBool,
+}
+
+impl Feature {
+    /// Gives `map`, this feature's, the mask of an evaluation, or takes the
+    /// last one's away: the map keeps what it was given. One that never had
+    /// a mask (the row is off) is not touched. Under the NGX lock.
+    fn bias(&self, map: &Map, mask: Option<*mut c_void>) {
+        if self.masked.swap(mask.is_some(), Relaxed) || mask.is_some() {
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
+        }
+    }
 }
 
 /// Only the dispatch following a successful evaluation can reproject from
@@ -1589,6 +1604,7 @@ fn make_feature(
         render,
         output,
         auto_exposure,
+        masked: AtomicBool::new(false),
     })
 }
 
@@ -1934,6 +1950,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let sharpen = crate::sharpen::ahead(list, out, hdr, upscale);
         let written = sharpen.as_ref().map_or(out, crate::sharpen::Ahead::texture);
         crate::cardzones::own(list, CARD_UPSCALING);
+        let mask = reactive::ahead(list, desc, render);
         let (result, reset) = {
             let _held = lock();
             if feature.history.skipped(dispatch) && !reset {
@@ -1963,11 +1980,16 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
-            // SAFETY: an open host list, a live feature and its map.
-            let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
+            let result = reactive::evaluate(mask.as_ref().map(|mask| mask.resource), |mask| {
+                feature.bias(&map, mask);
+                // SAFETY: an open host list, a live feature and its map.
+                unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) }
+            });
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
+        // The title's mask back as the title has it, behind the read.
+        drop(mask);
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
@@ -2071,6 +2093,48 @@ mod tests {
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
+
+    /// A parameter map keeps what it was given from one evaluation to the
+    /// next: a mask is taken out again, and a map that never had one (the
+    /// settings' row is off) is not called at all.
+    #[test]
+    fn a_features_map_is_given_a_mask_and_has_it_taken_away_and_is_else_left_alone() {
+        use super::{AtomicBool, Feature, LAYOUTS, Map, Params, c_void};
+        use std::cell::RefCell;
+        thread_local! {
+            static SET: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn set(_: *mut Params, name: *const u8, value: *mut c_void) {
+            // SAFETY: `Map` passes a terminated name.
+            let name = unsafe { std::ffi::CStr::from_ptr(name.cast()) }.to_string_lossy().into_owned();
+            SET.with_borrow_mut(|set| set.push((name, value as usize)));
+        }
+        let mut table = [0usize; 17];
+        table[LAYOUTS[0].set_d3d12] = set as *const () as usize;
+        let mut params = Params { vtable: table.as_ptr() };
+        let map = Map { params: &mut params, layout: LAYOUTS[0] };
+        let feature = Feature {
+            handle: 0,
+            params: 0,
+            history: History::default(),
+            render: [1712, 960],
+            output: [2560, 1440],
+            auto_exposure: false,
+            masked: AtomicBool::new(false),
+        };
+        let mask = |at: usize| Some(std::ptr::without_provenance_mut::<c_void>(at));
+        let named = |at: usize| ("DLSS.Input.Bias.Current.Color.Mask".to_owned(), at);
+        feature.bias(&map, None);
+        feature.bias(&map, None);
+        assert_eq!(SET.take(), []);
+        feature.bias(&map, mask(0x10));
+        feature.bias(&map, mask(0x20));
+        assert_eq!(SET.take(), [named(0x10), named(0x20)]);
+        // Off again: taken out once.
+        feature.bias(&map, None);
+        feature.bias(&map, None);
+        assert_eq!(SET.take(), [named(0)]);
+    }
 
     #[test]
     fn negate_jitter_flag_trims_environment_whitespace() {

@@ -125,7 +125,14 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             (
                 "look.section.upscaler",
-                &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener"],
+                &[
+                    "upscaler",
+                    "scaling_mode",
+                    "upscaler_mode",
+                    "upscaler_sharpening",
+                    "upscaler_sharpener",
+                    "dlss_reactive_mask",
+                ],
             ),
             (
                 "look.section.detail",
@@ -1858,7 +1865,7 @@ mod tests {
         let upscaling = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.upscaling").expect("upscaling tab");
         let rows = upscaling.1.iter().find(|(title, _)| *title == "look.section.upscaler").map(|(_, keys)| *keys).expect("its section");
         let strength = rows.iter().position(|k| *k == "upscaler_sharpening").expect("the strength's row");
-        for (i, key) in ["upscaler_sharpener"].into_iter().enumerate() {
+        for (i, key) in ["upscaler_sharpener", "dlss_reactive_mask"].into_iter().enumerate() {
             assert_eq!(rows.get(strength + 1 + i), Some(&key));
             assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
             for part in ["label", "about"] {

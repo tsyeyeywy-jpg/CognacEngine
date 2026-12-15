@@ -44,6 +44,9 @@ pub enum Target {
     /// The filter that sharpens DLSS's picture (`larp_gpu::sharpen`): 0
     /// NVIDIA Image Scaling, 1 AMD RCAS.
     Sharpener,
+    /// The title's reactive mask for DLSS (`larp_gpu::dlss`
+    /// `ask_reactive_mask`): 0 off, 1 on.
+    ReactiveMask,
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`larp_gpu::hdr`): 0 off, 1 on.
@@ -124,6 +127,7 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Sharpener => Some("nis"),
+            Target::ReactiveMask => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -158,6 +162,7 @@ impl Target {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::ReactiveMask
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -486,6 +491,18 @@ pub const SETTINGS: &[Setting] = &[
         about: "What sharpens DLSS's picture, at the strength of the row above: NVIDIA Image Scaling (nis), which leaves most of a dark scene alone, or AMD's RCAS (rcas, not yet tried in game), which sharpens the same at every brightness. RCAS is milder: at a middling brightness its 1 is about nis at 0.4. FSR has its own. Switches at once.",
         target: Target::Sharpener,
         choices: &[c("nis", 0.0), c("rcas", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    // Off by default: not seen in the game yet. The plan is at
+    // `larp_gpu::dlss`'s `reactive` module comment.
+    Setting {
+        key: "dlss_reactive_mask",
+        page: Page::Picture,
+        label: "DLSS reactive mask",
+        about: "Hands DLSS the mask the title draws for its own upscaler, as a rule of particles, glass and water, where earlier frames mislead. DLSS then goes more by the current frame there: trails should go, and those places may look less smooth. Off: not yet tried in game. FSR always gets the mask. Switches at once.",
+        target: Target::ReactiveMask,
+        choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: None,
     },
@@ -976,6 +993,15 @@ mod picture_effect_tests {
         assert_eq!((s.target, s.env, s.when), (Target::Sharpener, None, When::Now));
         assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("nis", 0.0), ("rcas", 1.0)]);
         assert_eq!(s.target.layer_default(), Some("nis"));
+        assert!(!s.target.in_block());
+    }
+
+    #[test]
+    fn the_reactive_mask_is_not_handed_to_dlss_until_it_is_switched_on_and_has_no_variable() {
+        let s = option("dlss_reactive_mask");
+        assert_eq!((s.target, s.env, s.when), (Target::ReactiveMask, None, When::Now));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(s.target.layer_default(), Some("off"));
         assert!(!s.target.in_block());
     }
 
