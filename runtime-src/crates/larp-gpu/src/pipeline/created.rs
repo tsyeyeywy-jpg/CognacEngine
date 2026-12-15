@@ -210,8 +210,13 @@ pub(crate) fn note_drawn(key: &str) {
     }
 }
 
-/// Whether anything waits for a save.
+/// Whether anything waits for a save: what was put aside here, or the warm
+/// manifest changed, which the same save writes (`super::blobs::save_created`).
 pub(crate) fn waiting() -> bool {
+    super::manifest::waiting() || noted_waiting()
+}
+
+fn noted_waiting() -> bool {
     NOTED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
