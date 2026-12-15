@@ -70,7 +70,7 @@ use larp_loader::callhook::{self, Regs};
 pub const DEFAULT_ON: bool = false;
 
 /// The retail build these offsets are for (1.0.2.1, the BLAKE3 of the exe).
-const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub(crate) const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
 /// How often the hook looks (the weather update runs far more often).
 const POLL: Duration = Duration::from_secs(3);
@@ -86,8 +86,8 @@ const SAVE_GRACE_MINUTES: i64 = 10;
 const MOST_ASKS: u32 = 8;
 
 /// `CWeather::UpdateDynamic`: push rsi ; sub rsp, 0x50.
-const WEATHER_UPDATE: usize = 0x237_0f50;
-const WEATHER_UPDATE_PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x50];
+pub(crate) const WEATHER_UPDATE: usize = 0x237_0f50;
+pub(crate) const WEATHER_UPDATE_PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x50];
 /// `hold_expired(clock: *const Clock) -> bool`: push rsi ; sub rsp, 0x40 ;
 /// vmovups ymm0, [rcx]. True when a hold is set and its end is before the
 /// clock with the weather's day and time offsets.
@@ -217,6 +217,9 @@ pub fn saved(container: &str) {
 pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
     // SAFETY: the caller's promise.
     PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
+    // The weather and the time the player chose, in this hook if it is placed.
+    // SAFETY: the caller's promise.
+    unsafe { crate::weather_choice::install(blake3_hex, base, size, PLACED.load(Relaxed) == PLACED_YES) };
 }
 
 /// [`install`] with the option's value given; how the hook stands after
@@ -362,7 +365,7 @@ fn clock_minutes(c: &Clock) -> i64 {
 /// Copies `out.len()` bytes at `addr` of our own process, through the
 /// kernel: false, with no fault, where they are not all readable.
 #[cfg(windows)]
-fn copy(addr: usize, out: &mut [u8]) -> bool {
+pub(crate) fn copy(addr: usize, out: &mut [u8]) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if addr == 0 || out.is_empty() || addr.checked_add(out.len()).is_none() {
@@ -375,7 +378,7 @@ fn copy(addr: usize, out: &mut [u8]) -> bool {
 }
 
 #[cfg(not(windows))]
-fn copy(_addr: usize, _out: &mut [u8]) -> bool {
+pub(crate) fn copy(_addr: usize, _out: &mut [u8]) -> bool {
     false
 }
 
@@ -663,7 +666,9 @@ unsafe fn at<T: Copy>(rva: usize) -> T {
 }
 
 unsafe extern "C" fn on_update(_regs: *mut Regs) {
-    if !on() {
+    // A weather the player chose is not a lock a script left behind.
+    // SAFETY: the title's weather update, at its entry, on its thread.
+    if unsafe { crate::weather_choice::on_update() } || !on() {
         return;
     }
     // The update's own thread only; a second one would find it taken.
