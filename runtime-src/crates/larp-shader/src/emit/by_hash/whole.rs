@@ -258,4 +258,30 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+
+    // The ray-traced local shadows' constant-cost path (`rt_local_shadows` medium and above), with
+    // the atlas rules in code.rs. Both entries adapted from VODKA v0.7.4 (skuza-oss/vodka,
+    // GPL-3.0-or-later), emit/by_hash/whole.rs: the first by megafist-dragon (VODKA #468, via
+    // recompdev/tequila 94e3ef88), its paired-lane route adapted there from @frizzynero
+    // (nerofrizzy/Whiskey v0.1.1).
+    //
+    // CS_RTConstantCostShadowsTileClassificationNormalCones (8 x 8 threads, one console wave, no
+    // LDS): the path's classifier, one thread per 2 x 2 tiles (16 x 16 render pixels). Without a
+    // rule it comes out with each half-wave on its own (VODKA: its waterfall reads at
+    // 0x2510-0x252c fail the allocation-idiom check). In pairs it is the console's wave, with
+    // nothing to cross between host waves. (Read from the code: its first-lane reads are all
+    // waterfalls and its ballots all appends to tile lists, so the half-waves gave each thread
+    // the same answer and only the order of the lists differed. No fault was traced to it.)
+    (0x2620_6188_6907_2a85, Rule::LanePairs),
+    // CS_TraceShadowRays_ScreenSpaceOnlyFullRes (8 x 8 threads: one 8 x 8-pixel tile per console
+    // wave). Its wave-wide values decide for the whole tile: whether its 64 pixels all hold the
+    // first one's value (0x6018-0x6028) and the sums of the visibility and of its square over them
+    // (0x6038-0x6070 and 0x608c-0x60c4: DPP rows of `v_add_f32`, `v_permlanex16_b32`,
+    // `v_readlane_b32` of lanes 32 and 0). From these lane 0 alone (0x60f0) tells a tile of one
+    // value, stored in the tile table, from one that takes a block of the atlas (0x61dc-0x62d8:
+    // the variance, with the count of the wave's lanes). `s_bcnt1_i32_b64` at 0x1308-0x1330 choose
+    // the tile's path: "some pixel needs a ray", "every pixel is below the cut-off". With each
+    // half-wave on its own, lane 0 judged the tile by its upper four rows: a tile with a shadow's
+    // edge in the lower four was stored as one value, an 8 x 8-pixel block.
+    (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
 ]
