@@ -1,5 +1,6 @@
 //! The small performance panel: one line in the style of the others, the frame rate (and with frame
-//! generation the rate shown), then unless hidden the frame time and the 1 % low.
+//! generation the rate shown), then unless hidden the frame time and the 1 % low, then the title's
+//! clock if the settings ask for it.
 
 use super::super::panels::{self, Part};
 use super::canvas::{Align, Canvas};
@@ -15,7 +16,8 @@ pub(super) fn scale(height: u32) -> f32 {
 }
 
 /// The small panel: one line in the medium panel's style, the frame rate (and with frame
-/// generation the rate shown), then unless hidden the frame time and the 1 % low.
+/// generation the rate shown), then unless hidden the frame time and the 1 % low, then the title's
+/// clock if the settings ask for it.
 pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let k = scale(height) * panels::scale();
     let mut parts: Vec<(String, i32, [u8; 3])> = vec![
@@ -34,6 +36,10 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
             parts.push((format!("{:.0}", s.low1_fps), 600, O_WHITE));
         }
     }
+    let clock = s.clock.as_ref().map(|clock| {
+        parts.push((clock.clone(), 400, O_LABEL));
+        parts.len() - 1
+    });
     let size = 18.0;
     let pad = 14.0;
     let gaps: Vec<f32> = parts
@@ -42,10 +48,11 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
         .map(|(i, p)| {
             if i == 0 {
                 0.0
-            } else if p.1 == 600
-                && parts[i - 1].1 == 400
-                && parts[i - 1].0 != "FG"
-                && parts[i - 1].0 != "1%"
+            } else if Some(i) == clock
+                || (p.1 == 600
+                    && parts[i - 1].1 == 400
+                    && parts[i - 1].0 != "FG"
+                    && parts[i - 1].0 != "1%")
             {
                 14.0
             } else {

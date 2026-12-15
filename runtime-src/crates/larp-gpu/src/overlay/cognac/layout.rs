@@ -134,6 +134,9 @@ impl Paint<'_> {
         let right = WIDTH as f32 - PAD;
         self.text(PAD, 10.0, 12.0, 700, ACCENT, Align::Left, "COGNAC");
         self.text(right, 10.0, 11.0, 400, MUTED, Align::Right, "D3D12");
+        if let Some(clock) = &s.clock {
+            self.text(right - 45.0, 10.0, 12.0, 400, TEXT, Align::Right, clock);
+        }
         self.text(PAD, 25.0, 43.0, 700, TEXT, Align::Left, &number(t.current, 0, ""));
         self.text(125.0, 50.0, 15.0, 400, MUTED, Align::Left, "FPS");
         self.text(right, 28.0, 11.0, 400, MUTED, Align::Right, "LAST FRAME");
@@ -289,7 +292,13 @@ mod tests {
         use crate::overlay::cognac::limit::Verdict;
         use crate::overlay::cognac::metrics::{Cpu, Pipeline};
         use crate::overlay::cognac::notice::{HeldUp, Memory};
+        let out = std::env::var_os("COGNAC_PANEL_PICTURES");
+        if out.is_some() {
+            // The pictures in COGNAC_LANGUAGE's language, as the panel's.
+            larp_core::i18n::initialize(None);
+        }
         let snapshot = Snapshot {
+            clock: Some(larp_core::i18n::format("f9.clock.weather", &[&"14:35", &text("f9.weather.tropical_storm")])),
             timing: super::super::Timings { current: Some(60.0), average: Some(57.0), last_ms: Some(16.7),
                 low: Some(54.0), low_tenth: Some(48.0), longest: Some(82.0), stutters: 4, severe: 1,
                 longest_stall: 82_000, last_stall: Some((82_000, Cause::Pipeline)), bottlenecks: [1, 3, 0, 0, 0, 2] },
@@ -308,11 +317,6 @@ mod tests {
                 hit_rate: Some(98.2), compiling: 3, translation_ms: 145.2, psos_ms: 3_500.0,
                 errors: 0, blocked: 1 },
         };
-        let out = std::env::var_os("COGNAC_PANEL_PICTURES");
-        if out.is_some() {
-            // The pictures in COGNAC_LANGUAGE's language, as the panel's.
-            larp_core::i18n::initialize(None);
-        }
         let mut canvas = None;
         for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
             let layout = Layout::for_output((w, h));

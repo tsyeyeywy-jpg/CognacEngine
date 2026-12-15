@@ -111,7 +111,16 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+advisor"]),
             (
                 "look.section.panels",
-                &["*diagnosis", "+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
+                &[
+                    "*diagnosis",
+                    "+panel_shown",
+                    "game_clock",
+                    "+perf_overlay",
+                    "+panel_corner",
+                    "+panel_scale",
+                    "+panel_opacity",
+                    "+panel_color",
+                ],
             ),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
@@ -1891,7 +1900,7 @@ mod tests {
     fn the_panels_section_begins_with_what_limits_the_frame_rate() {
         let hud = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.hud").expect("the panels' tab");
         let panels = hud.1.iter().find(|(title, _)| *title == "look.section.panels").expect("the panels' section").1;
-        assert_eq!(panels[..2], ["*diagnosis", "+panel_shown"], "beside the panel that measures it");
+        assert_eq!(panels[..3], ["*diagnosis", "+panel_shown", "game_clock"], "beside the panel that shows them");
     }
 
     #[test]

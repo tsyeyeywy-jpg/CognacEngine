@@ -64,6 +64,8 @@ use std::time::{Duration, Instant};
 
 use larp_loader::callhook::{self, Regs};
 
+pub mod clock;
+
 /// Whether the fix is on where the settings file and `COGNAC_WEATHER_FIX`
 /// say nothing. Off: no run on a save that has the stuck weather is known
 /// yet (see `docs/weather.md`).
@@ -215,6 +217,7 @@ pub fn saved(container: &str) {
 /// `base` is the mapped title image of `size` bytes; no title thread runs
 /// yet.
 pub unsafe fn install(blake3_hex: &str, base: usize, size: usize) {
+    clock::place(blake3_hex, base);
     // SAFETY: the caller's promise.
     PLACED.store(unsafe { place(on(), blake3_hex, base, size) }, Relaxed);
 }
@@ -261,6 +264,15 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize, size: usize) -> u8 
 /// bytes, what the displacement must reach, and what it is.
 type Use = (usize, usize, usize, &'static [u8], usize, &'static str);
 
+/// Where the displacement of the instruction of `used` reaches, from the
+/// bytes `got` in its place; `None` if another instruction is there.
+fn reaches(got: &[u8], &(at, len, disp, op, ..): &Use) -> Option<usize> {
+    (got.len() == len && got.starts_with(op)).then(|| {
+        let d = i32::from_le_bytes([got[disp], got[disp + 1], got[disp + 2], got[disp + 3]]);
+        (at as i64 + len as i64 + i64::from(d)) as usize
+    })
+}
+
 const USES: [Use; 22] = [
     (0x237_0f62, 7, 2, &[0x80, 0x3d], FROZEN, "the update's frozen test"),
     (0x237_0f9b, 7, 2, &[0x83, 0x3d], FORCED_TYPE, "the update's forced type test"),
@@ -306,11 +318,9 @@ unsafe fn checks(base: usize, size: usize) -> Result<(), String> {
         // SAFETY: inside the mapped image (checked against its size).
         (at.checked_add(len)? <= size).then(|| unsafe { std::slice::from_raw_parts((base + at) as *const u8, len) })
     };
-    for (at, len, disp, op, want, what) in USES.into_iter().chain([UNLOCK_JUMP]) {
-        let got = bytes(at, len).filter(|b| b.starts_with(op)).map(|b| {
-            let d = i32::from_le_bytes([b[disp], b[disp + 1], b[disp + 2], b[disp + 3]]);
-            (at as i64 + len as i64 + i64::from(d)) as usize
-        });
+    for used in USES.iter().chain([&UNLOCK_JUMP]) {
+        let &(at, len, .., want, what) = used;
+        let got = bytes(at, len).and_then(|b| reaches(b, used));
         if got != Some(want) {
             return Err(format!("{what} at title+{at:#x} does not reach title+{want:#x} ({got:x?})"));
         }

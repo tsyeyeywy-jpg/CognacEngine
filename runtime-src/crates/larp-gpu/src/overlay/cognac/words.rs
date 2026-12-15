@@ -189,6 +189,27 @@ mod tests {
         }
     }
 
+    /// The title's clock stands between two words of the panel's first line.
+    #[test]
+    fn the_games_clock_fits_the_first_line_in_every_language() {
+        const BETWEEN: usize = 39;
+        const WEATHER: [&str; 11] = [
+            "clear", "cloudy", "overcast", "haze", "fog", "drizzle", "rain", "heavy_rain", "thunderstorm", "tropical_storm", "hurricane",
+        ];
+        let mut said = in_every_language("f9.clock.none", &[]);
+        said.extend(in_every_language("f9.clock", &["14:35"]));
+        for weather in WEATHER {
+            let words = in_every_language(&format!("f9.weather.{weather}"), &[]);
+            for ((language, line), (_, word)) in in_every_language("f9.clock.weather", &["14:35"]).into_iter().zip(words) {
+                said.push((language, line.replace("{1}", &word)));
+            }
+        }
+        for (language, line) in said {
+            assert!(line.contains("14:35") || !line.contains('{'), "{language}: {line}");
+            assert!(display_width(&line) <= BETWEEN, "{language}: {} columns: {line}", display_width(&line));
+        }
+    }
+
     /// The lines of `text` in the classic menu, `columns` wide, broken as its
     /// own `wrap` breaks them: between words, and a word longer than a line
     /// anywhere.

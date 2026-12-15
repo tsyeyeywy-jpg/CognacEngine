@@ -122,6 +122,7 @@ impl Recorder {
             counted: lows.is_some(),
 
             height,
+            clock: None,
         }
     }
 }
@@ -154,6 +155,7 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
+        s.clock = super::perf::game_clock();
         let mut canvas = small::paint(&s, s.height);
         shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
@@ -256,6 +258,9 @@ mod tests {
         let Some(dir) = std::env::var_os("COGNAC_PANEL_PICTURES") else {
             return;
         };
+        // In COGNAC_LANGUAGE's language, as the panel's.
+        larp_core::i18n::initialize(None);
+        let rain = larp_core::i18n::text("f9.weather.rain");
         for (w, h) in [
             (1280u32, 720u32),
             (1920, 1080),
@@ -271,6 +276,7 @@ mod tests {
                 screen_fps: 120.0,
                 counted: true,
                 height: h,
+                clock: Some(larp_core::i18n::format("f9.clock.weather", &[&"14:35", &rain])),
             };
             let mut canvas = small::paint(&s, h);
             shade(&mut canvas.px, canvas.w, |_| {

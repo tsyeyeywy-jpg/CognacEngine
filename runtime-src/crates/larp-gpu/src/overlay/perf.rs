@@ -126,6 +126,20 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
     }
 }
 
+/// Who knows the title's clock (`larp_hle::weather::clock`): asked by the threads that paint the
+/// panels, never by one that draws frames.
+static GAME_CLOCK: std::sync::OnceLock<fn() -> Option<String>> = std::sync::OnceLock::new();
+
+/// The panels' line with the title's clock and weather comes from `source` from here on; `None` of
+/// its: there is no line.
+pub fn game_clock_from(source: fn() -> Option<String>) {
+    let _ = GAME_CLOCK.set(source);
+}
+
+pub(super) fn game_clock() -> Option<String> {
+    GAME_CLOCK.get().and_then(|line| line())
+}
+
 /// Swap chain presents so far, on either path (the title's frames, and
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);

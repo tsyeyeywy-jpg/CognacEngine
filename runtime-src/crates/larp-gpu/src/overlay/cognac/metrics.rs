@@ -56,6 +56,9 @@ pub(super) struct Pipeline {
 
 pub(super) struct Snapshot {
     pub(super) timing: Timings,
+    /// The title's clock and weather, if the settings ask for them
+    /// (`game_clock`).
+    pub(super) clock: Option<String>,
     /// What limits the frame rate.
     pub(super) limit: Verdict,
     /// The memory left, and the frames a wait for a pipeline held up.
@@ -109,6 +112,7 @@ impl System {
         };
         Snapshot {
             timing,
+            clock: crate::overlay::perf::game_clock(),
             limit,
             left: notice::memory(),
             held_up: notice::held_up(),

@@ -110,6 +110,9 @@ pub enum Target {
     /// The title's stuck weather put right (`larp_hle::weather`): 0 off,
     /// 1 on.
     WeatherFix,
+    /// The title's clock and weather in the performance panels
+    /// (`larp_hle::weather::clock`): 0 off, 1 on.
+    GameClock,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -150,7 +153,7 @@ impl Target {
             Target::FirstPerson => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
-            Target::WeatherFix => Some("off"),
+            Target::WeatherFix | Target::GameClock => Some("off"),
         }
     }
 
@@ -179,6 +182,7 @@ impl Target {
             | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
+            | Target::GameClock
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
@@ -794,6 +798,19 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("COGNAC_WEATHER_FIX"),
     },
+    // Off until the line was seen in the game: it only reads, but the
+    // weather's place in the title's memory is another project's finding.
+    // Once a run shows the right time and weather, it can go on with F9.
+    Setting {
+        key: "game_clock",
+        page: Page::Picture,
+        label: "Game clock and weather (F9)",
+        about: "The game's time of day and weather in the top line of the F9 panel. They are only read, at most once a second. Game build 1.0.2.1 only.",
+        target: Target::GameClock,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "scaling_mode",
         page: Page::Picture,
@@ -1066,6 +1083,15 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+
+    #[test]
+    fn the_game_clock_is_a_switch_that_is_off_works_at_once_and_has_no_variable() {
+        let s = SETTINGS.iter().find(|s| s.key == "game_clock").expect("game_clock is no option");
+        assert_eq!((s.target, s.env, s.when), (Target::GameClock, None, When::Now));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(s.target.layer_default(), Some("off"));
+        assert!(!s.target.in_block());
     }
 }
 

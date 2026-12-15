@@ -15,6 +15,9 @@ pub(super) struct Snapshot {
     /// Whether any frame counts yet (until then the figures show "--").
     pub(super) counted: bool,
     pub(super) height: u32,
+    /// The title's clock and weather, if the settings ask for them (`game_clock`): put in by the
+    /// thread that paints.
+    pub(super) clock: Option<String>,
 }
 
 // Palette (sRGB 0..255), the settings menu's.

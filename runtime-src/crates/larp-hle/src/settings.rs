@@ -368,6 +368,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::LensFlares
         | Target::AnisotropyAll
         | Target::TexturePace
+        | Target::GameClock
         | Target::WeatherFix => switch_value(&text),
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
@@ -453,6 +454,7 @@ fn env_values(s: &Setting) -> String {
         | Target::LensFlares
         | Target::AnisotropyAll
         | Target::TexturePace
+        | Target::GameClock
         | Target::WeatherFix => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
         Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
@@ -502,6 +504,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
+        Target::GameClock => crate::weather::clock::set(value == Some(1.0)),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -563,6 +566,7 @@ fn ours_status(target: Target) -> String {
         Target::TexturePace => pace::status(live()),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::GameClock => crate::weather::clock::status(),
         Target::Language
         | Target::CopyEarly
         | Target::MipsEarly
@@ -1156,6 +1160,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
+            | Target::GameClock
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
@@ -1220,6 +1225,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
+            | Target::GameClock
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
