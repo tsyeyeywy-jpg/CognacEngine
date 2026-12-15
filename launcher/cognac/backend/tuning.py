@@ -196,7 +196,9 @@ def build_plan(pc: dict, settings: dict, data: dict) -> dict:
         ram = (pc.get("ram") or {}).get("total_gb")
         threads = (pc.get("cpu") or {}).get("threads")
     wish = data["wish"]
-    target = wish["target"] or next((key for key, value in machine.OUTPUTS.items() if value == values_now.get("output")), None)
+    held = values_now.get("output")
+    held = machine.NEAREST_OUTPUT.get(held, held)       # (a size no runtime has: the plan is for the nearest one)
+    target = wish["target"] or next((key for key, value in machine.OUTPUTS.items() if value == held), None)
     cap = wish["fps_cap"] if wish["fps_cap"] is not None else (
         int(values_now["cap"]) if str(values_now.get("cap", "")).isdigit() else None)
     advice = machine.recommend(adapter, ram, target, runtime, goal=wish["goal"], fps_cap=cap,
@@ -209,6 +211,8 @@ def build_plan(pc: dict, settings: dict, data: dict) -> dict:
         if old == new:
             continue
         why = WHY_FIXED.get(key) or next((reasons[name]["text"] for name in WHY.get(key, ("basis",)) if name in reasons), "")
+        if key == "output":
+            why = machine.output_missing(old) or why
         changes.append({"key": key, "label": LABELS.get(key) or (features.ROWS[key]["label"] if key in features.ROWS else key),
                         "old": old, "old_text": value_text(key, old, values_now), "new": new,
                         "new_text": value_text(key, new, after), "why": why, "restart": True,
@@ -453,8 +457,8 @@ def launch_check(ctx) -> dict:
         if refused is not None:
             state, why = "differs", (f"В файле значение не из списка ({refused['value']}): страница показывает значение по "
                                      "умолчанию, а запуск с таким файлом остановится.")
-        elif passed is None and to is not None and why:
-            state = "off"
+        elif why and to is not None:
+            state = "off" if passed is None else "differs"      # (passed on, and the runtime does nothing with it)
         last = then.get(variable) if variable else None
         rows.append({"key": key, "label": label, "page": shown.get(key), "page_text": value_text(key, shown.get(key), shown),
                      "file": in_file if refused is None else refused["value"],
@@ -471,7 +475,8 @@ def launch_check(ctx) -> dict:
     for key, variable, _make in features.BASE:
         value = expected["env"].get(variable)
         add(key, LABELS.get(key, key), variable, f"{variable}={value}" if value is not None else None,
-            "" if value is not None else "переменная не задаётся при этом значении", variable, value)
+            ((machine.output_missing(value) or "") if key == "output" else "") if value is not None
+            else "переменная не задаётся при этом значении", variable, value)
     by_note = {note.split("=")[0]: note for note in notes}
     for row in features.OPTIONAL:
         key = row["key"]
@@ -503,10 +508,11 @@ def launch_check(ctx) -> dict:
                 "differs": [{"label": row["label"], "now": row["start"], "then": row["last"]}
                             for row in compared if row["last_state"] == "differs"]}
     scale = str(shown.get("scale", "")).replace(".", ",")
+    missing = machine.output_missing(expected.get("output"))
     return {"active": True, "root": root, "rows": rows, "output": expected.get("output"), "render": size,
-            "effective": (f"До Cognac.exe дойдёт: вывод {str(expected.get('output')).replace('x', '×')}, "
-                          + (f"рендер {size.replace('x', '×')} (масштаб {scale}, {value_text('upscaler', shown.get('upscaler'))})"
-                             if size else "рендер игры (масштабирование выключено)") + "."),
+            "effective": missing or (f"До Cognac.exe дойдёт: вывод {str(expected.get('output')).replace('x', '×')}, "
+                                     + (f"рендер {size.replace('x', '×')} (масштаб {scale}, {value_text('upscaler', shown.get('upscaler'))})"
+                                        if size else "рендер игры (масштабирование выключено)") + "."),
             "mode": "Запуск из лаунчера всегда идёт в режиме профиля (-CognacMode): значения берутся из "
                     "cognac-settings.json и побеждают user.env.",
             "command": command, "set": words, "preset": expected["preset"],

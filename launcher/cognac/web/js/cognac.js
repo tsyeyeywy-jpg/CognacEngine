@@ -41,6 +41,9 @@ const pretty = {"series-s":"Series S","series-x":"Series X",metro:"Город ·
   performance:"Производительность",stable25:"Стабильные 25 FPS",city:"City (прежний)",classic:"Classic (прежний)",
   windowed:"В окне",borderless:"Без рамки",auto:"Авто",mnk:"Клавиатура",pad:"Геймпад",
   keys:"Клавиши",xbox:"Xbox",playstation:"PlayStation",off:"Выкл",dlss:"DLSS",fsr:"FSR","2x":"2×"};
+// A size the script takes and no Cognac runtime has (backend/machine.py NEAREST_OUTPUT): offered no more; a settings
+// file that holds it keeps it, with the words.
+const gone = {output:{"1600x900":"1920 × 1080"}};
 const field = (h,label,note,control,extra) => h("div",{class:"ve-row"},
   h("div",{class:"ve-copy"},h("strong",label),h("small",note),extra||null),control);
 const valueName = (key,list,x) => list.join("")==="01"?(x==="1"?"Вкл":"Выкл"):pretty[x]||x;
@@ -187,11 +190,12 @@ export async function options(el,ctx) {
       actions:ui.button({label:"Безопасный запуск",size:"s",onClick:()=>safeStart(api,ui)})}));
     for(const key of keys) {
       let [name,note]=labels[key];
-      const options=data.choices[key], disabled=(key==="preset" && v.upscaler!=="dlss") ||
+      const lost=gone[key]||{}, options=data.choices[key].filter(x=>!lost[x]||x===v[key]), disabled=(key==="preset" && v.upscaler!=="dlss") ||
         (["scale","sharp"].includes(key) && v.upscaler==="off");
-      if (key==="scale" && !disabled) {
+      if (key==="scale" && !disabled && !gone.output[v.output]) {
         note+=" Примерно "+v.output.split("x").map(n=>Math.round(+n*+v.scale/16)*16).join(" × ")+" пикселей.";
       }
+      if (lost[v[key]]) note="Размера "+v[key].replace("x"," × ")+" нет ни у одного рантайма Cognac: игра запустится со своим размером. Ближайший из доступных — "+lost[v[key]]+".";
       if (key==="sharp" && v.detail==="1") note+=" Сейчас включён фильтр City Detail: резкость почти не действует.";
       // Two sharpening filters read the same number differently (RCAS 1 is about NIS 0.4). When the number held was
       // made for the other filter the matching one is OFFERED here; it is set only by this button.

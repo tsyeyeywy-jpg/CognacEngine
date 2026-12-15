@@ -158,6 +158,36 @@ class TheReferencePc(Case):
         self.assertEqual(check["problems"], [])
 
 
+class ASizeNoRuntimeHas(Case):
+    """A settings file of before may hold 1600x900: every page works with it, the file stays as it is until the player
+    changes it, and the nearest size is offered with the true reason."""
+
+    def test_every_cognac_page_works_with_it(self):
+        for pc in ("rtx3060", "rtx4060", "integrated", "radeon"):
+            with self.subTest(pc=pc):
+                ctx, root = self.make(pc, settings=dict(OWNER, output="1600x900"))
+                before = self.on_disk(root)
+                plan = tuning.answer(ctx)["plan"]
+                change = next(c for c in plan["changes"] if c["key"] == "output")
+                self.assertEqual((change["old"], change["new"], plan["target"]), ("1600x900", "1920x1080", "1080p"))
+                self.assertIn("Размера вывода 1600×900 нет ни у одного рантайма", change["why"])
+                check = runtimes._ve_check(ctx)
+                self.assertEqual(check["recommended"]["output"], "1920x1080")
+                self.assertEqual([a["id"] for a in runtimes.notices(ctx)["alerts"] if a["when"] == "before"
+                                  and a["id"].startswith("output")], ["output-unknown"])
+                self.assertEqual(self.on_disk(root), before, "nothing is written for the player")
+
+    def test_the_launch_check_and_the_first_page_do_not_promise_it(self):
+        ctx, _root = self.make("rtx4060", settings=dict(OWNER, output="1600x900"))
+        found = tuning.launch_check(ctx)
+        row = next(r for r in found["rows"] if r["key"] == "output")
+        self.assertEqual((row["start"], row["state"]), ("COGNAC_RESOLUTION=1600x900", "differs"))
+        self.assertIn("Ближайший из доступных — 1920×1080", row["why"])
+        self.assertIn("игра запустится со своим размером", found["effective"])
+        told = runtimes.package_describe(ctx)
+        self.assertEqual((told["output"], told["render"], told["summary"][2]), (None, None, "DLSS, пресет K, вывод выберет игра"))
+
+
 class OtherCards(Case):
     def test_an_rtx_4060_8_gb_is_named_itself_on_every_cognac_page(self):
         for name in ("rtx4060", "rtx4060-laptop"):

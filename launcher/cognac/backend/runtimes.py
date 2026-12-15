@@ -1504,10 +1504,14 @@ def _ve_profiles(root) -> list:
     return _ve_choices(root)["profile"]
 
 
+def _machine():
+    """backend/machine.py: the words and the lists every Cognac page shares."""
+    return common.load_by_path("cognac_machine", os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.py"))
+
+
 def _ve_profile_name(profile: str) -> str:
     """A profile by the name the pages give it."""
-    machine = common.load_by_path("cognac_machine", os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.py"))
-    return machine.PROFILE_NAMES.get(profile) or {"metro-plus": "Metro+ 2К"}.get(profile, profile)
+    return _machine().PROFILE_NAMES.get(profile) or {"metro-plus": "Metro+ 2К"}.get(profile, profile)
 
 
 def package_describe(ctx) -> dict | None:
@@ -2027,8 +2031,9 @@ class CognacRuntime:
         """What a start of this package gives the runtime, in the fields the pages show: the first page before a
         start and the run's own record are this one answer, made of the same prediction as the command
         (backend/features.py predict). A size is [width, height]; `render` is None where the title picks its own
-        (the upscaler is off). `summary`: the first page's line, part by part, and the other words of a page
-        (`upscaler_text`, `smoothing`) in Russian, as all a Cognac package says."""
+        (the upscaler is off), and so is `output` at a size no runtime has. `summary`: the first page's line, part
+        by part, and the other words of a page (`upscaler_text`, `smoothing`) in Russian, as all a Cognac package
+        says."""
         root = record["path"]
         raw = dict(_ve_file(root)["raw"])
         declared = _ve_declared(root)
@@ -2038,13 +2043,14 @@ class CognacRuntime:
         multiplier = passed.get("COGNAC_FRAME_GENERATION", "off")
         generated = int(multiplier[:-1]) if multiplier != "off" else 0
         generator = passed.get("COGNAC_FRAME_GENERATOR")
-        output = [int(side) for side in cfg["output"].split("x")]
-        size = features.render_size(cfg["output"], cfg["scale"]) if cfg["upscaler"] != "off" else None
+        known = cfg["output"] not in _machine().NEAREST_OUTPUT
+        output = [int(side) for side in cfg["output"].split("x")] if known else None
+        size = features.render_size(cfg["output"], cfg["scale"]) if known and cfg["upscaler"] != "off" else None
         render = [int(side) for side in size.split("x")] if size else None
         upscaler = {"dlss": f"DLSS, пресет {cfg['preset']}", "fsr": "FSR"}.get(cfg["upscaler"], "апскейлер игры")
         words = [{"series-s": "Series S", "series-x": "Series X"}[cfg["console"]], f"профиль «{_ve_profile_name(cfg['profile'])}»",
                  f"{upscaler}: {render[0]}×{render[1]} → {output[0]}×{output[1]}" if render
-                 else f"{upscaler}, вывод {output[0]}×{output[1]}"]
+                 else f"{upscaler}, вывод " + (f"{output[0]}×{output[1]}" if output else "выберет игра")]
         if generated:
             words.append(f"генерация кадров {generated}×"
                          + (f" ({features.VALUE_NAMES['fg_gen'].get(generator, generator)})" if generator else ""))

@@ -47,6 +47,10 @@ UNKNOWN = "неизвестно"
 # holds them together).
 OUTPUTS = {"1080p": "1920x1080", "1440p": "2560x1440", "4k": "3840x2160"}
 OUTPUT_NAMES = {"1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K", "1600x900": "900p"}
+# A size the launch script takes and no Cognac runtime has (it passes over such a COGNAC_RESOLUTION, and the title
+# keeps its own size): {size: the nearest one there is}. The pages offer it no more; a settings file of before that
+# holds it still starts, and the player is told.
+NEAREST_OUTPUT = {"1600x900": "1920x1080"}
 SCALES = ("0.333", "0.375", "0.42", "0.45", "0.5", "0.58", "0.667", "1")
 CAPS = (25, 30, 40, 60, 120)
 GOALS = ("smooth", "balance", "quality")
@@ -532,6 +536,15 @@ def normal_output(target: object) -> str | None:
     return OUTPUTS.get(text) or (text if text in OUTPUT_NAMES else None)
 
 
+def output_missing(output: object) -> str | None:
+    """What a page says of an output no runtime has (NEAREST_OUTPUT), with the nearest one; None for any other."""
+    nearest = NEAREST_OUTPUT.get(str(output or ""))
+    if nearest is None:
+        return None
+    return (f"Размера вывода {str(output).replace('x', '×')} нет ни у одного рантайма Cognac: игра запустится со своим "
+            f"размером. Ближайший из доступных — {nearest.replace('x', '×')}.")
+
+
 def cap_for(wanted: object, refresh: object = None) -> int:
     """The runtime's frame cap for a wish: the nearest of its own (25, 30, 40, 60, 120) not above it; 60 without a
     wish, or the largest not above the monitor's refresh rate when that is lower."""
@@ -669,6 +682,8 @@ def recommend(adapter: dict | None, ram_gb: object = None, target: object = None
     goal = goal if goal in GOALS else "quality"
     output = normal_output(target) or output_for(display) or "1920x1080"
     outputs = _list(runtime.get("outputs")) or list(OUTPUT_NAMES)
+    unknown = output_missing(output)
+    output = NEAREST_OUTPUT.get(output, output)
     if output not in outputs:
         output = "1920x1080"
     upscalers = _list(runtime.get("upscalers")) or ["dlss", "fsr", "off"]
@@ -680,6 +695,8 @@ def recommend(adapter: dict | None, ram_gb: object = None, target: object = None
     def say(key: str, text: str, tone: str | None = None) -> None:
         reasons.append({"key": key, "text": text, "tone": tone})
 
+    if unknown:
+        say("output", unknown, "warn")
     cls = (adapter or {}).get("class")
     vram = _number((adapter or {}).get("vram_gb"))
     kind = (adapter or {}).get("kind")
@@ -852,9 +869,9 @@ UPSCALER_NAMES = {"dlss": "DLSS", "fsr": "FSR"}
 
 def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: dict | None = None) -> list[dict]:
     """What a page must say prominently: [{id, level ("bad" | "warn"), when ("before" | "after"), text, action}].
-    Before a start: the upscaler the settings name whose library is not installed, did not pass its SHA-256 check,
-    or cannot work on the selected card: the game would start with the title's own scaling, soft and without
-    sharpening. After a run: the runtime's own log saying the upscaler was not found, or never upscaled a frame."""
+    Before a start: an output no runtime has (the title would keep its own); the upscaler the settings name whose
+    library is not installed, did not pass its SHA-256 check, or cannot work on the selected card: the game would
+    start with the title's own scaling, soft and without sharpening. After a run: the runtime's own log saying the upscaler was not found, or never upscaled a frame."""
     runtime, log = _dict(runtime), _dict(log)
     out: list[dict] = []
     if not runtime.get("active"):
@@ -862,6 +879,10 @@ def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
     chosen = _dict(runtime.get("values")).get("upscaler")
     name = UPSCALER_NAMES.get(chosen)
     to_components = {"page": "components", "label": "Компоненты"}
+    unknown = output_missing(_dict(runtime.get("values")).get("output"))
+    if unknown:
+        out.append({"id": "output-unknown", "level": "warn", "when": "before", "text": unknown,
+                    "action": {"page": "graphics", "label": "Графика"}})
     if name:
         state = _dict(runtime.get("files_state")).get(chosen) or ("ok" if _dict(runtime.get("files")).get(chosen) else "missing")
         if state == "missing":

@@ -894,7 +894,7 @@ export default {
         }
         pictureBody.append(h("p", { class: "home-picture__source" }, from),
         ui.kv([
-          [t("Output"), fmt.resolution(d.output)],
+          [t("Output"), !d.output && pack ? "размер выбирает игра" : fmt.resolution(d.output)],
           [t("Render"), !d.render && pack ? "размер выбирает игра" : fmt.resolution(d.render),
             known(d.scale) ? t`scale ${fmt.num(d.scale, 3, { trim: true })}` : null],
           [t("Scaling"), d.words || upscalerName(fmt, d.upscaler)],

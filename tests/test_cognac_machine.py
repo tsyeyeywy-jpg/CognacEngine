@@ -383,6 +383,26 @@ class Recommendation(unittest.TestCase):
             scales[goal] = found["values"]["scale"]
         self.assertEqual(scales, {"quality": "0.667", "balance": "0.58", "smooth": "0.5"})
 
+    def test_a_size_no_runtime_has_gets_the_nearest_one_and_is_told(self):
+        # 1600x900 stands in the launch script's list and in settings files of before; no runtime has it.
+        held = dict(RUNTIME, values=dict(RUNTIME["values"], output="1600x900"))
+        for name in ("rtx3060", "rtx4060", "rtx4060-laptop", "arc", "radeon"):
+            for target in (None, "1600x900"):
+                answer = pc(name, runtime=held, target=target)
+                advice = answer["recommendation"]
+                self.assertEqual((advice["output"], advice["values"]["output"]), ("1920x1080", "1920x1080"), name)
+                why = next(reason["text"] for reason in advice["reasons"] if reason["key"] == "output")
+                self.assertIn("Размера вывода 1600×900 нет", why)
+                told = [a for a in answer["alerts"] if a["id"] == "output-unknown"]
+                self.assertEqual([(a["level"], a["when"], a["action"]["page"]) for a in told], [("warn", "before", "graphics")])
+                self.assertIn("Ближайший из доступных — 1920×1080", told[0]["text"])
+        for output in machine.OUTPUTS.values():
+            self.assertIsNone(machine.output_missing(output))
+            fine = pc("rtx4060", runtime=dict(RUNTIME, values=dict(RUNTIME["values"], output=output)))
+            self.assertEqual(fine["recommendation"]["output"], output, "a size there is stays the player's")
+            self.assertEqual([a for a in fine["alerts"] if a["id"] == "output-unknown"], [])
+        self.assertEqual(set(machine.NEAREST_OUTPUT.values()) - set(machine.OUTPUTS.values()), set())
+
     def test_the_frame_cap_is_a_target_not_a_measurement(self):
         card = pc("rtx4060", runtime=RUNTIME)["adapter"]
         self.assertEqual(machine.cap_for(None, 144), 60)
