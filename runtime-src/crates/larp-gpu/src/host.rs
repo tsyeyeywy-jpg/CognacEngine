@@ -18214,6 +18214,7 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
+        let picture = [width, height];
         // A picture smaller than its full-screen window: the swap chain takes
         // the window's size and the planes are scaled up into it by the
         // layer ([`window_fit`]). Not under frame generation, which makes
@@ -18262,6 +18263,21 @@ impl Host {
                 }
             }
         }
+        // For the log: the sizes the picture goes by, as this present has
+        // them. (A minimised window has none and shows nothing.)
+        crate::planes::look(|| {
+            let hwnd = p.hwnd.0 as isize;
+            let client = client_size(hwnd).filter(|&(w, h)| w != 0 && h != 0)?;
+            Some(crate::planes::Way {
+                plane: own.into(),
+                picture,
+                buffers: [width, height],
+                client: client.into(),
+                screen: monitor_size(hwnd).unwrap_or_default().into(),
+                copied: whole,
+                over: over.first().map(|plane| [plane.2, plane.3]),
+            })
+        });
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);

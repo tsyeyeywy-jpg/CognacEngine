@@ -437,6 +437,176 @@ fn maps_interface(blend: bool, hud_layout: bool, native: Option<(u32, u32)>, siz
     blend && !hud_layout && native == Some((size[0], size[1]))
 }
 
+/// The sizes a picture goes by on its way to the window, at one present
+/// ([`look`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Way {
+    /// The base plane's: the title's back buffer.
+    pub(crate) plane: [u32; 2],
+    /// The picture's: the selected output size or the largest plane's.
+    pub(crate) picture: [u32; 2],
+    /// The swap chain's buffers'.
+    pub(crate) buffers: [u32; 2],
+    /// The window's client area's and its screen's, in their own pixels; a
+    /// screen that is not known is 0.
+    pub(crate) client: [u32; 2],
+    pub(crate) screen: [u32; 2],
+    /// The base plane is copied into the buffer, not drawn ([`record`]).
+    pub(crate) copied: bool,
+    /// The first plane laid over it, the title's interface. (Drawn with the
+    /// bilinear filter: of another size than the buffer, it is softened.)
+    pub(crate) over: Option<[u32; 2]>,
+}
+
+/// How the base plane fills the swap chain's buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fill {
+    Copied,
+    /// Drawn at its own size, texel for texel (an exposure offset is on).
+    Drawn,
+    /// Scaled up ([`scales_up`]).
+    CatmullRom,
+    /// Scaled with one bilinear sample.
+    Bilinear,
+}
+
+/// How the window shows the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// Pixel for pixel.
+    Whole,
+    /// Stretched by DXGI (`DXGI_SCALING_STRETCH`) because the borderless
+    /// window is kept a row short of its screen (`host::switch_borderless`):
+    /// 1440 rows into 1439, so most of the screen is a mix of two rows.
+    RowShort,
+    /// Stretched by DXGI.
+    Stretched,
+}
+
+impl Way {
+    /// `area`: the part of the buffer the base plane is drawn over.
+    fn fill(&self, area: [f32; 2]) -> Fill {
+        let [width, height] = self.plane;
+        if self.copied {
+            Fill::Copied
+        } else if scales_up(false, [u64::from(width), u64::from(height)], area) {
+            Fill::CatmullRom
+        } else if same_size(area, self.plane) {
+            Fill::Drawn
+        } else {
+            Fill::Bilinear
+        }
+    }
+
+    fn shown(&self) -> Shown {
+        if self.client == self.buffers {
+            Shown::Whole
+        } else if self.client[0] == self.screen[0] && self.client[1] + 1 == self.screen[1] {
+            Shown::RowShort
+        } else {
+            Shown::Stretched
+        }
+    }
+
+    /// The log's line. `area` as in [`Way::fill`].
+    fn line(&self, area: [f32; 2]) -> String {
+        let size = |[width, height]: [u32; 2]| format!("{width}x{height}");
+        let (fill, shown) = (self.fill(area), self.shown());
+        let scaled = matches!(fill, Fill::CatmullRom | Fill::Bilinear);
+        let resampled = match (scaled, shown != Shown::Whole) {
+            (false, false) => "is not resampled",
+            (true, true) => "is resampled twice",
+            _ => "is resampled once",
+        };
+        let fill = match fill {
+            Fill::Copied => "copied into the swap chain",
+            Fill::Drawn => "drawn into the swap chain at its own size",
+            Fill::CatmullRom => "scaled up into the swap chain with Catmull-Rom",
+            Fill::Bilinear => "scaled into the swap chain with the bilinear filter",
+        };
+        let bars = if self.copied || same_size(area, self.buffers) {
+            String::new()
+        } else {
+            format!(" ({:.0}x{:.0} of it, between bars)", area[0], area[1])
+        };
+        let shown = match shown {
+            Shown::Whole => "shown pixel for pixel".to_owned(),
+            Shown::RowShort => format!(
+                "stretched by DXGI into a window one row short of its {} screen (COGNAC_BORDERLESS_EXACT=1 covers all \
+                 of it)",
+                size(self.screen)
+            ),
+            Shown::Stretched => "stretched by DXGI into the window".to_owned(),
+        };
+        let over = self.over.map(|over| format!(", interface {}", size(over))).unwrap_or_default();
+        format!(
+            "present: the picture {resampled} on its way to the window: {fill}{bars}, {shown} (plane {}{over}, picture \
+             {}, swap chain {}, window {})",
+            size(self.plane),
+            size(self.picture),
+            size(self.buffers),
+            size(self.client)
+        )
+    }
+}
+
+/// Whether a draw over `area` gives each texel of `size` a pixel.
+fn same_size(area: [f32; 2], size: [u32; 2]) -> bool {
+    (0..2).all(|i| (area[i] - size[i] as f32).abs() < 0.5)
+}
+
+/// Presents from one look at the way to the next: half a second at 60 a
+/// second, and no work of ours between.
+const LOOK_EVERY: u32 = 30;
+
+/// Lines a run says of the way at most.
+const MOST_WAYS: u32 = 16;
+
+/// The way at the last look, and the one the log was told last.
+struct Told {
+    seen: Option<Way>,
+    said: Option<Way>,
+    lines: u32,
+}
+
+impl Told {
+    const NEW: Told = Told { seen: None, said: None, lines: 0 };
+
+    /// One look. Whether `way` is news: it is where the look before had it
+    /// too (a window that is being dragged has another size each time) and
+    /// the last line did not.
+    fn news(&mut self, way: Way) -> bool {
+        let holds = self.seen.replace(way) == Some(way);
+        let news = holds && self.said != Some(way) && self.lines < MOST_WAYS;
+        if news {
+            self.said = Some(way);
+            self.lines += 1;
+        }
+        news
+    }
+}
+
+/// At each present: INFO, in every build, once and at each change that
+/// lasts, how the picture gets from the title's back buffer to the window's
+/// pixels, and how many times it is resampled on that way. A second resample
+/// softens the whole picture behind the upscaler's back, and was in no log:
+/// the title's plane was named for an ultrawide output alone, and a window a
+/// row short of its screen nowhere. `way` is asked at every
+/// [`LOOK_EVERY`]th present, and has none while the window shows nothing.
+pub(crate) fn look(way: impl FnOnce() -> Option<Way>) {
+    static PRESENTS: AtomicU32 = AtomicU32::new(0);
+    static TOLD: Mutex<Told> = Mutex::new(Told::NEW);
+    if !PRESENTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(LOOK_EVERY) {
+        return;
+    }
+    let Some(way) = way() else { return };
+    if TOLD.lock().unwrap_or_else(|e| e.into_inner()).news(way) {
+        // As `record` draws it.
+        let area = aspect_viewport(way.buffers).map_or(way.buffers.map(|side| side as f32), |of| [of.Width, of.Height]);
+        tracing::info!("{}", way.line(area));
+    }
+}
+
 pub(crate) fn record(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -550,6 +720,91 @@ mod tests {
         assert!(!scales_up(false, [3840, 2160], [2560.0, 1440.0]));
         assert!(!scales_up(false, [1920, 1080], [2560.0, 1080.0]));
         assert!(!scales_up(false, [0, 0], [2560.0, 1440.0]));
+    }
+
+    const QHD: [u32; 2] = [2560, 1440];
+    const FHD: [u32; 2] = [1920, 1080];
+
+    /// The required mode: 2560x1440 all the way.
+    const STRAIGHT: Way = Way { plane: QHD, picture: QHD, buffers: QHD, client: QHD, screen: QHD, copied: true, over: None };
+
+    /// A way's line, its plane drawn over what `record` draws it over.
+    fn line(way: Way) -> String {
+        let area = aspect_viewport_for(way.buffers, way.client);
+        way.line(area.map_or(way.buffers.map(|side| side as f32), |of| [of.Width, of.Height]))
+    }
+
+    #[test]
+    fn a_picture_of_the_windows_size_is_not_resampled() {
+        assert_eq!(
+            line(STRAIGHT),
+            "present: the picture is not resampled on its way to the window: copied into the swap chain, shown pixel \
+             for pixel (plane 2560x1440, picture 2560x1440, swap chain 2560x1440, window 2560x1440)"
+        );
+        // An exposure offset draws it, each texel on its pixel.
+        let exposed = line(Way { copied: false, ..STRAIGHT });
+        assert!(exposed.contains("is not resampled") && exposed.contains("drawn into the swap chain at its own size, shown"), "{exposed}");
+        // The interface's own plane is named beside the title's.
+        let with = line(Way { over: Some(FHD), ..STRAIGHT });
+        assert!(with.contains("(plane 2560x1440, interface 1920x1080, picture 2560x1440,"), "{with}");
+    }
+
+    #[test]
+    fn each_resample_on_the_way_to_the_window_is_counted_and_named() {
+        // 1080p on a 1440p screen, scaled up by the layer (`window_fit`).
+        let fitted = line(Way { plane: FHD, picture: FHD, copied: false, ..STRAIGHT });
+        assert!(fitted.contains("is resampled once") && fitted.contains("scaled up into the swap chain with Catmull-Rom, shown pixel"), "{fitted}");
+        // The same in a window that does not fill its screen.
+        let dragged = line(Way { plane: FHD, picture: FHD, buffers: FHD, client: [1280, 720], ..STRAIGHT });
+        assert!(dragged.contains("is resampled once") && dragged.contains("copied into the swap chain, stretched by DXGI into the window ("), "{dragged}");
+        // A plane larger than the output.
+        let shrunk = line(Way { plane: [3840, 2160], copied: false, ..STRAIGHT });
+        assert!(shrunk.contains("is resampled once") && shrunk.contains("with the bilinear filter, shown pixel"), "{shrunk}");
+        // 16:9 in a 21:9 window: drawn narrower, then stretched to the
+        // window's width.
+        let wide = line(Way { copied: false, client: [3440, 1440], screen: [3440, 1440], ..STRAIGHT });
+        assert!(wide.contains("is resampled twice") && wide.contains("(1905x1440 of it, between bars), stretched by DXGI"), "{wide}");
+    }
+
+    /// The borderless window of `COGNAC_NO_TEARING` (V-Sync in the launcher)
+    /// is a row short of its screen: 1440 rows are shown in 1439.
+    #[test]
+    fn a_window_a_row_short_of_its_screen_is_named() {
+        let short = Way { client: [2560, 1439], ..STRAIGHT };
+        assert_eq!(short.shown(), Shown::RowShort);
+        assert_eq!(
+            line(short),
+            "present: the picture is resampled once on its way to the window: copied into the swap chain, stretched by \
+             DXGI into a window one row short of its 2560x1440 screen (COGNAC_BORDERLESS_EXACT=1 covers all of it) \
+             (plane 2560x1440, picture 2560x1440, swap chain 2560x1440, window 2560x1439)"
+        );
+        // So is one whose swap chain has another size than the screen.
+        assert_eq!(Way { plane: FHD, picture: FHD, buffers: FHD, ..short }.shown(), Shown::RowShort);
+        // A screen that is not known, and a window that has the screen's
+        // rows but not its columns.
+        assert_eq!(Way { screen: [0, 0], ..short }.shown(), Shown::Stretched);
+        assert_eq!(Way { client: [2558, 1439], ..short }.shown(), Shown::Stretched);
+    }
+
+    #[test]
+    fn a_way_is_said_once_it_holds_and_again_when_it_changes() {
+        let mut told = Told::NEW;
+        let short = Way { client: [2560, 1439], ..STRAIGHT };
+        // The window's first size is not the one it settles in.
+        assert!(!told.news(Way { client: [1280, 720], ..STRAIGHT }));
+        assert!(!told.news(STRAIGHT));
+        assert!(told.news(STRAIGHT));
+        assert!(!told.news(STRAIGHT));
+        // Dragged: another size at each look. Back where it was: no line.
+        for width in 1000..1100 {
+            assert!(!told.news(Way { client: [width, 700], ..STRAIGHT }));
+        }
+        assert!(!told.news(STRAIGHT) && !told.news(STRAIGHT));
+        assert!(!told.news(short));
+        assert!(told.news(short));
+        // Two that take turns do not fill the log.
+        let lines = (0..1000u32).filter(|i| told.news(if i / 2 % 2 == 0 { STRAIGHT } else { short })).count();
+        assert_eq!(lines as u32, MOST_WAYS - 2);
     }
 
     #[test]
