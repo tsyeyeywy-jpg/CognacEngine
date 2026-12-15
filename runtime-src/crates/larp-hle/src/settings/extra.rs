@@ -579,6 +579,53 @@ pub(super) fn heap() -> Option<Option<u32>> {
 /// The sizes `larp nv-profile` sets.
 pub(super) const HEAPS: [u32; 2] = [1024, 2048];
 
+/// The most pipelines the prewarm in play may keep (`pipeline_prewarm`,
+/// `larp_gpu::pipeline`) with the heap `read` at the start: one for each MiB of
+/// it, and none with less than [`HEAPS`] or a heap not read.
+///
+/// The driver holds the code of every live pipeline in it, and a full one ends
+/// in a lost device (0x887A0005, #2925). What the start keeps already comes near
+/// the driver's 512 MiB: with 6,800 graphics pipelines kept, one of one PC's two
+/// runs on it lost the device after seven minutes (its log does not say from
+/// what), and none of its 44 on 2048 MiB. The prewarm stops at 128 KiB of blobs
+/// for each pipeline asked for: an eighth of the heap, if the code takes what
+/// the blob does, which nobody has measured.
+fn prewarm_limit(read: Option<Option<u32>>) -> u32 {
+    read.flatten().filter(|&mb| mb >= HEAPS[0]).unwrap_or(0)
+}
+
+/// Hands on the number `pipeline_prewarm` asks for, as far as the heap allows
+/// ([`prewarm_limit`]).
+pub(super) fn ask_prewarm(asked: u32) {
+    let read = heap();
+    let most = asked.min(prewarm_limit(read));
+    if most != asked {
+        tracing::warn!(
+            asked,
+            most,
+            heap = heap_line(read).as_deref().unwrap_or("not read: no NVIDIA driver answered"),
+            "settings: pipeline_prewarm keeps fewer pipelines than asked for: one for each MiB of NVIDIA's shader heap, \
+             which holds the code of every live one, and none under 1024 MiB (menu: Memory, or `nv-profile --mb`)"
+        );
+    }
+    larp_gpu::pipeline::configure_graphics_pipeline_residency::prewarm(most);
+}
+
+/// The row's line for the menu: what the heap leaves of its choices; empty when
+/// it allows them all.
+pub(super) fn prewarm_status() -> String {
+    prewarm_status_for(heap())
+}
+
+fn prewarm_status_for(read: Option<Option<u32>>) -> String {
+    let Some(mb) = read else { return larp_core::i18n::text("look.heap.unknown").to_owned() };
+    let limit = prewarm_limit(read);
+    if limit >= HEAPS[1] {
+        return String::new();
+    }
+    larp_core::i18n::format("status.pipeline_prewarm_heap", &[&limit, &mb.unwrap_or(512)])
+}
+
 /// The heap's size asked of `larp nv-profile` in this run, if any.
 static ASKED: Mutex<Option<u32>> = Mutex::new(None);
 
@@ -649,6 +696,22 @@ mod tests {
             Some("shader heap: 512 MiB, the driver's default")
         );
         assert_eq!(heap_line(Some(Some(2048))).as_deref(), Some("shader heap: 2048 MiB, from the driver profile"));
+    }
+
+    /// More live pipelines in a heap the start's alone nearly fill cost the
+    /// device: none with the driver's 512 MiB, and the row says so.
+    #[test]
+    fn the_pipeline_prewarm_keeps_none_with_the_drivers_default_heap() {
+        for read in [None, Some(None), Some(Some(512)), Some(Some(1023))] {
+            assert_eq!(prewarm_limit(read), 0, "{read:?}");
+            assert_ne!(prewarm_status_for(read), "", "{read:?}");
+        }
+        assert_eq!(prewarm_limit(Some(Some(1024))), 1024);
+        assert!(prewarm_status_for(Some(Some(1024))).contains("1024"));
+        // The larger size the menu sets allows every choice of the row.
+        let row = larp_game::settings::SETTINGS.iter().find(|s| s.key == "pipeline_prewarm").expect("the row");
+        assert!(row.choices.iter().all(|c| c.value as u32 <= prewarm_limit(Some(Some(HEAPS[1])))));
+        assert_eq!(prewarm_status_for(Some(Some(HEAPS[1]))), "");
     }
 
     /// A start option toggled in a UTF-16 controls.ini (PowerShell 5's `>`)

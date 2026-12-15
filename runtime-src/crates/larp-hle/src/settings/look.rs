@@ -127,7 +127,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     ),
     (
         "look.tab.memory",
-        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv", "pipeline_prewarm"])],
     ),
     (
         "look.tab.upscaling",
@@ -1901,6 +1901,17 @@ mod tests {
         let hud = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.hud").expect("the panels' tab");
         let panels = hud.1.iter().find(|(title, _)| *title == "look.section.panels").expect("the panels' section").1;
         assert_eq!(panels[..3], ["*diagnosis", "+panel_shown", "game_clock"], "beside the panel that shows them");
+    }
+
+    #[test]
+    fn the_memory_tab_has_the_pipeline_prewarm_row_and_it_is_an_option() {
+        let memory = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.memory").expect("memory tab");
+        assert!(memory.1.iter().any(|(_, keys)| keys.contains(&"pipeline_prewarm")));
+        assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == "pipeline_prewarm"), "it is no option");
+        // Its strings are in the catalog (every locale has every English key: `larp_core::i18n`).
+        for key in ["setting.pipeline_prewarm.label", "setting.pipeline_prewarm.about"] {
+            assert_ne!(larp_core::i18n::text(key), key, "{key} has no text");
+        }
     }
 
     #[test]

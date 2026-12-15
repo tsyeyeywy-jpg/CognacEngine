@@ -31,6 +31,10 @@
 //! passes and frames read ([`Pending::lasting`]). With `COGNAC_DEFER_CACHED_COMPUTE=1`
 //! and a supported title watchdog, an existing cached compute pipeline is
 //! loaded on first dispatch. Newly compiled compute pipelines stay resident.
+//!
+//! With `pipeline_prewarm` set (off by default), a thread of its own makes and
+//! keeps some of the released ones in play, beside the workers and outside
+//! their queue ([`prewarm`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -41,6 +45,7 @@ use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
 mod cold;
+mod prewarm;
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -78,6 +83,9 @@ pub(crate) struct Pending {
     /// is ([`cold::note_listed`]); [`cold::UNKNOWN`] for one not in the list.
     listed_at: AtomicU32,
     drawn_off: AtomicU32,
+    /// How long the prewarm took to make it, in ms and at least 1; 0 for one
+    /// it did not make ([`prewarm`]).
+    prewarmed_ms: AtomicU32,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -128,6 +136,7 @@ impl Pending {
             in_play: AtomicBool::new(false),
             listed_at: AtomicU32::new(cold::UNKNOWN),
             drawn_off: AtomicU32::new(cold::UNKNOWN),
+            prewarmed_ms: AtomicU32::new(0),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -154,6 +163,7 @@ impl Pending {
             in_play: AtomicBool::new(false),
             listed_at: AtomicU32::new(cold::UNKNOWN),
             drawn_off: AtomicU32::new(cold::UNKNOWN),
+            prewarmed_ms: AtomicU32::new(0),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -342,6 +352,13 @@ impl Pending {
             done.notify_all();
         }
         #[cfg(feature = "diagnostics")]
+        self.tell_dropped();
+    }
+
+    /// Says how many draws or dispatches were dropped while it was being made
+    /// ([`note_dropped`]), now that it is (diagnostics).
+    #[cfg(feature = "diagnostics")]
+    fn tell_dropped(&self) {
         if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
             tracing::debug!(
                 count,
@@ -714,6 +731,17 @@ pub fn configure_graphics_pipeline_residency(keep: bool) {
     }
 }
 
+/// `pipeline_prewarm` of the settings, on its way from `larp-hle` to
+/// [`prewarm`]. A module by the name of the function above, for the sake of its
+/// path alone: `pipeline.rs` hands that name on to other crates, and a `use`
+/// takes whatever bears a name, the function and the module both.
+pub mod configure_graphics_pipeline_residency {
+    /// The prewarm in play keeps `most` pipelines at most; 0: off, the default.
+    pub fn prewarm(most: u32) {
+        super::prewarm::ask(most);
+    }
+}
+
 fn keep_graphics_pipelines() -> bool {
     KEEP_GRAPHICS_PIPELINES.get().copied().unwrap_or(false)
 }
@@ -998,9 +1026,10 @@ impl SystemCommit {
     }
 }
 
-/// Graphics pipelines kept for draws, including those retained at warmup, compute
-/// pipelines (all kept), and the graphics pipelines released as soon as
-/// made because nothing had asked ([`Pending::make`]).
+/// Graphics pipelines kept for draws, including those retained at warmup and
+/// the prewarm's ([`prewarm`]), compute pipelines (all kept), and the graphics
+/// pipelines released as soon as made because nothing had asked
+/// ([`Pending::make`]).
 static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
@@ -1043,6 +1072,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         if !p.computes() {
             // The next start keeps it resident once made ([`drawn_before`]).
             super::created::note_drawn(&p.key);
+            prewarm::note_asked(p);
         }
     }
     if p.made.get().is_none() {
@@ -1334,6 +1364,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
+    let prewarm = prewarm::at_wait(p);
     let here = claim(p);
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
@@ -1400,6 +1431,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
                 world = p.world.load(Ordering::Relaxed),
                 list_index,
                 drawn_distance,
+                prewarm,
                 "pipeline: a draw or dispatch waited for its pipeline in play"
             );
         }
@@ -2279,6 +2311,7 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            prewarm::tell(false);
             let paused = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
             if commit_sample_wanted(keep_graphics_pipelines(), keep_drawn_pipelines_enabled(), paused)
                 && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
@@ -2348,6 +2381,8 @@ fn progress() {
                     if preload_asked(std::env::var("COGNAC_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
+                    // Last: a preload run has left by now.
+                    prewarm::hold_ended();
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from = FINISHED.load(Ordering::Relaxed);

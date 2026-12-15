@@ -92,6 +92,10 @@ pub enum Target {
     /// Table constants read in place on 16 bytes
     /// (`larp_gpu::set_constants_16`): 0 off, 1 on.
     Constants16,
+    /// The pipelines made in play, at most, for the mesh shaders the start
+    /// left cold (`larp_gpu::pipeline`, `make::prewarm`): 0 none, else how
+    /// many.
+    PipelinePrewarm,
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
@@ -147,7 +151,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
             Target::AnisotropyAll | Target::TexturePace => Some("off"),
-            Target::NvapiCvv | Target::MipsOffThread => Some("off"),
+            Target::NvapiCvv | Target::MipsOffThread | Target::PipelinePrewarm => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
@@ -188,6 +192,7 @@ impl Target {
             | Target::MipsEarly
             | Target::MipsOffThread
             | Target::Constants16
+            | Target::PipelinePrewarm
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
@@ -744,6 +749,19 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Now,
         env: Some("COGNAC_OPT_CONSTANTS_16"),
     },
+    // Off until a drive with it off and the same at 1024 have been compared in the
+    // game (`larp_gpu::pipeline`, `make::prewarm`, "Plan"): on by default then, or
+    // removed. No variable: the file and the menu only.
+    Setting {
+        key: "pipeline_prewarm",
+        page: Page::Picture,
+        label: "Pipeline prewarm",
+        about: "Experimental: in play, a background thread readies pipelines close to those drawn before, whose first draw can stop the game for 0.1 to 2 s. The number is the most it keeps; each takes memory. Not yet confirmed in game. NVIDIA under Windows only.",
+        target: Target::PipelinePrewarm,
+        choices: &[c("off", 0.0), c("512", 512.0), c("1024", 1024.0), c("2048", 2048.0)],
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "first_person",
         page: Page::Picture,
@@ -1122,6 +1140,22 @@ mod texture_row_tests {
         let paced = SETTINGS.iter().find(|s| s.key == "texture_upgrades_a_frame").expect("the field's option");
         assert_eq!(paced.target, Target::Field { at: 0x560, kind: Kind::I32 });
         assert_eq!(paced.when, When::Now);
+    }
+}
+
+#[cfg(test)]
+mod pipeline_prewarm_tests {
+    use super::{SETTINGS, Target, When};
+
+    #[test]
+    fn the_pipeline_prewarm_is_off_by_default_and_a_number_of_the_menu_and_the_file() {
+        let s = SETTINGS.iter().find(|s| s.key == "pipeline_prewarm").expect("pipeline_prewarm is no option");
+        assert_eq!((s.target, s.env, s.when), (Target::PipelinePrewarm, None, When::Now));
+        assert_eq!(s.target.layer_default(), Some("off"));
+        let choices: Vec<_> = s.choices.iter().map(|c| (c.text, c.value)).collect();
+        assert_eq!(choices, [("off", 0.0), ("512", 512.0), ("1024", 1024.0), ("2048", 2048.0)]);
+        // The layer's own: nothing of it goes into the title's settings block.
+        assert!(!s.target.in_block());
     }
 }
 
