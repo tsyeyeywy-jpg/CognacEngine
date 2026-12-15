@@ -110,13 +110,16 @@ Nothing is begun while the title's mission flag is set, one of its atmosphere pr
 cutscenes) is up, another camera than the game's is on, the game is paused or in its map, or a script has the weather
 or the clock, nor for **half a minute** after. When a mission begins, the weather is given back and the clock has its
 own pace again; your choice returns half a minute after it. A weather or a pace that somebody else has changed is let
-alone, and what a script lays over your weather (a blend of its own, a freeze) is waited for. `default`, chosen in a
-cutscene, gives the weather back after it.
+alone, and what a script or a scene lays over your weather (a blend of its own, a freeze, a change that passes) is
+waited for. `default`, chosen in a cutscene, gives the weather back after it.
 
 A weather that a script has left on for good is a script's too, as far as can be told: both choices wait behind it. If
 yours never come and `play.log` says so (below), turn on `weather_fix` as well, which lets go of such a weather.
 
-What cannot be told: a mission that asks for the very weather you chose, within three seconds. There are no online
+What cannot be told: a mission that asks for the very weather you chose, within three seconds or while the change to
+it is still under way. And where the season does not have your weather, the title takes 45 seconds to go back when a
+mission begins; a scene with a weather of its own in that time can leave yours on, which by then could be the
+mission's, so it is let alone. `weather_fix` lets go of it in time, and so does a new start. There are no online
 sessions to spoil: the layer answers the title as a console that is offline.
 
 ### What follows from it
