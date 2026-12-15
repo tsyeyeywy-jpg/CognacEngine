@@ -145,7 +145,10 @@ const SWEEP_FRAMES: u64 = 4;
 const FRAMED_MOST: usize = 1 << 15;
 /// Changes of host copies kept for those that ask what was told since a
 /// count ([`met_since`], [`changes_in`]).
-const LOG: usize = 4096;
+const LOG: usize = super::STREAM_HISTORY;
+/// How many of them are looked through for one view ([`met_since`]): made
+/// again, it costs less than a longer look.
+const MET_LOOK: u64 = 4096;
 const BUFFER: u32 = 1;
 
 /// On lines of memory of its own (64 bytes each): what recording threads
@@ -717,10 +720,8 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
         return Some(Vec::new());
     }
     let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    if log.front().is_none_or(|c| c.0 > after + 1) {
-        return None;
-    }
-    Some(log.iter().rev().skip_while(|c| c.0 > upto).take_while(|c| c.0 > after).map(|c| (c.1, c.2)).collect())
+    let window = super::history_window(log.front()?.0, log.len(), after, upto)?;
+    Some(log.range(window).rev().map(|c| (c.1, c.2)).collect())
 }
 
 /// A buffer view's host copy as `super::host::buffer_copy` resolved it: the
@@ -734,10 +735,29 @@ pub(crate) type Resolved = (Arc<crate::shadow::Shadow>, u64, u64);
 pub(crate) type Answer<'a> = ((&'a Arc<crate::shadow::Shadow>, u64, u64), u64, (u64, u64));
 
 /// Whether a change told after `stamp` met `[start, end)`; true too if the
-/// log no longer has them all.
-pub(crate) fn met_since(stamp: u64, (start, end): (u64, u64)) -> bool {
-    let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    log.front().is_some_and(|c| c.0 > stamp + 1) || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
+/// log no longer has them all, or they are more than [`MET_LOOK`].
+pub(crate) fn met_since(stamp: u64, range: (u64, u64)) -> bool {
+    met_in(&CHANGES.lock().unwrap_or_else(|e| e.into_inner()), stamp, range)
+}
+
+fn met_in(log: &VecDeque<(u64, u64, u64)>, stamp: u64, (start, end): (u64, u64)) -> bool {
+    log.back().is_some_and(|c| c.0.saturating_sub(stamp) > MET_LOOK)
+        || log.front().is_some_and(|c| c.0 > stamp.saturating_add(1))
+        || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
+}
+
+#[test]
+fn one_view_is_judged_by_the_last_changes_and_made_again_past_them() {
+    let log: VecDeque<_> = (10..=10 + MET_LOOK).map(|count| (count, 10, 20)).collect();
+    // One more than is looked through: taken as met.
+    assert!(met_in(&log, 9, (20, 30)));
+    assert!(!met_in(&log, 10, (20, 30)));
+    assert!(met_in(&log, 10, (19, 21)));
+    // None after the stamp.
+    assert!(!met_in(&log, 10 + MET_LOOK, (19, 21)));
+    assert!(!met_in(&VecDeque::new(), 3, (19, 21)));
+    // The log lost one after the stamp.
+    assert!(met_in(&VecDeque::from([(5, 10, 20)]), 3, (20, 30)));
 }
 
 /// Hashes a record's two words; and the keys of the per-list maps

@@ -1420,7 +1420,47 @@ static ENDED: std::sync::Mutex<std::collections::VecDeque<(u64, u32)>> =
 static ENDED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Entries [`ENDED`] keeps: after more releases than this between two asks,
 /// the asker is told that it does not have them all.
-const ENDED_LOG: usize = 1 << 14;
+const ENDED_LOG: usize = STREAM_HISTORY;
+
+/// How far back this log and that of the host copies' changes (`stage`'s)
+/// reach. Once a frame `crate::draw`'s pass asks both for what came since its
+/// last time; where one no longer has it all, the pass looks at every buffer
+/// view of the heap, 0.1 s for 83,000 of them, under a lock the other recording
+/// threads wait for. One quick zoom or turn replaces tens of thousands of views
+/// in a frame, and the changes' log held 4,096. The logs grow as entries come,
+/// to 10 MiB together at most.
+///
+/// Adapted with [`history_window`] from VODKA v0.7.4 (skuza-oss/vodka,
+/// GPL-3.0-or-later), crates/larp-gpu/src/descriptor.rs, after larpcity/larp
+/// #4910 by s3lverd.
+const STREAM_HISTORY: usize = 1 << 18;
+
+/// Where a log of `len` entries with counts in a row, the first with `first`,
+/// has those with counts in `(after, upto]`; `None` if it has not all of them.
+/// Both logs give the counts under their own lock, so they have no gaps.
+fn history_window(first: u64, len: usize, after: u64, upto: u64) -> Option<std::ops::Range<usize>> {
+    if upto <= after {
+        return Some(0..0);
+    }
+    let start = usize::try_from(after.checked_add(1)?.checked_sub(first)?).ok()?;
+    let end = usize::try_from(upto.checked_sub(first)?).ok()?.checked_add(1)?;
+    (end <= len).then_some(start..end)
+}
+
+#[test]
+fn a_log_gives_a_burst_whole_and_says_when_it_lost_some() {
+    // More in a frame than the changes' log held before.
+    assert_eq!(history_window(1, STREAM_HISTORY, 0, 48_000), Some(0..48_000));
+    assert_eq!(history_window(101, STREAM_HISTORY, 100, 104), Some(0..4));
+    // The first asked for is gone already, or the last is not there yet.
+    assert_eq!(history_window(101, STREAM_HISTORY, 99, 104), None);
+    assert_eq!(history_window(101, 3, 100, 104), None);
+    assert_eq!(history_window(101, 3, 100, 103), Some(0..3));
+    assert_eq!(history_window(101, 3, 102, 103), Some(2..3));
+    // Nothing asked for, and the ends of the count.
+    assert_eq!(history_window(101, 3, 103, 103), Some(0..0));
+    assert_eq!(history_window(u64::MAX, 1, u64::MAX - 1, u64::MAX), Some(0..1));
+}
 
 /// How many table entries releases have ended so far. A record read after
 /// this count names a view a later release ends only with a later count.
@@ -1435,10 +1475,8 @@ pub(crate) fn ended_in(after: u64, upto: u64) -> Option<Vec<u32>> {
         return Some(Vec::new());
     }
     let log = ENDED.lock().unwrap_or_else(|e| e.into_inner());
-    if log.front().is_none_or(|e| e.0 > after + 1) {
-        return None;
-    }
-    Some(log.iter().rev().skip_while(|e| e.0 > upto).take_while(|e| e.0 > after).map(|e| e.1).collect())
+    let window = history_window(log.front()?.0, log.len(), after, upto)?;
+    Some(log.range(window).rev().map(|e| e.1).collect())
 }
 
 /// The table entry the record at `handle` names, if it names one: a view of

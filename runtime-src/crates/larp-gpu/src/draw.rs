@@ -4121,6 +4121,9 @@ impl State {
         if all {
             why[3] = slots.len() as u64;
         }
+        // (The heap's first pass is whole in any case, behind a load.)
+        let again = all && picks.passes > 0;
+        let missed = (seq - picks.seq, ended - picks.ended);
         picks.seq = seq;
         picks.ended = ended;
         picks.passes += 1;
@@ -4262,7 +4265,25 @@ impl State {
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
-        HEAP_BUFFER_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let took = started.elapsed();
+        HEAP_BUFFER_MICROS.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+        crate::frametimes::heap_pass_took(took.as_micros() as u64);
+        if again {
+            static AGAIN: AtomicU64 = AtomicU64::new(0);
+            let times = AGAIN.fetch_add(1, Ordering::Relaxed) + 1;
+            if times.is_power_of_two() {
+                tracing::info!(
+                    frame,
+                    times,
+                    slots = slots.len(),
+                    ms = format_args!("{:.1}", took.as_secs_f64() * 1e3),
+                    changes = missed.0,
+                    releases = missed.1,
+                    "buffer views picked by index: more changed since the last look than the logs keep, so every slot of \
+                     the heap was looked at (a long frame; said at powers of two)"
+                );
+            }
+        }
         static LOGGED: AtomicU64 = AtomicU64::new(0);
         // The first pass and every growth of the set by half.
         let seen = LOGGED.load(Ordering::Relaxed);

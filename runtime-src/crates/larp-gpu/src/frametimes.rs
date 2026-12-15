@@ -4,7 +4,7 @@
 //! Nothing without the switch.
 //!
 //! ```text
-//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds,tex_send_us
+//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds,tex_send_us,heap_pass_us
 //! ```
 //!
 //! - `frame`: the title's frame the present ended ([`crate::frame::current`]);
@@ -80,6 +80,13 @@
 //!   lists' steps). Not in `prep_us`, nor in any column of a build before
 //!   this one: a long frame with little there and much here was held by
 //!   streamed textures arriving.
+//! - `heap_pass_us`: what a recording thread spent since the present before
+//!   bringing the buffer views that shaders pick from the heap by an index up
+//!   to date (`crate::draw` `heap_buffers`, once a frame): the other recording
+//!   threads that need them wait for it. Nearly nothing as a rule; large where
+//!   the title replaced very many views or buffers at once (a quick turn, a
+//!   zoom, the entry into the world), and largest where all of the heap's
+//!   slots had to be looked at (said in the log).
 //!
 //! So a long frame names what stood in it: a pipeline wait, the layer's own
 //! preparing, the card, a translation, the present, memory paged in; with
@@ -98,7 +105,7 @@ use std::time::{Duration, Instant};
 /// The file's first line.
 const HEADER: &str = "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,\
                       translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,\
-                      title_commit_kb,title_heap_kb,first_binds,tex_send_us";
+                      title_commit_kb,title_heap_kb,first_binds,tex_send_us,heap_pass_us";
 
 /// Microseconds the submitting side spent in the early texture send
 /// ([`early_texture_send_took`]).
@@ -117,6 +124,16 @@ pub(crate) fn early_texture_send_took(us: u64) {
 /// `crate::host::submission_totals`.
 pub(crate) fn tex_send_total_us() -> u64 {
     TEX_SEND_US.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Microseconds recording threads spent in the pass over the heap's buffer
+/// views ([`heap_pass_took`]).
+static HEAP_PASS_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A frame's pass over the buffer views shaders pick by index (`crate::draw`
+/// `heap_buffers`) took `us` microseconds: the file's `heap_pass_us`.
+pub(crate) fn heap_pass_took(us: u64) {
+    HEAP_PASS_US.fetch_add(us, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Microseconds title threads slept in fence waits ([`title_fence_waited`]).
@@ -167,6 +184,8 @@ struct Totals {
     first_binds: u64,
     /// Microseconds in early texture sends ([`early_texture_send_took`]).
     tex_send: u64,
+    /// Microseconds in passes over the heap's buffer views ([`heap_pass_took`]).
+    heap_pass: u64,
 }
 
 impl Totals {
@@ -191,6 +210,7 @@ impl Totals {
             blocks: crate::memsrc::Totals::now(),
             first_binds: FIRST_BINDS.load(std::sync::atomic::Ordering::Relaxed),
             tex_send: tex_send_total_us(),
+            heap_pass: HEAP_PASS_US.load(std::sync::atomic::Ordering::Relaxed),
         };
         (totals, Memory::now(working_set, commit))
     }
@@ -215,6 +235,7 @@ impl Totals {
             blocks: self.blocks.since(before.blocks),
             first_binds: self.first_binds.saturating_sub(before.first_binds),
             tex_send: self.tex_send.saturating_sub(before.tex_send),
+            heap_pass: self.heap_pass.saturating_sub(before.heap_pass),
         }
     }
 }
@@ -432,7 +453,7 @@ impl std::fmt::Display for Line {
         use crate::memsrc::Source;
         write!(
             f,
-            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             o.drawn,
             o.waited,
             o.made,
@@ -451,6 +472,7 @@ impl std::fmt::Display for Line {
             o.blocks.of(Source::TitleHeap) >> 10,
             o.first_binds,
             o.tex_send,
+            o.heap_pass,
         )
     }
 }
@@ -462,11 +484,12 @@ mod tests {
     #[test]
     fn a_line_has_the_headers_columns_and_an_empty_first_interval() {
         let columns = HEADER.split(',').count();
-        assert_eq!(columns, 21);
-        assert!(HEADER.ends_with(",first_binds,tex_send_us"), "new columns go last: tools read the older ones by name and place");
-        // The twenty columns before `tex_send_us`, as they were and where they were.
+        assert_eq!(columns, 22);
+        let before = HEADER.strip_suffix(",tex_send_us,heap_pass_us");
+        // New columns go last: tools read the older ones by name and place. The
+        // twenty before those two, as they were and where they were.
         assert_eq!(
-            HEADER.rsplit_once(',').map(|(before, _)| before),
+            before,
             Some(
                 "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,\
                  present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,\
@@ -474,7 +497,7 @@ mod tests {
             )
         );
         let first = Line { frame: 7, t_us: 0, interval_us: None, of: Totals { drawn: 12, ..Totals::default() } };
-        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
+        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
         let later = Line {
             frame: 8,
             t_us: 41_250,
@@ -501,11 +524,12 @@ mod tests {
                 },
                 first_binds: 14,
                 tex_send: 6_400,
+                heap_pass: 310,
             },
         };
         assert_eq!(
             later.to_string(),
-            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14,6400"
+            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14,6400,310"
         );
         assert_eq!(later.to_string().split(',').count(), columns);
     }
@@ -538,6 +562,7 @@ mod tests {
             blocks: crate::memsrc::Totals::default(),
             first_binds: 40,
             tex_send: 2_000,
+            heap_pass: 100,
         };
         let after = Totals {
             drawn: 160,
@@ -556,9 +581,10 @@ mod tests {
             blocks: crate::memsrc::Totals { made: [4 << 20, 0, 0, 0], blocks: [2, 0, 0, 0], layer_freed: 0, ring: 2 },
             first_binds: 47,
             tex_send: 9_400,
+            heap_pass: 104_100,
         };
         let d = after.since(before);
-        assert_eq!((d.first_binds, d.tex_send), (7, 7_400));
+        assert_eq!((d.first_binds, d.tex_send, d.heap_pass), (7, 7_400, 104_000));
         assert_eq!((d.drawn, d.waited, d.made, d.prep, d.gpu, d.dropped, d.translated), (60, 0, 2, 8, 20, 0, 1));
         assert_eq!(
             (d.present, d.faults, d.remapped, d.title_wait, d.pc_made, d.guarded),
