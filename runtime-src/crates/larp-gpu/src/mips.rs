@@ -54,7 +54,11 @@
 //! of a complete texture: a piece of a heap holds what was in it before, and
 //! a level nothing was copied into shows that. The handle goes on showing
 //! the texture it has, coarser than the title asked for, until a change that
-//! is complete ([`complete`], counted: [`REFUSED`]).
+//! is complete. Most of it is known when the change completes ([`complete`]).
+//! That there is no memory for its texture is known only once that is asked
+//! for, as a rule by the drain that has its exchange: then the handle goes
+//! back to the texture it showed, which its slots still show ([`lost`]).
+//! Counted: [`REFUSED`].
 //!
 //! A texture per change, where the console mapped pages into one range: a
 //! host texture whose levels come and go in place would be a reserved
@@ -234,6 +238,8 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`COGNAC_KEPT_CHECK`); no budget reported for the card.
 
+#[cfg(test)]
+mod card_tests;
 #[cfg(test)]
 mod change_tests;
 mod pool;
@@ -555,10 +561,33 @@ pub(crate) enum Op {
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Op {}
 
+/// The exchanges among a drain's `ops`, handle and texture, in their order,
+/// once it has asked the host for the ops' textures: those to a texture that
+/// holds its levels, and those to one that lacks some ([`Hosted::lacks`]),
+/// for [`lost`]. A copy brings nothing out of a texture the host had no
+/// memory for, nor a level that did not come into it: what it was to fill
+/// lacks them too.
+pub(crate) fn exchanges(ops: &[Op]) -> [Vec<(u64, Arc<Hosted>)>; 2] {
+    let (mut whole, mut lacking) = (Vec::new(), Vec::new());
+    for op in ops {
+        match op {
+            Op::Copy { from, into, .. } if from.lacks() => into.lack(),
+            Op::Shows { handle, hosted } => {
+                let to = if hosted.lacks() { &mut lacking } else { &mut whole };
+                to.push((*handle, hosted.clone()));
+            }
+            _ => {}
+        }
+    }
+    [whole, lacking]
+}
+
 /// A drain has already transitioned every resource, and there is no GPU work.
 /// This says nothing about DXGI residency or the lifetime of the handle.
 pub(crate) fn already_resident(ops: &[Op]) -> bool {
-    ops.iter().all(|op| matches!(op, Op::Shows { hosted, .. } if hosted.ready() && hosted.made().is_some()))
+    ops.iter().all(
+        |op| matches!(op, Op::Shows { hosted, .. } if hosted.ready() && hosted.made().is_some() && !hosted.lacks()),
+    )
 }
 
 #[test]
@@ -580,8 +609,12 @@ fn cached_mip_batch_only_skips_ready_shows() {
     other.texture(crate::texevents::Maker::Drain).unwrap();
     other.drained();
     assert!(already_resident(&batch));
-    batch.push(Op::Copy { from: tex, into: other, subresources: vec![(0, 0)] });
+    batch.push(Op::Copy { from: tex, into: other.clone(), subresources: vec![(0, 0)] });
     assert!(!already_resident(&batch));
+    batch.pop();
+    assert!(already_resident(&batch));
+    other.lack();
+    assert!(!already_resident(&batch), "the drain is to take its exchange back");
 }
 
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
@@ -1557,8 +1590,12 @@ fn complete(
     show: impl FnOnce(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
 ) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
-    // (A drain asked for the texture already, for an upload of the change.)
-    if hosted.unmade() {
+    // Whether the texture it shows holds every piece of its levels: whole as
+    // it was exchanged, it may have turned out not to be had since.
+    let shown_whole = r.shown_whole && r.shown.as_ref().is_some_and(|(_, _, h)| !h.lacks());
+    // (A drain asked for the texture already, for an upload of the change;
+    // or, of one found in the store, for the handle that brought it there.)
+    if hosted.unmade() || (c.found && shown_whole && hosted.lacks()) {
         if c.found && let Some(name) = c.name {
             store.release(name, &hosted);
         }
@@ -1609,7 +1646,7 @@ fn complete(
     if !kept.is_empty() {
         match &r.shown {
             Some((_, old_shape, old)) => {
-                whole &= r.shown_whole;
+                whole &= shown_whole;
                 let mut subresources = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
@@ -1650,7 +1687,7 @@ fn complete(
     // Nothing came of what it brings, or (a first level past the texture's)
     // it holds no level at all.
     let nothing = c.done.is_empty() && (c.new.0 < c.new.1 || kept.is_empty());
-    if nothing || (r.shown_whole && !whole) {
+    if nothing || (shown_whole && !whole) {
         let shown = r.shown.as_ref().map(|(first, ..)| *first);
         premise(REFUSED, || {
             format!(
@@ -1660,6 +1697,9 @@ fn complete(
             )
         });
         return;
+    }
+    if !whole {
+        hosted.lack();
     }
     let mut ops = Vec::new();
     if let Some((from, subresources, bytes)) = copy {
@@ -1782,7 +1822,7 @@ impl Store {
             add(NOT_FOUND, 1);
             return None;
         }
-        if s.hosted.unmade() {
+        if s.hosted.lacks() {
             add(NOT_FOUND, 1);
             return None;
         }
@@ -1818,14 +1858,15 @@ impl Store {
 
     /// One user of `name`'s texture `hosted` lets it go (a handle released,
     /// another texture shown in its place, a found change discarded). With
-    /// none left it is kept, if the host made it; else it leaves the store.
+    /// none left it is kept, if the host made it and it holds its levels;
+    /// else it leaves the store.
     fn release(&mut self, name: Name, hosted: &Arc<Hosted>) {
         let Some(s) = self.by_name.get_mut(&name).filter(|s| Arc::ptr_eq(&s.hosted, hosted)) else { return };
         s.users = s.users.saturating_sub(1);
         if s.users > 0 {
             return;
         }
-        let Some(bytes) = s.hosted.bytes() else {
+        let Some(bytes) = s.hosted.bytes().filter(|_| !s.hosted.lacks()) else {
             self.by_name.remove(&name);
             return;
         };
@@ -2453,6 +2494,44 @@ pub(crate) fn sent(handle: u64, hosted: &Arc<Hosted>) {
             SENT_AFTER.note(asked, complete, Instant::now());
         }
     });
+}
+
+/// The drain that has `handle`'s exchange to `hosted` found that texture to
+/// lack levels ([`exchanges`]): the host had no memory for it, or for the one
+/// it was to take levels from. Where the handle's slots still show a whole
+/// texture (`crate::texevents::handle_lost`) the handle goes back to it, and
+/// this says so. Else (`hosted` is its first, or the one before lacks levels
+/// too) nothing changes, and the drain shows what there is of `hosted`.
+///
+/// Asked once the drain's exchanges to whole textures are [`sent`]: one of
+/// them may be the handle's, queued before this one. A change of the handle
+/// completed since the drain took its ops is judged by the drain that has
+/// its exchange.
+///
+/// The texture gone back to is no longer the handle's by a name: the store
+/// was told of its going as the change completed ([`Store::release`]), and
+/// may have kept it or dropped it. It is as good to show; what is lost is
+/// its place among the kept textures when the handle lets it go.
+pub(crate) fn lost(handle: u64, hosted: &Arc<Hosted>) -> bool {
+    with_mips(|m| {
+        let Ok(r) = record_in(&mut m.slots, handle) else { return false };
+        let Some((first, shape, before)) = crate::texevents::handle_lost(handle, hosted) else { return false };
+        premise(REFUSED, || {
+            format!(
+                "handle {handle:#x}: the host had no memory for its texture, or for one it was to take levels from; it \
+                 shows its levels from {first} on as before"
+            )
+        });
+        if r.shown.as_ref().is_some_and(|(_, _, shown)| Arc::ptr_eq(shown, hosted)) {
+            if let Some(name) = r.shown_name {
+                m.store.release(name, hosted);
+            }
+            r.shown = Some((first, shape, before));
+            (r.shown_name, r.shown_whole, r.shown_hashes) = (None, true, None);
+            r.to_show = None;
+        }
+        true
+    })
 }
 
 /// A reader's plain image of title level `level` of loaded handle

@@ -272,21 +272,40 @@ fn a_texture_the_host_had_no_memory_for_takes_no_ones_place() {
     assert!(advanced(&mut store, &mut r).is_empty());
     assert_shows(&store, &r, &old, BASE.first);
 
-    // One found in the store: the change's hold on it goes, the other
-    // handle's and the one on the texture shown stay.
+    // One found in the store, whole as it was found: the change's hold on it
+    // goes, the other handle's and the one on the texture shown stay.
     let shape = crate::texevents::handle_shape(&r.key, 1).expect("a layout");
-    let others = Hosted::for_test(&shape);
-    assert!(store.enter(named(1), r.key, &others, None));
-    let (found, _) = store.find(named(1), &r.key, 0).expect("the other handle's");
-    assert_eq!(store.by_name[&named(1)].users, 2);
-    r.target = BASE.first;
-    levels_from(&mut r, 1, Vec::new());
-    let c = r.changes.back_mut().expect("the change");
-    (c.hosted, c.found) = (Some(found), true);
-    others.refuse_for_test();
-    assert!(advanced(&mut store, &mut r).is_empty());
-    assert_shows(&store, &r, &old, BASE.first);
-    assert_eq!(store.by_name[&named(1)].users, 1);
+    for turns_out in [Hosted::refuse_for_test, Hosted::lack] {
+        let others = Hosted::for_test(&shape);
+        store.by_name.remove(&named(1));
+        assert!(store.enter(named(1), r.key, &others, None));
+        let (found, _) = store.find(named(1), &r.key, 0).expect("the other handle's");
+        assert_eq!(store.by_name[&named(1)].users, 2);
+        r.target = BASE.first;
+        levels_from(&mut r, 1, Vec::new());
+        let c = r.changes.back_mut().expect("the change");
+        (c.hosted, c.found) = (Some(found), true);
+        turns_out(&others);
+        assert!(advanced(&mut store, &mut r).is_empty());
+        assert_shows(&store, &r, &old, BASE.first);
+        assert_eq!(store.by_name[&named(1)].users, 1);
+    }
+}
+
+/// A texture shown as whole that a drain got no memory for is not whole any
+/// more: there is nothing to keep it for, and what takes levels from it
+/// lacks them, and is not the store's.
+#[test]
+fn a_shown_texture_that_was_not_to_be_had_is_whole_no_longer() {
+    let mut store = Store::default();
+    let mut r = flat(1);
+    let old = shows_base(&mut store, &mut r);
+    old.refuse_for_test();
+    let finer = levels_from(&mut r, 1, pieces(1..2, 1));
+    assert_eq!(advanced(&mut store, &mut r).len(), 1);
+    assert!(Arc::ptr_eq(&r.shown.as_ref().expect("shown").2, &finer));
+    assert!(finer.lacks() && !finer.unmade());
+    assert!(!r.shown_whole && r.shown_name.is_none() && store.by_name.is_empty());
 }
 
 /// A volume is detiled from a read of all of it or not at all: a growth read
@@ -402,9 +421,10 @@ fn the_interval_line_says_the_mean_and_the_longest_and_starts_again() {
     assert!(after.words().starts_with(", 1 changes read and sent to the card 0.0 ms"));
 }
 
-/// A handle that shows a complete texture from [`BASE`]'s level on, with a
-/// growth to every level under way: for what [`landed`] does after the
-/// detiling ([`bring`]), on the handles and the queue every thread has.
+/// A handle that shows a complete texture from [`BASE`]'s level on, its
+/// entry in the registry, with a growth under way: for what [`landed`] does
+/// after the detiling ([`bring`]) and the drain after that ([`lost`]), on
+/// the handles, the queue and the registry every thread has.
 struct Growing {
     handle: u64,
     id: u64,
@@ -414,18 +434,30 @@ struct Growing {
 }
 
 impl Growing {
-    /// The growth waits for `reads` reads.
-    fn with(reads: u32) -> Growing {
+    /// The growth is to the levels from `first` on and waits for `reads`
+    /// reads.
+    fn to(first: u32, reads: u32) -> Growing {
         let mut r = flat(1);
         // (Under no name: the store is every test's here.)
         r.range.content = None;
         let old = change(&mut r, (BASE.first, 7), pieces(BASE.first..7, 1));
         assert_eq!(advanced(&mut Store::default(), &mut r).len(), 1);
-        let new = levels_from(&mut r, 0, Vec::new());
+        let (_, shown, _) = r.shown.clone().expect("the base");
+        let new = levels_from(&mut r, first, Vec::new());
         let c = &mut r.changes[0];
         c.open = reads;
-        let (id, shape) = (c.id, c.shape.clone().expect("a layout"));
-        Growing { handle: with_mips(|m| insert(m, r)), id, shape, old, new }
+        let (key, id, shape) = (r.key, c.id, c.shape.clone().expect("a layout"));
+        let handle = with_mips(|m| insert(m, r));
+        crate::texevents::handle_shows(handle, key, BASE.first, shown, old.clone());
+        let g = Growing { handle, id, shape, old, new };
+        assert!(g.entry(&g.old, 0));
+        g
+    }
+
+    /// Whether the handle's entry, which its slots show, is `hosted`, with
+    /// `waiting` behind it.
+    fn entry(&self, hosted: &Arc<Hosted>, waiting: usize) -> bool {
+        crate::texevents::entry_for_test(self.handle).is_some_and(|(h, n)| Arc::ptr_eq(&h, hosted) && n == waiting)
     }
 
     /// A read that brought `level` ends on this thread, with `make` in the
@@ -449,20 +481,46 @@ impl Growing {
         })
     }
 
-    /// Takes what waits for a drain out of the queue: the copies into the
-    /// new texture, and the exchanges that show it.
-    fn queued(&self) -> [usize; 2] {
-        let mut n = [0; 2];
-        OPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|op| {
-            let what = match op {
-                Op::Copy { into, .. } if Arc::ptr_eq(into, &self.new) => 0,
-                Op::Shows { handle, hosted } if *handle == self.handle && Arc::ptr_eq(hosted, &self.new) => 1,
-                _ => return true,
-            };
-            n[what] += 1;
-            false
+    /// Another growth, to every level, completes, all it read landed: its
+    /// texture.
+    fn grows_on(&self) -> Arc<Hosted> {
+        with_mips(|m| {
+            let Mips { slots, store, .. } = m;
+            let r = record_in(slots, self.handle).expect("the record");
+            let top = levels_from(r, 0, pieces(0..r.target, 1));
+            advance(store, self.handle, r);
+            top
+        })
+    }
+
+    /// Takes what waits for a drain of the handle's out of the queue, as a
+    /// drain does: the copies between its textures and its exchanges.
+    fn taken(&self) -> Vec<Op> {
+        let mut ops = OPS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut its = vec![self.old.clone(), self.new.clone()];
+        let (taken, others) = std::mem::take(&mut *ops).into_iter().partition(|op| match op {
+            Op::Copy { from, into, .. } if its.iter().any(|h| Arc::ptr_eq(h, from)) => {
+                its.push(into.clone());
+                true
+            }
+            Op::Shows { handle, .. } => *handle == self.handle,
+            _ => false,
         });
-        n
+        *ops = others;
+        taken
+    }
+
+    /// [`Growing::taken`]: how many copies into the new texture, and how
+    /// many exchanges that show it.
+    fn queued(&self) -> [usize; 2] {
+        let ops = self.taken();
+        let copies = ops.iter().filter(|op| matches!(op, Op::Copy { into, .. } if Arc::ptr_eq(into, &self.new)));
+        let shows = ops.iter().filter(|op| matches!(op, Op::Shows { hosted, .. } if Arc::ptr_eq(hosted, &self.new)));
+        [copies.count(), shows.count()]
+    }
+
+    fn released(&self) {
+        with_mips(|m| free(m, self.handle));
     }
 }
 
@@ -471,7 +529,7 @@ impl Growing {
 /// handles' lock free: no drain and no thread of the title's waits for it.
 #[test]
 fn a_worker_makes_the_texture_before_its_change_goes_on_and_under_no_lock() {
-    let g = Growing::with(2);
+    let g = Growing::to(0, 2);
     let mut made = 0;
     g.read(0, || made += 1);
     assert!(g.shows(&g.old));
@@ -489,27 +547,27 @@ fn a_worker_makes_the_texture_before_its_change_goes_on_and_under_no_lock() {
     assert_eq!(made, 2);
     assert!(g.shows(&g.new));
     assert_eq!(g.queued(), [1, 1]);
-    with_mips(|m| free(m, g.handle));
+    g.released();
 }
 
 /// The host had no memory for it: known by the time the change completes,
 /// which is refused, and the handle shows the complete texture it showed.
 #[test]
 fn a_worker_that_got_no_texture_leaves_the_one_shown() {
-    let g = Growing::with(2);
+    let g = Growing::to(0, 2);
     g.read(0, || g.new.refuse_for_test());
     g.read(1, || ());
-    assert!(g.shows(&g.old));
+    assert!(g.shows(&g.old) && g.entry(&g.old, 0));
     assert_eq!(g.queued(), [0, 0]);
-    with_mips(|m| free(m, g.handle));
+    g.released();
 }
 
 /// The title releases the handle while a worker makes its texture: nothing
 /// is queued, and nothing of the layer's holds the texture any more.
 #[test]
 fn a_handle_released_while_its_texture_is_made_takes_it_along() {
-    let g = Growing::with(1);
-    g.read(0, || with_mips(|m| free(m, g.handle)));
+    let g = Growing::to(0, 1);
+    g.read(0, || g.released());
     assert_eq!(g.queued(), [0, 0]);
     assert_eq!(Arc::strong_count(&g.new), 1);
 }
@@ -519,7 +577,7 @@ fn a_handle_released_while_its_texture_is_made_takes_it_along() {
 #[test]
 fn reads_that_end_together_show_the_texture_once() {
     for _ in 0..100 {
-        let g = Growing::with(2);
+        let g = Growing::to(0, 2);
         let both = std::sync::Barrier::new(2);
         std::thread::scope(|s| {
             for level in [0, 1] {
@@ -533,8 +591,146 @@ fn reads_that_end_together_show_the_texture_once() {
         });
         assert!(g.shows(&g.new));
         assert_eq!(g.queued(), [1, 1]);
-        with_mips(|m| free(m, g.handle));
+        g.released();
     }
+}
+
+/// Whether `exchanges` are those to `textures`, in this order.
+fn are(exchanges: &[(u64, Arc<Hosted>)], textures: &[&Arc<Hosted>]) -> bool {
+    exchanges.len() == textures.len() && exchanges.iter().zip(textures).all(|((_, a), b)| Arc::ptr_eq(a, b))
+}
+
+/// As a rule the host is asked for a texture by the drain that has its
+/// exchange, after the change completed. With no memory for it the handle
+/// goes back to the texture its slots show, and that is whole as it was: a
+/// drop to a level it does not hold is refused, one it holds is shown.
+#[test]
+fn a_texture_the_drain_gets_no_memory_for_gives_the_place_back() {
+    let g = Growing::to(0, 2);
+    g.read(0, || ());
+    g.read(1, || ());
+    assert!(g.shows(&g.new) && g.entry(&g.old, 1), "it waits for its copies");
+    let ops = g.taken();
+    let [whole, lacking] = exchanges(&ops);
+    assert!(are(&whole, &[&g.new]) && lacking.is_empty(), "a drain with memory for it sends it");
+    g.new.refuse_for_test();
+    let [whole, lacking] = exchanges(&ops);
+    assert!(whole.is_empty() && are(&lacking, &[&g.new]));
+    assert!(lost(g.handle, &g.new));
+    assert!(g.shows(&g.old) && g.entry(&g.old, 0));
+    assert!(!lost(g.handle, &g.new), "once");
+    let drop_to = |level| {
+        with_mips(|m| {
+            let Mips { slots, store, .. } = m;
+            let r = record_in(slots, g.handle).expect("the record");
+            assert!(r.shown_whole && r.shown_name.is_none() && r.to_show.is_none());
+            levels_from(r, level, Vec::new());
+            advanced(store, r).len()
+        })
+    };
+    assert_eq!(drop_to(1), 0, "level 1 never came");
+    assert_eq!(drop_to(3), 1);
+    g.released();
+}
+
+/// Two growths of a handle in one drain. With no memory for the first, the
+/// second lacks the levels it was to take from it, whatever it read itself,
+/// and goes with it: the whole texture behind both stays. With none for the
+/// second, the handle goes back to the first, which this drain sends.
+#[test]
+fn of_two_growths_in_a_drain_the_handle_goes_back_to_the_last_whole_one() {
+    let g = Growing::to(1, 1);
+    g.read(1, || ());
+    let top = g.grows_on();
+    assert!(g.shows(&top) && g.entry(&g.old, 2));
+    let ops = g.taken();
+    assert_eq!(ops.len(), 4, "a copy and an exchange each");
+    g.new.refuse_for_test();
+    let [whole, lacking] = exchanges(&ops);
+    assert!(whole.is_empty() && are(&lacking, &[&g.new, &top]) && !top.unmade());
+    assert!(lost(g.handle, &g.new));
+    assert!(g.shows(&top) && g.entry(&g.old, 1), "the later one is judged on its own");
+    assert!(lost(g.handle, &top));
+    assert!(g.shows(&g.old) && g.entry(&g.old, 0));
+    g.released();
+
+    let g = Growing::to(1, 1);
+    g.read(1, || ());
+    let top = g.grows_on();
+    let ops = g.taken();
+    top.refuse_for_test();
+    let [whole, lacking] = exchanges(&ops);
+    assert!(are(&whole, &[&g.new]) && are(&lacking, &[&top]));
+    // (What the drain does with those it sent.)
+    g.new.set_sent(1);
+    crate::texevents::handle_sent(g.handle, &g.new);
+    sent(g.handle, &g.new);
+    assert!(g.entry(&g.new, 1));
+    assert!(lost(g.handle, &top));
+    assert!(g.shows(&g.new) && g.entry(&g.new, 0));
+    g.released();
+}
+
+/// A growth that completes on a worker between the drain's finding that
+/// there was no memory for the one before and its taking that one back: it
+/// lacks levels from the start, stays the handle's for now, and is the next
+/// drain's to take back. So is one that the drain found out about later.
+#[test]
+fn a_growth_that_overtakes_the_drain_is_the_next_ones_to_take_back() {
+    for known in [true, false] {
+        let g = Growing::to(1, 1);
+        g.read(1, || ());
+        let ops = g.taken();
+        let mut top = None;
+        if known {
+            g.new.refuse_for_test();
+            top = Some(g.grows_on());
+        }
+        let top = top.unwrap_or_else(|| {
+            let top = g.grows_on();
+            g.new.refuse_for_test();
+            top
+        });
+        assert_eq!(top.lacks(), known);
+        let [whole, lacking] = exchanges(&ops);
+        assert!(whole.is_empty() && are(&lacking, &[&g.new]));
+        assert!(lost(g.handle, &g.new));
+        assert!(g.shows(&top) && g.entry(&g.old, 1));
+        let [whole, lacking] = exchanges(&g.taken());
+        assert!(whole.is_empty() && are(&lacking, &[&top]));
+        assert!(lost(g.handle, &top));
+        assert!(g.shows(&g.old) && g.entry(&g.old, 0));
+        g.released();
+    }
+}
+
+/// With no whole texture behind it, a texture that lacks levels is shown for
+/// what there is of it, as it was before: the handle's first, and one over a
+/// first that the host had no memory for.
+#[test]
+fn a_lost_texture_with_no_whole_one_behind_it_stays() {
+    let g = Growing::to(0, 2);
+    g.old.refuse_for_test();
+    assert!(!lost(g.handle, &g.old));
+    g.read(0, || ());
+    g.read(1, || ());
+    let [whole, lacking] = exchanges(&g.taken());
+    assert!(whole.is_empty() && are(&lacking, &[&g.new]));
+    assert!(!lost(g.handle, &g.new));
+    assert!(g.shows(&g.new) && g.entry(&g.old, 1));
+    g.released();
+    assert!(!lost(g.handle, &g.new), "nor at a handle released meanwhile");
+}
+
+/// A texture that lacks levels is found by no other handle's change.
+#[test]
+fn a_lost_texture_is_not_the_stores_to_give() {
+    let mut store = Store::default();
+    let mut r = flat(1);
+    let hosted = shows_base(&mut store, &mut r);
+    assert!(store.find(BASE, &r.key, 0).is_some());
+    hosted.lack();
+    assert!(store.find(BASE, &r.key, 0).is_none());
 }
 
 /// `settings.ini`'s `layer_mips_off_thread`: off until it is asked for, and

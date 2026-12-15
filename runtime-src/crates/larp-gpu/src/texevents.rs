@@ -447,6 +447,9 @@ pub(crate) struct Hosted {
     sent: AtomicU64,
     /// Copies into it queued and not drained yet.
     queued: std::sync::atomic::AtomicU32,
+    /// A mip handle's: some of its levels did not come into it and never
+    /// will ([`Hosted::lacks`]).
+    lacking: AtomicBool,
     /// Its entry left the registry (released, or replaced by a later event
     /// at its address): a slot held for it is decided again ([`due`]). A
     /// mip handle's texture may be the entry of several handles at once, and
@@ -534,6 +537,7 @@ impl Hosted {
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
+            lacking: AtomicBool::new(false),
             left: AtomicBool::new(false),
             entries: Default::default(),
             rest: SHADER_READ,
@@ -645,6 +649,19 @@ impl Hosted {
     /// The host had no memory for it (it never will).
     pub(crate) fn unmade(&self) -> bool {
         matches!(self.made.get(), Some(None))
+    }
+
+    /// Some of its levels will not come into it (`crate::mips`): their read
+    /// failed, or the texture they were to be copied from lacks them.
+    pub(crate) fn lack(&self) {
+        self.lacking.store(true, Relaxed);
+    }
+
+    /// Whether it is known not to hold every level it was to hold: some did
+    /// not come ([`Hosted::lack`]), or the host had no memory for it. It
+    /// takes no whole texture's place at a mip handle ([`handle_lost`]).
+    pub(crate) fn lacks(&self) -> bool {
+        self.lacking.load(Relaxed) || self.unmade()
     }
 
     /// An entry of the registry holds it from now on.
@@ -2834,6 +2851,37 @@ pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
     }
 }
 
+/// A drain found that `hosted`, whose copies for `handle` it was to send
+/// ([`handle_shows`]), lacks levels ([`Hosted::lacks`]). If it waits behind an
+/// entry whose texture does not, it waits no longer, and that entry stays
+/// the handle's: its first title level, its shape and its texture. No slot
+/// is to be made again for that: what waits is never shown ([`find`]).
+/// None: there is no whole texture to keep, and nothing has changed.
+pub(crate) fn handle_lost(handle: u64, hosted: &Arc<Hosted>) -> Option<(u32, Arc<Shape>, Arc<Hosted>)> {
+    with_registry(|r| {
+        let entry = r.entries.get(&handle).filter(|e| !e.hosted.lacks())?;
+        let stays = (entry.first, entry.shape.clone(), entry.hosted.clone());
+        let waiting = r.waiting.get_mut(&handle)?;
+        let at = waiting.iter().position(|e| Arc::ptr_eq(&e.hosted, hosted))?;
+        waiting.remove(at).hosted.leave();
+        if waiting.is_empty() {
+            r.waiting.remove(&handle);
+        }
+        add(HANDLE_PASSED, 1);
+        Some(stays)
+    })
+}
+
+/// For the tests of `crate::mips`: the texture of `handle`'s entry, and how
+/// many wait behind it.
+#[cfg(test)]
+pub(crate) fn entry_for_test(handle: u64) -> Option<(Arc<Hosted>, usize)> {
+    with_registry(|r| {
+        let entry = r.entries.get(&handle)?;
+        Some((entry.hosted.clone(), r.waiting.get(&handle).map_or(0, Vec::len)))
+    })
+}
+
 /// Collects every distinct title slot showing a texture at any of `addresses`,
 /// preserving first-seen order without repeating duplicate addresses or slots.
 fn collect_slots_showing<T>(
@@ -4315,8 +4363,9 @@ mod at {
     /// Mip handles' textures (`super::handle_shows`): exchanged while no
     /// drain had sent them, so waiting behind the handle's entry; made the
     /// entry by the drain that sent them (`super::handle_sent`); passed
-    /// over, never the entry (a later one made it first); makings judged on
-    /// the entry's texture while one waited.
+    /// over, never the entry (a later one made it first, or the host had no
+    /// memory for it, `super::handle_lost`); makings judged on the entry's
+    /// texture while one waited.
     pub(super) const HANDLE_WAITED: usize = 92;
     pub(super) const HANDLE_SENT: usize = 93;
     pub(super) const HANDLE_PASSED: usize = 94;

@@ -9368,8 +9368,10 @@ impl Host {
     /// exchanged while no drain had sent it), and the slots
     /// showing the handle are made again ([`crate::texevents::hold`] keeps
     /// each on its old texture until the new one's copies run before every
-    /// list that can read it).
-    fn mips_send(&self, number: u64) {
+    /// list that can read it). One the host had no memory for, or that was to
+    /// take levels from such a one, does not become the handle's where that
+    /// shows a whole texture ([`crate::mips::lost`]).
+    pub(crate) fn mips_send(&self, number: u64) {
         use crate::mips::Op;
         use crate::texevents::Hosted;
         // The kept textures' look at the card's memory, once a submission.
@@ -9456,7 +9458,6 @@ impl Host {
         crate::cardzones::layer(&list, true, "layer: mip handles' copies");
         let mut index = Index::new();
         let mut seen: Vec<Seen> = Vec::new();
-        let mut shows = Vec::new();
         let mut buffers = Vec::new();
         // SAFETY: the list's last submission finished; live textures and
         // upload buffers (retired below, held until then), footprints and
@@ -9512,9 +9513,8 @@ impl Host {
                                 list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                             }
                         }
-                        Op::Shows { handle, hosted } => {
+                        Op::Shows { hosted, .. } => {
                             let _ = find(&mut seen, &mut index, hosted);
-                            shows.push((*handle, hosted.clone()));
                         }
                     }
                 }
@@ -9540,7 +9540,13 @@ impl Host {
         for s in &seen {
             s.hosted.drained();
         }
+        // (Every texture of theirs was asked for above.)
+        let [mut shows, mut lacking] = crate::mips::exchanges(&ops);
         publish(&shows, number);
+        // A handle that shows a whole texture keeps it.
+        lacking.retain(|(handle, hosted)| !crate::mips::lost(*handle, hosted));
+        publish(&lacking, number);
+        shows.append(&mut lacking);
         keep_small(number, (lease, list), Vec::new());
         self.card_sent(crate::queues::GRAPHICS);
         // Until this submission has finished (it is counted started).
