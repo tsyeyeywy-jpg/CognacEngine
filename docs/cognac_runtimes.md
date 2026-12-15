@@ -1,16 +1,29 @@
 # Cognac Launcher: runtimes
 
-The launcher does not start the game itself. A **runtime** does: a build of Leonida, VIctory, LARP or any other fork
-of the VIctory family. The launcher package contains no runtime. You get one separately, from its own project, under
-its own licence (Leonida and VIctory are GPL-3.0; a build you share must come with its source).
+The launcher does not start the game itself. A **runtime** does: the project's own Cognac runtime, or a build of
+Leonida, VIctory, LARP or any other fork of the VIctory family. The archive `Cognac-<version>-with-runtime-…` has the
+Cognac runtime in it; the portable launcher has none, and its update centre (the Components page) can fetch it. Other
+runtimes come from their own projects, under their own licences (the whole family is GPL-3.0; a build you share must
+come with its source).
 
 ## Which runtimes work
 
-Cognac 1.3 supports the City runtime with cognac-runtime.json, bin/Cognac.exe, bin/launch.ps1, cognac-settings.json and tools/presets/settings-city-v2.ini. Put the complete package under runtime/ or select its folder in Settings. Game data, runtime, mods and saves are separate from the launcher. Use Settings to point to the game directory. Play and Prepare use the same City settings and local caches.
+**The Cognac runtime** is a folder with `cognac-runtime.json`, `bin\Cognac.exe`, `bin\launch.ps1`,
+`cognac-settings.json` and `tools\presets\settings-city-v2.ini`. Put the complete package under `runtime\`, or choose
+its folder in Settings. The game, the runtime, mods and saves are separate from the launcher: Settings → Folders
+points at the game. Play and Prepare use the same settings and the same local caches. A runtime may say what it can do
+in `cognac-features.json`; the launcher offers only the switches the chosen runtime names there, and one without that
+file gets what every Cognac runtime has had since 1.3.1.5.
 
-Components installs only the files listed in launcher/cognac/backend/components.json. Import accepts an extracted directory with the expected SHA-256 hashes. The optional INT8, XeSS and MFG libraries need a compatible runtime. Installing them does not activate the relevant features.
+Several runtimes may stand side by side, each in its own folder with its own data and cache: the one you play, a new
+build to try, the experimental Cognac Next. The launcher starts the active one, and changing it is one click.
 
-The portable launcher checks GitHub Releases on startup. After approval it validates the archive against the GitHub SHA-256 digest and verifies the packaged checksums. Updates replace launcher files only, keeping replaced files in previous-launcher-* for recovery. Users of 1.2.x must install 1.3.0 manually once.
+**Components** installs only the files listed in `launcher/cognac/backend/components.json`, each checked against its
+SHA-256. Import takes a folder you extracted yourself, with the same check. The optional libraries (INT8, XeSS,
+frame generation, Frame Warp, neural rendering) need a runtime that has the feature; installing one does not turn
+anything on.
+
+**Updates** are described in [cognac_install.md](cognac_install.md).
 
 | Kind | What you add | Status you can expect |
 | --- | --- | --- |
