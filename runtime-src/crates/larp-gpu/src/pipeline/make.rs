@@ -1779,7 +1779,6 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     // make them again at their draws (139 in the first second of one run, a
     // 1.6 s frame).
     if keep_world_load()
-        && !p.computes()
         && in_world_load(
             PHASES_HOOKED.load(Ordering::Relaxed),
             HOLD.load(Ordering::Relaxed),
@@ -1787,7 +1786,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
             HOLD_ENDED_MS.load(Ordering::Relaxed),
             crate::host::now_ms(),
         )
-        && world_load_admits(&p)
+        && world_load_admits(&p, &WORLD_LOAD_MARKED, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard)
     {
         p.world.store(true, Ordering::Relaxed);
     }
@@ -1836,21 +1835,30 @@ const WORLD_LOAD_MAX: u64 = 256;
 /// Creations the world's load has marked ([`world_load_admits`]).
 static WORLD_LOAD_MARKED: AtomicU64 = AtomicU64::new(0);
 
-/// Whether one more creation in the world's load may be marked to keep: not
-/// past [`WORLD_LOAD_MAX`], and not once Windows commit headroom is low (the
-/// same 4 GiB floor that pauses drawn-pipeline retention).
-fn world_load_admits(p: &Pending) -> bool {
+/// Whether `p`, created in the world's load, is marked to keep, counted in
+/// `marks`: a graphics pipeline that is not made yet, not past
+/// [`WORLD_LOAD_MAX`], and not once Windows commit headroom is `low` (the
+/// same 4 GiB floor that pauses drawn-pipeline retention; `refresh` reads it).
+///
+/// One made already is live (those drawn in earlier runs and their
+/// neighbours, kept since the start): marked, it took one of the bounded
+/// marks and kept nothing. In every recent run 119 of the 256 went so
+/// (`world_load_marked=256 world_load_kept=137`).
+fn world_load_admits(p: &Pending, marks: &AtomicU64, low: &AtomicBool, refresh: impl FnOnce()) -> bool {
+    if p.computes() || p.made.get().is_some() {
+        return false;
+    }
     if p.world.load(Ordering::Relaxed) {
         return true;
     }
-    let marked = WORLD_LOAD_MARKED.load(Ordering::Relaxed);
+    let marked = marks.load(Ordering::Relaxed);
     if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
-        refresh_drawn_commit_guard();
+        refresh();
     }
-    if !world_load_may_mark(marked, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
+    if !world_load_may_mark(marked, low.load(Ordering::Relaxed)) {
         return false;
     }
-    WORLD_LOAD_MARKED.fetch_add(1, Ordering::Relaxed) < WORLD_LOAD_MAX
+    marks.fetch_add(1, Ordering::Relaxed) < WORLD_LOAD_MAX
 }
 
 /// [`world_load_admits`] for `marked` creations so far and the commit guard.
@@ -3950,6 +3958,43 @@ mod tests {
         assert!(world_load_may_mark(WORLD_LOAD_MAX - 1, false));
         assert!(!world_load_may_mark(WORLD_LOAD_MAX, false));
         assert!(!world_load_may_mark(0, true));
+    }
+
+    /// `world_load_marked=256 world_load_kept=137` in every recent run: the
+    /// title's second batch begins among pipelines the start made already,
+    /// and each took a mark that kept nothing.
+    #[test]
+    fn the_world_load_spends_no_mark_on_a_pipeline_that_is_made_already() {
+        let (marks, low) = (AtomicU64::new(0), AtomicBool::new(false));
+        let admits = |p: &Pending| world_load_admits(p, &marks, &low, || ());
+        // A batch as the title creates it, every third one made at the start.
+        let batch: Vec<Arc<Pending>> = (0..600).map(|i| pending("mesh", &format!("m{i}"))).collect();
+        for p in batch.iter().step_by(3) {
+            let _ = p.made.set(None);
+        }
+        let mut marked = Vec::new();
+        for p in &batch {
+            if admits(p) {
+                p.world.store(true, Ordering::Relaxed);
+                marked.push(p);
+            }
+        }
+        // Every mark of the bound is on one still to be made.
+        assert_eq!(marked.len() as u64, WORLD_LOAD_MAX);
+        assert!(marked.iter().all(|p| p.made.get().is_none()));
+        assert_eq!(marks.load(Ordering::Relaxed), WORLD_LOAD_MAX);
+        // Created again it keeps its mark and takes no second one, bound or not.
+        assert!(admits(marked[0]));
+        assert!(!admits(batch.last().unwrap()), "past the bound");
+        assert_eq!(marks.load(Ordering::Relaxed), WORLD_LOAD_MAX);
+
+        // Compute pipelines are kept anyway, and a low commit headroom marks
+        // none: the reading is taken before the first mark.
+        let (marks, low) = (AtomicU64::new(0), AtomicBool::new(false));
+        assert!(!world_load_admits(&pending("compute", "c"), &marks, &low, || panic!("no reading for it")));
+        let read = || low.store(true, Ordering::Relaxed);
+        assert!(!world_load_admits(&pending("mesh", "m"), &marks, &low, read));
+        assert_eq!(marks.load(Ordering::Relaxed), 0);
     }
 
     #[test]
