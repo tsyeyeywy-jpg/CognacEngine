@@ -1368,34 +1368,48 @@ fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
 // 3. NVIDIA Reflex 2 (`nvngx_latewarp.dll`) Discovery & Direct NGX Backend
 // ============================================================================
 
+/// The driver's own folder of NGX models for Reflex 2, which
+/// [`latewarp_dll_path`] looks through after [`latewarp_folders`].
+pub(crate) const NGX_LATEWARP_MODELS: &str = r"C:\ProgramData\NVIDIA\NGX\models\latewarp";
+
+/// The folders [`latewarp_dll_path`] looks in for `nvngx_latewarp.dll`, in
+/// its order: `LARP_LATEWARP_PATH`, `LARP_DLSS_PATH` (the Cognac launcher
+/// imports the file into `bin\dlss`, which the package's launch script gives
+/// here), `LARP_STREAMLINE_DIR`, the program's folder, its `dlss` and its
+/// `streamline`. Cognac Next: on their own, as the start header's line names
+/// them where the file is not found (`crate::cognac::frame_warp_line`).
+pub(crate) fn latewarp_folders() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for var in ["LARP_LATEWARP_PATH", "LARP_DLSS_PATH", "LARP_STREAMLINE_DIR"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                candidates.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.to_path_buf());
+        candidates.push(dir.join("dlss"));
+        candidates.push(dir.join("streamline"));
+    }
+    candidates
+}
+
 /// Searches standard VODKA and NVIDIA NGX folders for `nvngx_latewarp.dll`.
 pub fn latewarp_dll_path() -> Option<PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND
         .get_or_init(|| {
-            let mut candidates: Vec<PathBuf> = Vec::new();
-            for var in ["LARP_LATEWARP_PATH", "LARP_DLSS_PATH", "LARP_STREAMLINE_DIR"] {
-                if let Ok(val) = std::env::var(var) {
-                    let trimmed = val.trim();
-                    if !trimmed.is_empty() {
-                        candidates.push(PathBuf::from(trimmed));
-                    }
-                }
-            }
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(dir) = exe.parent()
-            {
-                candidates.push(dir.to_path_buf());
-                candidates.push(dir.join("dlss"));
-                candidates.push(dir.join("streamline"));
-            }
-            for dir in &candidates {
+            for dir in &latewarp_folders() {
                 let dll = dir.join("nvngx_latewarp.dll");
                 if dll.is_file() {
                     return Some(dll);
                 }
             }
-            let ota_root = Path::new(r"C:\ProgramData\NVIDIA\NGX\models\latewarp");
+            let ota_root = Path::new(NGX_LATEWARP_MODELS);
             if let Some(found) = find_file_recursive(ota_root, "nvngx_latewarp.dll", 4) {
                 return Some(found);
             }
@@ -1537,6 +1551,13 @@ impl NgxLatewarpState {
                     height = out_size[1],
                     "frame warp (Reflex 2): CreateFeature(15) failed"
                 );
+                crate::cognac::frame_warp_stage(
+                    crate::cognac::Stage::Refused,
+                    format_args!(
+                        "NGX did not make the warp (feature 15) for a picture of {}x{}: result {r:#x}",
+                        out_size[0], out_size[1]
+                    ),
+                );
                 self.failed = true;
                 return false;
             }
@@ -1547,6 +1568,10 @@ impl NgxLatewarpState {
                 width = out_size[0],
                 height = out_size[1],
                 "frame warp (Reflex 2): NGX feature 15 created"
+            );
+            crate::cognac::frame_warp_stage(
+                crate::cognac::Stage::Initialised,
+                format_args!("NGX made the warp (feature 15) for a picture of {}x{}", out_size[0], out_size[1]),
             );
         }
 
@@ -1968,6 +1993,10 @@ pub(crate) fn record_warp(
         if latewarp_dll_path().is_some() {
             NGX_FAILED.store(true, Ordering::Relaxed);
             note(WarpState::NgxFailed);
+            crate::cognac::frame_warp_stage(
+                crate::cognac::Stage::Refused,
+                format_args!("the NVIDIA NGX core gave the warp no parameter block (it did not start, or refused)"),
+            );
         } else {
             note(WarpState::MissingDll);
         }
@@ -2059,6 +2088,10 @@ pub(crate) fn record_warp(
 
     ACTIVE_BACKEND.store(1, Ordering::Relaxed);
     note(WarpState::Active);
+    crate::cognac::frame_warp_stage(
+        crate::cognac::Stage::Working,
+        format_args!("a first frame was warped ({turn_deg:.2} degrees, input age {age_ms:.1} ms)"),
+    );
     let warped = WARPED_FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     let should_log = eng
         .last_log

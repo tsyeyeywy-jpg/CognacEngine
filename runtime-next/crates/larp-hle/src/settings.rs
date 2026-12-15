@@ -621,6 +621,16 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .is_none_or(|v| v >= 0.5)
 }
 
+/// Cognac Next: the number this run writes for the option `key` of the
+/// settings file (the variable's value, else the file's at the start);
+/// `None` at its default, for a key the file does not have and before the
+/// settings are loaded. For the start header's line on the title's
+/// asynchronous compute (`apps/larp`'s `cognac`).
+pub fn written_of(key: &str) -> Option<f64> {
+    let guard = state();
+    guard.as_ref()?.opts.iter().find(|o| o.def.key == key).and_then(Opt::written)
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {

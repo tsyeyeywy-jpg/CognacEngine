@@ -10716,6 +10716,8 @@ impl Host {
         // the signal is sent.)
         if !lists.is_empty() {
             crate::cardzones::sending(self, queue);
+            // Cognac Next: counted for the minute's line of the host queues.
+            crate::cognac::sent(queue, lists.len());
             // SAFETY: closed lists and our queue.
             unsafe { crate::residency::execute(&self.queues[queue], lists) };
         }
@@ -10754,6 +10756,7 @@ impl Host {
             match action {
                 GroupAction::ExecuteAndSignal(a, b) => {
                     crate::cardzones::sending(self, queue);
+                    crate::cognac::sent(queue, b - a);
                     // SAFETY: closed lists and our queue.
                     unsafe { crate::residency::execute(&self.queues[queue], &lists[a..b]) };
                     marks.push(self.signal(submitted, queue)?);
@@ -11170,6 +11173,34 @@ impl Host {
     pub(crate) fn nr_adapter(&self) -> Option<DXGI_ADAPTER_DESC1> {
         // SAFETY: a live DXGI adapter, queried once when NR is requested.
         unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
+    }
+
+    /// Cognac Next: the selected adapter for the header's `gpu` line
+    /// (`crate::cognac::gpu_line`): its name, its PCI vendor and device,
+    /// the driver's version as DXGI gives it, the megabytes of its own
+    /// memory and of the system's budget of it for this process.
+    pub(crate) fn cognac_card(&self) -> Option<(String, u32, u32, Option<u64>, u64, Option<u64>)> {
+        let adapter = self.adapter.as_ref()?;
+        // SAFETY: plain queries of a live adapter that fill our structures.
+        unsafe {
+            let desc = adapter.GetDesc1().ok()?;
+            let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..end]);
+            let driver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).ok().map(|v| v as u64);
+            let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            let budget = adapter
+                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
+                .is_ok()
+                .then_some(own.Budget >> 20);
+            Some((
+                name.trim().to_owned(),
+                desc.VendorId,
+                desc.DeviceId,
+                driver,
+                (desc.DedicatedVideoMemory >> 20) as u64,
+                budget,
+            ))
+        }
     }
 
     /// [`Host::run_own`] for a list of the layer's that reads the picture
@@ -15849,6 +15880,8 @@ impl Meter {
             );
         }
         late_line(frames);
+        // Cognac Next: once a minute, what went to the two host queues.
+        crate::cognac::second(frames);
         #[cfg(feature = "diagnostics")]
         crate::queues::line(frames);
         #[cfg(feature = "diagnostics")]

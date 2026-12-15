@@ -352,6 +352,15 @@ try {
     $neural = (-not $safe) -and (Test-On $env:COGNAC_NEURAL_RENDERING)
     $fileKeys['frame_warp'] = if ($warp) { 'on' } else { 'off' }
     $fileKeys['neural_rendering'] = if ($neural) { 'on' } else { 'off' }
+    # Both need a library of NVIDIA's that is no part of this package (the launcher's Components page imports it).
+    # Said here when it is not in place; the runtime says in its log how each stands (`frame warp  ...`, `neural  ...`).
+    if ($warp -and -not (Test-Path -LiteralPath (Join-Path $bin 'dlss\nvngx_latewarp.dll') -PathType Leaf)) {
+        Write-Warning "frame_warp is on, but bin\dlss\nvngx_latewarp.dll (NVIDIA Reflex 2) is not there: unless the driver's own models folder has it, the log will say 'frame warp  not there: refused'"
+    }
+    if ($neural -and -not ((Test-Path -LiteralPath (Join-Path $bin 'dlss\nvngx_dlssnr.dll') -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $bin 'dlss-nr-compat\nvngx_dlssnr.dll') -PathType Leaf))) {
+        Write-Warning "neural is on, but neither bin\dlss\nvngx_dlssnr.dll (NVIDIA's) nor bin\dlss-nr-compat\nvngx_dlssnr.dll (the openNR build) is there: the log will say 'neural  not there: refused'"
+    }
     $nrScale = "$($env:COGNAC_NEURAL_RENDERING_SCALE)".Trim().TrimEnd('%')
     if ($nrScale -and $nrScale -notin '100', '75', '50', '25') { Write-Warning "COGNAC_NEURAL_RENDERING_SCALE=$nrScale is not 100, 75, 50 or 25: 100 is used"; $nrScale = '' }
     $fileKeys['neural_rendering_scale'] = if ($nrScale) { "$nrScale%" } else { '100%' }

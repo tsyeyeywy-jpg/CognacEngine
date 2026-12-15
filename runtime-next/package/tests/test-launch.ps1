@@ -125,6 +125,12 @@ foreach ($never in 'COGNAC_FRAME_WARP=', 'COGNAC_NEURAL_RENDERING=', 'COGNAC_NEU
     Check "switches on: $never is written to settings.ini, not passed" (-not @($r.env | Where-Object { $_.StartsWith($never) }).Count)
 }
 Check 'switches on: the async compute line says ON, 5 threads' (@($r.out | Where-Object { $_ -like 'async compute: ON: 5 recording threads*' }).Count -eq 1)
+# NVIDIA's files are no part of the package: one that a switch needs and that is not in place is said (and only that one).
+Check 'switches on: Frame Warp without bin\dlss\nvngx_latewarp.dll is said' ((Flat $r.out) -match 'frame_warp is on, but bin\\dlss\\nvngx_latewarp\.dll \(NVIDIA Reflex 2\) is not there')
+Check 'switches on: Neural Rendering with its file in place is not warned of' ((Flat $r.out) -notmatch 'neural is on, but neither')
+[IO.File]::WriteAllBytes((Join-Path $pkg 'bin\dlss\nvngx_latewarp.dll'), [byte[]]@())
+$r = Start-Launch @('-Label', 't2b', '-SeriesS')
+Check 'switches on: with nvngx_latewarp.dll in bin\dlss nothing is warned of' ($r.code -eq 0 -and (Flat $r.out) -notmatch 'is not there')
 
 Write-Host "3. the same settings with -SafeMode"
 $r = Start-Launch @('-Label', 't3', '-SeriesS', '-SafeMode')

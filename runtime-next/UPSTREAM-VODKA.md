@@ -72,14 +72,21 @@ binary target, so VODKA's own tests and scripts work as before.
 | `.gitattributes` | new (`* -text`) | every checkout of the Cognac repository gets the same bytes as VODKA's repository holds (LF), whatever `core.autocrlf` says: HLSL and Rust sources are compiled into the program as text and hashed for the shader cache |
 | `apps/larp/Cargo.toml` | second `[[bin]]`, `Cognac`, from the same `src/main.rs` | the Cognac launcher starts `bin\Cognac.exe`, and the owner's NVIDIA driver profile ("Cognac (shader heap)", 2048 MiB) is matched by that file name |
 | `apps/larp/src/main.rs` | `mod cognac;`, `cognac::adopt()` after the allocator's defaults and before the log is opened, `cognac.log()` after VODKA's own build line | the launch contract below; one line naming the build |
-| `apps/larp/src/cognac.rs` | new | `COGNAC_<X>` / `VICTORIA_<X>` read as `LARP_<X>` unless that is set; names and values that differ translated (`CONTROLS=pad` → `LARP_MNK=0`, `MFG_UNLOCKER=1` → the DLL's path, `FRAME_GENERATOR=auto/mvfg`, `REFLEX=preset`, `PRELOAD`); 29 contract names VODKA has no reader for are not forwarded; `COGNAC_SAFE_MODE`; the line "Cognac build: Cognac Next (experimental) — based on VODKA v0.7.4 18b1fcf"; unit tests |
+| `apps/larp/src/cognac.rs` | new | `COGNAC_<X>` / `VICTORIA_<X>` read as `LARP_<X>` unless that is set; names and values that differ translated (`CONTROLS=pad` → `LARP_MNK=0`, `MFG_UNLOCKER=1` → the DLL's path, `FRAME_GENERATOR=auto/mvfg`, `REFLEX=preset`, `PRELOAD`, `ASYNC_COMPUTE`); 29 contract names VODKA has no reader for are not forwarded; `COGNAC_SAFE_MODE`; the line "Cognac build: Cognac Next (experimental) — based on VODKA v0.7.4 18b1fcf"; `start_lines()`, the lines of the log's header the Cognac launcher reads (`Cognac build`, `gpu`, `async compute`, `frame warp`, `neural`); unit tests |
+| `apps/larp/src/run.rs` | two calls: `cognac::upscaler_hooked()` where the title's upscaler pick is detoured, `cognac::start_lines()` once the host device is there | those header lines |
+| `apps/larp/src/subrender.rs` | two calls: `cognac::recording_threads(n)` where added recording threads are placed, `cognac::async_compute_turned_off()` behind VODKA's patch of the title's switch | the header's `async compute` line says what is in force; nothing of VODKA's behaviour changes |
 | `apps/larp/build.rs` | `cognac_version_resource()` (outside the sections VODKA's cache-compatibility test pins) | the Windows version resource of `Cognac.exe` |
 | `apps/larp/cognac-next.rc` | new | that resource: product name `Cognac`, description "Cognac Next (experimental, modified build of VODKA v0.7.4)" |
 | `crates/larp-gpu/src/lib.rs` | `pub mod cognac;` | the module below |
-| `crates/larp-gpu/src/cognac.rs` | new | two process-wide switches the entry point sets: safe mode, and the driver profile left alone |
-| `crates/larp-gpu/src/framewarp.rs` | `allowed()`, used first in `set_mode` (the one writer of the mode); a status line in safe mode; one unit test | `COGNAC_SAFE_MODE=1` keeps Reflex 2 Frame Warp off whatever settings.ini or F10 ask |
-| `crates/larp-gpu/src/dlss/nr.rs` | `allowed()`, used first in `ask` (the one place a request is taken); a status line in safe mode; one unit test | `COGNAC_SAFE_MODE=1` keeps DLSS Neural Rendering off likewise |
+| `crates/larp-gpu/src/cognac.rs` | new | two process-wide switches the entry point sets (safe mode; the driver profile left alone); the header's `gpu` line in the form of the Cognac runtime's; the header's lines on Frame Warp and Neural Rendering (`not there: switched off`, `not there: refused: …`, `available: asked for: …`, and later `available: initialised: …`, `available: working: …`); once a minute, at INFO, the lists sent to the two host queues; unit tests |
+| `crates/larp-gpu/src/framewarp.rs` | `allowed()`, used first in `set_mode` (the one writer of the mode); a status line in safe mode; `latewarp_folders()` taken out of `latewarp_dll_path()` unchanged, with the driver's folder as a constant; four calls of `cognac::frame_warp_stage` (NGX feature 15 made, refused, no parameter block, first frame warped); one unit test | `COGNAC_SAFE_MODE=1` keeps Reflex 2 Frame Warp off whatever settings.ini or F10 ask; the header says where `nvngx_latewarp.dll` was looked for and how far the feature got |
+| `crates/larp-gpu/src/dlss/nr.rs` | `allowed()`, used first in `ask` (the one place a request is taken); a status line in safe mode; `checked_at_start()`; three calls of `cognac::neural_stage` (given up, feature made, first frame evaluated); one unit test | `COGNAC_SAFE_MODE=1` keeps DLSS Neural Rendering off likewise; where it is asked for, VODKA's runtime check of the first present is made at the start, so the header has its answer (the answer is kept, the first present gets the same one) |
+| `crates/larp-gpu/src/dlss/nr/runtime.rs` | `route()` beside `check()` | that check's answer with the selected runtime in words |
+| `crates/larp-gpu/src/host.rs` | `Host::cognac_card()`; `cognac::sent(queue, lists)` at the two places a title submission's lists go to a host queue; `cognac::second(frames)` beside the frame line's count | the `gpu` line; the minute's line of the host queues, the one figure in a release log by which the title's asynchronous compute is seen to work (VODKA's own are debug lines or need `LARP_CARD_TIMES`) |
+| `crates/larp-hle/src/settings.rs` | `written_of(key)` | the title option `async_compute_enabled` as this run writes it, for the header's line |
+| `build-next.ps1` | new | the release build with the flags of VODKA's published builds (see "Building") |
 | `package-next.py` | new | stages the runtime package (the shape of the stable Cognac runtime's) from a finished build; writes `BUILD.txt`, `SOURCE.md`, `tools/cognac-shaders.json`, `SHA256SUMS.txt`; reads files only |
+| `package/tests/test-launch.ps1` | new | starts `bin\launch.ps1` and `tools\import-saves.ps1` against a dummy program and a dummy game folder and checks what each start passes; the runtime and the game are never started by it |
 | `package/bin/launch.ps1` | new | the package's launch script, in the shape of the stable package's `bin\launch.ps1`: the same switches and `cognac-settings.json`, its own `cache\`, `data\`, `logs\` (another runtime's are refused), the title's options and the settings-only switches written to VODKA's `settings.ini`, `-WarmCache` as `prepare-shaders` |
 | `package/cognac-runtime.json`, `package/cognac-features.json`, `package/cognac-settings.json` | new | the manifest the Cognac launcher recognises a runtime by (byte for byte the stable package's), what this runtime can do, and the default settings (everything experimental off) |
 | `package/tools/presets/*.ini` | new | the Cognac profiles' title options in VODKA's key names (written by `package-next.py --presets`) |
@@ -90,16 +97,24 @@ binary target, so VODKA's own tests and scripts work as before.
 ## Building
 
 `rust-toolchain.toml` pins Rust 1.98.1 (x86_64-pc-windows-msvc). With Visual Studio Build Tools (C++ x64) and the
-Windows SDK (its `dxc.exe` and `rc.exe`):
+Windows SDK (its `dxc.exe` and `rc.exe`), one script builds the program:
 
 ```powershell
-$kit = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64'
-$env:DXC = "$kit\dxc.exe"; $env:RC = "$kit\rc.exe"
-$env:VODKA_BUILD_ID = 'cognac-next-18b1fcf3b8c0-<UTC yyyyMMddHHmmss>'
-$env:CARGO_TARGET_DIR = 'D:\VictoriaEngine\runtime-next\target'
-cargo build --locked --release -p larp --bin Cognac
+powershell -NoProfile -ExecutionPolicy Bypass -File build-next.ps1      # in runtime-next\
+python -I -X utf8 package-next.py --out <new folder>                    # the package
 ```
 
+`build-next.ps1` uses the compiler flags of VODKA's own published builds (`scripts/build-release.ps1`, lines
+271-280): `-C target-cpu=x86-64-v3`, fat link-time optimisation (`CARGO_PROFILE_RELEASE_LTO=fat`) and one codegen
+unit (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`), with `cargo build --locked --release -p larp --bin Cognac`. It adds
+the two `--remap-path-prefix` flags of the stable runtime's `runtime-src/build-city.ps1`, so that no folder of the
+builder's user is named in the program, and checks the finished program for that, for its build id and for the
+mark `VODKA-CPU:x86-64-v3;`. `package-next.py` refuses a program without that mark or with such a folder in it.
+
+An x86-64-v3 program needs a CPU with AVX2, BMI1/2, FMA, F16C, LZCNT and MOVBE (VODKA's `README.md` line 19:
+"an x86-64-v3 CPU with AVX2"). The program does not check the CPU itself: VODKA's own launcher reads the mark
+before it starts a program on an older CPU (`apps/larp/src/main.rs`, lines 261-276), and that launcher is not part
+of this tree. On a CPU without AVX2 the program ends at once with an illegal-instruction fault and no message.
+
 The program is `target\release\Cognac.exe`; the compiled replacement shaders are `target\shader-replace\` (and a
-copy in `target\release\shader-replace\`), to be kept in `shader-replace\` beside the program. VODKA's published
-builds add `-C target-cpu=x86-64-v3`; this build does not (see the notes of the experiment).
+copy in `target\release\shader-replace\`), to be kept in `shader-replace\` beside the program.

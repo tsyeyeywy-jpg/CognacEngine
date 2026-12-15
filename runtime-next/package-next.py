@@ -12,8 +12,10 @@ SHA256SUMS.txt, with cognac-features.json (what this runtime can do), LICENSE, U
 README and CHANGELOG. It holds no NVIDIA, AMD, Intel or Microsoft library and no game file: bin\\D3D12, bin\\dlss,
 bin\\fsr, bin\\streamline and bin\\xess come from the launcher's Components page (README.md of the package).
 
-The program is target\\release\\Cognac.exe and the replacement shaders target\\shader-replace, as
-`cargo build --locked --release -p larp --bin Cognac` leaves them. Standard library only.
+The program is target\\release\\Cognac.exe and the replacement shaders target\\shader-replace, as build-next.ps1
+leaves them: `cargo build --locked --release -p larp --bin Cognac` with the compiler flags of VODKA's own published
+builds (target-cpu=x86-64-v3, fat LTO, one codegen unit). A program that is not an x86-64-v3 build is refused
+unless --baseline says it is meant so, and so is one that names a folder of the builder's user. Standard library only.
 """
 from __future__ import annotations
 
@@ -33,6 +35,11 @@ UPSTREAM = "https://github.com/skuza-oss/vodka"
 # CLI_MARKERS and CognacRuntime.BRAND), and what says which build it is.
 MARKERS = (b"pass --execute to start the title", b"--execute", b"series-s", b"series-x", b"Cognac build",
            b"Cognac Next (experimental)", b"VODKA-BUILD-ID:")
+# What the program holds when it was compiled for x86-64-v3 (apps/larp/src/main.rs), as build-next.ps1 compiles it
+# and as VODKA's own published builds are (scripts/build-release.ps1).
+V3_MARK = b"VODKA-CPU:x86-64-v3;"
+FLAGS_V3 = "target-cpu=x86-64-v3 (needs a CPU with AVX2), fat LTO, one codegen unit: the flags of VODKA's published builds"
+FLAGS_BASELINE = "the baseline x86-64 target (not the x86-64-v3 of VODKA's published builds), fat LTO, one codegen unit"
 SHADER_NAME = re.compile(r"[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 OD_SHADER = "nvidia-od/191ecaed66eea3b1.compute.dxil"
 # The package's own files (package\), as they go into it.
@@ -184,11 +191,18 @@ def shader_files() -> dict:
     return files
 
 
-def program() -> bytes:
+def program(baseline: bool = False) -> bytes:
     exe = (ROOT / "target/release/Cognac.exe").read_bytes()
     missing = [marker.decode() for marker in MARKERS if marker not in exe]
     if missing:
         raise ValueError(f"target/release/Cognac.exe lacks {missing}: not this tree's Cognac program")
+    if V3_MARK not in exe and not baseline:
+        raise ValueError("target/release/Cognac.exe is not an x86-64-v3 build: build it with build-next.ps1 "
+                         "(--baseline stages a program for the baseline x86-64 target, and says so in BUILD.txt)")
+    found = local_paths("bin/Cognac.exe", exe)
+    if found:
+        raise ValueError(f"target/release/Cognac.exe names a folder of the builder's user ({', '.join(found[:3])}): "
+                         "build it with build-next.ps1, which keeps such names out of the program")
     return exe
 
 
@@ -203,10 +217,11 @@ def local_paths(name: str, data: bytes) -> list:
                    for m in re.finditer(rb"[A-Za-z]:[\\/][Uu]sers[\\/][^\\/\x00\"']{1,40}", data.replace(b"\0", b""))})
 
 
-def stage(out: Path) -> int:
+def stage(out: Path, baseline: bool = False) -> int:
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"{out} is not empty: stage into a new folder")
-    exe = program()
+    exe = program(baseline)
+    flags = FLAGS_V3 if V3_MARK in exe else FLAGS_BASELINE
     rt = {name: (PACKAGE / name).read_bytes() for name in COPIED}
     rt.update({name: (ROOT / source).read_bytes() for name, source in FROM_TREE.items()})
     if json.loads(rt["cognac-runtime.json"]) != {"format": 1, "runtime": "Cognac"}:
@@ -226,6 +241,7 @@ def stage(out: Path) -> int:
         f"Cognac Next - experimental build of {BASE} ({BASE_COMMIT[:7]})\n"
         f"Cognac.exe SHA-256: {digest(exe).upper()}\n"
         f"Build: {build_id(exe)}\n"
+        f"Compiled for: {flags} (build-next.ps1).\n"
         f"A modified build of {BASE} by skuza and contributors ({UPSTREAM}, commit {BASE_COMMIT}).\n"
         "GPL-3.0-or-later. What was changed and whose work this is: UPSTREAM-VODKA.md. Source: SOURCE.md.\n"
     ).encode()
@@ -238,15 +254,20 @@ def stage(out: Path) -> int:
         "following ones the changes, so `git log -- runtime-next` and `git diff` show exactly what differs.\n\n"
         "Licence: GPL-3.0-or-later (`LICENSE`); the notices of the parts compiled in are in `licenses\\`. Whoever\n"
         "passes this package on must pass the source on with it, or say where it is, as section 6 of the licence asks.\n\n"
-        "Build (Rust 1.98.1 as `rust-toolchain.toml` pins it, Visual Studio Build Tools, Windows SDK 10.0.26100):\n\n"
+        "Build (Rust 1.98.1 as `rust-toolchain.toml` pins it, Visual Studio Build Tools, Windows SDK 10.0.26100), in\n"
+        "`runtime-next\\`:\n\n"
         "```powershell\n"
-        "$kit = 'C:\\Program Files (x86)\\Windows Kits\\10\\bin\\10.0.26100.0\\x64'\n"
-        "$env:DXC = \"$kit\\dxc.exe\"; $env:RC = \"$kit\\rc.exe\"\n"
-        "$env:VODKA_BUILD_ID = 'cognac-next-18b1fcf3b8c0-<UTC yyyyMMddHHmmss>'\n"
-        "cargo build --locked --release -p larp --bin Cognac     # in runtime-next\\\n"
+        "powershell -NoProfile -ExecutionPolicy Bypass -File build-next.ps1\n"
         "python -I -X utf8 package-next.py --out <new folder>\n"
-        "```\n"
+        "```\n\n"
+        "`build-next.ps1` runs `cargo build --locked --release -p larp --bin Cognac` with the compiler flags of VODKA's\n"
+        "own published builds (its `scripts/build-release.ps1`): `-C target-cpu=x86-64-v3`,\n"
+        "`CARGO_PROFILE_RELEASE_LTO=fat`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`, and two `--remap-path-prefix` flags\n"
+        "that keep the builder's folder names out of the program. An x86-64-v3 program needs a CPU with AVX2 and does\n"
+        "not check for it itself.\n\n"
+        f"This package's program was compiled for: {flags}.\n"
     ).encode()
+    # (The program was looked at in `program`; a script or a text may name such a folder as an example.)
     for name, data in rt.items():
         found = local_paths(name, data)
         if found:
@@ -284,13 +305,15 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--presets", type=Path)
     parser.add_argument("--check", type=Path)
+    parser.add_argument("--baseline", action="store_true",
+                        help="with --out: take a program that is not an x86-64-v3 build")
     args = parser.parse_args()
     if args.presets:
         return write_presets(args.presets)
     if args.check:
         return check(args.check)
     if args.out:
-        return stage(args.out)
+        return stage(args.out, args.baseline)
     parser.error("one of --out, --presets, --check")
     return 2
 
