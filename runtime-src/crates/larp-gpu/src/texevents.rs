@@ -763,8 +763,9 @@ struct Registry {
     /// console's slot names the released memory until the title writes it.
     lingering: BTreeMap<u64, (Shown, Arc<Hosted>)>,
     /// By mip handle, in the order exchanged: the entries that wait behind
-    /// the handle's entry until a drain has sent their texture's copies
-    /// ([`handle_shows`], [`handle_sent`]).
+    /// the handle's entry until a drain has sent their texture's copies, or
+    /// found that the texture lacks levels ([`handle_shows`],
+    /// [`handle_sent`], [`handle_lost`]).
     waiting: BTreeMap<u64, Vec<Entry>>,
     /// Where the check goes on.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]

@@ -1686,8 +1686,8 @@ fn released_here_line() {
     let [entries, bytes] = RELEASED_HERE.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
     if entries != 0 {
         tracing::info!(
-            "upload memory let go by the thread that lands submissions, {} MB waiting for the reaper already (or \
-             COGNAC_OPT_RELEASE_HELD=0): {entries} entries, {:.1} MB",
+            "upload memory let go by the thread that lands submissions, with no room for it at the reaper (at most {} \
+             MB wait there) or with COGNAC_OPT_RELEASE_HELD=0: {entries} entries, {:.1} MB",
             REAPER_BYTE_BUDGET >> 20,
             bytes as f64 / 1e6,
         );

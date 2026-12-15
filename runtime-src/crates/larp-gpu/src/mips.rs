@@ -2844,8 +2844,9 @@ pub(crate) fn given_up_bytes() -> u64 {
 /// textures (module comment): a mip texture with no name; a name found
 /// with another description; a read of a change answered from the store; a
 /// piece detiled again that differs from what filled the found texture; no
-/// budget reported for the card. And a change refused ([`complete`]): its
-/// levels did not all come, or the host had no memory for its texture.
+/// budget reported for the card. And a change refused ([`complete`],
+/// [`lost`]): its levels did not all come, or the host had no memory for its
+/// texture.
 const UNKNOWN: usize = 0;
 const STALE: usize = 1;
 const OTHER_DESC: usize = 2;
