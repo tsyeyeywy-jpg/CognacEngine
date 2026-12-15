@@ -266,12 +266,20 @@
     // (nerofrizzy/Whiskey v0.1.1).
     //
     // CS_RTConstantCostShadowsTileClassificationNormalCones (8 x 8 threads, one console wave, no
-    // LDS): the path's classifier, one thread per 2 x 2 tiles (16 x 16 render pixels). Without a
-    // rule it comes out with each half-wave on its own (VODKA: its waterfall reads at
-    // 0x2510-0x252c fail the allocation-idiom check). In pairs it is the console's wave, with
-    // nothing to cross between host waves. (Read from the code: its first-lane reads are all
-    // waterfalls and its ballots all appends to tile lists, so the half-waves gave each thread
-    // the same answer and only the order of the lists differed. No fault was traced to it.)
+    // LDS): the path's classifier, one thread per 2 x 2 tiles (16 x 16 render pixels). It puts
+    // every tile into the list of the pass that works on it. Without a rule it comes out with each
+    // half-wave on its own (VODKA: its waterfall reads at 0x2510-0x252c fail the allocation-idiom
+    // check). In pairs it is the console's wave, with nothing to cross between host waves.
+    // By its code the first form is right as well: its first-lane reads are all waterfalls and its
+    // ballots all appends to tile lists, so only the order of the lists differs. But it loses
+    // tiles on an RTX 3060 (driver 610.88; tried outside the game, with made-up inputs). In the
+    // last append every thread counts place 0 in its half-wave: the ballot's word is right there,
+    // the mask of the lanes below is right, and `and` of the two comes out 0. So the tiles of a
+    // half-wave go to one place, and the places behind it keep what was there before. In 108 of
+    // 174 inputs a list had such holes; in pairs the tiles were in their places. A small program
+    // with the same instructions is compiled rightly: what sets the driver off is not known.
+    // Nobody has tied this to a fault seen in the game. In pairs the program takes 1.7 to 3.7
+    // times the first form's GPU time there.
     (0x2620_6188_6907_2a85, Rule::LanePairs),
     // CS_TraceShadowRays_ScreenSpaceOnlyFullRes (8 x 8 threads: one 8 x 8-pixel tile per console
     // wave). Its wave-wide values decide for the whole tile: whether its 64 pixels all hold the
