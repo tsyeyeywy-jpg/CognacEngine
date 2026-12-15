@@ -57,6 +57,7 @@ use windows::core::Interface;
 
 use crate::object::This;
 
+mod jitter;
 mod reactive;
 mod silent;
 mod unready;
@@ -1846,6 +1847,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             );
         }
     }
+    jitter::passed(jitter);
     mip_bias_said(render[0], upscale[0]);
     #[cfg(feature = "diagnostics")]
     asked(
