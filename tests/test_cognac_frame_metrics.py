@@ -199,6 +199,16 @@ class Reading(unittest.TestCase):
         self.assertEqual(loaded.schema, "frames-10")
         self.assertEqual(len(loaded.rows), 3)
 
+    def test_the_file_of_a_build_before_the_texture_column(self):
+        header = [name for name in HEADER if name != "tex_send_us"]
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = af.load_rows(write_csv(Path(tmp), [{k: v for k, v in row.items() if k in header}
+                                                        for row in frames([50_000] * 3)], header))
+            other = af.load_rows(write_csv(Path(tmp), frames([50_000] * 3), [*header, "something_else"], "o.csv"))
+        self.assertEqual(loaded.schema, "frames-20")
+        self.assertEqual(other.schema, "frames-21 (other columns)")
+        self.assertEqual((len(loaded.rows), len(other.rows)), (3, 3))
+
     def test_a_clock_that_goes_back_is_left_out(self):
         rows = frames([50_000] * 4)
         rows[3]["t_us"] = 10

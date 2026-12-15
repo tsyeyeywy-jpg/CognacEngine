@@ -206,10 +206,11 @@ def print_fault_sources(src: dict) -> None:
 #   windows     sliding windows of 1, 5 and 30 s by time: median and worst window, time below 20 and 25 FPS
 #   scenes      every frame between a scene's bounds counts, also one with few draw calls
 #
-# The frames.csv columns (schema "frames-20": 20 columns, one row per present, written by larp-gpu frametimes.rs).
+# The frames.csv columns, one row per present, written by larp-gpu frametimes.rs: schema "frames-21", and "frames-20"
+# of builds before the last column. New columns are added at the end; every reader goes by name.
 # Times are microseconds, sizes KiB, the rest are counts of that one frame.
 METHOD_ID = "tz-1"
-SCHEMA_NAME = "frames-20"
+SCHEMA_NAME = "frames-21"
 SCHEMA = {
     "frame": "index of the present, from 1", "t_us": "time of the present since the first one, us",
     "interval_us": "time since the previous present, us (empty on the first row)", "draws": "draw calls",
@@ -220,6 +221,7 @@ SCHEMA = {
     "pc_made_kb": "private commit growth, KiB", "guard_faults": "guard-page faults", "layer_big_kb": "large layer allocations, KiB",
     "title_commit_kb": "the title's commit, KiB", "title_heap_kb": "the title's heap, KiB",
     "first_binds": "pipelines bound for the first time",
+    "tex_send_us": "time the submitting thread spent sending streamed textures before the lists, us (not in prep_us)",
 }
 REQUIRED_COLUMNS = ("frame", "t_us", "interval_us", "draws")
 HITCH_THRESHOLDS_MS = (50.0, 66.7, 100.0, 200.0, 250.0, 500.0)
@@ -268,7 +270,8 @@ def load_rows(path: Path) -> Loaded:
         if not set(REQUIRED_COLUMNS).issubset(columns):
             excluded["no required columns"] += 1
             return Loaded(rows, excluded, columns, "unknown")
-        schema = SCHEMA_NAME if columns == list(SCHEMA) else f"frames-{len(columns)}"
+        known = list(SCHEMA)
+        schema = f"frames-{len(columns)}" + ("" if columns == known[:len(columns)] else " (other columns)")
         seen: set[int] = set()
         last_t = None
         try:
