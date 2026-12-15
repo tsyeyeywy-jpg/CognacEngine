@@ -10,9 +10,10 @@ usual causes.
 | --- | --- |
 | A window "Cognac could not start the launcher" with an error text | The text is the launcher's own error. The full output is in `logs\launcher-start.log` in the launcher folder (or `%LOCALAPPDATA%\Cognac\logs` when that folder is read-only). |
 | "The bundled Python is missing" | The package was extracted only partly, or an antivirus removed files. Extract the whole zip again. |
-| Windows protected your PC (SmartScreen) | The starter is not code-signed: **More info → Run anyway**, or right-click the zip → Properties → Unblock before extracting. |
+| Windows protected your PC (SmartScreen) | The program is not code-signed: **More info → Run anyway**, or right-click the zip → Properties → Unblock before extracting. |
 | Nothing happens, no window | The launcher may already be running: its window opens again on a second start. Otherwise run `CognacLauncher.bat` to see its console. |
-| The page opens in a normal browser tab | Neither Edge nor Chrome was found for the app window; the default browser is used. Everything works the same. |
+| "Microsoft Edge WebView2 Runtime could not be used" | The window needs Microsoft Edge WebView2. Install the Evergreen runtime from Microsoft, or take the offered way through your browser: everything works the same there. |
+| The page opens in a normal browser tab | You started `CognacLauncher.bat`, or took the browser way above, and neither Edge nor Chrome was found for an app window. Everything works the same. |
 
 ## The game does not start
 

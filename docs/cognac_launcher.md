@@ -1,8 +1,7 @@
 # The Cognac Launcher
 
-A second front end for the port, beside the Tkinter launcher of [launcher.md](launcher.md): a local web page in an
-app window, with a navigation rail on the left and ten pages (Играть, Графика, Управление, Моды, Сохранения,
-Мониторинг, Инструменты, Хранилище, Настройки, О лаунчере). Its interface is English by default, with Russian to
+The launcher of the Cognac runtime: pages in a window of its own, with a navigation rail on the left (Играть,
+Графика, Подбор настроек, Управление, Моды, Сохранения, Мониторинг, Инструменты, Хранилище, Настройки, О лаунчере). Its interface is English by default, with Russian to
 choose in Settings; this page, the code and its comments are English. It is an unofficial, independent project: not made, endorsed or supported by the game's
 publisher, and it contains none of the game. It runs your own copy of the Xbox Series build through the Leonida
 Continued runtime (`d3d12/`), started by `scripts/play-d3d12.ps1`.
@@ -11,21 +10,21 @@ The brand is COGNAC, with its own drawings (`launcher/cognac/web/img`: emblem, w
 this project; `tools/make_icon.py` draws the `.ico`). There is no logo, key art or font of the game's publisher, of
 Xbox, NVIDIA or AMD anywhere in it. The game's name appears as plain text only.
 
-## Nothing online
+## What goes online
 
-The launcher makes no request to the internet: no key art, no update check, no account, no cloud, no telemetry, no
-game download. Its server listens on 127.0.0.1 only and its page loads nothing from another site (the
-Content-Security-Policy below forbids it). The one exception is NVIDIA's DLSS files: on the Tools page, after a
-confirmation that names what is fetched and its size, it runs `d3d12\Get-NVIDIA-DLSS.cmd`, which takes them from
-NVIDIA's own GitHub. On a card without DLSS frame generation (anything but an RTX 40/50, an RTX 3060 among them) it
-passes `-NoStreamline`: DLSS alone, about 60 MB. With such a card, or while the card is not known yet, Streamline's
-frame-generation files come too: about 70 MB, and the whole 263 MB Streamline archive when NVIDIA's server will not
-give parts of it (`d3d12\scripts\get-nvidia-sdks.ps1`); the confirmation says which. Nothing else is ever
-fetched.
+No account, no cloud, no telemetry, no game download. The launcher asks GitHub for new releases of CognacEngine (the
+check can be turned off in Settings), and it downloads an update or a component only after you press the button for
+it: the component packages come from their publishers' own pages, with their size and SHA-256 fixed in
+`launcher/cognac/backend/components.json`. Its pages load nothing from another site (the Content-Security-Policy
+below forbids it).
 
 ## Starting it
 
-- Double-click `CognacLauncher.bat` at the repository root. It finds Python 3.12 or newer (as `Launcher.bat`
+- In the portable package: double-click `CognacLauncher.exe`, the native window (`launcher/native/host`, C++20 and
+  WebView2). It starts the bundled Python as `server.py --stdio` and talks to it over private anonymous pipes; the
+  page's requests are answered inside the window's process, so nothing listens on a port and `127.0.0.1` is not
+  used. When WebView2 is missing it says so and offers the browser way below.
+- From the source, or when the window does not open: double-click `CognacLauncher.bat`. It finds Python 3.12 or newer (as `Launcher.bat`
   does) and runs the server, which opens the page in an app window (Edge, else Chrome, in `--app` mode with a profile
   of its own in `%LOCALAPPDATA%\Leonida\cognac-webview`; else the default browser). Closing the window ends the
   server after 12 seconds unless a game or a job runs; a game started from it is never ended by that. When the
@@ -178,7 +177,9 @@ only when the game is still there 20 seconds later. A start is refused while a g
 
 ## Security model
 
-The server copies the model of `launcher/serve.py`:
+With the native window there is no server: one process owns both ends of the pipes, only its own page can send
+requests, and it passes the token below with each of them. Started from `CognacLauncher.bat`, the launcher is a local
+server with the model of `launcher/serve.py`:
 
 - It binds 127.0.0.1 only. A request whose `Host` is not the loopback address (`viewer/serve.py` `host_allowed`) is
   refused, as is one whose `Origin` is another site or whose `Sec-Fetch-Site` is `cross-site`.
