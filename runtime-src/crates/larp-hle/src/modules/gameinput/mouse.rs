@@ -2542,7 +2542,9 @@ fn count_motion(dx: i32, dy: i32) {
 /// The mouse's reports on a thread of their own (`COGNAC_MOUSE_RAW_THREAD`: on
 /// unless `0`, `off`, `false` or `no`; under Wine, where nobody has looked at
 /// it, only with `1`, `on`, `true` or `yes`), if the direct camera is in
-/// (`crate::mousehook::install` starts it).
+/// (`crate::mousehook::install` starts it) and once a window of the game's has
+/// the mouse: it is taken from that window and from nobody else, and with
+/// `COGNAC_CONTROLS=pad`, where none asks for it, left alone.
 ///
 /// Windows posts every report of the mouse (125 to 8000 a second) to the one
 /// window the process registered. For the title's window they wait for its
@@ -2588,6 +2590,8 @@ pub(crate) mod reports {
     const SWITCH: &str = "COGNAC_MOUSE_RAW_THREAD";
     /// How often the thread looks whether it still has the mouse.
     const CHECK_MS: u32 = 1_000;
+    /// How often it looks, before that, whether a window of the game's has it.
+    const WAIT_MS: u64 = 100;
     /// The `wParam` of the thread's `WM_NULL` to the game's window, a message
     /// every window ignores: the mouse moved.
     const NUDGE: usize = 0x434f_474e;
@@ -2620,8 +2624,8 @@ pub(crate) mod reports {
         }
     }
 
-    /// The thread: takes the mouse, hears it, and gives it back once something
-    /// ends that.
+    /// The thread: takes the mouse once a window of the game's has it, hears it,
+    /// and gives it back when something ends that.
     fn run(check_ms: u32) {
         use windows_sys::Win32::System::Threading::{
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
@@ -2630,6 +2634,10 @@ pub(crate) mod reports {
         // work and is worth most on time.
         // SAFETY: the calling thread's own pseudo handle.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+        while raw_input_hwnd() == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(WAIT_MS));
+            crate::mousehook::log_motion();
+        }
         let window = match hidden_window(check_ms) {
             Ok(window) => window,
             Err(error) => {
@@ -2689,9 +2697,9 @@ pub(crate) mod reports {
         Ok(window)
     }
 
-    /// Takes the mouse's registration for this thread's `window`, from the
-    /// game's window if that has it already: the reports made before stay with
-    /// that one, the later ones come here.
+    /// Takes the mouse's registration for this thread's `window` from the game's
+    /// window: the reports made before stay with that one, the later ones come
+    /// here.
     fn take(window: HWND) -> bool {
         let _target = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
         let taken = os_register_raw_mouse(window);
@@ -2895,7 +2903,7 @@ pub(crate) mod reports {
     }
 
     /// Gives the mouse back to the messages of the game's window, if there is
-    /// one yet (else the first message of one registers it).
+    /// one now (else the first message of the next registers it).
     fn give_back(why: Back) {
         let window = {
             let mut target = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
@@ -3263,6 +3271,29 @@ pub(crate) mod reports {
             assert_eq!(owner(&[keyboard, device(2, HIDDEN)], ours), Owner::Us);
             assert_eq!(owner(&[device(2, OTHER), keyboard], ours), Owner::Other(OTHER));
             assert_eq!(owner(&[device(2, 0)], ours), Owner::Other(0));
+        }
+
+        /// Before a window of the game's has the mouse nobody loses it to the
+        /// thread: another component may have it, and with `COGNAC_CONTROLS=pad`
+        /// no window ever asks.
+        #[test]
+        fn the_thread_takes_the_mouse_from_a_window_of_the_games_alone() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            let thread = std::thread::spawn(|| run(60_000));
+            std::thread::sleep(Duration::from_millis(3 * WAIT_MS));
+            assert!(!REPORTS_ON_THREAD.load(Acquire));
+            assert_eq!(registrations(), []);
+            // The first message of the title's window.
+            assert!(!message(GAME, wm::WM_MOUSEMOVE, 0));
+            wait_until("the thread did not take the mouse", || REPORTS_ON_THREAD.load(Acquire));
+            let registered = registrations();
+            assert_eq!((registered.len(), registered[0]), (2, GAME));
+            // SAFETY: numbers posted to a window of this process.
+            assert_ne!(unsafe { wm::PostMessageW(registered[1] as HWND, wm::WM_QUIT, 0, 0) }, 0);
+            thread.join().unwrap();
+            assert_eq!(registrations(), [GAME]);
         }
 
         /// The thread itself, with messages posted to its window in place of
