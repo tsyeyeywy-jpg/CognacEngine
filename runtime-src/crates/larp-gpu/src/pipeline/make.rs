@@ -731,15 +731,10 @@ pub fn configure_graphics_pipeline_residency(keep: bool) {
     }
 }
 
-/// `pipeline_prewarm` of the settings, on its way from `larp-hle` to
-/// [`prewarm`]. A module by the name of the function above, for the sake of its
-/// path alone: `pipeline.rs` hands that name on to other crates, and a `use`
-/// takes whatever bears a name, the function and the module both.
-pub mod configure_graphics_pipeline_residency {
-    /// The prewarm in play keeps `most` pipelines at most; 0: off, the default.
-    pub fn prewarm(most: u32) {
-        super::prewarm::ask(most);
-    }
+/// `pipeline_prewarm` of the settings: the prewarm in play ([`prewarm`]) keeps
+/// `most` pipelines at most; 0: off, the default.
+pub fn set_prewarm(most: u32) {
+    prewarm::ask(most);
 }
 
 fn keep_graphics_pipelines() -> bool {

@@ -608,7 +608,7 @@ pub(super) fn ask_prewarm(asked: u32) {
              which holds the code of every live one, and none under 1024 MiB (menu: Memory, or `nv-profile --mb`)"
         );
     }
-    larp_gpu::pipeline::configure_graphics_pipeline_residency::prewarm(most);
+    larp_gpu::pipeline::set_prewarm(most);
 }
 
 /// The row's line for the menu: what the heap leaves of its choices; empty when
