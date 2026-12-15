@@ -109,6 +109,7 @@ its own comments. All of it is off unless asked for, except where the table says
 | `crates/larp-hle/src/settings/pace.rs` (new), `crates/larp-hle/src/settings.rs`, `crates/larp-game/src/settings.rs` | the option `texture_pace` (`settings.ini` and F10; off) | after the Cognac runtime's commit cebbba4: how many textures already read the title puts in place a frame (its setting `max_tex_upgrades_per_frame`) follows the frame time, so that as many come a second at 20 FPS as at the console's 30. VODKA's `LARP_ADAPTIVE_MIP_LIMITS` is another thing: how many are asked for a frame |
 | `crates/larp-gpu/src/pipeline/manifest.rs` | `LARP_FRAME_TIMES` and `LARP_ANISOTROPY` are knobs of the run | neither reaches a pipeline's description: the warm manifest is kept |
 | `apps/larp/src/cognac.rs` | `FRAME_TIMES` and `ANISOTROPY` taken out of `UNREAD` | both have a reader now |
+| `package/cognac-features.json`, `package/bin/launch.ps1` | the features `anisotropy-all` and `texture-pace`; the keys `anisotropy_all` and `texture_pace` of `cognac-settings.json` written as lines of `settings.ini` | the Cognac launcher offers the two options under the names the stable package has; off |
 
 ## Building
 

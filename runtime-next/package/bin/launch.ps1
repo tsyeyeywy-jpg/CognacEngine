@@ -127,6 +127,10 @@ $nextRows = @(
     @{ key = 'sharpener'; env = 'COGNAC_SHARPENER'; kind = 'choice'; values = 'rcas|cas'; default = 'rcas'; emit = 'on'; needs = ''; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
     # The title's own asynchronous compute (see "Asynchronous compute" below). Left out by a safe start.
     @{ key = 'async_compute'; env = 'COGNAC_ASYNC_COMPUTE'; kind = 'flag'; values = '0|1'; default = '0'; emit = 'on'; needs = 'async-compute'; valueNeeds = ''; with = ''; files = ''; experimental = '1' }
+    # kind line, under the launcher's names as in the stable package: `key = value` in settings.ini, written when
+    # cognac-settings.json holds the key (also at its default) and this runtime declares the feature.
+    @{ key = 'anisotropy_all'; env = ''; kind = 'line'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'anisotropy-all'; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
+    @{ key = 'texture_pace'; env = ''; kind = 'line'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'texture-pace'; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
 )
 $allRows = @($featureRows) + @($nextRows)
 # What this runtime can do: cognac-features.json ({"format":1,"label":...,"experimental":true,"features":[...]}).
@@ -215,6 +219,7 @@ try {
     }
     $presetText = $null
     $presetName = ''
+    $optionLines = [ordered]@{}
     if ($CognacMode) {
         $env:RUST_LOG = 'info'
         $env:COGNAC_CACHE_DIR = Join-Path $here 'cache'
@@ -260,6 +265,7 @@ try {
                 }
             }
             $feature[$row.key] = $value
+            if ($row.kind -ceq 'line' -and $null -ne $cfg.($row.key) -and $row.needs -cin $declared) { $optionLines[$row.key] = $value }
         }
         # The generator of this start. This runtime has DLSS frame generation (2x to 4x where Streamline or the
         # MFG Unlocker allows it) and FSR's (2x); "auto" leaves the choice to the runtime (DLSS where it can
@@ -294,7 +300,7 @@ try {
         $skipRows = @()
         if ($SafeMode) { $skipRows = @($allRows | Where-Object { $_.experimental -eq '1' } | ForEach-Object { $_.key }) }
         foreach ($row in $allRows) {
-            if ($row.key -cin $skipRows) { continue }
+            if ($row.key -cin $skipRows -or $row.kind -ceq 'line') { continue }
             if ($row.with) {
                 $parent = $allRows | Where-Object { $_.key -ceq $row.with }
                 if ($row.with -cin $skipRows -or $feature[$row.with] -ceq $parent.default) { continue }
@@ -370,6 +376,7 @@ try {
     $fileKeys['neural_rendering_scale'] = if ($nrScale) { "$nrScale%" } else { '100%' }
     $fileKeys['ray_reconstruction'] = if (Test-On $env:COGNAC_RR) { 'on' } else { 'off' }
     if ($null -ne $env:COGNAC_RAIN_FIX) { $fileKeys['rain_fix'] = if (Test-On $env:COGNAC_RAIN_FIX) { 'on' } else { 'off' } }
+    foreach ($key in $optionLines.Keys) { $fileKeys[$key] = $optionLines[$key] }
 
     # Asynchronous compute (cognac-settings.json `async_compute`, or COGNAC_ASYNC_COMPUTE=1; off by default). The
     # runtime runs the title's four compute queues on a D3D12 compute queue of their own, but with more than the

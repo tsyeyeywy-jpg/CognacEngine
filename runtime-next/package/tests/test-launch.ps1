@@ -106,6 +106,7 @@ Check 'default start: settings.ini holds the Metro preset in VODKA key names' ((
 Check 'default start: no Cognac-only key name in settings.ini' (-not @(Ini | Where-Object { $_ -match '^\s*(object_detail_distance|texture_distance_|vehicle_texture_limit|decoration_texture_shift)' }).Count)
 Check 'default start: frame_warp, neural_rendering, ray_reconstruction off in settings.ini' ((Last 'frame_warp') -eq 'off' -and (Last 'neural_rendering') -eq 'off' -and (Last 'ray_reconstruction') -eq 'off')
 Check 'default start: async_compute_enabled stays off' ((Last 'async_compute_enabled') -eq 'off')
+Check 'default start: 16x anisotropic filtering, and no line for an option the settings do not hold' (($r.env -contains 'COGNAC_ANISOTROPY=16x') -and $null -eq (Last 'anisotropy_all') -and $null -eq (Last 'texture_pace'))
 Check 'default start: @leonida lines for the launcher' ((@($r.out | Where-Object { $_ -like '@leonida log=*play.log' }).Count -eq 1) -and (@($r.out | Where-Object { $_ -match '^@leonida stage=run pid=\d+$' }).Count -eq 1))
 Check 'default start: the async compute line says off' (@($r.out | Where-Object { $_ -like 'async compute: off*' }).Count -eq 1)
 $playLog = Get-Content -Raw -LiteralPath (Join-Path $pkg 'logs\play.log')
@@ -118,7 +119,7 @@ Check 'default start: the session folder keeps frames.csv, play.log, settings.in
 Check 'default start: cache and data are marked as this runtime''s' ((Test-Path -LiteralPath (Join-Path $pkg 'cache\.cognac-next')) -and (Test-Path -LiteralPath (Join-Path $pkg 'data\.cognac-next')))
 
 Write-Host "2. every switch on in cognac-settings.json"
-Set-Settings @{ frame_warp = '1'; frame_warp_deg = '2.5'; neural = '1'; nr_scale = '50'; rr = '1'; fg = '2x'; fg_gen = 'dlss'; weather_fix = '1'; rain_fix = '1'; async_compute = '1'; reflex = 'on' }
+Set-Settings @{ frame_warp = '1'; frame_warp_deg = '2.5'; neural = '1'; nr_scale = '50'; rr = '1'; fg = '2x'; fg_gen = 'dlss'; weather_fix = '1'; rain_fix = '1'; async_compute = '1'; reflex = 'on'; anisotropy_all = 'on'; texture_pace = 'on' }
 $r = Start-Launch @('-Label', 't2', '-SeriesS')
 Check 'switches on: exit 0' ($r.code -eq 0)
 Check 'switches on: settings.ini frame_warp, neural_rendering, ray_reconstruction, rain_fix on, scale 50%' ((Last 'frame_warp') -eq 'on' -and (Last 'neural_rendering') -eq 'on' -and (Last 'neural_rendering_scale') -eq '50%' -and (Last 'ray_reconstruction') -eq 'on' -and (Last 'rain_fix') -eq 'on')
@@ -129,6 +130,7 @@ foreach ($want in 'COGNAC_SUBRENDER_WORKERS=5', 'COGNAC_ASYNC_COMPUTE=1', 'COGNA
 foreach ($never in 'COGNAC_FRAME_WARP=', 'COGNAC_NEURAL_RENDERING=', 'COGNAC_NEURAL_RENDERING_SCALE=', 'COGNAC_RR=', 'COGNAC_RAIN_FIX=', 'COGNAC_SAFE_MODE=') {
     Check "switches on: $never is written to settings.ini, not passed" (-not @($r.env | Where-Object { $_.StartsWith($never) }).Count)
 }
+Check 'switches on: anisotropy_all and texture_pace are lines of settings.ini, no variables' ((Last 'anisotropy_all') -eq 'on' -and (Last 'texture_pace') -eq 'on' -and -not @($r.env | Where-Object { $_ -match '^(COGNAC_(ANISOTROPY_ALL|TEXTURE_PACE))?=' }).Count)
 Check 'switches on: the async compute line says ON, 5 threads' (@($r.out | Where-Object { $_ -like 'async compute: ON: 5 recording threads*' }).Count -eq 1)
 # NVIDIA's files are no part of the package: one that a switch needs and that is not in place is said (and only that one).
 Check 'switches on: Frame Warp without bin\dlss\nvngx_latewarp.dll is said' ((Flat $r.out) -match 'frame_warp is on, but bin\\dlss\\nvngx_latewarp\.dll \(NVIDIA Reflex 2\) is not there')
@@ -144,6 +146,7 @@ Check 'safe start: COGNAC_SAFE_MODE=1' ($r.env -contains 'COGNAC_SAFE_MODE=1')
 Check 'safe start: Frame Warp and Neural Rendering off in settings.ini' ((Last 'frame_warp') -eq 'off' -and (Last 'neural_rendering') -eq 'off')
 Check 'safe start: asynchronous compute left out' ((Last 'async_compute_enabled') -eq 'off' -and -not @($r.env | Where-Object { $_ -match '^COGNAC_(SUBRENDER_WORKERS|ASYNC_COMPUTE|FRAME_WARP_MAX_DEG|FRAME_WARP|NEURAL_RENDERING)=' }).Count)
 Check 'safe start: what is not experimental stays (frame generation, Ray Reconstruction)' (($r.env -contains 'COGNAC_FRAME_GENERATION=2x') -and (Last 'ray_reconstruction') -eq 'on')
+Check 'safe start: the two option lines stay, they are not experimental' ((Last 'anisotropy_all') -eq 'on' -and (Last 'texture_pace') -eq 'on')
 
 Write-Host "4. a safe start as an older launcher asks for it (-Set COGNAC_SAFE_MODE=1 and the experimental names emptied)"
 $r = Start-Launch @('-Label', 't4', '-SeriesS', '-Set', 'COGNAC_SAFE_MODE=1,COGNAC_FRAME_WARP=,COGNAC_FRAME_WARP_MAX_DEG=,COGNAC_NEURAL_RENDERING=')
@@ -168,6 +171,21 @@ Write-Host "7. a setting that is not one of its values stops the start"
 Set-Settings @{ frame_warp = 'yes' }
 $r = Start-Launch @('-Label', 't7', '-SeriesS')
 Check 'bad value: the start stops before the program' ($r.code -ne 0 -and -not $r.saw.Count -and (Flat $r.out) -match 'Invalid Cognac setting: frame_warp')
+Set-Settings @{ anisotropy_all = '1' }
+$r = Start-Launch @('-Label', 't7b', '-SeriesS')
+Check 'bad option line: the start stops before the program' ($r.code -ne 0 -and -not $r.saw.Count -and (Flat $r.out) -match 'Invalid Cognac setting: anisotropy_all')
+# The value off is written as well (your choice before the profile's); your own user-settings.ini still comes last.
+Set-Settings @{ anisotropy_all = 'off'; texture_pace = 'on' }
+[IO.File]::WriteAllText((Join-Path $pkg 'user-settings.ini'), "texture_pace = off`r`n")
+$r = Start-Launch @('-Label', 't7c', '-SeriesS')
+Check 'option lines: off is written too, and user-settings.ini wins' ($r.code -eq 0 -and (Last 'anisotropy_all') -eq 'off' -and (Last 'texture_pace') -eq 'off' -and @(Ini | Where-Object { $_ -ceq 'texture_pace = on' }).Count -eq 1)
+Remove-Item -LiteralPath (Join-Path $pkg 'user-settings.ini')
+# A runtime that does not declare the features gets neither line, and is said so.
+$features = [IO.File]::ReadAllText((Join-Path $pkg 'cognac-features.json'))
+[IO.File]::WriteAllText((Join-Path $pkg 'cognac-features.json'), ($features -replace ',\s*"anisotropy-all",\s*"texture-pace"', ''))
+$r = Start-Launch @('-Label', 't7d', '-SeriesS')
+Check 'option lines: not declared, not written, and said for the one that is on' ($r.code -eq 0 -and $null -eq (Last 'anisotropy_all') -and $null -eq (Last 'texture_pace') -and (Flat $r.out) -match 'texture_pace=on needs a runtime that declares texture-pace' -and (Flat $r.out) -notmatch 'anisotropy_all=')
+[IO.File]::WriteAllText((Join-Path $pkg 'cognac-features.json'), $features)
 Set-Settings @{}
 
 Write-Host "8. a cache folder another runtime made is refused"
