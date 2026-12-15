@@ -1312,6 +1312,20 @@ fn upload_then_as<R>(
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 
+/// The upload bytes of placed textures that wait for a submission, and the
+/// most that may ([`BOUND`]), for the overlay: none while another thread
+/// has the queue. (The streamed textures at handles wait in a queue of
+/// their own: `crate::mips::reads_waiting`.)
+#[allow(dead_code)]
+pub(crate) fn uploads_waiting() -> Option<[u64; 2]> {
+    let queue = match QUEUE.try_lock() {
+        Ok(queue) => queue,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    Some([queue.as_ref().map_or(0, |q| q.bytes), BOUND])
+}
+
 fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Queue::default))

@@ -38,6 +38,7 @@ fn record(key: [u32; 14]) -> Record {
         target: BASE.first,
         changes: VecDeque::new(),
         next_change: 0,
+        to_show: None,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
         loaded: None,
@@ -72,6 +73,7 @@ fn change(r: &mut Record, new: (u32, u32), done: Vec<(u32, u32)>) -> Arc<Hosted>
     let hosted = Hosted::for_test(&shape);
     r.changes.push_back(Change {
         id: r.next_change,
+        asked: (new.0 < new.1).then(Instant::now),
         first: new.0,
         new,
         shape: Some(shape),
@@ -347,4 +349,55 @@ fn a_refused_change_lets_the_next_one_be_judged_in_its_turn() {
             assert_shows(&store, &r, &old, BASE.first);
         }
     }
+}
+
+/// The time a change took is the drain's to count once it is shown: of one
+/// that waited for reads, not of a drop, and a refused one changes nothing.
+#[test]
+fn a_change_that_waited_for_reads_is_timed_by_the_drain_that_shows_it() {
+    let mut store = Store::default();
+    let mut r = flat(1);
+    shows_base(&mut store, &mut r);
+    let (asked, complete) = r.to_show.expect("the base waited for its reads");
+    assert!(asked <= complete);
+    levels_from(&mut r, 1, Vec::new());
+    assert!(advanced(&mut store, &mut r).is_empty());
+    assert_eq!(r.to_show, Some((asked, complete)), "refused: the drain still shows the base");
+    r.target = BASE.first;
+    levels_from(&mut r, 3, Vec::new());
+    assert_eq!(advanced(&mut store, &mut r).len(), 1);
+    assert_eq!(r.to_show, None, "a drop waits for no read");
+    r.target = 3;
+    levels_from(&mut r, 2, pieces(2..3, 1));
+    assert_eq!(advanced(&mut store, &mut r).len(), 1);
+    assert!(r.to_show.is_some());
+
+    let (_, shape, hosted) = r.shown.clone().expect("level 2 and up");
+    let handle = with_mips(|m| insert(m, r));
+    let waits = || with_mips(|m| super::record(m, handle).expect("the record").to_show.is_some());
+    sent(handle, &Hosted::for_test(&shape));
+    assert!(waits(), "a drain of a texture shown before is not this one's");
+    sent(handle, &hosted);
+    assert!(!waits(), "counted, once");
+    with_mips(|m| free(m, handle));
+    sent(handle, &hosted);
+}
+
+#[test]
+fn the_interval_line_says_the_mean_and_the_longest_and_starts_again() {
+    let after = SentAfter::new();
+    assert_eq!(after.words(), "");
+    let at = Instant::now();
+    let ms = |n| at + std::time::Duration::from_millis(n);
+    after.note(at, ms(30), ms(50));
+    after.note(at, ms(140), ms(150));
+    assert_eq!(
+        after.words(),
+        ", 2 changes read and sent to the card 100.0 ms after the title's ask on average (15.0 of it after the last \
+         read landed), 150.0 at the longest"
+    );
+    assert_eq!(after.words(), "");
+    // A clock that went back counts as no time.
+    after.note(ms(10), ms(10), at);
+    assert!(after.words().starts_with(", 1 changes read and sent to the card 0.0 ms"));
 }

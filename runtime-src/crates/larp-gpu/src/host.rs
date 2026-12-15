@@ -9425,7 +9425,7 @@ impl Host {
                 crate::texevents::handle_sent(*handle, hosted);
                 // A loaded handle's upload is on the queue ahead of anything
                 // sent from here on (`crate::mips::level_image`).
-                crate::mips::sent(*handle);
+                crate::mips::sent(*handle, hosted);
             }
         }
         fn rebuild(shows: Vec<(u64, std::sync::Arc<Hosted>)>) {

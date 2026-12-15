@@ -241,6 +241,7 @@ mod pool;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -359,6 +360,8 @@ type Hashes = BTreeMap<(u32, u32), (u64, Kind, bool)>;
 struct Change {
     /// Its number in the handle's changes.
     id: u64,
+    /// When the title asked for it, if it waits for reads ([`SENT_AFTER`]).
+    asked: Option<Instant>,
     /// The first title level the handle holds once it is complete.
     first: u32,
     /// The title levels it brings, `[from, to)`: those the handle did not
@@ -405,6 +408,9 @@ struct Record {
     /// Changes not complete, oldest first.
     changes: VecDeque<Change>,
     next_change: u64,
+    /// Of a change that waited for reads and whose texture the next drain
+    /// shows: when the title asked for it, and when it was complete.
+    to_show: Option<(Instant, Instant)>,
     /// With `range.cpu_read`: level 0's slices detiled so far, and the
     /// image once they all are.
     cpu_slices: BTreeMap<u32, Vec<u8>>,
@@ -636,6 +642,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     r.target = first;
     r.changes.push_back(Change {
         id,
+        asked: (!found && new.0 < new.1).then(Instant::now),
         first,
         new,
         shape,
@@ -674,6 +681,7 @@ pub fn hand_out(range: &Range) -> u64 {
         target: range.first,
         changes: VecDeque::new(),
         next_change: 0,
+        to_show: None,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
         loaded: None,
@@ -1523,6 +1531,7 @@ fn complete(
         }
         r.shown = Some((c.first, shape, hosted));
         (r.shown_name, r.shown_whole, r.shown_hashes) = (Some(name), true, c.found_hashes);
+        r.to_show = None;
         return;
     }
     let layout = shape.layout();
@@ -1621,6 +1630,7 @@ fn complete(
     }
     r.shown = Some((c.first, shape, hosted));
     (r.shown_name, r.shown_whole, r.shown_hashes) = (indexed, whole, hashes);
+    r.to_show = c.asked.map(|asked| (asked, Instant::now()));
 }
 
 /// `hosted` (of `shape`, from title level `first`) is `handle`'s texture
@@ -2088,6 +2098,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         target: 0,
         changes: VecDeque::new(),
         next_change: 0,
+        to_show: None,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
         loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
@@ -2377,14 +2388,21 @@ thread_local! {
 /// The drain sent the uploads queued ahead of `handle`'s exchange
 /// (`Host::mips_send`, after its list is on the graphics queue): a loaded
 /// handle's levels are read on the card from here on ([`level_image`]),
-/// and its upload memory goes.
-pub(crate) fn sent(handle: u64) {
+/// and its upload memory goes. `hosted` is the texture the exchange
+/// showed: if its change waited for reads, the time since the title asked
+/// for it is counted ([`SENT_AFTER`]). (A change completed since the drain
+/// took its ops has another texture, and is the next drain's to count.)
+pub(crate) fn sent(handle: u64, hosted: &Arc<Hosted>) {
     with_mips(|m| {
-        if let Ok(r) = record(m, handle)
-            && let Some(l) = r.loaded.as_mut()
-        {
+        let Ok(r) = record(m, handle) else { return };
+        if let Some(l) = r.loaded.as_mut() {
             l.unsent = None;
             l.sent = true;
+        }
+        if r.shown.as_ref().is_some_and(|(_, _, shown)| Arc::ptr_eq(shown, hosted))
+            && let Some((asked, complete)) = r.to_show.take()
+        {
+            SENT_AFTER.note(asked, complete, Instant::now());
         }
     });
 }
@@ -2816,6 +2834,52 @@ fn add(i: usize, n: u64) {
     }
 }
 
+/// How long the title's streamed textures take, in every build: of the
+/// changes of levels that waited for reads and went to the card since the
+/// last interval line, how many; their microseconds from the title's ask
+/// ([`hand_out`], [`set_levels`]) to the drain that sent the texture's
+/// copies ([`sent`]); of these, the ones after the last read had landed and
+/// was detiled, waiting for a submission to drain; and the longest. Three
+/// clock reads a change, nothing a texel or a draw. Not counted: a change
+/// found in the store (it waits for no read), and one another overtook
+/// before its drain. Not in the figure: a slot that submissions before the
+/// drain may still read keeps its old texture until they have finished
+/// (`crate::texevents::hold`).
+struct SentAfter([AtomicU64; 4]);
+
+static SENT_AFTER: SentAfter = SentAfter::new();
+
+impl SentAfter {
+    const fn new() -> SentAfter {
+        SentAfter([const { AtomicU64::new(0) }; 4])
+    }
+
+    fn note(&self, asked: Instant, complete: Instant, sent: Instant) {
+        let us = |from: Instant| sent.saturating_duration_since(from).as_micros() as u64;
+        self.0[0].fetch_add(1, Relaxed);
+        self.0[1].fetch_add(us(asked), Relaxed);
+        self.0[2].fetch_add(us(complete), Relaxed);
+        self.0[3].fetch_max(us(asked), Relaxed);
+    }
+
+    /// For the end of the interval line, and zero from there on: nothing
+    /// where nothing was sent.
+    fn words(&self) -> String {
+        let [n, whole, queued, longest] = self.0.each_ref().map(|c| c.swap(0, Relaxed));
+        if n == 0 {
+            return String::new();
+        }
+        let ms = |us: u64| us as f64 / 1e3;
+        format!(
+            ", {n} changes read and sent to the card {:.1} ms after the title's ask on average ({:.1} of it after the \
+             last read landed), {:.1} at the longest",
+            ms(whole) / n as f64,
+            ms(queued) / n as f64,
+            ms(longest),
+        )
+    }
+}
+
 static EMPTY_LISTS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn empty_list_saved() {
@@ -2823,25 +2887,43 @@ pub(crate) fn empty_list_saved() {
 }
 
 /// Interval totals, no store lock. Diagnostics drains FRAME in line() instead.
+/// (`package/tools/gpu_stats.py` reads the line up to the lists avoided.)
 pub(crate) fn traffic_line() {
     let skipped = EMPTY_LISTS.swap(0, Relaxed);
+    let after = SENT_AFTER.words();
     if cfg!(feature = "diagnostics") {
-        if skipped != 0 {
-            tracing::info!("mip empty lists avoided {skipped}");
+        if skipped != 0 || !after.is_empty() {
+            tracing::info!("mip empty lists avoided {skipped}{after}");
         }
         return;
     }
     let counts = [READ_BYTES, READ_BYTES_SAVED, FROM_SHOWN, FROM_KEPT, NOT_FOUND, CARD_COPIES, DROPPED_BYTES, SUPERSEDED]
         .map(|i| FRAME[i].swap(0, Relaxed));
-    if skipped != 0 || counts.iter().any(|&n| n != 0) {
+    if skipped != 0 || !after.is_empty() || counts.iter().any(|&n| n != 0) {
         tracing::info!("mip interval [requested B, saved B, live hits, retained hits, misses, copied subresources, \
-                        retired cache B, superseded] {counts:?}, empty lists avoided {skipped}");
+                        retired cache B, superseded] {counts:?}, empty lists avoided {skipped}{after}");
     }
 }
 
 /// The drain made `n` slots showing a handle again (`Host::texture_send`).
 pub(crate) fn remade(n: u64) {
     add(SLOTS_REMADE, n);
+}
+
+/// The storage reads of streamed textures handed out and not landed yet
+/// ([`BUFFERS`]), for the overlay: no lock.
+#[allow(dead_code)]
+pub(crate) fn reads_waiting() -> u64 {
+    BUFFERS.load(Relaxed)
+}
+
+/// The kept textures, for the overlay: their bytes, and the most they may
+/// hold by the store's last look at the card's memory ([`kept_limit`]; the
+/// card's budget can still drop them below it). Under the handles' lock, as
+/// [`kept_bytes`]: not for every draw.
+#[allow(dead_code)]
+pub(crate) fn kept() -> [u64; 2] {
+    with_mips(|m| [m.store.kept_bytes, m.store.limit])
 }
 
 /// The reads' pool of buffers ([`pool`]), for the overlay: bytes it holds
