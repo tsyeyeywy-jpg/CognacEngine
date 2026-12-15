@@ -101,6 +101,10 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::View;
 
+mod filled;
+#[cfg(feature = "diagnostics")]
+pub(crate) use filled::{NEVER_READ, NONE_THERE};
+
 const BUFFER: u32 = 1;
 /// The most upload bytes that wait for a submission; past it an event's
 /// bytes are read and detiled at the drain instead.
@@ -456,10 +460,15 @@ pub(crate) struct Hosted {
     /// it: the shader-read state ([`SHADER_READ`]); with a copy source too
     /// for a loaded handle's texture ([`Hosted::for_loaded`]).
     rest: D3D12_RESOURCE_STATES,
-    /// Diagnostics: the first title level from which every level's bytes
-    /// were there at its last read that went into a copy
-    /// (`crate::texlevels::NEVER_READ`, `NONE_THERE`), for `crate::texlevels`.
-    #[cfg(feature = "diagnostics")]
+    /// The submission whose lists its last drain's copy went ahead of (0:
+    /// not drained yet).
+    refilled: AtomicU64,
+    /// The first title level from which every level's bytes were there at
+    /// its last read whose copy a drain sent ([`filled::NEVER_READ`],
+    /// [`filled::NONE_THERE`]), and the one its views start from: the same,
+    /// but while a list that may run before that copy is unfinished
+    /// ([`filled`]). A mip handle's texture keeps [`filled::NEVER_READ`].
+    there: std::sync::atomic::AtomicU32,
     present: std::sync::atomic::AtomicU32,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -528,8 +537,9 @@ impl Hosted {
             left: AtomicBool::new(false),
             entries: Default::default(),
             rest: SHADER_READ,
-            #[cfg(feature = "diagnostics")]
-            present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
+            refilled: AtomicU64::new(0),
+            there: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
+            present: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
         })
     }
 
@@ -577,15 +587,6 @@ impl Hosted {
     /// and the completion of its level set.
     pub(crate) fn drained(&self) {
         self.ready.store(true, Relaxed);
-    }
-
-    /// Diagnostics: a read of `shape`'s levels at `address` for a copy into
-    /// it found `missing` bytes of them not there: the first level from
-    /// which all were there is noted ([`complete_from`]).
-    #[cfg(feature = "diagnostics")]
-    fn read_for_copy(&self, address: u64, shape: &Shape, missing: u64) {
-        let present = if missing == 0 { shape.held } else { complete_from(address, shape) };
-        self.present.store(present, Relaxed);
     }
 
     /// The texture, made now if none needed it before (`by`: who asks; one
@@ -666,9 +667,10 @@ impl Hosted {
     }
 
     /// Its drain is recorded: its copy went ahead of submission `number`'s
-    /// lists (the first such number is kept).
+    /// lists (the first such number is kept, and the last beside it).
     pub(crate) fn set_sent(&self, number: u64) {
         let _ = self.sent.compare_exchange(0, number, Relaxed, Relaxed);
+        self.refilled.store(number, Relaxed);
         self.ready.store(true, Relaxed);
     }
 
@@ -833,6 +835,9 @@ struct Late {
     shape: Arc<Shape>,
     address: u64,
     state: Mutex<Bytes>,
+    /// With the bytes read: the first title level from which all of them
+    /// were there ([`filled`]).
+    there: std::sync::atomic::AtomicU32,
     /// Told when a read ends or the upload is dropped (a drain waits for a
     /// read the texture thread is in).
     settled: std::sync::Condvar,
@@ -857,7 +862,14 @@ enum Bytes {
 
 impl Late {
     fn new(hosted: Arc<Hosted>, shape: Arc<Shape>, address: u64) -> Arc<Late> {
-        Arc::new(Late { hosted, shape, address, state: Mutex::new(Bytes::Waiting), settled: std::sync::Condvar::new() })
+        Arc::new(Late {
+            hosted,
+            shape,
+            address,
+            state: Mutex::new(Bytes::Waiting),
+            there: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
+            settled: std::sync::Condvar::new(),
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, Bytes> {
@@ -934,12 +946,24 @@ fn read_late(late: &Late, by_drain: bool) {
     };
     let mut hash = None;
     let reader = if by_drain { Reader::Drain } else { Reader::Thread };
-    let (detiled, _missing) = with_runs(late.address, late.shape.size, &late.shape.runs, reader, |tiled| {
-        if check_on() {
-            hash = Some(hash_runs(tiled, &late.shape.runs));
-        }
-        crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
-    });
+    let mut read = || {
+        with_runs(late.address, late.shape.size, &late.shape.runs, reader, |tiled| {
+            if check_on() {
+                hash = Some(hash_runs(tiled, &late.shape.runs));
+            }
+            crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
+        })
+    };
+    let (mut detiled, missing) = read();
+    let mut there = late.shape.held;
+    if missing > 0 {
+        // Which levels are whole is asked first and the bytes are read once
+        // more after it: pages may come meanwhile, and a level taken for
+        // whole that this copy has as zeros would stay black.
+        there = filled::complete_from(late.address, &late.shape);
+        detiled = read().0;
+    }
+    late.there.store(there, Relaxed);
     let counted = if by_drain { 0 } else { f.total };
     if !settle(Bytes::Read(detiled.then_some((buffer, offset)), counted)) {
         // Released while it was read: the bytes may be anything.
@@ -956,10 +980,9 @@ fn read_late(late: &Late, by_drain: bool) {
     if by_drain {
         add(DEFERRED, 1);
     }
+    // (Followed, and the check's hash kept, in diagnostics builds only.)
     #[cfg(feature = "diagnostics")]
-    late.hosted.read_for_copy(late.address, &late.shape, _missing);
-    // (Bytes not there are counted in diagnostics builds only.)
-    if hash.is_some() || _missing > 0 {
+    if hash.is_some() || missing > 0 {
         with_registry(|r| {
             if let Some(e) = r.entries.get_mut(&late.address)
                 && Arc::ptr_eq(&e.hosted, &late.hosted)
@@ -967,26 +990,34 @@ fn read_late(late: &Late, by_drain: bool) {
                 if hash.is_some() {
                     e.hash = hash;
                 }
-                #[cfg(feature = "diagnostics")]
-                {
-                    let serial = e.serial;
-                    not_there(r, (late.address, serial), &late.shape, _missing, by_drain, crate::frame::current());
-                }
+                let serial = e.serial;
+                not_there(r, (late.address, serial), &late.shape, missing, by_drain, crate::frame::current());
             }
         });
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
-fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
+/// What the texture thread is asked for.
+enum Task {
+    /// An upload's read ([`read_late`]).
+    Read(Arc<Late>),
+    /// A look for levels that were not there ([`filled::look`]).
+    Look,
+}
+
+/// Hands `task` to the texture thread, started at the first one. False
+/// without the thread.
+fn send_task(task: Task) -> bool {
+    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Task>>>> = OnceLock::new();
     let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
+        let (send, receive) = std::sync::mpsc::channel::<Task>();
         let work = move || {
             crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
+            for task in receive {
+                match task {
+                    Task::Read(late) => read_late(&late, false),
+                    Task::Look => filled::look(),
+                }
             }
         };
         match std::thread::Builder::new().name("larp-textures".into()).spawn(work) {
@@ -997,9 +1028,13 @@ fn send_late(late: &Arc<Late>) {
             }
         }
     });
-    if let Some(send) = thread {
-        let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
-    }
+    thread.as_ref().is_some_and(|send| send.lock().unwrap_or_else(|e| e.into_inner()).send(task).is_ok())
+}
+
+/// Hands `late` to the texture thread. Without the thread the drain reads
+/// it.
+fn send_late(late: &Arc<Late>) {
+    send_task(Task::Read(late.clone()));
 }
 
 /// A helper's buffer for title bytes ([`READ`]) is let go after a batch
@@ -1358,9 +1393,10 @@ enum Reader {
 /// `f` with `size` bytes from `address` of which only the pieces `runs`
 /// (offset, length) are read from title memory (pages not there read as
 /// zeros; counted by `reader`); the bytes between them are whatever this
-/// thread's buffer held, and nothing may look at them. Also returns, in
-/// diagnostics builds, the bytes of the runs that were not there (by
-/// 64 KiB block, `crate::texture::mapped_bytes`; 0 in other builds).
+/// thread's buffer held, and nothing may look at them. Also returns the
+/// bytes of the runs that were not there (by 64 KiB block,
+/// `crate::texture::mapped_bytes`; asked only when a read failed, and of a
+/// texture object or the check in diagnostics builds only: 0 in others).
 fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, f: impl FnOnce(&[u8]) -> R) -> (R, u64) {
     READ.with(|read| {
         let mut read = read.borrow_mut();
@@ -1368,7 +1404,7 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
             read.resize(size, 0);
         }
         let bytes = &mut read[..size];
-        #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
+        let asked = cfg!(feature = "diagnostics") || matches!(reader, Reader::Thread | Reader::Drain);
         let mut missing = 0;
         for &(at, len) in runs {
             let (at, len) = (at as usize, len as usize);
@@ -1376,8 +1412,7 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
             let from = address + at as u64;
             if !crate::host::read_title(from as *const u8, piece) {
                 add(UNREADABLE + reader as usize, 1);
-                #[cfg(feature = "diagnostics")]
-                {
+                if asked {
                     missing += (len as u64).saturating_sub(crate::texture::mapped_bytes(from as *const u8, len));
                 }
                 // The piecewise copy skips what is not there: zeros first,
@@ -1391,10 +1426,10 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
 }
 
 /// Diagnostics: the levels an entry shows were not all there at its read
-/// (`missing` bytes of them, read as zeros): counted, and followed until a
-/// later event at the address or the entry's release ([`NOT_THERE`]), so
-/// the report says how long such zeros were shown. Called with the
-/// registry's lock held.
+/// (`missing` bytes of them, read as zeros; its views start at the first
+/// level that was, [`filled`]): counted, and followed until a later event
+/// at the address or the entry's release ([`NOT_THERE`]), so the report
+/// says how long levels were missing. Called with the registry's lock held.
 #[cfg(feature = "diagnostics")]
 fn not_there(r: &Registry, entry: (u64, u64), shape: &Shape, missing: u64, at_drain: bool, frame: u64) {
     if missing == 0 {
@@ -1412,30 +1447,11 @@ fn not_there(r: &Registry, entry: (u64, u64), shape: &Shape, missing: u64, at_dr
         tracing::warn!(
             entry = %described(r, entry.0, frame),
             seen = %seen,
-            "texture events: the levels an entry shows were not all there at its read (zeros shown until a later \
-             event at its address or its release; followed)"
+            "texture events: the levels an entry shows were not all there at its read (its views start at the first \
+             level that was, until the others come; followed)"
         );
     }
     follow(NOT_THERE, entry, None, frame, seen);
-}
-
-/// Diagnostics: the first title level of `shape` from which every level's
-/// bytes at `address` are there now (by 64 KiB block,
-/// `crate::texture::mapped_bytes`), the levels from `l` on being the pieces
-/// [`runs`] gives for `l` (the smaller levels first in each slice). Where
-/// the layout's slices are not the title's (3D, thick), all or nothing.
-/// `crate::texlevels::NONE_THERE`: not even the smallest level.
-#[cfg(feature = "diagnostics")]
-fn complete_from(address: u64, shape: &Shape) -> u32 {
-    let there = |pieces: &[(u64, u64)]| {
-        pieces.iter().all(|&(at, len)| crate::texture::mapped_bytes((address + at) as *const u8, len as usize) >= len)
-    };
-    (shape.held..shape.layout.desc.mips.max(shape.held + 1))
-        .find(|&level| match runs(&shape.layout, level) {
-            Some(pieces) => there(&pieces),
-            None => level == shape.held && there(&shape.runs),
-        })
-        .unwrap_or(crate::texlevels::NONE_THERE)
 }
 
 /// Diagnostics, `crate::draw` `readable`: a stage binds `view` (a placed
@@ -1832,7 +1848,10 @@ fn find(r: &Registry, view: &View) -> Found {
     let Ok(mut words) = <[u32; 10]>::try_from(&desc[..10]) else {
         return Found { texture: Err(Miss::Other), miss: None, clamped };
     };
-    if e.shape.held > 0 && !from_level(&mut words, e.shape.base, e.shape.held, e.shape.levels) {
+    // (A view with no levels, multisampled, of a texture that holds all its
+    // levels stays as it is.)
+    let held = filled::shown_from(e.shape.held, e.hosted.present.load(Relaxed), e.shape.base + e.shape.levels);
+    if held > 0 && !from_level(&mut words, e.shape.base, held, e.shape.levels) && e.shape.held > 0 {
         return Found { texture: Err(Miss::Other), miss: Some(NO_TEXTURE_OTHER), clamped };
     }
     Found { texture: Ok((e.hosted.clone(), words)), miss: None, clamped }
@@ -2391,7 +2410,15 @@ fn same_texture(old_key: &[u32; 14], old: &[u32; 10], new_key: &[u32; 14], new: 
 /// read them, or whose texture left the registry, marked due: the drain
 /// makes each again (`Host::texture_send`, at every submission), and
 /// [`hold`] decides it from its record.
+///
+/// Before them, the slots of textures whose first level with bytes changed
+/// are made again ([`filled::apply`]), and the texture thread is asked to
+/// look for levels that were not there ([`filled::look`]).
 pub(crate) fn due() -> Vec<u64> {
+    filled::apply();
+    if filled::look_due(crate::frame::current()) && !send_task(Task::Look) {
+        filled::look();
+    }
     let mut due = Vec::new();
     if HOLDING.load(Relaxed) > 0 {
         let mut held = held();
@@ -3937,6 +3964,9 @@ fn take_as(wait: bool) -> Option<Drained> {
         {
             add(COPIES, f.parts.len() as u64);
         }
+        if from.is_some() {
+            filled::copied(late.address, &late.hosted, &late.shape, late.there.load(Relaxed));
+        }
         uploads.push(Upload { hosted: late.hosted.clone(), from });
     }
     #[cfg(feature = "diagnostics")]
@@ -4174,7 +4204,7 @@ fn settle(frame: u64) {
                             "a write of ours landed in an entry's range and it has had no later event (a level shown \
                              before its bytes, or a release with no event)",
                             "the levels an entry shows were not all there at its read and it has had no later event \
-                             or release (zeros shown where the bytes were missing)",
+                             or release (its views start at the first level that was, until the others come)",
                         ][doubt.kind];
                         tracing::warn!(
                             entry = %described(r, doubt.entry.0, frame),
@@ -4335,7 +4365,8 @@ mod at {
     pub(super) const LINGER_MADE: usize = 156;
     pub(super) const LINGER_KEPT: usize = 158;
     /// Four, by `super::Reader`: pieces of title memory [`super::with_runs`]
-    /// found not all there.
+    /// found not all there (an upload's bytes are read a second time then,
+    /// [`super::read_late`], and counted again).
     pub(super) const UNREADABLE: usize = 147;
     pub(super) const MISSING_BYTES: usize = 151;
     /// Reads of an upload's bytes thrown away: their memory was released
@@ -4421,8 +4452,8 @@ pub(crate) fn report(frames: f64) {
          the texture object at their address: {:.1} of a texture the host writes, {:.1} of a resource object's memory; no \
          console layout {:.2}, host texture refused {:.2}, not detiled {:.2}; reads of pieces not all there: an entry's \
          by the texture thread {:.2}, by a drain {:.2}, a texture object's host copy's {:.2}, the check's {:.2}; entries read \
-         with bytes of their shown levels not there {:.2}, {:.3} MB of them (zeros shown until a later event: \
-         followed, the line \"texture events followed\"); views of no \
+         with bytes of their shown levels not there {:.2}, {:.3} MB of them (their views start at the first level \
+         that was: followed, the line \"texture events followed\"); views of no \
          memory (address 0: a mip slot's texture before its first levels), no entry, their slots null {:.2}",
         per(EVENTS + NEW),
         per(EVENTS + LEVELS),

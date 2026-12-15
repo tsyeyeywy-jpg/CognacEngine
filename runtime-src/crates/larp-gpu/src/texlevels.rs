@@ -26,19 +26,19 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// bytes there at its last read; its first copy not drained at the bind
 /// (its bytes read at the drain, which runs before the list); no read of
 /// it ever had bytes (its uploads dropped); pages of a viewed level not
-/// there at its last read (zeros shown). Texture objects the title's
-/// events feed: fed; fed, with pages not there at its last fill.
+/// there at its last read (the view starts at the first level that was, and
+/// shows zeros if none was). Texture objects the title's events feed: fed;
+/// fed, with pages not there at its last fill.
 pub(crate) const FULL: usize = 0;
 pub(crate) const NOT_DRAINED: usize = 1;
 pub(crate) const NEVER: usize = 2;
 pub(crate) const MISSING: usize = 3;
 pub(crate) const OBJ_FED: usize = 4;
 pub(crate) const OBJ_MISSING: usize = 5;
-/// A texture's first level with all bytes there at its last read
-/// (`crate::texevents`' `present`): no read of it went into a copy yet.
-pub(crate) const NEVER_READ: u32 = u32::MAX;
-/// Its last read found not even the smallest level's bytes all there.
-pub(crate) const NONE_THERE: u32 = u32::MAX - 1;
+/// What stands for a texture's first level with all bytes there at its last
+/// read (`crate::texevents`' `present`) while no read of it went into a copy
+/// yet, and when not even the smallest level's bytes were all there.
+pub(crate) use crate::texevents::{NEVER_READ, NONE_THERE};
 
 /// Not a kind of its own: a registry view whose first level is finer than
 /// the host texture holds (the view is clamped to the levels held, so the
@@ -294,7 +294,8 @@ pub(crate) fn report(frames: f64) {
          that pick textures by index are not seen): registry textures with every viewed level's bytes there {:.1}, \
          their first copy not drained at the bind (it runs before the list) {:.1}; lacking the bytes of a viewed \
          level: no bytes ever copied (uploads dropped) {:.2}, pages of a viewed level not there at the last read \
-         (zeros) {:.2}; viewed from a level finer than the host texture holds (clamped, drawn coarser) {:.2}; texture \
+         (drawn from the first level that was) {:.2}; viewed from a level finer than the host texture holds (clamped, \
+         drawn coarser) {:.2}; texture \
          objects fed by the title's events {:.1}, fed with pages not there at the last fill {:.2}; by texture, most \
          bound first ({} textures) [{}]",
         per(b[FULL]),
