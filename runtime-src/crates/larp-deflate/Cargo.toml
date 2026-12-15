@@ -1,0 +1,19 @@
+[package]
+name = "larp-deflate"
+description = "zlib streams unpacked whole with libdeflate (Eric Biggers, MIT), built from its sources, for the storage emulation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+links = "deflate"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+zlib-rs.workspace = true
+
+[lints]
+workspace = true
