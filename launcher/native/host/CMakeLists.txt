@@ -21,13 +21,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-add_executable(CognacLauncher WIN32 CognacLauncher.cpp CognacLauncher.rc)
+add_executable(CognacLauncher WIN32 CognacLauncher.cpp probe.cpp probe_selftest.cpp CognacLauncher.rc)
 target_include_directories(CognacLauncher PRIVATE "${WEBVIEW2_SDK}/build/native/include" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(CognacLauncher PRIVATE UNICODE _UNICODE
   "COGNAC_VERSION_COMMA=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0"
   "COGNAC_VERSION_TEXT=\"${PROJECT_VERSION}.0\"")
 target_compile_options(CognacLauncher PRIVATE /W4 /WX /utf-8 /permissive-)
-target_link_options(CognacLauncher PRIVATE /DYNAMICBASE /NXCOMPAT /guard:cf)
+# /MANIFEST:NO: CognacLauncher.rc brings the manifest, and the linker refuses a second one.
+target_link_options(CognacLauncher PRIVATE /DYNAMICBASE /NXCOMPAT /guard:cf /MANIFEST:NO)
 target_link_libraries(CognacLauncher PRIVATE
   "${WEBVIEW2_SDK}/build/native/x64/WebView2LoaderStatic.lib"
   user32 gdi32 shell32 shlwapi ole32 advapi32 version)

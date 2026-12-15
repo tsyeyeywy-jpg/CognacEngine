@@ -156,6 +156,8 @@ launcher\cognac\
   backend\controls.py    mouse, keyboard and gamepad settings, key remapping           (Управление)
   backend\library.py     mods and saves                                                (Моды, Сохранения)
   backend\maintenance.py tools, storage, logs, file verification, diagnostics          (Инструменты, Хранилище)
+  backend\compare.py     two labelled starts and their figures side by side            (Сравнить A/B; loaded by maintenance)
+  backend\cognac_package.py  where an active Cognac package keeps its things           (a helper of maintenance and library)
   backend\appearance.py  the launcher's look, the folders, About                       (Настройки, О лаунчере)
   web\index.html, web\js\{app,api,ui,icons,format}.js, web\css\{tokens,base,components}.css   the shell
   web\js\pages\<id>.js, web\css\pages\<id>.css                                         one per page
@@ -235,7 +237,21 @@ only `os.stat`; the full SHA-256 check stays on the Tools page) and the `Version
 and Streamline files), and every folder a start uses with its drive's free room and kind (NVMe, SSD, HDD from the
 Hardware page's probe). NVIDIA's `DXCache` is shown and never touched. **Найти на дисках** lists each fixed drive's
 root one level deep (folders whose name says gta, leonida, victory, vice or scarlett, and their `Game` folder),
-`<drive>:\XboxGames\*\Content`, `VICTORY_GAME_DIR`/`LEONIDA_GAME_DIR` and `<drive>:\LeonidaData`: no disk is walked.
+`<drive>:\XboxGames\*\Content`, `VICTORY_GAME_DIR`/`LEONIDA_GAME_DIR`; for data folders the one in use, the older ones
+that exist (`<drive>:\LeonidaData`, the old default `%LOCALAPPDATA%\Leonida\d3d12`) and the places of a `CognacData`
+folder (`%LOCALAPPDATA%\CognacData`, `<drive>:\CognacData`, made or not): no disk is walked.
+A new install keeps saves, settings and caches in `%LOCALAPPDATA%\CognacData`: at its start the launcher writes that
+folder into launcher.json when no data folder is set and no older one exists. An install with an older data folder
+keeps working with it; nothing is moved by itself. The data folder's card offers **Copy to CognacData…**: the folder
+is copied to `CognacData.partial-<time>` beside its place, the copy is checked against its source (the same files,
+their sizes, the SHA-256 of every file on both sides), and only then is it renamed to `CognacData` and launcher.json
+pointed at it. The old folder is only read, never deleted or renamed: it is the rollback copy (**Switch back**
+restores the previous setting and keeps the new copy). When the CognacData folder already holds something, nothing
+is copied, merged or switched: both folders are shown side by side and the user chooses which to use. An error, a
+cancel or a power cut in the middle leaves the old folder and the setting as they were; the unfinished copy is
+removed or stays as `.partial-<time>` with `COGNAC-UNFINISHED-COPY.txt` in it. The copy needs as much free room as
+the folder holds plus 1 GB, is refused while the game or a shader preparation runs, and the game is not started
+while it runs. `data-migration.json` in the settings folder keeps what was done.
 A start is refused with the exact reason (`install.launch_problems`) when the game folder or its executable is
 missing, the data folder cannot be made or written, or the caches' drive has under 1 GB free (the script's own stop;
 under 6 GB is a warning). When `..\Launcher\Play-VIctory.cmd` sits beside the game folder, the page compares it word
@@ -361,11 +377,20 @@ game runs: one this launcher started, one whose `run-status.json` names a live p
 process list (a direct run writes no status file; `ctx.game_running`, one NtQuerySystemInformation call), and while
 this launcher prepares the shaders (said as «Идёт подготовка шейдеров»).
 
+With a Cognac package as the active runtime both pages are about that package (`backend/cognac_package.py`): the saves
+are those of `<package>\data\7952987A\saves`, with the backups in `<package>\data\save-backups`; Mods lists the `.dll`
+and `.asi` files `Cognac.exe` loads from its `mods` folder and says when the switch «Моды» is off. The launcher installs,
+changes and checks none of those files, and `mod.json` mods are left to the runtime that reads them.
+
 ### Мониторинг (Monitor)
 
 This PC's facts (processor, cards with their memory and driver, RAM, commit, page files, drives) and a sample every
 second (each processor's load, memory, the card through `nvidia-smi`, and while a run is live the run's own
 `run-status.json`), kept for 15 minutes; the programs holding the most memory. Nothing on the PC is changed.
+
+«Последний сеанс» shows the figures of the newest session a Cognac package saved (`logs\runs\<session>\frames.csv`).
+A hitch there is a frame longer than 100 ms **and** longer than two medians of its scene (`hitches` in
+`backend/compare.py`), so the ordinary frames of a heavy scene are not called hitches.
 
 ### Журналы (Logs)
 
@@ -391,12 +416,32 @@ with the anisotropy and every single key «Как в наборе» and no motio
 The report for a bug names the game, data, mods and settings folders (`<папка игры>`, `<папка данных>`, ...) and the
 home folder as `~`, and leaves out the line of the programs that run on this PC.
 
+With a Cognac package as the active runtime the cards are the package's: its cache is only counted (it is filled by
+play and by `-WarmCache`), the logs are `<package>\logs` with the kept sessions, «Сборки рантайма» shows `Cognac.exe`
+with its version and «Исходники Cognac» (`runtime-src` beside the launcher). «Собрать Cognac.exe» runs
+`runtime-src\build-city.ps1` after a confirmation; a ready-made package without the sources says that building needs
+them. A build never replaces the files of the package that is in use.
+
+**Сравнить A/B** (`#/tools/compare`, `backend/compare.py`) judges a change by figures. It prepares two sides, two
+runtimes or two profiles of one, with the same settings; a start button writes that side's `cognac-settings.json`,
+starts the game with a label (`launch.ps1 -Label`) and puts the former settings and the former active runtime back
+when the game has ended (after a power cut: at the launcher's next start). Two profiles differ in the profile, in the
+switches it turns on and in the sharpness that choosing it on the Graphics page gives; the page names both numbers and
+both filters. The figures come from the sessions' own `frames.csv` through `tools/compare_ab.py` and
+`tools/analyze_frames.py`: FPS, 1 % low, p95, p99 and the frames over 100 and 250 ms a minute, for the whole world and
+for its dense scenes, each with the sessions it comes from. A verdict needs two sessions a side. When the picture settings
+of the sessions differ the page says so and does not compare. A session that crashed or has no usable frame times is
+listed and not counted; one shorter than 2.5 minutes is counted with the remark that its low figures are not reliable.
+The route is the player's to repeat: same save, time, weather, 3 to 5 minutes. A package whose script saves no
+`frames.csv` (Cognac Next today) cannot be a side.
+
 ### Настройки (Settings)
 
 `backend\appearance.py`, `web\js\pages\settings.js`.
 
 - **Папки**: the game folder (it must hold `game_scarlett_master.exe`; a folder without it is refused with that
-  reason), the data folder (default: the start script's `%LOCALAPPDATA%\Leonida\d3d12`; it must be creatable and
+  reason), the data folder (a new install: `%LOCALAPPDATA%\CognacData`, which is also what **Reset** gives back; an
+  older data folder stays in use until it is copied on the Installation page; it must be creatable and
   writable, `core.data_dir_problem`; not changed while the game runs) and the mods folder (default `<repo>\mods`).
   Each is chosen in Windows' own folder dialog (a path is never typed into the page), shows the free room of its
   drive, opens in Explorer, and the data and mods folders go back to their default with one click. They are kept in
@@ -494,7 +539,7 @@ python -I launcher\cognac\server.py --no-run --no-window --port 8791          # 
 ```
 
 `tests\test_cognac_integration.py` starts `server.py` itself (`--no-run`, a temp settings folder with a made-up game
-folder, mods and saves, a free port), checks that the page and every file it, its CSS and the fourteen page modules name
+folder, mods and saves, a free port), checks that the page and every file it, its CSS and the sixteen page modules name
 are served, that each page module is there and linked (and passes `node --check` when Node.js is installed), that
 `/api/state` names all ten backend modules "ok", then calls every route of every module (the backend's own route
 table: a new route without a call in the sweep fails the test) and checks the envelope, the status expected, no 5xx,

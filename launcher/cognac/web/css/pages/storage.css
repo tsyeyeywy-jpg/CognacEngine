@@ -13,6 +13,10 @@
   --st-screenshots: color-mix(in srgb, var(--grad-a) 55%, var(--warn));
   --st-dxcache: color-mix(in srgb, var(--info) 40%, var(--grad-c));
   --st-builds: color-mix(in srgb, var(--text-2) 70%, var(--grad-b));
+  --st-runtime: color-mix(in srgb, var(--text-2) 60%, var(--grad-c));
+  --st-mods: color-mix(in srgb, var(--grad-a) 70%, var(--info));
+  --st-former: color-mix(in srgb, var(--text-3) 55%, var(--warn));
+  --st-other: color-mix(in srgb, var(--text-3) 60%, var(--info));
 }
 
 /* The drives: as many in a row as fit, sharing the row (auto-fit: no empty column beside two drives). */
@@ -122,6 +126,10 @@
 .page-storage [data-kind="screenshots"] { background: var(--st-screenshots); }
 .page-storage [data-kind="dxcache"] { background: var(--st-dxcache); }
 .page-storage [data-kind="builds"] { background: var(--st-builds); }
+.page-storage [data-kind="runtime"] { background: var(--st-runtime); }
+.page-storage [data-kind="mods"] { background: var(--st-mods); }
+.page-storage [data-kind="former"] { background: var(--st-former); }
+.page-storage [data-kind="other"] { background: var(--st-other); }
 
 /* The folders table. */
 .page-storage .st-folder {

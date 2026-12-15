@@ -319,6 +319,55 @@ export default {
     }, idle, live, runTile);
     el.append(gameCard);
 
+    // The last measured session of the active Cognac runtime. Its frames are judged by the launcher's one rule
+    // (backend/compare.py, hitches): a hitch is a frame longer than 100 ms AND than twice the median of its scene, so
+    // that the ordinary frames of a heavy scene are not called hitches.
+    const lastBody = h("div", { class: "stack" });
+    const lastCard = ui.card({
+      title: t("The last session"), icon: "clock",
+      subtitle: t("From the frame times Cognac saves when the game has ended"),
+    }, lastBody);
+    lastCard.hidden = true;
+    el.append(lastCard);
+
+    function paintLast(last) {
+      lastCard.hidden = !(last && last.active && last.found);
+      if (lastCard.hidden) {
+        return;
+      }
+      const head = ui.row(h("span", { class: "mono selectable" }, last.name), h("span", { class: "muted" }, fmt.date(last.when)),
+        last.exit_text ? ui.chip({ label: last.exit_text, icon: "alert", tone: "warn" }) : null);
+      if (!last.scenes) {
+        lastBody.replaceChildren(head, h("p", { class: "muted" }, last.why || t("There are no frame times of it.")));
+        return;
+      }
+      const rows = last.scenes_named.map((scene) => ({ title: scene.title, ...last.scenes[scene.id] }));
+      const number = (key, digits) => (row) => (Number.isFinite(row[key]) ? fmt.num(row[key], digits) : null);
+      const { limit, median } = last.scenes.world.hitches;
+      lastBody.replaceChildren(head, ui.table({
+        dense: true, rows,
+        columns: [
+          { key: "title", label: t("Scene") },
+          { key: "fps", label: "FPS", align: "right", render: number("fps", 1) },
+          { key: "low1", label: "1% low", align: "right", render: number("low1", 1) },
+          { key: "p95", label: t("p95, ms"), align: "right", render: number("p95", 1) },
+          { key: "p99", label: t("p99, ms"), align: "right", render: number("p99", 1) },
+          { key: "hitches", label: t("Hitches"), align: "right", render: (row) => (row.frames
+            ? `${fmt.int(row.hitches.count)} (${t`longer than ${fmt.ms(row.hitches.limit)}`})` : null) },
+        ],
+      }), h("p", { class: "muted" }, t`A hitch is a frame longer than 100 ms and longer than two medians of its scene: here ${fmt.ms(limit)} with a median of ${fmt.ms(median)}. Every other frame is an ordinary one.`));
+    }
+
+    async function loadLast() {
+      try {
+        paintLast(await api.get("/api/maintenance/last-session", null, { signal: ctx.signal }));
+      } catch (err) {
+        if (!err.aborted) {
+          lastCard.hidden = true;
+        }
+      }
+    }
+
     function note(tone, iconName, textValue, action) {
       return h("div", { class: "monitor-note", "data-tone": tone },
         ctx.icon(iconName), h("span", { class: "monitor-note__text" }, textValue), action || null);
@@ -856,6 +905,12 @@ export default {
     loadFacts();
     loadProcesses();
     loadWarnings();
+    loadLast();
+    ctx.on("run", (run) => {
+      if (!run || !run.busy) {
+        loadLast();         // the start script saves the session before it ends
+      }
+    });
     ctx.every(5000, () => loadProcesses());
     ctx.every(15000, () => loadWarnings());
 

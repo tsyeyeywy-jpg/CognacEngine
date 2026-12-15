@@ -23,6 +23,13 @@ SHA-256. Import takes a folder you extracted yourself, with the same check. The 
 frame generation, Frame Warp, neural rendering) need a runtime that has the feature; installing one does not turn
 anything on.
 
+Three files are import-only: the launcher may not redistribute them and has no address to download them from, so you
+point it at a copy you already have. NVIDIA's `nvngx_dlssnr.dll` 310.9.16.0 (for `bin\dlss`) and an openNR
+compat-fp16-310.9.16 build (for `bin\dlss-nr-compat`) are taken by their pinned SHA-256 (and size) alone. NVIDIA's
+`nvngx_latewarp.dll` for Reflex 2 Frame Warp (for `bin\dlss`; it ships with games that have Reflex 2) has no known
+hash and is taken by its Authenticode signature instead: a 64-bit DLL validly signed by NVIDIA Corporation, as Windows
+itself judges it, without the network. Removing one of them moves it into the runtime's `backup` folder.
+
 **Updates** are described in [cognac_install.md](cognac_install.md).
 
 | Kind | What you add | Status you can expect |
@@ -100,10 +107,11 @@ In **Settings → Runtime**:
 - **Scan drives** — looks at each fixed drive's top folders whose names say gta, leonida, victory, cognac, recomp,
   runtime, vice, larp or fork, and folders whose starter runs a program with `--execute`. It takes up to 45 seconds and
   only reads files.
-- Or put the runtime in the `runtime` folder of the launcher package: it is found at the next start.
+- Or put the runtime in the `runtime` folder of the launcher package, and a second one (the experimental Cognac Next)
+  in `runtime-next`: both are found at the next start. The one in `runtime` is the active one until you choose another.
 - Or start the launcher with `--runtime "D:\path to\the runtime"` (a folder or an `.exe`).
 
-Nothing is looked for without you asking, except the launcher's own `runtime` folder.
+Nothing is looked for without you asking, except the launcher's own `runtime` and `runtime-next` folders.
 
 ## Switch runtimes
 

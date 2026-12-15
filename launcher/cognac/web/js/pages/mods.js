@@ -2,7 +2,9 @@
 // The mods folder's mods/<folder>/mod.json as tools/leonida_mods.py reads them (backend/library.py): a card per mod
 // with its switch, the conflicts between enabled mods, the manifests that do not read, a check of the files the
 // manifests name, and the two guides served by the launcher (docs/lua-modding.md, docs/modding.md) in a dialog.
-// What the D3D12 runtime does with a mod is said as it is: leonida.exe runs the Lua scripts; model swaps and the
+// With a Cognac package as the active runtime (data.plugins) the page lists what Cognac.exe loads instead: the .dll and
+// .asi files of its mods folder. It reads no mod.json, so none of the cards above is shown then.
+// What the other project's runtime does with a mod is said as it is: leonida.exe runs the Lua scripts; model swaps and the
 // camera section are the format of the gta6rt runtime and are not applied by leonida.exe.
 
 import { t, pl } from "../i18n.js";
@@ -209,8 +211,7 @@ export default {
     const tools = h("div", { class: "mods-tools" }, filterSeg, search);
     const infoHost = h("div");
 
-    el.append(
-      header,
+    const manifests = [
       bannerHost,
       ui.grid({ min: "13rem", class: "mods-stats" }, statTotal, statOn, statLua, statSwaps),
       ui.section({
@@ -218,7 +219,46 @@ export default {
         actions: ui.iconButton({ icon: "refresh", label: t("Re-read the mods folder"), onClick: () => load() }),
       }, tools, listHost),
       infoHost,
-    );
+    ];
+    const pluginsHost = h("div", { class: "stack", hidden: true });
+    el.append(header, pluginsHost, ...manifests);
+
+    /** A Cognac package: the files Cognac.exe loads when the game starts. */
+    function renderPlugins() {
+      const { plugins } = data;
+      for (const part of manifests) {
+        part.hidden = Boolean(plugins);
+      }
+      pluginsHost.hidden = !plugins;
+      checkButton.hidden = Boolean(plugins);
+      if (!plugins) {
+        return false;
+      }
+      header.querySelector(".page-header__subtitle").textContent = t("Cognac.exe loads the .dll and .asi files of its mods folder when the game starts.");
+      const parts = [];
+      if (!plugins.on) {
+        parts.push(ui.banner({ kind: "info", title: t("Loading of mods is off"),
+          text: t("The switch \"Mods\" on the \"Graphics\" page is off: Cognac loads none of these files."),
+          actions: ui.button({ label: t("Open \"Graphics\""), icon: "sliders", size: "s", onClick: () => ctx.go("graphics") }) }));
+      }
+      parts.push(ui.card({ title: t("Files Cognac loads"), icon: "puzzle", flush: true },
+        plugins.files.length ? ui.table({
+          dense: true, rows: plugins.files,
+          columns: [
+            { key: "name", label: t("File"), mono: true },
+            { key: "folder", label: t("Folder"), render: (r) => h("span", { class: "mono", title: r.folder }, fmt.path(r.folder, 56)) },
+            { key: "bytes", label: t("Size"), align: "right", nowrap: true, render: (r) => fmt.bytes(r.bytes) },
+            { key: "modified", label: t("Modified", 1), nowrap: true, render: (r) => fmt.date(r.modified) },
+          ],
+        }) : ui.emptyState({ icon: "puzzle", title: t("No mods yet"),
+          text: t`Put the .dll or .asi file of a mod into ${plugins.folder}: Cognac loads it at the next launch.` })));
+      parts.push(ui.card({ title: t("How mods work"), icon: "info" },
+        h("p", { class: "mods-info__p" }, t("A .dll or .asi file runs inside the game with all its rights: take only files you trust. The launcher installs, changes and checks none of them.")),
+        h("p", { class: "mods-info__p" }, t("Cognac does not read mods with a mod.json file (Lua scripts, model replacements): they are made for another runtime.")),
+        data.counts.total ? h("p", { class: "mods-info__p muted" }, t`There are such mods in ${data.folder}: ${data.counts.total}. They are left as they are.`) : null));
+      pluginsHost.replaceChildren(...parts);
+      return true;
+    }
 
     // ---- one mod
 
@@ -527,6 +567,9 @@ export default {
         }
         throw err;
       }
+      if (renderPlugins()) {
+        return;
+      }
       renderBanners();
       renderStats();
       renderList(keepFocus);
@@ -540,7 +583,7 @@ export default {
     let runningBefore = runningKey(ctx.state());
     ctx.on("state", (state) => {
       const running = runningKey(state);
-      if (data && running !== runningBefore) {
+      if (data && !data.plugins && running !== runningBefore) {
         runningBefore = running;
         renderBanners();
       }

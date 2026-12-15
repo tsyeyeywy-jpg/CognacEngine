@@ -1,9 +1,13 @@
 // Cognac Launcher — page "Инструменты" (owner: TOOLS).
 // File verification against the package manifest, the shader cache, a dry run, the diagnostics report, the runtime's
-// builds and NVIDIA's DLSS files, the logs, and the resets. Everything long is a job of backend/maintenance.py: the
-// cards follow it (ctx.trackJob) with a progress bar and a cancel button, and show its last result.
+// builds and NVIDIA's DLSS files, the A/B comparison (compare-section.js), the logs, and the resets. Everything long is
+// a job of backend/maintenance.py: the cards follow it (ctx.trackJob) with a progress bar and a cancel button, and show
+// its last result. #/tools/compare opens the page at the comparison. With a Cognac package as the active runtime (`own`)
+// the cards are about that package: its cache is only counted, its libraries are the Components page's, the launch is
+// checked on the page "Подбор настроек", and Cognac.exe is built only where its sources are.
 
 import { t, pl } from "../i18n.js";
+import { compareSection } from "./compare-section.js";
 
 const PROBLEMS = [
   ["missing", t("No file"), "bad"],
@@ -180,6 +184,8 @@ export default {
       return () => {};
     }
     loading.remove();
+    // The active Cognac package ({ name, version, root, exe, built, bytes }), or null with another runtime.
+    const own = (data.cognac && data.cognac.package) || null;
 
     async function reload() {
       try {
@@ -365,17 +371,20 @@ export default {
 
     const cacheBody = h("div", { class: "stack" });
     const cacheJob = jobBar();
-    const scanBtn = ui.button({ label: t("Check cache"), icon: "search", onClick: () => startCacheScan() });
+    const scanBtn = ui.button({ label: own ? t("Count the size") : t("Check cache"), icon: "search",
+      onClick: () => startCacheScan() });
     const moveBtn = ui.button({ label: t("Move damaged files"), icon: "archive", onClick: () => quarantine() });
     const clearBtn = ui.button({ label: t("Clear shader cache"), icon: "trash", kind: "danger",
       onClick: () => clearShaderCache() });
     // The Shader Center («Шейдеры») prepares, checks and repairs this cache; this card counts it and clears it.
     const cacheCard = ui.card({
       title: t("Shader cache"), icon: "layers",
-      subtitle: t("Translated shaders, built pipelines and pictures in the data folder (cache-2). Preparation, ")
-        + t("checking and repairing the cache are on the \"Shaders\" page."),
+      subtitle: own
+        ? t("Built pipelines and pictures in the Cognac folder. Launches and shader preparation fill it; here it is only counted.")
+        : t("Translated shaders, built pipelines and pictures in the data folder (cache-2). Preparation, ")
+          + t("checking and repairing the cache are on the \"Shaders\" page."),
       actions: toShaders("ghost"),
-      footer: ui.row(scanBtn, moveBtn, h("span", { class: "grow" }), clearBtn),
+      footer: own ? ui.row(scanBtn) : ui.row(scanBtn, moveBtn, h("span", { class: "grow" }), clearBtn),
     }, cacheBody, cacheJob);
 
     function renderCache() {
@@ -384,8 +393,9 @@ export default {
       cacheBody.append(ui.kv([[t("Folder"), h("span", { class: "mono tl-path" }, data.cache_folder)]]));
       if (!scan) {
         cacheBody.append(ui.emptyState({
-          compact: true, icon: "layers", title: t("The cache has not been checked yet"),
-          text: t("The check will count the cache size and find files that are certainly damaged."),
+          compact: true, icon: "layers", title: own ? t("Not counted yet") : t("The cache has not been checked yet"),
+          text: own ? t("The count shows how much room the cache takes.")
+            : t("The check will count the cache size and find files that are certainly damaged."),
         }));
         moveBtn.setDisabled(true);
         clearBtn.setDisabled(cacheBlocked());
@@ -405,9 +415,10 @@ export default {
           ui.stat({ label: t("Total"), value: fmt.bytes(scan.bytes), size: "s", hint: files(scan.files),
             tone: "accent" }),
           part("shaders", t("Shaders")), part("pipelines", t("Pipelines")), part("images", t("Pictures")),
-          ui.stat({ label: t("Damaged", 1), value: fmt.int(scan.damaged_count), size: "s",
-            tone: scan.damaged_count ? "warn" : "ok",
-            hint: scan.damaged_count ? fmt.bytes(scan.damaged_bytes) : t("empty and incomplete files") })));
+          scan.judged === false ? part("other", t("Other files"))
+            : ui.stat({ label: t("Damaged", 1), value: fmt.int(scan.damaged_count), size: "s",
+              tone: scan.damaged_count ? "warn" : "ok",
+              hint: scan.damaged_count ? fmt.bytes(scan.damaged_bytes) : t("empty and incomplete files") })));
         if (scan.damaged && scan.damaged.length) {
           cacheBody.append(ui.table({
             dense: true,
@@ -422,7 +433,7 @@ export default {
       }
       const driver = scan.dxcache;
       cacheBody.append(ui.kv([
-        [t("Checked"), dateText(scan.at)],
+        [scan.judged === false ? t("Counted") : t("Checked"), dateText(scan.at)],
         [t("NVIDIA driver cache"), driver && driver.exists ? `${fmt.bytes(driver.bytes)}, ${files(driver.files)}` : null,
           t("The driver's shared cache, for information only: the launcher does not touch it. If it overflows, set ")
           + t("\"Shader Cache Size\" = \"Unlimited\" in the NVIDIA control panel.")],
@@ -551,8 +562,10 @@ export default {
     }
     const prepCard = ui.card({
       title: t("Shader preparation"), icon: "bolt",
-      subtitle: t("Translates all the game's shaders into the cache and builds the pipelines previous launches drew with — without ")
-        + t("launching the game (-PrepareOnly). The next start will be faster."),
+      subtitle: own
+        ? t("Builds the pipelines previous launches drew with ahead of time, without starting the game (-WarmCache).")
+        : t("Translates all the game's shaders into the cache and builds the pipelines previous launches drew with — without ")
+          + t("launching the game (-PrepareOnly). The next start will be faster."),
       footer: ui.row(prepBtn, prepStop),
     }, prepEmpty, prepNote, prepState, prepJob);
 
@@ -610,6 +623,11 @@ export default {
         + t("nothing."),
       footer: ui.row(dryBtn),
     }, dryBody, dryJob);
+    const checkCard = ui.card({
+      title: t("Launch check"), icon: "terminal",
+      subtitle: t("Nothing is started: the page \"Settings selection\" shows what a launch passes to Cognac."),
+      footer: ui.row(ui.button({ label: t("Open the launch check"), icon: "arrow-right", onClick: () => ctx.go("tuning") })),
+    }, h("p", { class: "muted" }, t("Every setting with its variable, the output and render size, the whole command, and after a launch what the runtime's own log says it was given.")));
     let dryPicture = null;
 
     function renderDry() {
@@ -691,11 +709,39 @@ export default {
     const buildJob = jobBar();
     const buildBtn = ui.button({ label: t("Rebuild"), icon: "refresh", onClick: () => build("build") });
     const buildPlayBtn = ui.button({ label: t("Build play (LTO)"), icon: "package", onClick: () => build("build-play") });
-    const buildCard = ui.card({
+    const buildCognacBtn = ui.button({ label: t("Build Cognac.exe"), icon: "package", onClick: () => build("build-cognac") });
+    const buildCard = ui.card(data.cognac ? {
+      title: t("Runtime builds"), icon: "package",
+      subtitle: t("Cognac.exe is the program that starts the game. A released package is ready to use; a new Cognac.exe is built only from the sources."),
+      footer: ui.row(buildCognacBtn, h("span", { class: "tl-footnote" }, t("build-city.ps1: Rust, MSVC and the Windows SDK are needed; the build takes minutes."))),
+    } : {
       title: t("Runtime builds"), icon: "package",
       subtitle: t("The leonida.exe that launches the game: the launch script builds diag itself; play is faster but takes longer to build."),
       footer: ui.row(buildBtn, buildPlayBtn, h("span", { class: "tl-footnote" }, t("LTO build: several minutes."))),
     }, buildBody, buildJob);
+
+    const folderText = (path) => h("span", { class: "mono tl-path" }, path);
+
+    /** Cognac: the installed package as it is, and the sources beside the launcher, when there are any. */
+    function cognacTiles({ package: pack, sources }) {
+      return pair(
+        ui.card({ tile: true, title: "Cognac.exe", icon: pack && pack.built ? "check-circle" : "x-circle",
+          tone: pack && !pack.built ? "warn" : null },
+        pack ? ui.kv([
+          [t("Version"), [pack.name, pack.version].filter(Boolean).join(" "), pack.built ? null : t("there is no Cognac.exe in the folder")],
+          [t("Built"), pack.built ? dateText(pack.built) : null],
+          [t("Size"), pack.built ? fmt.bytes(pack.bytes) : null],
+          [t("Folder"), folderText(pack.root)],
+        ]) : h("p", { class: "muted" }, t("The active runtime is not a Cognac package: choose one in Settings → Runtime.")),
+        pack ? ui.row(ui.badge(t("ready-made package"), "ok"), pack.experimental ? ui.badge(t("experimental"), "warn") : null) : null),
+        ui.card({ tile: true, title: t("Cognac sources"), icon: sources.present ? "check-circle" : "info" },
+          sources.present ? ui.kv([
+            [t("Version they build"), sources.version],
+            [t("Folder"), folderText(sources.folder)],
+            [t("Last build"), sources.built ? `${dateText(sources.built)}, ${fmt.bytes(sources.bytes)}` : t("not built here yet")],
+          ]) : h("p", { class: "muted" },
+            t("There are none beside this launcher: the package is ready-made and is not rebuilt. To build Cognac.exe yourself, take the CognacEngine repository from GitHub and open the launcher from it: the build needs its source folder runtime-src."))));
+    }
 
     function buildTile(info) {
       const title = info.profile === "play" ? "play (LTO)" : "diag";
@@ -717,6 +763,11 @@ export default {
     }
 
     function renderBuilds() {
+      if (data.cognac) {
+        buildBody.replaceChildren(cognacTiles(data.cognac));
+        buildCognacBtn.setDisabled(!data.windows || !data.cognac.sources.present || buildJob.busy() || blocked());
+        return;
+      }
       const buildable = data.can_build !== false;
       buildBody.replaceChildren(buildable
         ? pair(...data.builds.map(buildTile))
@@ -728,7 +779,14 @@ export default {
 
     async function build(action) {
       const play = action === "build-play";
-      const yes = await ctx.confirm({
+      const yes = await ctx.confirm(action === "build-cognac" ? {
+        title: t("Build Cognac.exe?"),
+        icon: "package",
+        text: t("build-city.ps1 builds Cognac.exe from the runtime-src folder (cargo build --release): the CPU is fully loaded for minutes. Rust, MSVC and the Windows SDK must be installed; cargo downloads the Rust libraries that are not on this PC yet.")
+          + t("\n\nThe program stays in runtime-src\\target\\release: the installed runtime does not change.")
+          + t("\n\nWhile the build runs, the game cannot be launched. The build's progress is in \"Command output\"."),
+        confirmLabel: t("Build", 1),
+      } : {
         title: play ? t("Build the play runtime?") : t("Rebuild the runtime?"),
         icon: "package",
         text: (play
@@ -746,8 +804,9 @@ export default {
         await showPreview(answer, t("No build was run"));
         return;
       }
-      buildBtn.setDisabled(true);
-      buildPlayBtn.setDisabled(true);
+      for (const btn of [buildBtn, buildPlayBtn, buildCognacBtn]) {
+        btn.setDisabled(true);
+      }
       ended(await buildJob.follow(answer.job));
       await reload();
     }
@@ -755,7 +814,12 @@ export default {
     const dlssBody = h("div", { class: "stack" });
     const dlssJob = jobBar();
     const dlssBtn = ui.button({ label: t("Download DLSS files"), icon: "download", onClick: () => getDlss() });
-    const dlssCard = ui.card({
+    const toComponents = () => ui.button({ label: t("Open \"Components\""), icon: "package", onClick: () => ctx.go("components") });
+    const dlssCard = ui.card(own ? {
+      title: t("DLSS and FSR files"), icon: "download",
+      subtitle: t("The upscaling libraries in the Cognac folder. Installing them and checking their SHA-256 is the \"Components\" page's job."),
+      footer: ui.row(toComponents()),
+    } : {
       title: t("NVIDIA DLSS files", 1), icon: "download",
       subtitle: t("DLSS is the runtime's only anti-aliasing: without it the picture is simply stretched, with jagged edges."),
       footer: ui.row(dlssBtn),
@@ -763,6 +827,16 @@ export default {
 
     function renderDlss() {
       const dlss = data.dlss;
+      if (dlss.package) {
+        dlssBody.replaceChildren(ui.kv([
+          ["nvngx_dlss.dll", dlss.present ? ui.row(ui.badge(t("present"), "ok"), fmt.bytes(dlss.bytes)) : ui.badge(t("no"), "warn"),
+            dlss.present ? null : t("Without it DLSS does not work: the picture is the game's own scaling, soft and not sharpened.")],
+          ["FidelityFX (AMD)", dlss.amd_present ? ui.badge(t("files present"), "ok") : ui.badge(t("no files"), "info"),
+            dlss.amd_present ? null : t("Without these libraries FSR does not work.")],
+          [t("Folder"), folderText(dlss.folder)],
+        ]));
+        return;
+      }
       dlssBody.replaceChildren(ui.kv([
         ["nvngx_dlss.dll", dlss.present ? ui.row(ui.badge(t("present"), "ok"), fmt.bytes(dlss.bytes))
           : ui.badge(t("no"), "warn")],
@@ -807,7 +881,7 @@ export default {
     const linkBtn = ui.button({ label: t("Create shortcut"), icon: "link", onClick: () => makeShortcut() });
     const linkCard = ui.card({
       title: t("Desktop shortcut"), icon: "link",
-      subtitle: t("\"Cognac Launcher\" with the launcher's icon, pointing to this repository's CognacLauncher.bat."),
+      subtitle: t("\"Cognac Launcher\" with the launcher's icon: it opens this launcher."),
       footer: ui.row(linkBtn),
     }, linkBody);
 
@@ -815,7 +889,8 @@ export default {
       const link = data.shortcut || {};
       linkBody.replaceChildren(ui.kv([
         [t("Shortcut"), link.exists ? ui.badge(t("present", 1), "ok") : ui.badge(t("no"), "info")],
-        [t("Where"), link.path ? h("span", { class: "mono tl-path" }, link.path) : null],
+        [t("Where"), link.path ? folderText(link.path) : null],
+        [t("Opens"), link.target ? h("span", { class: "mono" }, link.target) : null],
       ]));
       linkBtn.setLabel(link.exists ? t("Create again") : t("Create shortcut"));
       linkBtn.setDisabled(!data.windows || !link.target_exists);
@@ -836,7 +911,9 @@ export default {
     const logsBody = h("div", { class: "stack" }, ui.skeleton({ lines: 3 }));
     const logsCard = ui.card({
       title: t("Launch logs"), icon: "file-text",
-      subtitle: t("play-*.log from %LOCALAPPDATA%\\Leonida\\logs; the launch script itself keeps the last five."),
+      subtitle: own
+        ? t("play.log is written anew at every launch; the logs of the named sessions are kept in logs\\runs.")
+        : t("play-*.log from %LOCALAPPDATA%\\Leonida\\logs; the launch script itself keeps the last five."),
       actions: ui.row(
         ui.iconButton({ icon: "refresh", label: t("Refresh list"), onClick: () => loadLogs() }),
         ui.button({ label: t("Open folder"), icon: "folder-open", size: "s",
@@ -871,8 +948,9 @@ export default {
       }
       if (!list.logs.length) {
         logsBody.replaceChildren(ui.emptyState({ icon: "file-text", title: t("No logs"),
-          text: list.exists ? t("They will appear after a game launch with a log (-QuietLog or -Log).")
-            : t("There is no log folder yet: the first launch will create it.") }));
+          text: !list.exists ? t("There is no log folder yet: the first launch will create it.")
+            : own ? t("They will appear after the first launch.")
+              : t("They will appear after a game launch with a log (-QuietLog or -Log).") }));
         return;
       }
       logsBody.replaceChildren(ui.table({
@@ -938,7 +1016,11 @@ export default {
     });
     const titleBtn = ui.button({ label: t("Restore the game's graphics to the original"), icon: "history",
       onClick: () => resetTitleGraphics() });
-    const titleCard = ui.card({
+    const titleCard = own ? ui.card({
+      title: t("Game graphics"), icon: "sliders",
+      subtitle: t("Each launch of Cognac writes the game's graphics settings from the chosen profile: there is nothing to restore by hand."),
+      footer: ui.row(ui.button({ label: t("Open \"Graphics\""), icon: "sliders", onClick: () => ctx.go("graphics") })),
+    }) : ui.card({
       title: t("Game graphics"), icon: "history",
       subtitle: t("Before a launch the script writes the game's graphics settings file, and keeps the first file as settings.xml.original. ")
         + t("This button asks the next launch to restore it (-TitleGraphics original)."),
@@ -1023,10 +1105,12 @@ export default {
 
     // ---------------------------------------------------------------- layout
 
+    const compare = compareSection(ctx, { dialog });
     el.append(
       ui.section({ title: t("File check") }, verifyCard),
       ui.section({ title: t("Shaders and cache") }, pair(cacheCard, prepCard)),
-      ui.section({ title: t("Diagnostics") }, pair(dryCard, errorCard), outputCard),
+      ui.section({ title: t("Diagnostics") }, pair(own ? checkCard : dryCard, errorCard), outputCard),
+      compare.el,
       ui.section({ title: t("Runtime") }, buildCard, pair(dlssCard, linkCard)),
       ui.section({ title: t("Logs") }, logsCard),
       ui.section({ title: t("Reset", 1) }, pair(resetCard, titleCard)),
@@ -1048,6 +1132,13 @@ export default {
     renderAll();
     loadLogs();
     loadError();
+    const toCompare = () => {
+      if (ctx.route()[0] === "compare") {
+        compare.el.scrollIntoView({ block: "start" });
+      }
+    };
+    compare.load().then(toCompare);
+    ctx.on("route", toCompare);
 
     // Jobs of this module that were already running when the page opened: follow them.
     const running = data.jobs || {};
@@ -1058,7 +1149,7 @@ export default {
         cacheJob.follow(job.id).then((end) => ended(end, false)).then(reload);
       } else if (name === "dry-run") {
         dryJob.follow(job.id).then((end) => ended(end, false));
-      } else if (name === "build" || name === "build-play") {
+      } else if (name === "build" || name === "build-play" || name === "build-cognac") {
         buildJob.follow(job.id).then((end) => ended(end, false)).then(reload);
       } else if (name === "get-dlss") {
         dlssJob.follow(job.id).then((end) => ended(end, false)).then(reload);
@@ -1092,9 +1183,16 @@ export default {
       if (run && !run.busy && run.verdict) {
         loadLogs();
         loadError();
+        compare.load();
       }
     });
     ctx.on("shaders", () => refreshBusy());
+    // (a comparison's start, its end and the settings given back after it say so as a change of this module)
+    ctx.on("changed", (what) => {
+      if (what && what.module === "maintenance") {
+        compare.load();
+      }
+    });
     ctx.every(10000, () => refreshBusy());
 
     return () => {};

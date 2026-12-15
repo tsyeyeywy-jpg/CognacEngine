@@ -130,6 +130,22 @@ pub fn asked() -> bool {
     EPOCH.load(Relaxed) != 0
 }
 
+/// Cognac Next: for the start header's line (`crate::cognac::neural_line`),
+/// the runtime check that [`present`] makes at the first frame it is asked
+/// for, made at the start of a run instead. Its answer is kept
+/// (`runtime::selection`), so that frame gets the same one, and it reads
+/// nothing a frame would change: the selected adapter, the NGX core
+/// `crate::dlss::prepare` started, the driver's version and the files.
+/// `None` where neural rendering is not asked for (nothing is verified and
+/// the driver is not asked then) or there is no host device; else the
+/// runtime it selected in plain words, or why there is none.
+pub(crate) fn checked_at_start() -> Option<Result<&'static str, &'static str>> {
+    if !asked() {
+        return None;
+    }
+    Some(runtime::route(crate::host::host()?))
+}
+
 /// The dispatch path only needs an atomic read. Never verify a DLL or ask
 /// the driver from a dispatch, a settings query or offline preparation.
 pub(crate) fn epoch() -> u64 {
@@ -299,6 +315,7 @@ fn give_up(why: String) {
     suspend();
     if GIVEN_UP.set(why.clone()).is_ok() {
         tracing::warn!("DLSS neural rendering: off for the rest of the run: {why}");
+        crate::cognac::neural_stage(crate::cognac::Stage::Refused, format_args!("off for the rest of the run: {why}"));
     }
 }
 
@@ -1267,6 +1284,13 @@ fn evaluate(
             "DLSS neural rendering: feature made (experimental; evaluated from the next frame with depth and motion \
              vectors on)"
         );
+        crate::cognac::neural_stage(
+            crate::cognac::Stage::Initialised,
+            format_args!(
+                "the model (NGX feature 18) was made for a picture of {}x{}, working at {}x{}",
+                size[0], size[1], work[0], work[1]
+            ),
+        );
         s.feature = Some(feature);
         s.gap = true;
         return;
@@ -1418,6 +1442,10 @@ fn evaluate(
                     depth = ?frame_region(&frame, false),
                     motion_vectors = ?frame_region(&frame, true),
                     "DLSS neural rendering: the first frame was evaluated"
+                );
+                crate::cognac::neural_stage(
+                    crate::cognac::Stage::Working,
+                    format_args!("the model evaluated a first frame of {}x{}", size[0], size[1]),
                 );
             }
         }

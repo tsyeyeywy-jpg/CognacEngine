@@ -14,7 +14,8 @@ Sizes below were counted on 2026-12-15 (lines of source, tests included).
 | Window, icon, single instance, no console | `launcher/native/host/CognacLauncher.cpp` (C++20, Win32 + WebView2) | **done** | `tests/test_cognac_native_host.py` (opens the window in preview mode) | WebView2 Runtime (part of Windows 11) |
 | Channel page ↔ backend without a port | `CognacLauncher.cpp` + `launcher/cognac/pipe.py` | **done** (window side) | `tests/test_cognac_pipe.py` | Python backend |
 | Page (15 000 lines of JS, CSS, SVG) | `launcher/cognac/web` | kept as is: shown by the window | page tests of `test_cognac_server.py` | — |
-| Hardware detection (`machine.py`, `hardware.py`, `gpu_probe.py`, 3 260 lines) | Python | not started | `test_cognac_hardware.py` | Python |
+| Hardware probe: DXGI, Direct3D 12, NVML, screens, drives, power, processor features (`gpu_probe.py`, 564 lines) | `CognacLauncher.exe --probe`: `probe.cpp`, `probe.h`, `json.h` in `launcher/native/host` (C++20), a process of its own | **done** | `tests/test_cognac_native_probe.py` (asks both probes on the PC it runs on, compares the answers key by key) | Python: `hardware.py` starts it, goes back to `gpu_probe.py` when it fails, and does everything with the answer (what it means, the recommendations, the routes) |
+| Hardware facts, their meaning, recommendations, live readings (`hardware.py`, `machine.py`, 2 940 lines) | Python | not started | `test_cognac_hardware.py`, `test_cognac_machine.py` | Python |
 | Settings, profiles, tuning (`config.py`, `features.py`, 2 350 lines) | Python | not started | `test_cognac_config.py` | Python |
 | Runtimes and starting the game (`runtimes.py`, `runner.py`, `starters.py`, 5 870 lines) | Python + `bin\launch.ps1` | not started | `test_cognac_runtimes.py`, `test_cognac_runner.py` | Python, PowerShell |
 | Components and installer (`components.py`, `install.py`, `maintenance.py`, 3 430 lines) | Python | not started | `test_cognac_components.py`, `test_cognac_install.py`, `test_cognac_maintenance.py` | Python |
@@ -25,7 +26,14 @@ The launcher's logic is 27 700 lines of Python with 650 tests. The order that ke
 backend module at a time is rewritten as a C++ library linked into `CognacLauncher.exe`, the window answers that
 module's `/api/<module>/…` requests itself and passes the rest on to the pipe as now; the module's Python tests are
 re-pointed at the C++ answers before the Python file is deleted. When the last module is moved the pipe and the
-bundled Python go. Hardware detection is the natural first module (DXGI and SetupAPI are C++ interfaces anyway).
+bundled Python go.
+
+The hardware probe went first and did not need that mechanism: it was a program of its own already, so the backend now
+starts the C++ one instead. `gpu_probe.py` stays as the fallback and as what the test compares with. The natural next
+module is `machine.py`: what the probe's answer means for the launcher. Apart from reading the head of the runtime's
+log it consists of functions that call nothing, and its tests run on made-up PCs. After it come the facts `hardware.py`
+reads from the registry and from Windows through ctypes; with both the window can answer `/api/hardware/…` itself, the
+first module to leave the pipe. They need a JSON reader, which the C++ side does not have yet: `json.h` only writes.
 
 ## Runtime
 

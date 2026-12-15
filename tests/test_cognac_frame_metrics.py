@@ -199,8 +199,8 @@ class Reading(unittest.TestCase):
         self.assertEqual(loaded.schema, "frames-10")
         self.assertEqual(len(loaded.rows), 3)
 
-    def test_the_file_of_a_build_before_the_texture_column(self):
-        header = [name for name in HEADER if name != "tex_send_us"]
+    def test_the_file_of_a_build_before_the_last_two_columns(self):
+        header = [name for name in HEADER if name not in ("tex_send_us", "heap_pass_us")]
         with tempfile.TemporaryDirectory() as tmp:
             loaded = af.load_rows(write_csv(Path(tmp), [{k: v for k, v in row.items() if k in header}
                                                         for row in frames([50_000] * 3)], header))

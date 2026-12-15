@@ -19,10 +19,17 @@
 //!   would cost a rebuilt manifest whenever its value changed;
 //! - `COGNAC_SAFE_MODE=1` is handed to the layer (`larp_gpu::cognac`):
 //!   Frame Warp and Neural Rendering stay off for this start.
+//!
+//! And once the host device is there and the upscalers are readied,
+//! [`start_lines`] writes what the Cognac launcher reads in a run's log
+//! beyond VODKA's own header: the build, the card, what is in force for the
+//! title's asynchronous compute, and how Frame Warp and Neural Rendering
+//! stand (`larp_gpu::cognac` has the form of those lines).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 /// What identifies this build in the first lines of its log. (The Cognac
 /// launcher looks for the words `Cognac build` in a runtime's program.)
@@ -122,6 +129,13 @@ fn reading(name: &str, value: &str, mfg_unlocker: Option<&Path>) -> Reading {
     match name {
         // Read by `plan` itself.
         "SAFE_MODE" | "NVPROFILE" => Reading::Nothing,
+        // The package's switch for the title's own asynchronous compute:
+        // `bin\launch.ps1` reads it and gives the recording threads
+        // (`COGNAC_SUBRENDER_WORKERS=5`) and the title's option for it. It is
+        // not VODKA's `LARP_ASYNC_COMPUTE`, which chooses the type of the
+        // host queue the title's compute queues run on (a compute queue
+        // unless 0) and keeps its own name.
+        "ASYNC_COMPUTE" => Reading::Nothing,
         // `frame_warp` and `neural_rendering` are keys of settings.ini only
         // in VODKA (`larp-game` `settings.rs`: `env: None`); the package's
         // `bin\launch.ps1` writes them there from these two variables.
@@ -274,6 +288,101 @@ impl Plan {
             tracing::warn!("Cognac Next: COGNAC_NVPROFILE=write: VODKA's own write to the NVIDIA driver profile of this program's name is on");
         }
     }
+}
+
+/// The build's name in the header's `Cognac build` line, where the Cognac
+/// launcher reads the first word.
+const BUILD_NAME: &str = "next-0.7.4+18b1fcf";
+
+/// The recording threads of the title's own build (`crate::subrender`'s
+/// `BUILT`).
+const TITLE_THREADS: u32 = 5;
+/// The recording threads this run gives the title: its own unless
+/// `crate::subrender` placed more.
+static RECORDING_THREADS: AtomicU32 = AtomicU32::new(TITLE_THREADS);
+/// `crate::subrender` turned the title's own switch of asynchronous compute
+/// off (its `place`, which it does with added recording threads).
+static ASYNC_COMPUTE_TURNED_OFF: AtomicBool = AtomicBool::new(false);
+/// The title's upscaler pick is detoured to the layer (`crate::run`'s `dlss`).
+static UPSCALER_HOOKED: AtomicBool = AtomicBool::new(false);
+
+/// `crate::subrender` placed `threads` recording threads.
+pub(crate) fn recording_threads(threads: usize) {
+    RECORDING_THREADS.store(threads as u32, Relaxed);
+}
+
+/// `crate::subrender` patched the title's switch of asynchronous compute to off.
+pub(crate) fn async_compute_turned_off() {
+    ASYNC_COMPUTE_TURNED_OFF.store(true, Relaxed);
+}
+
+/// `crate::run` detoured the title's upscaler pick to the layer.
+pub(crate) fn upscaler_hooked() {
+    UPSCALER_HOOKED.store(true, Relaxed);
+}
+
+/// What is in force for the title's own asynchronous compute, for the
+/// header's line: the recording threads, the title's switch, its option as
+/// this run writes it (`async_compute_enabled`; `None`: not written, the
+/// title's own value) and where its compute queues' work runs. It begins
+/// with what follows from the three: `on`, `off`, or `left to the title`
+/// where nothing here decides it. Whether the title then gives its compute
+/// queues work is in the minute's line of the host queues
+/// (`larp_gpu::cognac::second`).
+fn async_compute_text(threads: u32, turned_off: bool, option: Option<bool>, queue: &str) -> String {
+    let verdict = match (turned_off, option) {
+        (true, _) | (false, Some(false)) => "off",
+        (false, Some(true)) => "on",
+        (false, None) => "left to the title",
+    };
+    let count = if threads > TITLE_THREADS {
+        format!("{threads} recording threads ({} added to the title's {TITLE_THREADS})", threads - TITLE_THREADS)
+    } else {
+        format!("{threads} recording threads (the title's own count)")
+    };
+    let switch = if turned_off {
+        "the title's switch turned off by this runtime, as it does with added recording threads"
+    } else {
+        "the title's switch left as the title sets it"
+    };
+    let option = match option {
+        Some(true) => "the title's option async_compute_enabled = on",
+        Some(false) => "the title's option async_compute_enabled = off",
+        None => "the title's option async_compute_enabled not written by this run (the title's own value)",
+    };
+    format!("{verdict}: {count}; {switch}; {option}; the title's compute queues run on {queue}")
+}
+
+/// The lines of the start header that the Cognac launcher reads beyond
+/// VODKA's own (the module's comment). Call once the host device is there
+/// and the upscalers are readied (`crate::run`), before the title runs.
+pub(crate) fn start_lines() {
+    use larp_gpu::cognac::{compute_queue, frame_warp_line, gpu_line, header_line, neural_line};
+    println!(
+        "{}",
+        header_line(
+            "Cognac build",
+            &format!(
+                "{BUILD_NAME} (Cognac Next, experimental: a modified build of VODKA v0.7.4 by skuza and contributors, \
+                 commit 18b1fcf), build {}",
+                env!("VODKA_BUILD_ID")
+            ),
+        )
+    );
+    if let Some(gpu) = gpu_line() {
+        println!("{gpu}");
+    }
+    let option = larp_hle::settings::written_of("async_compute_enabled").map(|v| v != 0.0);
+    let text = async_compute_text(
+        RECORDING_THREADS.load(Relaxed),
+        ASYNC_COMPUTE_TURNED_OFF.load(Relaxed),
+        option,
+        compute_queue(),
+    );
+    println!("{}", header_line("async compute", &text));
+    let hooked = UPSCALER_HOOKED.load(Relaxed);
+    println!("{}", frame_warp_line(hooked));
+    println!("{}", neural_line(hooked));
 }
 
 #[cfg(test)]
@@ -504,5 +613,42 @@ mod tests {
     fn the_identity_line_names_both_projects() {
         assert!(IDENTITY.contains("Cognac Next (experimental) — based on VODKA v0.7.4 18b1fcf"));
         assert!(IDENTITY.contains("Cognac build"), "what the Cognac launcher looks for in a runtime's program");
+        // The header's line of the build begins with a name that is one word.
+        assert!(BUILD_NAME.starts_with("next-0.7.4") && !BUILD_NAME.contains(' '));
+    }
+
+    #[test]
+    fn the_packages_async_compute_switch_is_not_vodkas_variable_of_that_name() {
+        // COGNAC_ASYNC_COMPUTE is read by bin\launch.ps1 (the title's own asynchronous compute); as
+        // LARP_ASYNC_COMPUTE a 0 would change the type of the host queue instead.
+        for value in ["0", "1", "off"] {
+            let made = plan(vars(&[("COGNAC_ASYNC_COMPUTE", value)]), None);
+            assert_eq!(made, Plan::default(), "{value}");
+        }
+        // What the script gives for it goes through by its own name, as does VODKA's variable.
+        let made = plan(vars(&[("COGNAC_SUBRENDER_WORKERS", "5"), ("LARP_ASYNC_COMPUTE", "0")]), None);
+        assert_eq!(set(&made), [("LARP_SUBRENDER_WORKERS", "5".to_owned())]);
+    }
+
+    #[test]
+    fn the_async_compute_line_says_what_is_in_force() {
+        let queue = "a D3D12 compute queue of their own";
+        // The package's switch on: the title's five threads, its option on.
+        assert_eq!(
+            async_compute_text(5, false, Some(true), queue),
+            "on: 5 recording threads (the title's own count); the title's switch left as the title sets it; the title's \
+             option async_compute_enabled = on; the title's compute queues run on a D3D12 compute queue of their own"
+        );
+        // This runtime's default on 8 cores and 16 threads, with a profile's options.
+        let default = async_compute_text(8, true, Some(false), queue);
+        assert!(default.starts_with("off: 8 recording threads (3 added to the title's 5); the title's switch turned off by this runtime"), "{default}");
+        // Five threads alone do not turn it on while the profile's option says off.
+        assert!(async_compute_text(5, false, Some(false), queue).starts_with("off: 5 recording threads (the title's own count); the title's switch left"));
+        // A thread count set by hand above five defeats the option.
+        assert!(async_compute_text(6, true, Some(true), queue).starts_with("off: 6 recording threads (1 added"));
+        // Nothing written for the option: the title's own value decides.
+        let own = async_compute_text(5, false, None, queue);
+        assert!(own.starts_with("left to the title: 5 recording threads"), "{own}");
+        assert!(own.contains("not written by this run"), "{own}");
     }
 }

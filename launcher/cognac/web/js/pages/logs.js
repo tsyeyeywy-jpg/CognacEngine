@@ -1,7 +1,8 @@
 // Cognac Launcher — page "Журналы" (owner: TOOLS).
-// The runs' logs the start script writes into %LOCALAPPDATA%\Leonida\logs (play-*.log), newest first, each with the
-// verdict of its run when this launcher started it; the end of a log with its last error line; and the line of the
-// last error of this session's output. Read only: nothing is deleted here (old logs: page «Хранилище»).
+// The launches' logs, newest first, each with the verdict of its run when that is known; the end of a log with its last
+// error line; and the line of the last error of this session's output. With a Cognac package as the active runtime they
+// are its own (logs\play.log, prewarm.log and the named sessions of logs\runs); else the ones the other project's start
+// script writes into %LOCALAPPDATA%\Leonida\logs (play-*.log). Read only: nothing is deleted here.
 // Backend: backend/maintenance.py, GET /api/maintenance/logs, /logs/tail, /logs/last-error, POST /api/maintenance/open.
 
 import { t, pl } from "../i18n.js";
@@ -76,13 +77,15 @@ export default {
     function renderList() {
       const card = ui.card({
         title: t("Launches"), icon: "list",
-        subtitle: t`${fmt.path(list.folder, 60)} · the last ${list.kept} are kept (the script deletes old ones itself)`,
+        subtitle: list.package
+          ? t`${fmt.path(list.folder, 60)} · play.log is written anew at every launch, the named sessions stay in runs`
+          : t`${fmt.path(list.folder, 60)} · the last ${list.kept} are kept (the script deletes old ones itself)`,
       }, list.exists ? ui.table({
         dense: true, empty: t("No logs yet: they will appear after the first launch."),
         onRowClick: (row) => show(row.id),
         columns: [
           { key: "name", label: t("Log"), mono: true, render: (r) => h("span", { class: r.id === chosen ? "lg-on" : "" },
-            r.name, r.kept ? " · kept" : "") },
+            r.name, r.kept ? ` · ${t("kept", 1)}` : "") },
           { key: "modified", label: t("When"), render: (r) => fmt.date(r.modified) },
           { key: "bytes", label: t("Size"), align: "right", render: (r) => fmt.bytes(r.bytes) },
           { key: "run", label: t("Result"), render: (r) => (r.run ? ui.chip({ label: r.run.verdict_text || r.run.verdict || "—",
@@ -115,7 +118,7 @@ export default {
         ? tail.lines.filter((line) => /\b(error|fatal|panic|failed|exception|warn(ing)?)\b|ошибк/i.test(line))
         : tail.lines;
       viewer.setLines(lines);
-      viewerHead.replaceChildren(ui.row(
+      const head = ui.row(
         h("strong", { class: "mono" }, tail.name),
         h("span", { class: "muted" }, `${fmt.date(tail.modified)} · ${fmt.bytes(tail.bytes)}`
           + (tail.partial ? t` · last ${fmt.count(tail.lines.length, ...pl("line|lines"))}` : "")),
@@ -131,8 +134,9 @@ export default {
         } }),
         ui.button({ label: t("Open in editor"), icon: "external", size: "s", kind: "ghost",
           onClick: () => open({ what: "log", id }) }),
-      ), tail.error_line ? ui.banner({ kind: "bad", title: t("Last error in the log"),
-        text: h("span", { class: "mono selectable" }, tail.error_line) }) : null);
+      );
+      viewerHead.replaceChildren(head, ...(tail.error_line ? [ui.banner({ kind: "bad", title: t("Last error in the log"),
+        text: h("span", { class: "mono selectable" }, tail.error_line) })] : []));
     }
 
     let timer = null;

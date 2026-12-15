@@ -43,7 +43,7 @@ REPO = os.path.dirname(os.path.dirname(ROOT))              # the checkout
 WINDOWS = os.name == "nt"
 # The backend modules, in the order they are loaded and started.
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "updates")
+           "appearance", "components", "tuning", "updates")
 LOG_LINES = 4000            # lines of output kept for a page that opens later (GET /api/log)
 LOG_LINE_CHARS = 4000       # a longer line of output is cut
 JOBS_KEPT = 60              # finished jobs whose result can still be fetched
@@ -327,9 +327,11 @@ def arg_choice(body: dict, key: str, choices, default: object = _MISSING):
 def read_json_file(path: str, default: object = None) -> object:
     """The JSON in `path`; a copy of `default` when there is no file, it cannot be read, it is not JSON, or it is
     not the kind of thing `default` is (a list where a dict is kept). A file that is not JSON is kept beside itself
-    as <name>.corrupt, so that what was in it can still be looked at."""
+    as <name>.corrupt, so that what was in it can still be looked at. A byte order mark at its start is read over
+    (Windows PowerShell's `-Encoding utf8` and some editors write one): such a file is JSON all the same, and until
+    2026-12-15 it was put aside as .corrupt and its settings were lost."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
     except FileNotFoundError:
         return copy.deepcopy(default)

@@ -519,6 +519,16 @@ pub(super) fn check(host: &Host) -> Result<(), &'static str> {
     selection(host).map(|_| ())
 }
 
+/// Cognac Next: [`check`] with the runtime it selected in plain words, for
+/// the start header's line (`crate::cognac::neural_line`). The same kept
+/// answer as `check` gives the first present.
+pub(super) fn route(host: &Host) -> Result<&'static str, &'static str> {
+    selection(host).map(|selected| match selected.compat {
+        None => "NVIDIA's signed nvngx_dlssnr.dll through NGX",
+        Some(_) => "the openNR build in dlss-nr-compat, called directly",
+    })
+}
+
 pub(super) struct Calls {
     create: CreateFeature,
     evaluate: EvaluateFeature,

@@ -1,27 +1,33 @@
+// Cognac Launcher: the Cognac runtime package's own panels (the settings of cognac-settings.json, the PC check, the
+// optional switches a runtime declares in cognac-features.json, the notices every page shows). They talk only to
+// the launcher's own routes through ctx.api: /api/runtimes/cognac (settings), /api/runtimes/pc (the check and the one
+// recommendation of backend/machine.py), /api/runtimes/notices (what must be said before and after a start).
 const path = "/api/runtimes/cognac";
+// A tab's own settings, then the optional switches of that group (backend/features.py OPTIONAL "group").
 const groups = [
-  ["Графика", ["profile","console","mode","output","hdr","tearing","vsync","cap","pacing","af"]],
-  ["Апскейлинг и кадры", ["upscaler","scale","preset","sharp","fg"]],
-  ["Управление", ["controls","prompts","triggers"]],
-  ["Игра и пути", ["intro","mods"]],
-  ["Дополнительно", ["mips","warm"]]
+  ["Графика", ["profile","console","mode","output","hdr","tearing","vsync","cap","pacing","af"], "picture"],
+  ["Апскейлинг и кадры", ["upscaler","scale","preset","sharp"], "frames"],
+  ["Экспериментальные функции", [], "experimental"],
+  ["Мир игры", [], "world"],
+  ["Управление", ["controls","prompts","triggers"], null],
+  ["Игра и пути", ["intro","mods"], null],
+  ["Дополнительно", ["mips","warm"], null]
 ];
 const labels = {
-  profile:["Профиль графики","Metro сохраняет масштаб 0,667 и фильтрацию 16×, снижает нагрузку от теней, воды и света. С DLSS используются пресет K и фильтр одиночных бликов. В «Качестве» действуют стандартные эффекты игры."],
+  profile:["Профиль графики","Metro сохраняет масштаб 0,667 и фильтрацию 16×, снижает нагрузку от теней, воды и света; резкость — та, что выбрана ниже. В «Качестве» действуют стандартные эффекты игры."],
   console:["Профиль консоли","Series S использует меньше памяти. Series X повышает нагрузку."],
   mode:["Окно игры","Разворачивать на весь экран или открывать в отдельном окне."],
   output:["Разрешение","Размер изображения после апскейлинга, до вывода на монитор."],
   hdr:["HDR10","Для HDR включите этот режим и в Windows."],
   tearing:["Разрешить разрывы кадра","Снижает задержку при поддержке VRR. Отключает VSync."],
   vsync:["Вертикальная синхронизация","Синхронизирует вывод с монитором. Отключает разрывы."],
-  cap:["Лимит FPS","Верхняя граница частоты кадров. 25 FPS соответствует 40 мс на кадр."],
+  cap:["Лимит FPS","Верхняя граница частоты кадров: это цель, а не замер. 25 FPS соответствует 40 мс на кадр."],
   pacing:["Равномерная подача кадров","После задержки движок не пытается догнать пропущенный кадр."],
   af:["Фильтрация текстур","Чёткость дорог и фасадов, видимых под углом."],
-  upscaler:["Масштабирование","Для RTX 3060 подходит DLSS. При отключении используется метод игры."],
+  upscaler:["Масштабирование","DLSS — для видеокарт GeForce RTX; FSR работает на любой карте. При отключении используется метод игры."],
   scale:["Масштаб рендера","Чем больше доля, тем больше деталей и нагрузка на GPU."],
   sharp:["Резкость","Слишком высокая резкость усиливает рябь мелких деталей."],
-  preset:["Модель DLSS","K используется по умолчанию на RTX 20 и 30."],
-  fg:["Генерация кадров FSR","Вставляет промежуточный кадр. Для замера реального FPS оставьте выключенной."],
+  preset:["Модель DLSS","K используется по умолчанию."],
   controls:["Устройство ввода","Выбор между клавиатурой и геймпадом."],
   prompts:["Подсказки кнопок","Вид подсказок в игре."],
   triggers:["Адаптивные триггеры","Для совместимых контроллеров DualSense."],
@@ -30,12 +36,96 @@ const labels = {
   mips:["Кэш текстур, МиБ","Верхний предел для сохранённых уровней детализации текстур."],
   warm:["Прогрев по индексу","Повторное использование списка известных пайплайнов."]
 };
-const pretty = {"series-s":"Series S","series-x":"Series X",metro:"Город · Metro",clear:"City Clear",quality:"Качество",balanced:"Баланс",
+const pretty = {"series-s":"Series S","series-x":"Series X",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
+  clear:"City Clear",quality:"Качество",balanced:"Баланс",
   performance:"Производительность",stable25:"Стабильные 25 FPS",city:"City (прежний)",classic:"Classic (прежний)",
   windowed:"В окне",borderless:"Без рамки",auto:"Авто",mnk:"Клавиатура",pad:"Геймпад",
   keys:"Клавиши",xbox:"Xbox",playstation:"PlayStation",off:"Выкл",dlss:"DLSS",fsr:"FSR","2x":"2×"};
-const field = (h,label,note,control) => h("div",{class:"ve-row"},
-  h("div",{class:"ve-copy"},h("strong",label),h("small",note)),control);
+const field = (h,label,note,control,extra) => h("div",{class:"ve-row"},
+  h("div",{class:"ve-copy"},h("strong",label),h("small",note),extra||null),control);
+const valueName = (key,list,x) => list.join("")==="01"?(x==="1"?"Вкл":"Выкл"):pretty[x]||x;
+
+/** One optional switch (a row of data.optional) as a settings row: disabled with its reason when the active runtime
+ *  does not have it, each unavailable value with its own reason. */
+function optionalRow(h,ui,row,values,save) {
+  const value=values[row.key];
+  const reasons=[];
+  let off=!row.available, why=row.reason;
+  if(row.with && values[row.with]!==undefined) {
+    const parentOff=["0","off"].includes(values[row.with]);
+    if(parentOff && row.available){off=true;why="Доступно, когда включён переключатель выше.";}
+  }
+  let control;
+  if(row.toggle) {
+    const blocked=row.blocked||null;
+    control=h("div",{class:"ve-segments"},[[row.off_value,"Выкл"],[row.on_value,"Вкл"]].map(([x,name])=>h("button",{
+      type:"button",disabled:off||(x===row.on_value&&Boolean(blocked)&&value!==x),title:x===row.on_value&&blocked?blocked:"",
+      "aria-label":row.label+" · "+name,"aria-pressed":String(x===value),onclick:()=>save({[row.key]:x})},name)));
+    if(blocked&&!off)reasons.push(blocked);
+  } else if(row.number) {
+    control=ui.slider({min:row.number[0],max:row.number[1],step:0.1,value:Number(value),disabled:off,ariaLabel:row.label,
+      format:v=>Number(v).toFixed(1).replace(".",",")+"°",onChange:v=>save({[row.key]:Number(v).toFixed(1)})});
+  } else {
+    control=h("select",{"aria-label":row.label,disabled:off,onchange:e=>save({[row.key]:e.target.value})},
+      row.values.map(v=>h("option",{value:v.value,selected:v.value===value,disabled:Boolean(v.reason)&&v.value!==value,
+        title:v.reason||""},v.label+(v.reason?" — недоступно":""))));
+    const seen=new Map();
+    for(const v of row.values) if(v.reason){seen.set(v.reason,[...(seen.get(v.reason)||[]),v.label]);}
+    if(!off)for(const [reason,names] of seen)reasons.push(names.join(", ")+": "+reason);
+  }
+  const extra=h("span",{},
+    off&&why?h("small",{class:"ve-missing"},"Недоступно: "+why):null,
+    !off&&row.note?h("small",{class:"ve-missing"},row.note):null,
+    reasons.map(text=>h("small",{class:"ve-missing"},text)),
+    h("small",{},"Меняется со следующего запуска."));
+  return field(h,h("span",{},row.label,row.experimental?h("span",{class:"ve-tag"},"Эксперимент"):null),row.hint,control,extra);
+}
+
+/** The optional switches named by `keys`, drawn into `el` (the page "Подбор настроек" shows frame generation, Frame
+ *  Warp and Neural Rendering this way). Returns a function that draws them again from fresh data. */
+export async function switches(el,ctx,keys) {
+  const {ui,api}=ctx,{h}=ui;
+  let data=null;
+  const draw=()=>{
+    if(!data||!data.active){el.replaceChildren();return;}
+    el.replaceChildren(h("section",{class:"ve-panel"},data.optional.filter(r=>keys.includes(r.key)).map(row=>
+      optionalRow(h,ui,row,data.values,async patch=>{
+        try{data=await api.post(path,patch);}catch(e){ui.report(e);}
+        draw();}))));
+  };
+  const load=async()=>{data=await api.get(path,null,{signal:ctx.signal});draw();};
+  await load();
+  return load;
+}
+
+/** What must be said before a start and after a run (a chosen upscaler whose library is missing or did not pass its
+ *  check; a last run whose upscaler did not work; a start that failed with an experimental feature on), as banners
+ *  in `el`. Used by the shell on every page and by the pages that want it in place. */
+export async function notices(el,api,ui,go) {
+  const {h}=ui;
+  let data;
+  try{data=await api.get("/api/runtimes/notices");}catch(e){return;}
+  const items=[];
+  for(const a of data.alerts||[]) {
+    items.push(ui.banner({kind:a.level==="bad"?"bad":"warn",title:a.when==="after"?"Последний запуск":"Перед запуском",text:a.text,
+      actions:a.action&&go?ui.button({label:a.action.label,size:"s",onClick:()=>go(a.action.page)}):null}));
+  }
+  const offer=data.safe_offer;
+  if(offer) {
+    items.push(ui.banner({kind:"warn",title:"Запуск с экспериментальными функциями не удался",
+      text:offer.text+" Безопасный запуск выключит их на один раз; настройки, кэши и сохранения не изменятся.",
+      actions:h("span",{},ui.button({label:"Безопасный запуск",kind:"primary",size:"s",onClick:()=>safeStart(api,ui)}))}));
+  }
+  el.replaceChildren(...items);
+}
+
+/** «Безопасный запуск»: one start with the experimental features off (COGNAC_SAFE_MODE=1); nothing is written. */
+export async function safeStart(api,ui) {
+  if(!await ui.confirm({title:"Безопасный запуск?",text:"Игра запустится один раз без экспериментальных функций (Frame Warp, Neural Rendering, асинхронный compute). Сохранённые настройки, кэши и сохранения не изменятся.",confirmLabel:"Запустить"}))return;
+  const answer=await api.post("/api/runner/play",{safe:true});
+  if(answer&&answer.preview)await ui.modal({title:"Режим просмотра: команда безопасного запуска",
+    body:ui.h("pre",{class:"mono selectable"},(answer.would_run||[]).join(" ")),actions:[{label:"Закрыть",kind:"primary",value:true}]}).open();
+}
 
 export async function options(el,ctx) {
   const {ui,api}=ctx, {h}=ui;
@@ -43,11 +133,22 @@ export async function options(el,ctx) {
   if (!data.active) return false;
   let tab=0;
   const feedback=h("span",{class:"ve-flag","aria-live":"polite"},"Автосохранение");
-  const body=h("div"), tabs=h("div",{class:"ve-tabs"});
+  const body=h("div"), tabs=h("div",{class:"ve-tabs"}), top=h("div");
+  const shown=()=>groups.filter(([,,group])=>group===null||group==="picture"||group==="frames"||data.optional.some(r=>r.group===group));
+  // «Сбросить вкладку»: only what differs, said before anything is written (it used to write 1920x1080 at once).
+  const reset=async()=>{
+    const [name,keys,group]=shown()[tab];
+    const all=[...keys,...data.optional.filter(r=>r.group===group&&r.available).map(r=>r.key)];
+    const patch=Object.fromEntries(all.filter(k=>data.values[k]!==data.defaults[k]&&data.choices[k].includes(data.defaults[k])).map(k=>[k,data.defaults[k]]));
+    const names=Object.entries(patch).map(([k,v])=>{
+      const row=data.optional.find(r=>r.key===k);
+      const text=x=>row?(row.values.find(o=>o.value===x)||{label:x}).label:valueName(k,data.choices[k],x);
+      return (row?row.label:labels[k][0])+": "+text(data.values[k])+" → "+text(v);});
+    if(!names.length){ctx.toast("На этой вкладке всё по умолчанию.","info");return;}
+    if(await ui.confirm({title:"Сбросить вкладку «"+name+"»?",text:"Эти значения вернутся к значениям по умолчанию. Остальные вкладки не изменятся.",items:names,confirmLabel:"Сбросить"}))await save(patch);
+  };
   const wrapper=h("section",{class:"ve-panel"},
-    h("div",{class:"ve-head"},h("strong","Cognac"),feedback,
-      ui.button({label:"Сбросить вкладку",size:"s",onClick:()=>save(Object.fromEntries(
-        groups[tab][1].map(k=>[k,data.defaults[k]])))})),tabs,body);
+    h("div",{class:"ve-head"},h("strong","Cognac"),feedback,ui.button({label:"Сбросить вкладку",size:"s",onClick:reset})),top,tabs,body);
   el.append(wrapper);
   let busy=false;
   async function save(patch) {
@@ -58,28 +159,66 @@ export async function options(el,ctx) {
       data=await api.post(path,patch);
       feedback.textContent="Сохранено · со следующего запуска";
     } catch(e) {feedback.textContent="Не сохранено";ui.report(e);}
-    finally {busy=false;wrapper.inert=false;render();}
+    finally {busy=false;wrapper.inert=false;render();ctx.refresh&&ctx.refresh().catch(()=>{});}
+  }
+  async function resetFile() {
+    if(!await ui.confirm({title:"Сбросить файл настроек?",text:"Нечитаемый cognac-settings.json останется рядом под именем с пометкой unreadable, а на его месте появится файл со значениями по умолчанию.",danger:true,confirmLabel:"Сбросить"}))return;
+    try{data=await api.post(path+"/reset",{confirm:true});}catch(e){ui.report(e);}
+    render();
   }
   function render() {
-    tabs.replaceChildren(...groups.map(([name],i)=>h("button",{type:"button","aria-pressed":String(tab===i),
+    const list=shown();
+    if(tab>=list.length)tab=0;
+    const file=data.file||{refused:[]};
+    top.replaceChildren(...[
+      file.state==="unreadable"?ui.banner({kind:"bad",title:"Файл настроек не читается",
+        text:file.name+": "+file.why+". Показаны значения по умолчанию; лаунчер не заменит файл сам, а запуск с ним остановится.",
+        actions:ui.button({label:"Сбросить файл настроек",kind:"danger",size:"s",onClick:resetFile})}):null,
+      file.refused&&file.refused.length?ui.banner({kind:"warn",title:"В файле настроек есть значения не из списка",
+        text:file.refused.map(r=>r.key+" = "+r.value+(r.newer?" (эта сборка рантайма такого значения не принимает)":"")).join(", ")+". Лаунчер их не меняет, пока вы сами не выберете значение; запуск с ними остановится."}):null,
+      data.problems&&data.problems.length?ui.banner({kind:"warn",title:"Часть настроек не дойдёт до игры",text:data.problems.join(" ")}):null].filter(Boolean));
+    tabs.replaceChildren(...list.map(([name],i)=>h("button",{type:"button","aria-pressed":String(tab===i),
       onclick:()=>{tab=i;render();}},name)));
     const v=data.values;
+    const [tabName,keys,group]=list[tab];
     body.replaceChildren();
-    for(const key of groups[tab][1]) {
+    if(group==="experimental") body.append(ui.banner({kind:"warn",title:"Экспериментальные функции",
+      text:"Выключены по умолчанию и не проверены замерами. Каждая доступна, только если её объявляет активный рантайм. Если игра с ними не стартует — «Безопасный запуск» выключит их на один раз, ничего не меняя в настройках.",
+      actions:ui.button({label:"Безопасный запуск",size:"s",onClick:()=>safeStart(api,ui)})}));
+    for(const key of keys) {
       let [name,note]=labels[key];
-      const list=data.choices[key], disabled=(key==="preset" && v.upscaler!=="dlss") ||
-        (["scale","sharp","fg"].includes(key) && v.upscaler==="off");
-      const prettyValue=x=>list.join("")==="01"?(x==="1"?"Вкл":"Выкл"):pretty[x]||x;
+      const options=data.choices[key], disabled=(key==="preset" && v.upscaler!=="dlss") ||
+        (["scale","sharp"].includes(key) && v.upscaler==="off");
       if (key==="scale" && !disabled) {
         note+=" Примерно "+v.output.split("x").map(n=>Math.round(+n*+v.scale/16)*16).join(" × ")+" пикселей.";
       }
-      const control=list.length<=3?h("div",{class:"ve-segments"},list.map(x=>h("button",{
-        type:"button",disabled,"aria-label":name+" · "+prettyValue(x),"aria-pressed":String(x===v[key]),
-        onclick:()=>save({[key]:x})},prettyValue(x)))):h("select",{"aria-label":name,disabled,
-        onchange:e=>save({[key]:e.target.value})},list.map(x=>h("option",{value:x,selected:x===v[key]},prettyValue(x))));
-      body.append(field(h,name,note,control));
+      if (key==="sharp" && v.detail==="1") note+=" Сейчас включён фильтр City Detail: резкость почти не действует.";
+      // Two sharpening filters read the same number differently (RCAS 1 is about NIS 0.4). When the number held was
+      // made for the other filter the matching one is OFFERED here; it is set only by this button.
+      if (key==="sharp" && data.sharp_note) note+=" "+data.sharp_note;
+      const offer=key==="sharp"&&!disabled?data.sharp_offer:null;
+      const extra=key==="profile"&&data.profile_notes&&data.profile_notes["metro-plus"]?h("small",{},data.profile_notes["metro-plus"]):
+        offer?h("small",{class:"ve-missing"},offer.text+" ",ui.button({label:offer.label,size:"s",onClick:()=>save({sharp:offer.value})})):null;
+      const control=options.length<=3?h("div",{class:"ve-segments"},options.map(x=>h("button",{
+        type:"button",disabled,"aria-label":name+" · "+valueName(key,options,x),"aria-pressed":String(x===v[key]),
+        onclick:()=>save({[key]:x})},valueName(key,options,x)))):h("select",{"aria-label":name,disabled,
+        onchange:e=>save({[key]:e.target.value})},options.map(x=>h("option",{value:x,selected:x===v[key]},valueName(key,options,x))));
+      body.append(field(h,name,note,control,extra));
     }
-    if (tab===3) body.append(field(h,"Игра",data.game||"Папка не выбрана",ui.button({label:"Настройки",onClick:()=>ctx.go("settings")})),
+    // The optional switches of this tab. Weather and time of day are not drawn at all while the runtime has no such
+    // selector: one honest line says so, nothing looks as if it worked.
+    const rows=data.optional.filter(r=>r.group===group);
+    let noWorld=false;
+    for(const row of rows) {
+      if((row.key==="weather"||row.key==="time")&&!row.available){noWorld=true;continue;}
+      if(row.key==="fg_gen"&&v.fg==="off")continue;
+      body.append(optionalRow(h,ui,row,v,save));
+      if(row.key==="fg"&&v.fg!=="off") body.append(field(h,"Базовый и выходной FPS",
+        "Базовый FPS — кадры самой игры: его показывает «Мониторинг». Выходной FPS с генерацией "+v.fg.replace("x","×")+" — базовый, умноженный на "+v.fg.replace("x","")+": это расчёт, а не замер.",
+        h("span",{class:"ve-flag note"},"не замер")));
+    }
+    if(noWorld) body.append(field(h,"Погода и время суток","В этом рантайме нет выбора погоды и времени.",h("span",{class:"ve-flag note"},"нет в рантайме")));
+    if (tabName==="Игра и пути") body.append(field(h,"Игра",data.game||"Папка не выбрана",ui.button({label:"Настройки",onClick:()=>ctx.go("settings")})),
       field(h,"Рантайм",data.root,ui.button({label:"Компоненты",onClick:()=>ctx.go("components")})));
   }
   render(); return true;
@@ -92,18 +231,33 @@ export async function pc(el,ctx) {
     const info=await api.get("/api/runtimes/pc",refresh?{refresh:1}:null,{signal:ctx.signal});
     if(!info.active){el.replaceChildren();return;}
     const n=info.checks.filter(c=>c.state==="warn").length;
+    const advice=info.recommendation||{};
+    // The one recommendation, for the selected card and the output the settings hold now: its own label, and the
+    // changes said old → new before anything is written.
     const apply=async()=>{
-      if(await ui.confirm({title:"Применить профиль RTX 3060?",text:"Series S, 1080p, City Clear: DLSS 0,667 (1280×720 → 1080p), 16× и прогрев кэша. Настройки Windows не изменятся.",confirmLabel:"Применить"})){
-        await api.post(path,info.recommended);ctx.toast("Профиль сохранён","ok");await load(false);
+      if(await ui.confirm({title:"Применить рекомендуемые настройки?",text:(advice.label||"Рекомендация")+
+        (advice.measured?" — значения измерены на эталонном ПК.":" — отправная точка, замеров для этой карты нет.")+
+        " Настройки Windows не изменятся.",items:info.changes.map(c=>c.label+": "+c.old+" → "+c.new),confirmLabel:"Применить"})){
+        await api.post(path,info.recommended);ctx.toast("Настройки сохранены","ok");await load(false);
       }
     };
-    el.replaceChildren(h("section",{class:"ve-panel"},
+    const pick=info.adapters.length>1?h("select",{"aria-label":"Видеокарта для расчёта",
+      onchange:async e=>{await api.post("/api/hardware/pc/select",{adapter:e.target.value});await load(false);}},
+      info.adapters.map(a=>h("option",{value:a.id,selected:a.id===info.selected},a.name+" · "+a.kind_name+(a.vram_gb?" · "+a.vram_gb+" ГБ":"")))):null;
+    el.replaceChildren(...[
+      info.fixture?ui.banner({kind:"info",title:"Тестовые данные оборудования",text:info.fixture.note+": "+info.fixture.title}):null,
+      advice.prompt?ui.banner({kind:"warn",title:advice.label,text:advice.prompt,
+        actions:ui.button({label:"Подбор настроек",size:"s",onClick:()=>ctx.go("tuning")})}):null,
+      h("section",{class:"ve-panel"},
       h("div",{class:"ve-head"},h("strong","Проверка Cognac"),
         h("span",{class:"ve-flag "+(n?"warn":"")},n?"Требуют внимания · "+n:"Всё в порядке"),
-        ui.button({label:"Перепроверить",icon:"refresh",size:"s",onClick:()=>load(true)}),
-        Object.keys(info.recommended).length?ui.button({label:"Профиль RTX 3060",kind:"primary",size:"s",onClick:apply}):null),
+        ui.button({label:"Обновить данные",icon:"refresh",size:"s",onClick:()=>load(true)}),
+        ui.button({label:"Подбор настроек",size:"s",onClick:()=>ctx.go("tuning")}),
+        info.changes.length?ui.button({label:advice.label||"Рекомендация",kind:"primary",size:"s",onClick:apply}):
+          h("span",{class:"ve-flag"},(advice.label||"Рекомендация")+" · уже применено")),
+      pick?field(h,"Видеокарта для расчёта","В системе несколько видеоадаптеров. Рантайм сам берёт тот, который Windows считает высокопроизводительным; здесь выбирается, для какого подбирать настройки.",pick):null,
       info.checks.map(c=>field(h,c.label,c.text,h("span",{class:"ve-flag "+c.state},
-        {ok:"Готово",note:"Инфо",warn:"Проверить"}[c.state])))));
+        {ok:"Готово",note:"Инфо",warn:"Проверить"}[c.state]))))].filter(Boolean));
   }
   await load(false);
 }

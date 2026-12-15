@@ -21,6 +21,7 @@ export const PAGES = [
   { id: "install", title: t("Installation"), icon: "package", order: 14 },
   { id: "components", title: t("Components"), icon: "package", order: 15 },
   { id: "system", title: t("Hardware"), icon: "cpu", order: 16 },
+  { id: "tuning", title: t("Settings picker"), icon: "target", order: 18 },
   { id: "graphics", title: t("Graphics"), icon: "sliders", order: 20 },
   { id: "shaders", title: t("Shaders"), icon: "layers", order: 25 },
   { id: "controls", title: t("Controls"), icon: "gamepad", order: 30 },
@@ -42,7 +43,7 @@ const MODULE_NAMES = {
   components: t("Components"), runtimes: t("runtimes"),
   install: t("installation and folders"), config: t("graphics and launch command"), hardware: t("PC information"),
   runner: t("game launch"), controls: t("controls"), library: t("mods and saves"), maintenance: t("tools and storage"), shaders: t("Shaders"),
-  appearance: t("appearance"), updates: t("updates"),
+  appearance: t("appearance"), updates: t("updates"), tuning: t("settings picker"),
 };
 const TOAST_ICONS = { info: "info", ok: "check-circle", warn: "alert", bad: "x-circle" };
 const TOASTS_SHOWN = 5;
@@ -137,6 +138,8 @@ function refresh() {
   return refreshing;
 }
 
+let noticesTimer = 0;
+
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
@@ -148,6 +151,10 @@ function applyState() {
   const state = shell.state || {};
   applyAppearance(state.appearance);
   renderBanners();
+  if (shell.notices) {
+    clearTimeout(noticesTimer);
+    noticesTimer = setTimeout(shell.notices, 400);
+  }
   renderStatus();
   renderVersion();
 }
@@ -204,8 +211,9 @@ function buildFrame() {
     dom.nav,
     h("div", { class: "rail__foot" }, dom.status, dom.version));
   dom.banners = h("div", { class: "banners", "aria-live": "polite" });
+  dom.notices = h("div", { class: "banners", "aria-live": "polite" });
   dom.host = h("div", { class: "page-host" });
-  dom.main = h("main", { class: "main", id: "main", tabindex: "-1" }, dom.banners, dom.host);
+  dom.main = h("main", { class: "main", id: "main", tabindex: "-1" }, dom.banners, dom.notices, dom.host);
   document.getElementById("app").replaceChildren(dom.rail, dom.main);
 }
 
@@ -881,7 +889,13 @@ async function boot() {
   }
   shell.state = state;
   buildFrame();
-  import("./cognac.js").then(m => m.autoUpdate(dom.main, api, ui)).catch(ui.report);
+  import("./cognac.js").then((m) => {
+    m.autoUpdate(dom.main, api, ui);
+    // What must be said before a start and after a run (a chosen upscaler whose library is missing, a start that
+    // failed with an experimental feature on): on every page, asked again whenever the state was.
+    shell.notices = () => m.notices(dom.notices, api, ui, (page) => go(page));
+    shell.notices();
+  }).catch(ui.report);
   renderNav();
   applyState();
   window.addEventListener("hashchange", route);

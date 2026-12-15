@@ -31,3 +31,8 @@
 .ve-updates .ve-row small{flex-basis:100%;color:var(--text-2);font-size:var(--text-xs);overflow-wrap:anywhere}
 .ve-updates>.ve-flag{margin:0 8px 12px 0}.ve-updates>.ve-update__actions{padding:16px 0;border-top:1px solid var(--line)}
 .ve-update__settings{justify-content:flex-start}.ve-updates>small[aria-live]{display:block;padding-bottom:14px;color:var(--warn)}
+/* Experimental features (web/js/pages/components.js): Reflex 2 Frame Warp, DLSS 5 Neural Rendering. */
+.ve-feature>.ve-head{align-items:flex-start}.ve-feature .ve-copy>small:empty{display:none}
+.ve-feature .ve-copy>small.warn{color:var(--warn)}.ve-feature .ve-flag{white-space:nowrap}
+.ve-matrix{padding:18px 0;border-top:1px solid var(--line)}
+.ve-matrix>small{display:block;color:var(--text-2);margin:4px 0 12px;font-size:var(--text-s);line-height:1.55}

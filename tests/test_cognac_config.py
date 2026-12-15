@@ -537,6 +537,19 @@ class AvailabilityTests(Base):
         big = dict(small, gpus=[dict(small["gpus"][0], vram_gb=12.0)])
         self.assertEqual(self.availability(big)["recommended"], "rtx3060")
 
+    def test_a_profile_made_for_one_card_is_not_shown_to_another(self):
+        self.assertEqual(self.availability(RTX3060)["hidden_profiles"], [])
+        other = self.availability(RTX4070)
+        self.assertEqual(other["hidden_profiles"], ["rtx3060", "rtx3060-next"])
+        self.assertNotIn(other["recommended"], other["hidden_profiles"])
+        # A choice made before is kept, and stays selectable: nothing is migrated or deleted.
+        config.choose_profile(self.ctx, "rtx3060-next")
+        kept = self.availability(RTX4070)
+        self.assertEqual((kept["profile"], kept["hidden_profiles"]), ("rtx3060-next", []))
+        config.choose_profile(self.ctx, "balanced")
+        self.assertEqual(self.availability(RTX4070)["hidden_profiles"], ["rtx3060", "rtx3060-next"])
+        self.assertIn("rtx3060-next", [p["id"] for p in config.schema(self.ctx)["profiles"]], "the profile itself stays")
+
     def test_rtx_4070_with_and_without_streamline(self):
         state = self.availability(RTX4070)
         self.assertEqual(state["recommended"], "performance")

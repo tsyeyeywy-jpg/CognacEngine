@@ -27,3 +27,10 @@
 .page-install .in-job {
   margin: var(--s-2) 0;
 }
+
+/* The offer of a copy to CognacData: the place's drop-down with its note (free room, what is there) under it. */
+.page-install .in-pick {
+  display: grid;
+  gap: var(--s-1);
+  min-width: 0;
+}

@@ -257,5 +257,62 @@
         "sha": "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c"
       }
     ]
+  },
+  "import-only": {
+    "nr": {
+      "feature": "neural-rendering",
+      "title": "NVIDIA DLSS Neural Rendering 310.9.16.0",
+      "folder": "dlss",
+      "file": "nvngx_dlssnr.dll",
+      "sha": "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f",
+      "size": 266424944,
+      "signer": "NVIDIA Corporation",
+      "version": "310.9.16.0",
+      "cards": ["rtx50"],
+      "tried_first": ["rtx20", "rtx30", "rtx40"],
+      "verified": [],
+      "driver": "610.88",
+      "native_windows": true,
+      "description": "Оригинальная библиотека NVIDIA nvngx_dlssnr.dll версии 310.9.16.0, для GeForce RTX 50. На RTX 20, 30 и 40 рантайм сначала пробует её, если она импортирована, иначе берёт сборку openNR. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
+      "note": "Распространять этот файл нельзя: Cognac его не скачивает, импортируйте свой экземпляр. Принимается по размеру и SHA-256; подпись Authenticode показана рядом."
+    },
+    "nr-compat": {
+      "feature": "neural-rendering",
+      "title": "openNR compat-fp16-310.9.16",
+      "folder": "dlss-nr-compat",
+      "file": "nvngx_dlssnr.dll",
+      "sha": "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed",
+      "size": null,
+      "signer": null,
+      "version": "compat-fp16-310.9.16",
+      "cards": ["rtx20", "rtx30", "rtx40"],
+      "verified": [],
+      "driver": "610.88",
+      "native_windows": true,
+      "description": "Совместимая сборка nvngx_dlssnr.dll для GeForce RTX 20, 30 и 40. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
+      "note": "openNR (github.com/clshortfuse/openNR, лицензия MIT, © 2026 Carlos Lopez Jr.) — исходный код без готовых файлов: он пересобирает совместимую DLL из вашей собственной библиотеки NVIDIA 310.9.16.0. Коммит 57ca170cb836f549f0e64544f282d535666b0f7d, профиль compat-fp16-310.9.16; для сборки нужны Visual Studio 2022, CMake 3.23 или новее и инструменты CUDA 13.4. Готовую DLL никто не распространяет: Cognac принимает только сборку с эталонным SHA-256. Подписи Authenticode у такой сборки нет по её природе."
+    },
+    "latewarp": {
+      "feature": "frame-warp",
+      "title": "NVIDIA nvngx_latewarp.dll (Reflex 2 Frame Warp)",
+      "folder": "dlss",
+      "file": "nvngx_latewarp.dll",
+      "accept": "signature",
+      "sha": null,
+      "size": null,
+      "limit": 536870912,
+      "signer": "NVIDIA Corporation",
+      "markers": ["latewarp", "late warp", "framewarp", "frame warp", "reflex"],
+      "others": ["Deep Learning SuperSampling", "Ray Reconstruction", "DLSS-G", "Streamline"],
+      "looked": ["dlss", ".", "streamline"],
+      "system": "C:\\ProgramData\\NVIDIA\\NGX\\models\\latewarp",
+      "version": null,
+      "cards": ["rtx20", "rtx30", "rtx40", "rtx50"],
+      "verified": [],
+      "driver": null,
+      "native_windows": false,
+      "description": "Библиотека NVIDIA NGX, которая выполняет Frame Warp (функция 15). Подходит любой GeForce RTX.",
+      "note": "Поставляется с играми, в которых есть Reflex 2; отдельно NVIDIA её не публикует, поэтому закреплённого SHA-256 нет. Принимается по подписи Authenticode: действительная подпись «NVIDIA Corporation», 64-разрядная DLL, не другая библиотека NGX."
+    }
   }
 }

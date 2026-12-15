@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "features": [
+    "fg-2x",
+    "fg-3x",
+    "fg-4x",
+    "fg-5x",
+    "fg-6x",
+    "fg-dlss",
+    "fg-mvfg",
+    "mfg-unlocker",
+    "reflex",
+    "weather-fix"
+  ]
+}

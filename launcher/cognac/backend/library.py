@@ -26,6 +26,11 @@ mods only ("script", "enabled", "name": crates/leonida-lua/src/manifest.rs). "ar
 format of the PE-loader runtime gta6rt (docs/modding.md), where a swap is not applied until the archetype lookup's
 address is known. A swap names models, not files: "conflict" here is two enabled mods swapping the same model, the
 mod manager's own swap_conflicts, and the mod check looks at the files a manifest does name (its Lua script).
+
+A Cognac package as the active runtime (backend/cognac_package.py) keeps its saves in its own folder, in the same
+containers: the saves' page works on those, with the backups in <package>\\data\\save-backups. It loads .dll and .asi
+files from its mods folder and reads no mod.json: survey() then gives them as "plugins", a list only (nothing of them is
+installed, changed or checked here).
 """
 from __future__ import annotations
 
@@ -60,6 +65,7 @@ def _common():
 common = _common()
 ApiError = common.ApiError
 Msg, tr, pl = common.Msg, common.tr, common.pl
+package = common.load_by_path("cognac_package", os.path.join(os.path.dirname(os.path.abspath(__file__)), "cognac_package.py"))
 
 MAX_SCRIPT = 1 << 20            # the largest Lua script the runtime reads (MAX_SCRIPT, leonida-lua manifest.rs)
 DESCRIBE_PREFIX = 1 << 20       # bytes of a blob read to tell packed from plain in the list
@@ -350,6 +356,21 @@ def _text_field(raw: dict, key: str) -> str | None:
     return value.strip()[:500] if isinstance(value, str) and value.strip() else None
 
 
+def plugins(ctx) -> dict | None:
+    """What an active Cognac package loads when the game starts: {folder, exists, on (its setting `mods`), files
+    [{name, folder, bytes, modified}]}; None for another runtime."""
+    own = package.active(ctx)
+    if own is None:
+        return None
+    folder = package.places(own["root"])["mods"]
+    try:
+        on = str(ctx.module("runtimes")._ve_read(own["root"]).get("mods", "1")) != "0"
+    except Exception:   # another module's mistake, or a settings file that does not read: the page still opens
+        traceback.print_exc()
+        on = True
+    return {"folder": folder, "exists": os.path.isdir(folder), "on": on, "files": package.plugins(ctx, own["root"])}
+
+
 def survey(ctx) -> dict:
     """Everything the Mods page shows: the mods with their swaps, script and camera, the manifests that did not read,
     the swap and camera conflicts and the counts. Reads only the small mod.json files and stats the scripts."""
@@ -411,6 +432,7 @@ def survey(ctx) -> dict:
     enabled = [r for r in rows if r["enabled"]]
     passed = bool(more_text(ctx))
     return {
+        "plugins": plugins(ctx),
         "folder": folder,
         "exists": os.path.isdir(folder),
         "runtime_folder": runtime,
@@ -498,7 +520,13 @@ def read_doc(ctx, key: str) -> dict:
 # ---------------------------------------------------------------- saves
 
 def _save_paths(ctx):
+    """(the tool, the folder the saves belong to, the saves, their backups): the active Cognac package's own, else
+    the launcher's data folder, which is the other project's runtime's."""
     tool = saves_tool(ctx)
+    own = package.active(ctx)
+    if own is not None:
+        place = package.places(own["root"])
+        return tool, place["data"], tool.saves_root(own["root"]), place["backups"]
     data = os.path.abspath(ctx.data_root())
     return tool, data, tool.saves_root(data), tool.backups_dir(data)
 
@@ -645,6 +673,7 @@ def list_saves(ctx) -> dict:
     containers = [_container_row(tool, c) for c in _scan(tool, root)]
     reason = running_reason(ctx)
     return {"data_dir": data, "root": root, "root_exists": os.path.isdir(root), "backups_dir": backups,
+            "package": package.active(ctx) is not None,
             "containers": containers, "backups": _backup_rows(tool, backups),
             "deleted": _deleted_count(backups), **running_answer(reason),
             "total_size": sum(c["size"] for c in containers),
@@ -866,6 +895,9 @@ def routes(ctx) -> dict:
     def mods_open(body):
         name = common.arg_str(body, "folder", "", max_len=255)
         folder = mods_folder(ctx)
+        own = plugins(ctx)
+        if own is not None and not name:
+            return ctx.open_folder(own["folder"])
         if name:
             if name not in _mod_folders(folder):
                 raise ApiError(Msg('There is no such mod in the list: reload the page.'), status=404)
@@ -943,7 +975,7 @@ def state(ctx) -> dict:
     out: dict = {"mods_dir": None, "data_dir": None, "game_running": False, "mods": None}
     try:
         out.update(running_answer(running_reason(ctx)))
-        out["data_dir"] = os.path.abspath(ctx.data_root())
+        out["data_dir"] = _save_paths(ctx)[1]
         out["mods_dir"] = mods_folder(ctx)
         counts = survey(ctx)["counts"]
         out["mods"] = {key: counts[key] for key in ("total", "enabled", "conflicts", "broken")}

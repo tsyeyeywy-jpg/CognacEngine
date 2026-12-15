@@ -11,6 +11,8 @@
     --settings-dir DIR  another folder for the settings (launcher.json included): nothing of the user's is touched
     --runtime PATH      a runtime to remember and use (a Leonida package or checkout, a VIctory checkout, or a runtime
                         executable); --repo is the same. Without it the runtime chosen in Settings is used.
+    --hardware-fixture NAME   only with --no-run: a made-up PC of tools/fixtures.py stands for this PC's hardware
+                        (rtx3060, rtx4060, radeon, ...); the pages say that they show test data
 
 Serves launcher/cognac/web on http://127.0.0.1:<port> (this machine only), opens it in a window of its own (Edge or
 Chrome in app mode with a profile of its own, else the default browser) and answers the page through the backend
@@ -812,6 +814,17 @@ def _say_fatal(text: str) -> None:
             pass
 
 
+def hardware_fixture(name: str, preview: bool) -> dict:
+    """A made-up PC for a preview (tools/fixtures.py, test data): only with --no-run, so that a launcher that can
+    start the game never shows hardware that is not this PC's."""
+    if not preview:
+        raise ValueError("--hardware-fixture is for a preview: give --no-run with it")
+    fixtures = common.load_by_path("cognac_fixtures", os.path.join(HERE, "tools", "fixtures.py"))
+    if name not in fixtures.FIXTURES:
+        raise ValueError(f"no made-up PC named {name}: one of {', '.join(sorted(fixtures.FIXTURES))}")
+    return fixtures.fixture(name)
+
+
 def main(argv: list[str] | None = None) -> int:
     global _no_console
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -824,6 +837,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runtime", "--repo", dest="runtime", default=None,
                     help="a runtime to remember and use: a Leonida package or checkout, a VIctory checkout, or a "
                          "runtime executable (default: the one chosen in Settings)")
+    ap.add_argument("--hardware-fixture", default=None, metavar="NAME",
+                    help="preview only (with --no-run): show a made-up PC of launcher/cognac/tools/fixtures.py "
+                         "(rtx3060, rtx4060, ...) in place of this one; the pages say that it is test data")
     if sys.stderr is None or sys.stdout is None:
         _no_console = True
         local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
@@ -853,6 +869,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         app = App(settings_dir=args.settings_dir, can_run=not args.no_run, runtime=args.runtime)
+        if args.hardware_fixture:
+            app.ctx.hardware_fixture = hardware_fixture(args.hardware_fixture, args.no_run)
         server = app.serve(args.port)
     except OSError as err:
         _say_fatal(tr('Port {0} on 127.0.0.1 is busy ({1}). Run without --port: the launcher will take a free one.', (args.port), (err.strerror or err)))

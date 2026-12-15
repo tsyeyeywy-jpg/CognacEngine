@@ -26,7 +26,12 @@ server made and showed first; each is looked up in the server's own lists.
                  stays) and the title's graphics file back to its first values at the next start (through config)
     storage      the fixed drives, what takes room (game, caches, saves, backups, quarantine, logs, captures, NVIDIA's
                  cache, runtime builds), "open folder" by id, and clean-ups that list what goes before they run
-    shortcut     "Cognac Launcher.lnk" on the desktop for CognacLauncher.bat (one PowerShell call)
+    shortcut     "Cognac Launcher.lnk" on the desktop for the launcher's program (one PowerShell call)
+    compare      "Compare A/B" and the last session's hitches: backend/compare.py, whose routes are registered here
+
+With a Cognac package active (backend/cognac_package.py) the folders, the logs, the cache, the libraries and the sizes
+are that package's own: it keeps everything in its folder. Its cache is only counted here, and its saves, logs and
+saved sessions are never cleaned: the clean-ups then reach only what another runtime left in core's folders.
 """
 from __future__ import annotations
 
@@ -36,6 +41,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import pathlib
 import platform
 import re
 import secrets
@@ -67,6 +73,9 @@ def _common():
 common = _common()
 ApiError = common.ApiError
 Msg, tr, pl = common.Msg, common.tr, common.pl
+HERE = os.path.dirname(os.path.abspath(__file__))
+compare = common.load_by_path("cognac_compare", os.path.join(HERE, "compare.py"))
+package = common.load_by_path("cognac_package", os.path.join(HERE, "cognac_package.py"))
 
 CHUNK = 4 * 1024 * 1024          # bytes read at a time while hashing
 LISTED = 300                     # names kept per kind of problem in a result (the counts are always whole)
@@ -78,9 +87,10 @@ LINE_CHARS = 2000                # a longer line of a log is cut
 PLAN_TTL = 15 * 60               # seconds a clean-up plan may be carried out after it was shown
 SHORTCUT_NAME = "Cognac Launcher.lnk"
 STATE_FILE = "maintenance"       # <settings>/maintenance.json: the last results, kept across starts
-# Measured numbers, kept by a reset of the settings: the runner's run history and last working start, and the last
-# measured run of each graphics profile (config.py).
-HISTORY_FILES = ("runs", "runner-last-good", "config-runs")
+# Measured numbers, kept by a reset of the settings: the runner's run history and last working start, the last
+# measured run of each graphics profile (config.py), and the A/B comparisons with the settings they have to give back
+# (compare.py).
+HISTORY_FILES = ("runs", "runner-last-good", "config-runs", "compare")
 # Measured cost of an empty cache (d3d12/docs/findings.md, 2026-11-30): the precompile made 4,873 pipelines in 9 min.
 REBUILD_COST = Msg('as measured on 30.11.2026, building 4,873 pipelines took 9 minutes')
 
@@ -100,10 +110,12 @@ JOB_TITLES = {
     "prepare": Msg('Shader preparation'),
     "build": Msg('Runtime build'),
     "build-play": Msg('play runtime build (LTO)'),
+    "build-cognac": Msg('Cognac build'),
     "get-dlss": Msg('Downloading the DLSS files'),
     "shortcut": Msg('Desktop shortcut'),
 }
-SPAWNING = ("dry-run", "prepare", "build", "build-play", "get-dlss")
+SPAWNING = ("dry-run", "prepare", "build", "build-play", "build-cognac", "get-dlss")
+BUILDS = ("build", "build-play", "build-cognac")
 QUIET = ("cache-scan", "storage-scan", "report", "shortcut")      # short; their page shows them itself
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
@@ -331,9 +343,32 @@ def folders(ctx) -> dict:
     core = ctx.core
     data = ctx.data_root()
     saves = core._saves_module()
-    game = ctx.game_dir()
+    game = ("game", Msg('Game folder'), ctx.game_dir(), Msg('Your copy of the game. The launcher only reads it.'))
+    own = package.active(ctx)
+    if own is not None:
+        place = package.places(own["root"])
+        entries = [
+            game,
+            ("runtime", Msg('Cognac runtime'), own["root"], Msg('Cognac.exe, the launch script, the settings and the profiles.')),
+            ("data", Msg('Data folder'), place["data"], Msg("The game's saves and settings.")),
+            ("cache", Msg('Shader cache'), place["cache"], Msg('Translated shaders, pipelines and pictures.')),
+            ("saves", Msg('Saves'), saves.saves_root(own["root"]), Msg('Game saves.')),
+            ("save_backups", Msg('Save backups'), place["backups"], Msg('ZIP archives and deleted saves.')),
+            ("logs", Msg('Logs'), place["logs"], Msg('play.log of the last launch; the saved sessions are in runs.')),
+            ("mods", Msg('Mods'), place["mods"], Msg('The .dll and .asi files Cognac.exe loads.')),
+            ("former", Msg('Runtime copies'), place["former"], Msg('What runtime updates replaced.')),
+            ("dxcache", Msg('NVIDIA driver cache'), dxcache_dir(core), Msg("The driver's shared cache; the launcher does not touch it.")),
+            ("settings", Msg('Launcher settings'), ctx.settings_dir, Msg('The cognac\\*.json files.')),
+        ]
+        # What another runtime left on this PC is shown only where it is.
+        entries += [entry for entry in (
+            ("other_data", Msg('Data of another runtime'), data, Msg('Its caches and saves: Cognac does not read them.')),
+            ("other_logs", Msg('Logs of another runtime'), core.logs_dir(), Msg('Launch logs play-*.log.')),
+            ("captures", Msg('Frame captures'), core.captures_dir(), Msg('F9 snapshots.')),
+        ) if entry[2] and os.path.isdir(entry[2])]
+        return {key: {"label": label, "path": path or "", "hint": hint} for key, label, path, hint in entries}
     entries = [
-        ("game", Msg('Game folder'), game, Msg('Your copy of the game. The launcher only reads it.')),
+        game,
         ("data", Msg('Data folder'), data, Msg('Runtime caches and saves.')),
         ("cache", Msg('Shader cache'), core.cache_dir(ctx.settings()), Msg('Translated shaders, pipelines and pictures.')),
         ("saves", Msg('Saves'), saves.saves_root(data), Msg('Game saves.')),
@@ -904,8 +939,9 @@ def split_text(stranded: list[tuple[str, str]]) -> str:
     return (tr(' The pipeline library got split: {0} could not be returned from quarantine ({1}) to {2} — return it by hand.', (files_text(len(stranded))), (now), (places)))
 
 
-def cache_scan(folder: str, now: float | None = None, check=None, progress=None) -> dict:
-    """Sizes of the cache's parts and its certainly broken files, in one walk."""
+def cache_scan(folder: str, now: float | None = None, check=None, progress=None, judge: bool = True) -> dict:
+    """Sizes of the cache's parts and its certainly broken files, in one walk. Without `judge` nothing is called
+    broken: the rules of damaged_reason are the other runtime's, not checked for Cognac's cache."""
     now = time.time() if now is None else now
     parts = {key: {"bytes": 0, "files": 0} for key, _label in CACHE_PARTS}
     parts["other"] = {"bytes": 0, "files": 0}
@@ -922,7 +958,7 @@ def cache_scan(folder: str, now: float | None = None, check=None, progress=None)
         seen[0] += 1
         if progress is not None and seen[0] % 2000 == 0:
             progress(None, None, tr('Looked through {0}', (files_text(seen[0]))))
-        why = damaged_reason(entry.name, info.st_size, info.st_mtime, now)
+        why = damaged_reason(entry.name, info.st_size, info.st_mtime, now) if judge else ""
         if why and entry.name.lower() in LOCK_NAMES:
             why = ""            # a lock may be empty: it is not cache, and moving it would let a second warm in
         if why and len(damaged) < 200000:
@@ -933,13 +969,13 @@ def cache_scan(folder: str, now: float | None = None, check=None, progress=None)
     total, files = walk(folder, each, check) if exists else (0, 0)
     damaged.sort(key=lambda item: item["rel"])
     return {"folder": folder, "exists": exists, "bytes": total, "files": files, "parts": parts,
-            "damaged": damaged, "at": time.time()}
+            "damaged": damaged, "judged": judge, "at": time.time()}
 
 
 def _public_scan(scan: dict, listed: int = 200) -> dict:
     """A scan as the page sees it: no paths beyond the cache folder, the broken files by their place in it."""
     return {"id": scan.get("id"), "folder": scan["folder"], "exists": scan["exists"], "bytes": scan["bytes"],
-            "files": scan["files"], "parts": scan["parts"], "at": scan["at"],
+            "files": scan["files"], "parts": scan["parts"], "at": scan["at"], "judged": scan.get("judged", True),
             "damaged_count": len(scan["damaged"]),
             "damaged_bytes": sum(item["bytes"] for item in scan["damaged"]),
             "damaged": [{"rel": item["rel"], "why": item["why"], "bytes": item["bytes"],
@@ -948,13 +984,20 @@ def _public_scan(scan: dict, listed: int = 200) -> dict:
             "dxcache": scan.get("dxcache")}
 
 
+def shown_cache(ctx) -> str:
+    """The cache the tools page counts: the active Cognac package's own, else the one the clean-ups work in."""
+    own = package.active(ctx)
+    return package.places(own["root"])["cache"] if own is not None else cache_folder(ctx)
+
+
 def start_cache_scan(ctx, _body: dict) -> dict:
-    folder = ctx.core.cache_dir(ctx.settings())
+    folder = shown_cache(ctx)
+    judge = package.active(ctx) is None
     driver = dxcache_dir(ctx.core)
 
     def work(progress):
         progress(None, None, Msg('Looking through the shader cache'))
-        scan = cache_scan(folder, check=progress.check, progress=progress)
+        scan = cache_scan(folder, check=progress.check, progress=progress, judge=judge)
         size, count = walk(driver, check=progress.check) if os.path.isdir(driver) else (0, 0)
         scan["dxcache"] = {"folder": driver, "exists": os.path.isdir(driver), "bytes": size, "files": count}
         scan["id"] = secrets.token_hex(6)
@@ -964,7 +1007,10 @@ def start_cache_scan(ctx, _body: dict) -> dict:
         public = _public_scan(scan)
         _save(ctx, "cache", {key: value for key, value in public.items() if key != "damaged"})
         broken = public["damaged_count"]
-        progress(None, None, tr('Damaged files: {0}.', (broken)) if broken else Msg('No damaged files.'))
+        if judge:
+            progress(None, None, tr('Damaged files: {0}.', (broken)) if broken else Msg('No damaged files.'))
+        else:
+            progress(None, None, tr('Counted: {0}.', (size_text(public['bytes']))))
         return public
 
     return _start_job(ctx, "cache-scan", work)
@@ -1131,28 +1177,50 @@ def _scene_numbers(entry: dict) -> dict:
             "scene_frames": pick(scene, "frames"), "menu_fps": pick(every, "fps_average")}
 
 
-def logs_list(ctx, _query: dict) -> dict:
+def all_logs(ctx) -> tuple[str, list[dict]]:
+    """(the logs' folder, its logs) of the active runtime: a Cognac package's own (package.logs), else core's."""
+    own = package.active(ctx)
+    if own is not None:
+        return package.places(own["root"])["logs"], package.logs(own["root"])
     folder = ctx.core.logs_dir()
+    return folder, list_logs(folder)
+
+
+def _session_end(folder: str) -> dict | None:
+    """How a saved session of a Cognac package ended, by its run.txt: {verdict, verdict_text, tone}; None when the
+    file does not say (the launch was cut off while it saved)."""
+    code = _try(lambda: int(compare.tool().identity(pathlib.Path(folder)).get("exit", "")))
+    if code is None:
+        return None
+    text = compare._exit_text(code)
+    return {"verdict": text, "verdict_text": text, "tone": "ok" if code == 0 else "bad"}
+
+
+def logs_list(ctx, _query: dict) -> dict:
+    folder, logs = all_logs(ctx)
     runs = {}
     for entry in _runs(ctx):
         path = entry.get("log_path")
         if isinstance(path, str) and path:
             runs.setdefault(os.path.normcase(os.path.abspath(path)), entry)
     rows = []
-    for item in list_logs(folder):
+    for item in logs:
         run = runs.get(os.path.normcase(os.path.abspath(item["path"])))
         row = {key: item[key] for key in ("id", "name", "kept", "bytes", "modified")}
+        if item.get("session"):
+            row["run"] = _session_end(item["session"])
         if run is not None:
             numbers = _scene_numbers(run)
             row["run"] = {"verdict": run.get("verdict"), "verdict_text": run.get("verdict_text"),
                           "tone": run.get("tone"), "profile": run.get("profile_name"), "fps": numbers["fps"],
                           "low": numbers["low"], "when": run.get("when")}
         rows.append(row)
-    return {"folder": folder, "exists": os.path.isdir(folder), "logs": rows, "kept": LOGS_KEPT}
+    return {"folder": folder, "exists": os.path.isdir(folder), "logs": rows, "kept": LOGS_KEPT,
+            "package": package.active(ctx) is not None}
 
 
 def _log_by_id(ctx, log_id: str) -> dict:
-    for item in list_logs(ctx.core.logs_dir()):
+    for item in all_logs(ctx)[1]:
         if item["id"] == log_id:
             return item
     raise ApiError(Msg('There is no such log (it may have been deleted): refresh the list.'), status=404)
@@ -1222,6 +1290,16 @@ def build_info(ctx, profile: str) -> dict:
     return info
 
 
+def cognac_build(ctx) -> dict | None:
+    """The card "Runtime builds" for Cognac: the active package as it is ({name, version, build, root, exe, built,
+    bytes}) and the source folder a new Cognac.exe can be built in. None when the active runtime is another
+    project's checkout, whose own builds the card shows."""
+    own = package.active(ctx)
+    if own is None and can_build(ctx):
+        return None
+    return {"package": own, "sources": package.sources(ctx)}
+
+
 def dlss_plan(ctx) -> dict:
     """What "Скачать файлы DLSS" fetches. NVIDIA's Streamline files serve only DLSS frame generation, which needs an
     RTX 40 or 50: on another card (an RTX 3060) the download is DLSS only (Get-NVIDIA-DLSS.cmd -NoStreamline, about
@@ -1236,6 +1314,11 @@ def dlss_plan(ctx) -> dict:
 
 
 def dlss_files(ctx) -> dict:
+    own = package.active(ctx)
+    if own is not None:
+        found = package.libraries(own["root"])
+        return {"present": found["dlss"]["present"], "bytes": found["dlss"]["bytes"], "amd_present": found["fsr"]["present"],
+                "folder": os.path.dirname(found["dlss"]["path"]), "script": False, "plan": None, "package": True}
     path = os.path.join(runtime_dir(ctx), "nvidia-sdk", "DLSS", "lib", "Windows_x86_64", "rel", "nvngx_dlss.dll")
     try:
         size = os.path.getsize(path)
@@ -1259,6 +1342,12 @@ def _listdir(path: str) -> list[str]:
 def action_command(ctx, action: str) -> list[str]:
     """The command of a tools button. ApiError when it cannot be made (no game folder, the graphics module)."""
     core = ctx.core
+    own = package.active(ctx)
+    if action == "dry-run" and own is not None:
+        raise ApiError(Msg('The Cognac launch script has no trial mode: what a launch passes to the game is shown by the launch check on the "Settings selection" page.'),
+                       status=409)
+    if action == "get-dlss" and own is not None:
+        raise ApiError(Msg('The DLSS files of the Cognac runtime are installed on the "Components" page.'), status=409)
     if action == "dry-run":
         config = _module(ctx, "config", Msg('Graphics'))
         return list(config.play_command(ctx)) + ["-DryRun"]
@@ -1267,6 +1356,12 @@ def action_command(ctx, action: str) -> list[str]:
         return list(config.play_command(ctx, prepare_only=True))
     if not common.WINDOWS:
         raise ApiError(Msg('This command exists only on Windows (see docs/linux.md).'), status=400)
+    if action == "build-cognac":
+        found = package.sources(ctx)
+        if not found["present"]:
+            raise ApiError(tr('There are no Cognac sources here ({0}): Cognac.exe is built only in a checkout of the CognacEngine repository. A ready-made package needs no build.',
+                              found["folder"]), status=409, stage="sources")
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", found["script"]]
     if action in ("build", "build-play") and not can_build(ctx):
         raise ApiError(Msg('There is no Leonida checkout to build: the active runtime is not one. Choose the folder of a Leonida checkout in Settings → Runtime; its leonida.exe is built there.'),
                        status=409, stage="runtime")
@@ -1285,7 +1380,7 @@ def _shown(command: list) -> str:
 
 def run_action(ctx, body: dict) -> dict:
     action = common.arg_choice(body, "action", SPAWNING)
-    if action in ("build", "build-play", "get-dlss") and body.get("confirm") is not True:
+    if action in (*BUILDS, "get-dlss") and body.get("confirm") is not True:
         raise ApiError(Msg('The command was not confirmed.'), status=400)
     if action == "prepare":
         # A warm that already works in the cache (its lock, a Shader Center job, a start's shader stages) is not
@@ -1308,7 +1403,7 @@ def run_action(ctx, body: dict) -> dict:
         return answer
     ctx.require_no_game({"dry-run": Msg('run a trial launch'), "prepare": Msg('prepare shaders'),
                          "build": Msg('rebuild the runtime'), "build-play": Msg('rebuild the runtime'),
-                         "get-dlss": Msg('download the DLSS files')}[action])
+                         "build-cognac": Msg('rebuild the runtime'), "get-dlss": Msg('download the DLSS files')}[action])
     other = _running(ctx, *SPAWNING)
     if other is not None:
         raise ApiError(tr('Already running: {0}. Wait for it to end or cancel it.', (other['title'])), status=409,
@@ -1327,7 +1422,7 @@ def run_action(ctx, body: dict) -> dict:
                 if line.strip():
                     tail.append(line.strip())
                     del tail[:-8]
-                    if not progress.cancelled and action in ("build", "build-play", "get-dlss"):
+                    if not progress.cancelled and action in (*BUILDS, "get-dlss"):
                         progress(None, None, line.strip()[:160])
                 return
             if "verdict" in mark:
@@ -1352,7 +1447,8 @@ def run_action(ctx, body: dict) -> dict:
             raise ApiError(tr('{0}: finished with code {1}.{2}', (title), (code), (last)), status=500)
         text = {"dry-run": Msg('The trial launch passed: the settings and memory check are in the output.'),
                 "prepare": Msg('Shaders prepared.'), "build": Msg('Runtime built.'),
-                "build-play": Msg('play runtime built.'), "get-dlss": Msg('DLSS files downloaded.')}[action]
+                "build-play": Msg('play runtime built.'), "get-dlss": Msg('DLSS files downloaded.'),
+                "build-cognac": Msg('Cognac.exe built in the source folder; the installed runtime was not changed.')}[action]
         progress(None, None, text)
         ctx.changed("maintenance")
         return {"code": code, "action": action, "verdict": found.get("verdict"), "picture": found.get("picture"),
@@ -1396,6 +1492,33 @@ def _when(stamp) -> str:
     return time.strftime("%d.%m.%Y %H:%M", time.localtime(stamp))
 
 
+def _package_lines(ctx, runtimes, own: dict) -> list[str]:
+    """The report's lines of an active Cognac package: its settings as its file holds them, the command of a start, what
+    the launcher warns of, and the last measured session."""
+    values = _try(lambda: runtimes._ve_read(own["root"])) or {}
+    lines = [tr('Settings: {0}', (", ".join(f"{key}={value}" for key, value in values.items()) or "\u2014"))]
+    try:
+        plan = runtimes.launch_plan(ctx)
+        lines.append(Msg('Command: ') + subprocess.list2cmdline([str(word) for word in plan["argv"]]))
+    except ApiError as err:
+        lines.append(tr('Command: not built ({0})', (err.message)))
+    except Exception as err:   # noqa: BLE001 (another agent's module)
+        lines.append(tr('Command: error {0}: {1}', (type(err).__name__), (err)))
+    for alert in (_try(lambda: runtimes.notices(ctx)) or {}).get("alerts") or []:
+        lines.append(f"  ! {common.localize(alert.get('text'))}")
+    last = _try(lambda: compare.last_session(ctx)) or {}
+    world = (last.get("scenes") or {}).get("world")
+    if world:
+        found = world["hitches"]
+        lines.append(tr('Last measured session {0}: {1} FPS, 1% low {2}, p95 {3} ms, p99 {4} ms; hitches over {5} ms: {6}',
+                        (last.get('name')), (number(world['fps'], 1)), (number(world['low1'], 1)), (number(world['p95'], 1)),
+                        (number(world['p99'], 1)), (number(found['limit'])), (found['count'])))
+    elif last.get("found"):
+        why = str(common.localize(last.get("why")) or "\u2014").rstrip(".")
+        lines.append(tr('Last session {0}: not measured ({1})', (last.get('name')), (why)))
+    return lines
+
+
 def diagnostics_report(ctx, home: str | None = None, facts: dict | None = None) -> str:
     """The text a user copies into a bug report. No game data, no path with the user's name, no game folder."""
     core = ctx.core
@@ -1432,14 +1555,19 @@ def diagnostics_report(ctx, home: str | None = None, facts: dict | None = None) 
         counts = {s: sum(1 for r in known if r.get("status") == s) for s in ("supported", "partial", "unsupported")}
         lines.append(tr('Runtimes known: {0} (supported {1}, partially {2}, unsupported {3})', len(known),
                         counts["supported"], counts["partial"], counts["unsupported"]))
-    for profile in ("diag", "play"):
+    own = package.active(ctx)
+    for profile in ("diag", "play") if own is None else ():
         info = build_info(ctx, profile)
         if info["exists"]:
             lines.append(tr('{0}: leonida.exe built {1}, {2}; features: {3}', (profile), (_when(info['built'])), (size_text(info['bytes'])), (', '.join(info['features']) or Msg('not recorded'))))
         else:
             lines.append(tr('{0}: not built', (profile)))
+    if own is not None:
+        runtime_paths.append(own["root"])
+        lines.append(tr('Cognac.exe: built {0}, {1}', (_when(own['built'])), (size_text(own['bytes']))))
     dlss = dlss_files(ctx)
     lines.append("DLSS: " + (tr('nvngx_dlss.dll present ({0})', (size_text(dlss['bytes']))) if dlss["present"]
+                             else Msg('no nvngx_dlss.dll (the "Components" page)') if own is not None
                              else Msg('no NVIDIA files (Get-NVIDIA-DLSS.cmd)')))
     lines.append("FidelityFX (AMD): " + (Msg('files present') if dlss["amd_present"] else Msg('no files')))
     found = _try(lambda: manifest(ctx))
@@ -1472,7 +1600,9 @@ def diagnostics_report(ctx, home: str | None = None, facts: dict | None = None) 
     lines.append(Msg('[Profile and launch command]'))
     config = ctx.module("config")
     describe = None
-    if config is None:
+    if own is not None:
+        lines += _package_lines(ctx, runtimes, own)
+    elif config is None:
         lines.append(tr('The "Graphics" section did not load: {0}', (ctx.module_errors.get('config', Msg('not loaded')))))
     else:
         try:
@@ -1625,6 +1755,9 @@ def reset_title_graphics(ctx, body: dict) -> dict:
     blur). A graphics module without that function gets only the set, and the answer says what is still written."""
     if body.get("confirm") is not True:
         raise ApiError(Msg('The action was not confirmed.'), status=400)
+    if package.active(ctx) is not None:
+        raise ApiError(Msg("A Cognac launch writes the game's graphics settings itself, from its profile: choose the profile on the \"Graphics\" page."),
+                       status=409)
     config = _module(ctx, "config", Msg('Graphics'))
     whole = getattr(config, "restore_title_file", None)
     setter = getattr(config, "set_option", None)
@@ -1678,8 +1811,11 @@ def _drive(path: str) -> str:
 
 def disks(ctx) -> list[dict]:
     roles: dict = {}
-    for path, role in ((ctx.game_dir(), Msg('game')), (ctx.data_root(), Msg('cache and saves')),
-                       (ctx.core.local_data_dir(), Msg('logs and driver cache')), (ctx.repo, Msg('runtime'))):
+    own = package.active(ctx)
+    places = ((ctx.data_root(), Msg('cache and saves')), (ctx.core.local_data_dir(), Msg('logs and driver cache')),
+              (ctx.repo, Msg('runtime'))) if own is None else (
+        (own["root"], Msg('Cognac: cache, saves and logs')), (ctx.core.local_data_dir(), Msg('driver cache')))
+    for path, role in ((ctx.game_dir(), Msg('game')), *places):
         drive = _drive(path)
         if drive:
             roles.setdefault(drive, [])
@@ -1694,6 +1830,18 @@ def disks(ctx) -> list[dict]:
         found.append({"drive": root.rstrip("\\") or root, "total": usage.total, "free": usage.free,
                       "used": usage.total - usage.free, "roles": roles.get(root, [])})
     return found
+
+
+# What takes room, by kind, in the order of the storage page: a scan of the other project's runtime, and one of a Cognac
+# package. maintenance.json keeps the counted kinds, and a text read from a file is plain English: storage_info names
+# them from here again, so that the page has them in its language.
+KIND_LABELS = {
+    "game": Msg('Game'), "runtime": Msg('Cognac files'), "cache": Msg('Shader cache'), "saves": Msg('Saves'),
+    "save_backups": Msg('Save copies'), "quarantine": Msg('Cache quarantine'), "data_other": Msg('Other data'),
+    "logs": Msg('Logs'), "mods": Msg('Mods'), "former": Msg('Runtime copies'), "captures": Msg('Frame captures'),
+    "screenshots": Msg('Screenshots'), "dxcache": Msg('NVIDIA driver cache'), "builds": Msg('Runtime builds'),
+    "other": Msg('Another runtime'),
+}
 
 
 def storage_info(ctx, _query: dict) -> dict:
@@ -1711,7 +1859,14 @@ def storage_info(ctx, _query: dict) -> dict:
             if measured.get("path") == path:
                 row["bytes"], row["files"] = measured.get("bytes"), measured.get("files")
         rows.append(row)
+    own = package.active(ctx)
+    if sizes and sizes.get("package") != (own["root"] if own is not None else None):
+        sizes = None            # counted while another runtime was the active one: its kinds are not these
+    if sizes and isinstance(sizes.get("kinds"), list):
+        sizes = {**sizes, "kinds": [{**kind, "label": KIND_LABELS.get(kind.get("id"), kind.get("label"))}
+                                    for kind in sizes["kinds"] if isinstance(kind, dict)]}
     return {"disks": disks(ctx), "folders": rows, "scan": sizes, "can_run": ctx.can_run,
+            "package": own is not None, "cleanups": cleanups_of(ctx),
             "running": _running(ctx, "storage-scan", "cleanup")}
 
 
@@ -1731,8 +1886,52 @@ def _game_size(ctx, game: str, force: bool, progress) -> dict | None:
     return dict(result, cached=False)
 
 
+def package_scan(ctx, own: dict, force: bool, progress) -> dict:
+    """storage_scan of an active Cognac package: its own folders, the rest of it (the program, its libraries and
+    profiles), and what another runtime left in core's folders."""
+    known = {key: entry["path"] for key, entry in folders(ctx).items()}
+    sizes: dict = {}
+
+    def count(key: str, label, path: str | None, skip: tuple = ()) -> None:
+        if path and os.path.isdir(path):
+            progress(None, None, tr('Counting {0}', (label)))
+            sizes[key] = walk(path, check=progress.check, skip=skip)
+
+    inside = tuple(known[key] for key in ("data", "cache", "logs", "mods", "former"))
+    count("runtime", Msg('the Cognac files'), own["root"], inside)
+    for key, label in (("cache", Msg('the shader cache')), ("saves", Msg('the saves')), ("save_backups", Msg('the save backups')),
+                       ("logs", Msg('logs')), ("mods", Msg('the mods')), ("former", Msg('the runtime copies')),
+                       ("dxcache", Msg('the driver cache')), ("settings", Msg('settings'))):
+        count(key, label, known[key])
+    count("data_other", Msg('the other data'), known["data"], (known["saves"], known["save_backups"]))
+    for key, label in (("other_data", Msg('the data of another runtime')), ("other_logs", Msg('logs')), ("captures", Msg('captures'))):
+        count(key, label, known.get(key))
+    game = _game_size(ctx, known["game"], force, progress)
+    found = {key: {"path": known[key], "bytes": size, "files": files} for key, (size, files) in sizes.items()
+             if key not in ("runtime", "data_other")}
+    for key, parts in (("data", ("data_other", "saves", "save_backups")),
+                       ("runtime", ("runtime", "cache", "logs", "mods", "former", "data_other", "saves", "save_backups"))):
+        there = [sizes[part] for part in parts if part in sizes]
+        if os.path.isdir(known[key]):
+            found[key] = {"path": known[key], "bytes": sum(size for size, _files in there),
+                          "files": sum(files for _size, files in there)}
+    if game is not None:
+        found["game"] = {"path": game["path"], "bytes": game["bytes"], "files": game["files"], "cached": game["cached"]}
+        sizes["game"] = (game["bytes"], game["files"])
+    others = [sizes.pop(key) for key in ("other_data", "other_logs", "captures") if key in sizes]
+    if others:
+        sizes["other"] = (sum(size for size, _files in others), sum(files for _size, files in others))
+    kinds = [{"id": key, "label": label, "bytes": sizes[key][0], "files": sizes[key][1]}
+             for key, label in KIND_LABELS.items() if key in sizes]
+    return {"at": time.time(), "kinds": kinds, "folders": found, "total": sum(kind["bytes"] for kind in kinds),
+            "package": own["root"]}
+
+
 def storage_scan(ctx, force: bool, progress) -> dict:
     """What takes room, by kind (the stacked bar) and by folder (the table)."""
+    own = package.active(ctx)
+    if own is not None:
+        return package_scan(ctx, own, force, progress)
     known = folders(ctx)
     data = known["data"]["path"]
     parts = {key: {"bytes": 0, "files": 0} for key in ("cache", "saves", "save_backups", "quarantine", "data_other")}
@@ -1770,11 +1969,7 @@ def storage_scan(ctx, force: bool, progress) -> dict:
         size, count = walk(path, check=progress.check, skip=skip)
         folders_found[key] = {"path": path, "bytes": size, "files": count}
     kinds = []
-    for key, label in (("game", Msg('Game')), ("cache", Msg('Shader cache')), ("saves", Msg('Saves')),
-                       ("save_backups", Msg('Save copies')), ("quarantine", Msg('Cache quarantine')),
-                       ("data_other", Msg('Other data')), ("logs", Msg('Logs')), ("captures", Msg('Frame captures')),
-                       ("screenshots", Msg('Screenshots')), ("dxcache", Msg('NVIDIA driver cache')),
-                       ("builds", Msg('Runtime builds'))):
+    for key, label in KIND_LABELS.items():
         if key == "data_other":
             amount = parts["data_other"] if "data" in folders_found else None
         else:
@@ -1936,6 +2131,20 @@ CLEANUPS = {
     "captures": Msg('Old frame captures'),
     "shader-cache": Msg('Shader cache'),
 }
+
+
+def cleanups_of(ctx) -> list[str]:
+    """The clean-ups the storage page offers: all of them for the other project's runtime. A Cognac package's cache,
+    saves, logs and saved sessions are not cleaned by the launcher: with one active, only those whose folder another
+    runtime left on this PC."""
+    if package.active(ctx) is None:
+        return list(CLEANUPS)
+    core = ctx.core
+    places = {"logs": core.logs_dir(), "quarantine": os.path.join(ctx.data_root(), "cache-quarantine"),
+              "captures": core.captures_dir(), "shader-cache": core.cache_dir(ctx.settings())}
+    return [kind for kind in CLEANUPS if os.path.isdir(places[kind])]
+
+
 # The clean-ups a preparation of the shaders refuses: the cache itself, and its quarantine (a repair of the cache
 # moves damaged files into it while it runs).
 CACHE_KINDS = ("shader-cache", "quarantine")
@@ -2208,16 +2417,20 @@ def desktop_dir() -> str:
 
 
 def shortcut_paths() -> dict:
+    """What the shortcut opens: the launcher's own window (CognacLauncher.exe of a release), else the script that
+    opens it in a browser window."""
     repo = common.REPO
-    return {"target": os.path.join(repo, "CognacLauncher.bat"), "dir": repo,
+    window = os.path.join(repo, "CognacLauncher.exe")
+    return {"target": window if os.path.isfile(window) else os.path.join(repo, "CognacLauncher.bat"), "dir": repo,
             "icon": os.path.join(common.ROOT, "web", "img", "cognac.ico")}
 
 
 def shortcut_info(_ctx=None) -> dict:
     folder = desktop_dir()
     path = os.path.join(folder, SHORTCUT_NAME) if folder else ""
+    target = shortcut_paths()["target"]
     return {"exists": bool(path) and os.path.isfile(path), "path": path or None,
-            "target_exists": os.path.isfile(shortcut_paths()["target"])}
+            "target": os.path.basename(target), "target_exists": os.path.isfile(target)}
 
 
 def make_shortcut(ctx, _body: dict) -> dict:
@@ -2282,6 +2495,10 @@ def overview(ctx, query: dict) -> dict:
             jobs[job["name"]] = job
     with _st(ctx).lock:
         scan = _st(ctx).scan
+    cache = shown_cache(ctx)
+    counted = _public_scan(scan) if scan else saved.get("cache")
+    if not isinstance(counted, dict) or os.path.normcase(str(counted.get("folder"))) != os.path.normcase(cache):
+        counted = None          # (counted for another runtime's cache, or before the data folder was changed)
     return {
         "can_run": ctx.can_run,
         "windows": common.WINDOWS,
@@ -2291,17 +2508,18 @@ def overview(ctx, query: dict) -> dict:
                  "exe": bool(game) and ctx.core.game_exe_present(game)},
         "manifest": manifest_summary(ctx),
         "verify": saved.get("verify"),
-        "cache": _public_scan(scan) if scan else saved.get("cache"),
-        "cache_folder": ctx.core.cache_dir(ctx.settings()),
+        "cache": counted,
+        "cache_folder": cache,
         "builds": [build_info(ctx, "diag"), build_info(ctx, "play")],
         "can_build": can_build(ctx),
+        "cognac": cognac_build(ctx),
         "dlss": dlss_files(ctx),
         "profile": profile,
         "config_error": config_error,
         "runner": runner is not None,
         "jobs": jobs,
         "shortcut": shortcut_info(ctx),
-        "logs_folder": ctx.core.logs_dir(),
+        "logs_folder": all_logs(ctx)[0],
         "rebuild_cost": REBUILD_COST,
     }
 
@@ -2342,7 +2560,13 @@ def routes(ctx) -> dict:
         ("GET", "/api/maintenance/cleanup"): lambda query: cleanup_plan(ctx, query),
         ("POST", "/api/maintenance/cleanup"): lambda body: run_cleanup(ctx, body),
         ("POST", "/api/maintenance/shortcut"): lambda body: make_shortcut(ctx, body),
+        **compare.routes(ctx),
     }
+
+
+def start(ctx) -> None:
+    """At the launcher's start: the settings a cut-off A/B start left changed are given back (compare.begin)."""
+    compare.begin(ctx)
 
 
 def state(ctx) -> dict:

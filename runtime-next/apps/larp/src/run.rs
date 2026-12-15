@@ -306,6 +306,10 @@ pub fn run(
     // textures, including the first water readback. Stop before spawn_main
     // with the original initialization error instead of aborting there.
     larp_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
+    // Cognac Next: what the Cognac launcher reads in the log beyond the lines
+    // above: the build, the card, what is in force for the title's
+    // asynchronous compute, and how Frame Warp and Neural Rendering stand.
+    crate::cognac::start_lines();
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
@@ -452,6 +456,8 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     }
     let hooked = crate::hooks::upscaler_mode(image.base(), &mode);
     if hooked {
+        // Cognac Next: for the start header's lines on Frame Warp and Neural Rendering.
+        crate::cognac::upscaler_hooked();
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
         // Each generator's answer: DLSS's where Streamline is set up,

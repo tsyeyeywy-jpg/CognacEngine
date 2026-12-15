@@ -591,6 +591,78 @@ class RunningTests(SavesBase):
 
 # ---------------------------------------------------------------- the module as the server sees it
 
+class PackageTests(SavesBase):
+    """A Cognac package as the active runtime: its own saves and backups, and the files it loads instead of mod.json mods.
+    The containers of SavesBase stay in the launcher's data folder: they are the other runtime's, and nothing here may
+    list or change them."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = self.tree()
+        self.package = os.path.join(self.tmp.name, "Cognac package")
+        self.settings = {"mods": "1"}
+        for name, data in (("bin/Cognac.exe", b"E"), ("mods/Trainer.asi", b"T" * 13), ("mods/readme.txt", b"r")):
+            path = os.path.join(self.package, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(
+            active=lambda ctx: {"id": "p1", "adapter": "cognac-package", "path": self.package, "version": "v1.5.0.0",
+                                "exe": os.path.join(self.package, "bin", "Cognac.exe"), "status": "supported"},
+            _ve_read=lambda root: dict(self.settings))
+        self.root = self.S.saves_root(self.package)
+        self.own = self.make("Mine", [("Save Game Data", PLAIN), ("Save Game Header", b"h" * 296)])
+
+    def others(self) -> dict:
+        return {path: value for path, value in self.tree().items() if not path.startswith("Cognac package")}
+
+    def test_the_saves_are_the_packages_own(self):
+        data = self.call("GET", "saves/list")
+        self.assertTrue(data["package"])
+        self.assertEqual([c["name"] for c in data["containers"]], ["Mine"])
+        self.assertEqual(data["root"], os.path.join(self.package, "data", "7952987A", "saves"))
+        self.assertEqual(data["data_dir"], os.path.join(self.package, "data"))
+        self.assertEqual(library.state(self.ctx)["data_dir"], os.path.join(self.package, "data"))
+
+    def test_a_backup_and_a_restore_stay_in_the_package(self):
+        backups = os.path.join(self.package, "data", "save-backups")
+        saved = self.wait(self.call("POST", "saves/backup", {"id": self.own}))["backup"]
+        self.assertEqual(os.listdir(backups), [saved])
+        answer = self.call("POST", "saves/delete", {"id": self.own, "confirm": True})
+        self.assertTrue(os.path.isfile(os.path.join(self.package, "data", answer["moved_to"], "v1", "0")), answer)
+        self.assertEqual(self.by_name(), {})
+        time.sleep(1.05)                                        # (backups are named by the second)
+        self.wait(self.call("POST", "saves/restore", {"name": saved, "confirm": True}))
+        self.assertEqual(list(self.by_name()), ["Mine"])
+        with open(os.path.join(self.root, *self.own.split("/"), "v1", "0"), "rb") as f:
+            self.assertEqual(f.read(), PLAIN)
+        self.assertEqual(self.call("GET", "saves/list")["backups_dir"], backups)
+        self.assertEqual(self.others(), self.other)
+
+    def test_the_files_cognac_loads_are_listed_and_nothing_else(self):
+        found = self.call("GET", "mods/list")["plugins"]
+        self.assertEqual([row["name"] for row in found["files"]], ["Trainer.asi"])
+        self.assertEqual(found["folder"], os.path.join(self.package, "mods"))
+        self.assertTrue(found["on"] and found["exists"])
+        self.settings["mods"] = "0"
+        self.assertFalse(self.call("GET", "mods/list")["plugins"]["on"])
+        self.assertEqual(self.others(), self.other)
+
+    def test_settings_that_do_not_read_leave_the_page_open(self):
+        def broken(root):
+            raise ValueError("cognac-settings.json: not JSON")
+        self.ctx.modules["runtimes"]._ve_read = broken
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(self.call("GET", "mods/list")["plugins"]["on"])
+
+    def test_another_runtime_has_no_plugins(self):
+        self.ctx.modules["runtimes"].active = lambda ctx: {"id": "x", "adapter": "leonida", "path": self.package}
+        self.assertIsNone(self.call("GET", "mods/list")["plugins"])
+        data = self.call("GET", "saves/list")
+        self.assertFalse(data["package"])
+        self.assertEqual({c["name"] for c in data["containers"]}, {"Player", "SARC0015"})
+
+
 class ShapeTests(Base):
     def test_routes_are_the_servers_shape(self):
         self.assertTrue(self.routes)

@@ -43,8 +43,11 @@ settings folder (`%APPDATA%\Leonida\cognac`) and the data folder you choose.
 1. **Settings → Runtime**: add your runtime (**Add folder…** or **Add executable…**), or let the launcher look for
    one (**Scan a folder…**, **Scan drives**). Each runtime gets a status: *Supported*, *Partially supported* or
    *Unsupported*, with the reason and what to do. Click **Use this runtime** on the one you want.
-2. **Settings → Folders**: choose the game folder (the one with `game_scarlett_master.exe`). Optionally choose the
-   data folder (shader cache, saves; it needs a few GB) on a drive with room.
+2. **Settings → Folders**: choose the game folder (the one with `game_scarlett_master.exe`). The data folder (shader
+   cache, saves, the game's settings) is `%LOCALAPPDATA%\CognacData` on a new install; choose another on a drive with
+   room if you like (a shader cache can reach tens of GB). If you already have an older data folder (`LeonidaData`,
+   or `%LOCALAPPDATA%\Leonida\d3d12`), the launcher keeps using it and **Installation → Data folder** offers a
+   verified copy to a `CognacData` folder; the old folder stays as the rollback copy.
 3. **Play**: start the game. If something stops it, the page names the stage (runtime, game, data folder, start),
    the exact error, and what to do.
 
@@ -65,7 +68,8 @@ copies of your saves, mods and settings and shares the shader cache with the old
 ## Uninstall
 
 Close the launcher and delete its folder. To remove its settings too, delete `%APPDATA%\Leonida\cognac`. The game
-folder and the data folder are yours: delete them only if you want to.
+folder and the data folder are yours: delete them only if you want to. After a copy to `CognacData` the older folder
+is still there: the launcher never deletes it.
 
 ## Package contents
 

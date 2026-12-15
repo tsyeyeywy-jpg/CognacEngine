@@ -208,6 +208,8 @@ export default {
     function updateProfiles() {
       for (const [id, refs] of profileCards) {
         const selected = state.profile === id;
+        // A profile made for one card (the RTX 3060 ones) is not shown to another card, unless it is the choice.
+        refs.card.hidden = !selected && (state.hidden_profiles || []).includes(id);
         refs.card.dataset.selected = selected ? "true" : "false";
         refs.selectedBadge.hidden = !selected;
         refs.recommendBadge.hidden = state.recommended !== id;
