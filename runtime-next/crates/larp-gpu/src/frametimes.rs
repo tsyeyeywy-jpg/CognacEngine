@@ -93,7 +93,7 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -192,9 +192,29 @@ pub(crate) fn bound(pipeline: usize) {
 
 /// A title thread's sleep in a wait for a fence of the card's, from here
 /// until what this gives is dropped (the title's fence wait the front end
-/// places, its slow path): the file's `title_wait_us`. `None` without the file.
+/// places, its slow path): the file's `title_wait_us`, and one of the F9
+/// panel's signs of what limits the frame rate. `None` without either.
 pub fn title_sleeps() -> Option<TitleSleep> {
-    on().then(|| TitleSleep(Instant::now()))
+    (on() || crate::overlay::perf::shown()).then(|| TitleSleep(Instant::now()))
+}
+
+/// The microseconds of these sleeps so far.
+pub(crate) fn title_wait_us() -> u64 {
+    TITLE_WAIT_US.load(Relaxed)
+}
+
+/// Whether the front end's fence wait is in the title's place: without it
+/// [`title_sleeps`] is never called, and no sleep is no sign of none.
+static FENCE_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// The title's fence wait tells its sleeps from now on ([`title_sleeps`]).
+pub fn title_fence_tells() {
+    FENCE_TOLD.store(true, Relaxed);
+}
+
+/// Whether it does.
+pub(crate) fn title_fence_told() -> bool {
+    FENCE_TOLD.load(Relaxed)
 }
 
 /// [`title_sleeps`].
@@ -271,7 +291,7 @@ impl Totals {
 }
 
 /// The process's page faults since it started (the system's 32-bit count).
-fn page_faults() -> u32 {
+pub(crate) fn page_faults() -> u32 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
@@ -583,11 +603,11 @@ mod tests {
         assert_eq!(pipelines().filter(|&p| full.first(p)).count(), 8);
     }
 
-    /// Off by default: nothing is timed for the file without the switch
-    /// (tests run without it).
+    /// Off by default: nothing is timed for the file without the switch, nor
+    /// for the F9 panel while it is hidden (tests run with neither).
     #[test]
     fn nothing_is_timed_without_the_switch() {
-        if std::env::var_os("LARP_FRAME_TIMES").is_none() {
+        if std::env::var_os("LARP_FRAME_TIMES").is_none() && !crate::overlay::perf::shown() {
             assert!(!on() && title_sleeps().is_none());
         }
     }

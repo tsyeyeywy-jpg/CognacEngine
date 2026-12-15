@@ -4,7 +4,8 @@
 //! runs, in brackets after the title's) and a graph of the last frames'
 //! times, the same pair
 //! for the slowest hundredth and thousandth of the last minute's frames and
-//! for its longest frame, how busy the card is and what a frame copies, how
+//! for its longest frame, what limits the frame rate (`limit.rs`), how busy
+//! the card is and what a frame copies, how
 //! busy the processors are (this process and the whole PC), the
 //! process's and the card's memory (VRAM use, streaming target and DXGI
 //! budget), what of the card's memory each of the layer's
@@ -106,6 +107,22 @@ static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
 pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
     BUSY.store((busy_percent as f32).to_bits(), Ordering::Relaxed);
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
+}
+
+/// Whether the panel is shown, at either size: what is counted for it alone
+/// is counted only then.
+pub(crate) fn shown() -> bool {
+    Size::of(toggles()) != Size::Off
+}
+
+/// Microseconds title threads stood at a full streaming queue
+/// ([`streaming_waited`]).
+static STREAM_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+/// A title thread stood `us` at a full streaming queue (`larp_hle`'s
+/// DirectStorage).
+pub fn streaming_waited(us: u64) {
+    STREAM_WAIT_US.fetch_add(us, Ordering::Relaxed);
 }
 
 /// Thread IDs and kernel + user times from a Windows x64 SystemProcessInformation snapshot.
@@ -339,9 +356,11 @@ mod sampler {
     use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
     use std::time::{Duration, Instant};
 
+    use super::super::limit::{self, Limit, Missing};
     use super::super::{Band, CornerOutput, Panel, Place as OverlayPlace, Prepared, Row, Span, Tone, mark_shown, prepare_corner};
+    use crate::host::{HITCH_GPU_WAIT, HITCH_PREP, HITCH_PRESENT, HITCH_PSO_WAIT, HITCH_REFLEX};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, toggles};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, STREAM_WAIT_US, Size, TOGGLES, toggles};
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
@@ -357,6 +376,42 @@ mod sampler {
     /// last second's, at [`REFRESH`]).
     const PRESENT_SAMPLES: usize = 5;
 
+    /// The running totals a frame's waits are the change of, beside the hitch
+    /// counters the frame line's meter hands over.
+    #[derive(Clone, Copy, Default)]
+    struct Totals {
+        fence: u64,
+        streaming: u64,
+        clock: u64,
+        faults: u32,
+    }
+
+    impl Totals {
+        fn now() -> Self {
+            Self {
+                fence: crate::frametimes::title_wait_us(),
+                streaming: STREAM_WAIT_US.load(Ordering::Relaxed),
+                clock: crate::frame::held_us(),
+                faults: crate::frametimes::page_faults(),
+            }
+        }
+
+        /// What stood in the frame from `before` until `self`, with `hitch`
+        /// its hitch counters.
+        fn stood(&self, before: &Self, hitch: &[u64; 10]) -> limit::Waits {
+            limit::Waits {
+                fence: self.fence.saturating_sub(before.fence),
+                // While Reflex is on, its sleep before the game's tick
+                // stands in for the wait at the fence.
+                card: hitch[HITCH_GPU_WAIT].max(hitch[HITCH_REFLEX]),
+                pipelines: hitch[HITCH_PSO_WAIT],
+                streaming: self.streaming.saturating_sub(before.streaming),
+                presents: hitch[HITCH_PRESENT],
+                clock: self.clock.saturating_sub(before.clock),
+            }
+        }
+    }
+
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
         /// The [`TOGGLES`] it was started at: shown again, it starts anew.
@@ -371,6 +426,11 @@ mod sampler {
         refreshed: Option<Instant>,
         /// The presents' count at the last refreshes, oldest first.
         presents: VecDeque<(Instant, u64)>,
+        /// What stood in the frames so far, as it was at each refresh of the
+        /// last seconds and as it is, and the totals at the last frame.
+        looks: limit::Looks,
+        seen: limit::Look,
+        totals: Totals,
     }
 
     impl Sampler {
@@ -383,6 +443,9 @@ mod sampler {
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                looks: limit::Looks::default(),
+                seen: limit::Look::default(),
+                totals: Totals::default(),
             }
         }
 
@@ -401,6 +464,8 @@ mod sampler {
             self.times.clone_from(&from.times);
             self.minute.clone_from(&from.minute);
             self.presents.clone_from(&from.presents);
+            self.looks.copy_from(&from.looks);
+            (self.seen, self.totals) = (from.seen, from.totals);
         }
     }
 
@@ -431,6 +496,9 @@ mod sampler {
         drawn: None,
         changed: false,
     });
+    /// The state the row "limited by" shows ([`limit::next`]), forgotten as
+    /// the panel is hidden.
+    static SAID: Mutex<Option<limit::Said>> = Mutex::new(None);
     static WAKE: Condvar = Condvar::new();
     static WORKER: OnceLock<bool> = OnceLock::new();
 
@@ -473,6 +541,7 @@ mod sampler {
             std::mem::take(&mut *work)
         };
         drop(previous);
+        *SAID.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn stage(sampler: &Sampler) {
@@ -534,8 +603,8 @@ mod sampler {
     }
 
     /// One of the title's frames reached the host's present (on either
-    /// path).
-    pub(crate) fn frame() {
+    /// path), with `hitch` the hitch counters of it (`host`'s meter).
+    pub(crate) fn frame(hitch: &[u64; 10]) {
         if Size::of(toggles()) == Size::Off {
             return;
         }
@@ -545,6 +614,7 @@ mod sampler {
             return;
         }
         let now = Instant::now();
+        let totals = Totals::now();
         if held.as_ref().is_none_or(|s| s.toggles != t) {
             *held = Some(Sampler::new(t, now));
         }
@@ -560,8 +630,10 @@ mod sampler {
             while s.minute.len() > 1 && s.minute_ms - s.minute[0] >= LOWS_OVER_MS {
                 s.minute_ms -= s.minute.pop_front().unwrap_or(0.0);
             }
+            let faults = totals.faults.wrapping_sub(s.totals.faults);
+            s.seen.frame((ms * 1000.0) as u64, totals.stood(&s.totals, hitch), hitch[HITCH_PREP], u64::from(faults));
         }
-        s.last = now;
+        (s.last, s.totals) = (now, totals);
         if s.refreshed.is_some_and(|at| now.duration_since(at) < REFRESH) {
             return;
         }
@@ -570,6 +642,8 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
+        let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
+        s.looks.add(limit::Look { busy: busy.is_finite().then_some(busy), ..s.seen });
         if start_worker() {
             stage(s);
         } else {
@@ -702,7 +776,60 @@ mod sampler {
         }
     }
 
+    /// What limits the frame rate, and the time that says so as a share of
+    /// the last seconds: for the card, the processor and what lies between
+    /// them the waits for the card, for the others their own.
+    fn limit_row(v: &limit::Verdict) -> Row {
+        let share = v.share;
+        let (value, tone) = match v.limit {
+            Limit::Gpu => (format!("GPU, waits {share:.0}%"), Tone::Value),
+            Limit::Cpu => (format!("CPU, waits {share:.0}%"), Tone::Value),
+            Limit::Mixed => (format!("mixed, waits {share:.0}%"), Tone::Value),
+            Limit::Cap => (format!("the cap, {:.0} fps", 1e6 / v.pace_us.max(1) as f32), Tone::Value),
+            Limit::Pipelines => (format!("pipelines, {share:.0}%"), Tone::Fixed),
+            Limit::Streaming => (format!("streaming, {share:.0}%"), Tone::Fixed),
+            // Over the budget, with no burst of page faults to show for it.
+            Limit::Memory if share == 0.0 => ("VRAM over budget".to_owned(), Tone::Fixed),
+            Limit::Memory => (format!("memory, {share:.0}%"), Tone::Fixed),
+            Limit::NotEnough(Missing::Frames) => ("measuring".to_owned(), Tone::Dim),
+            Limit::NotEnough(Missing::CardClock | Missing::FenceWaits) => ("not known".to_owned(), Tone::Dim),
+        };
+        line("limited by", value, tone)
+    }
+
     impl Sampler {
+        /// What [`limit::judge`] goes by, of the last seconds.
+        fn signals(&self, over_budget: bool) -> limit::Signals {
+            let w = self.looks.window();
+            let first = self.minute.len().saturating_sub(w.frames as usize);
+            let mut times: Vec<f32> = self.minute.range(first..).copied().collect();
+            let typical_us = match times.len() {
+                0 => 0,
+                n => (*times.select_nth_unstable_by(n / 2, f32::total_cmp).1 * 1000.0) as u32,
+            };
+            limit::Signals {
+                frames: w.frames,
+                span_us: w.span_us,
+                typical_us,
+                waits: w.waits,
+                burst_us: w.burst_us.saturating_sub(w.bursts * u64::from(typical_us)),
+                busy: w.busy,
+                pace_us: crate::frame::clock_interval().as_micros() as u32,
+                fence_told: crate::frametimes::title_fence_told(),
+                over_budget,
+            }
+        }
+
+        /// What limits the frame rate over the last seconds, held for a
+        /// moment so that it does not flicker.
+        fn limited(&self, over_budget: bool) -> limit::Verdict {
+            let verdict = limit::judge(&self.signals(over_budget));
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            let shown = limit::next(*said, verdict, Instant::now());
+            *said = Some(shown);
+            shown.verdict
+        }
+
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
@@ -788,6 +915,8 @@ mod sampler {
                     rows.push(line(label, "-", Tone::Dim));
                 }
             }
+            let memory_groups = crate::host::host().and_then(|h| h.video_memory_groups());
+            rows.push(limit_row(&self.limited(memory_groups.is_some_and(|g| g[0][1] > g[0][0]))));
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {
@@ -812,7 +941,7 @@ mod sampler {
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
-            if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
+            if let Some(g) = memory_groups {
                 let target = crate::cardmem::figures().map(|f| f.target());
                 rows.extend(vram_rows(g[0][1], target, g[0][0]));
                 memory(&mut rows, g[0][0], g[0][1]);
@@ -914,6 +1043,74 @@ mod sampler {
             s.times.clone_from(&s.minute);
             let panel = s.panel();
             assert_eq!(panel.rows[0].spans[0].text, "40");
+        }
+
+        #[test]
+        fn what_limits_the_rate_fits_its_row() {
+            let row = |limit, share, pace_us| limit_row(&limit::Verdict { limit, share, pace_us }).spans;
+            for limit in [
+                Limit::Gpu,
+                Limit::Cpu,
+                Limit::Pipelines,
+                Limit::Streaming,
+                Limit::Memory,
+                Limit::Cap,
+                Limit::Mixed,
+                Limit::NotEnough(Missing::Frames),
+                Limit::NotEnough(Missing::CardClock),
+                Limit::NotEnough(Missing::FenceWaits),
+            ] {
+                // All of the time, none of it; a cap of 1000 and no interval.
+                for (share, pace_us) in [(100.0, 1_000), (0.0, 16_667), (34.4, 41_667)] {
+                    let spans = row(limit, share, pace_us);
+                    let [label, value] = &spans[..] else { panic!("{spans:?}") };
+                    assert!(label.text.len() + 1 + value.text.len() <= COLUMNS as usize, "{limit:?}: {}", value.text);
+                    assert_eq!(value.column as usize + value.text.len(), COLUMNS as usize);
+                }
+            }
+            let said = |limit, share| row(limit, share, 16_667)[1].text.clone();
+            assert_eq!(said(Limit::Gpu, 28.4), "GPU, waits 28%");
+            assert_eq!(said(Limit::Cap, 30.0), "the cap, 60 fps");
+            assert_eq!(said(Limit::Memory, 22.0), "memory, 22%");
+            assert_eq!(said(Limit::Memory, 0.0), "VRAM over budget");
+        }
+
+        #[test]
+        fn the_limit_is_told_by_the_frames_of_the_last_seconds() {
+            // A frame's waits: the hitch counters' and the totals' change.
+            // Reflex sleeps in place of the wait for the card, not besides.
+            let mut hitch = [0; 10];
+            (hitch[HITCH_GPU_WAIT], hitch[HITCH_REFLEX]) = (2_000, 15_000);
+            (hitch[HITCH_PSO_WAIT], hitch[HITCH_PRESENT]) = (700, 300);
+            let before = Totals { fence: 1_000, streaming: 50, clock: 9_000, faults: 5 };
+            let after = Totals { fence: 4_000, streaming: 60, clock: 9_000, faults: 905 };
+            let stood = after.stood(&before, &hitch);
+            let expected =
+                limit::Waits { fence: 3_000, card: 15_000, pipelines: 700, streaming: 10, presents: 300, clock: 0 };
+            assert_eq!(stood, expected);
+
+            // 10 s of frames of 60 ms, then one in eleven of 660 ms with a
+            // burst of page faults: two of them in the last 3 s.
+            let mut s = Sampler::new(Size::Full as u32, Instant::now());
+            let frame = |s: &mut Sampler, ms: f32, faults| {
+                s.minute.push_back(ms);
+                s.seen.frame((ms * 1000.0) as u64, stood, 0, faults);
+                s.looks.add(s.seen);
+            };
+            s.looks.add(s.seen);
+            for _ in 0..167 {
+                frame(&mut s, 60.0, 900);
+            }
+            let steady = s.signals(false);
+            assert_eq!((steady.frames, steady.typical_us, steady.burst_us), (50, 60_000, 0));
+            assert_eq!((steady.waits.card, steady.busy), (50 * 15_000, None));
+            for i in 0..33 {
+                frame(&mut s, if i % 11 == 0 { 660.0 } else { 60.0 }, if i % 11 == 0 { 40_000 } else { 900 });
+            }
+            let loading = s.signals(true);
+            assert_eq!((loading.frames, loading.span_us, loading.over_budget), (30, 3_000_000, true));
+            assert_eq!((loading.typical_us, loading.burst_us), (60_000, 2 * 600_000));
+            assert_eq!(limit::judge(&loading).limit, Limit::Memory);
         }
 
         #[test]

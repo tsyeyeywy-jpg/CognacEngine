@@ -1456,6 +1456,7 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
     let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
         return;
     };
+    CARD_CLOCK_WATCHED[queue].store(true, Ordering::Relaxed);
     let other = crate::queues::other(queue);
     let mut seen = 0;
     loop {
@@ -1562,11 +1563,22 @@ fn presents_ahead_line() {
     (p.presents, p.air, p.call, p.land) = (0, (0, 0), (0, 0), (0, 0, 0));
 }
 
+/// Whether each of the clock's threads watches its queue
+/// ([`card_clock_watch`]), which is what counts the idle time in
+/// [`CARD_CLOCK_US`]: until both do (for the whole run where one could not
+/// start), that time stays 0, which is not a card that was never idle.
+static CARD_CLOCK_WATCHED: [std::sync::atomic::AtomicBool; 2] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
-/// frame's time. Returns the card's busy share by this count, in percent.
+/// frame's time. Returns the card's busy share by this count, in percent;
+/// NaN, with no line, while nothing counts it ([`CARD_CLOCK_WATCHED`]).
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    if !CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed)) {
+        return f64::NAN;
+    }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -1782,11 +1794,11 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Kept for the hitch line and for the frame-times file
-/// (`crate::frametimes`), which reads the same counters.
+/// Kept for the hitch line, for the frame-times file (`crate::frametimes`)
+/// and for the F9 panel (`crate::overlay`), which read the same counters.
 #[inline]
 pub(crate) fn note_hitch_us(slot: usize, us: u64) {
-    if us > 0 && (hitch_threshold_us() != 0 || crate::frametimes::on()) {
+    if us > 0 && (hitch_threshold_us() != 0 || crate::frametimes::on() || crate::overlay::perf::shown()) {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
     }
 }
@@ -15790,7 +15802,7 @@ impl Meter {
         }
         self.plots.frame();
         crate::list::thin_frame(now);
-        crate::overlay::perf::frame();
+        crate::overlay::perf::frame(&h_us);
         crate::cardzones::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {

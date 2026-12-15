@@ -164,8 +164,21 @@ pub(crate) extern "system" fn set_interval(
 }
 
 /// The clock's interval now (a sixtieth before the title set one).
-fn clock_interval() -> Duration {
+pub(crate) fn clock_interval() -> Duration {
     clock().timer.as_ref().map_or(SIXTIETH, |c| c.interval)
+}
+
+/// Microseconds the title's blocking waits for a frame event have slept
+/// since the start: what the clock, that is the frame-rate cap, holds the
+/// title back by. A poll's are not in it (its time is up before the clock's
+/// next tick can come, and the title goes on at once behind one). A relaxed
+/// add for each such wait, one or two a frame, for the F9 panel's row on
+/// what limits the frame rate (`crate::overlay`).
+static HELD_US: AtomicU64 = AtomicU64::new(0);
+
+/// [`HELD_US`] so far.
+pub(crate) fn held_us() -> u64 {
+    HELD_US.load(Ordering::Relaxed)
 }
 
 // The title can request 16,667 us even with a higher frame_rate override.
@@ -274,6 +287,9 @@ pub(crate) extern "system" fn wait(
     let wait_us = wait.min(limit).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
+    if !poll {
+        HELD_US.fetch_add(wait_us, Ordering::Relaxed);
+    }
     let hr = if wait > limit {
         sleep_then_spin(limit);
         TIMEOUT
