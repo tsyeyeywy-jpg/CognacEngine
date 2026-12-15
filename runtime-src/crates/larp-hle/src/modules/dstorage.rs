@@ -247,7 +247,7 @@ extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
     let effective = staging_override().unwrap_or_else(|| u64::from(size));
     tracing::debug!(requested = size, effective, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = effective;
+        scheduler.set_staging(effective);
     }
     S_OK
 }
@@ -464,16 +464,10 @@ const PRIORITY_CLASSES: usize = 4;
 const COST: [u64; PRIORITY_CLASSES] = [1000, 100, 10, 1];
 /// The console's default staging buffer.
 const STAGING: u64 = 32 << 20;
-/// Maximum smaller requests that may bypass a blocked minimum-virtual-time
-/// winner before `Lanes::start` pauses bypasses so in-flight staging drains.
+/// The most reads of other queues that may start in the place of a queue's
+/// front read for which the staging buffer has no room ([`Lane`]'s
+/// `bypasses`), before [`Lanes::start`] starts nothing else until it has.
 const MAX_HOL_BYPASS: usize = 4;
-
-#[derive(Clone, Copy)]
-struct BlockedWinner {
-    lane: u64,
-    seq: u64,
-    bypasses: usize,
-}
 
 struct Lanes {
     lanes: HashMap<u64, Lane>,
@@ -486,8 +480,6 @@ struct Lanes {
     staging: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
-    /// Blocked minimum-virtual-time winner and its bypass count for HoL fairness.
-    blocked: Option<BlockedWinner>,
     /// Weighted round robin: each class's virtual time (bytes × cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
@@ -502,6 +494,10 @@ struct Lane {
     capacity: usize,
     /// Bytes started, for round robin among the lanes of a class.
     clock: u64,
+    /// Reads of other queues started in the place of the front of `reads`,
+    /// which was before them in the order but had no room in the staging
+    /// buffer: at most [`MAX_HOL_BYPASS`]. 0 for a new front.
+    bypasses: usize,
     /// Enqueued, not yet submitted.
     unsubmitted: Vec<Command>,
     /// Submitted, by sequence number: reads not started (with when they
@@ -595,7 +591,6 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
-                    blocked: None,
                     clock: [0; PRIORITY_CLASSES],
                     now: 0,
                     lane_now: [0; PRIORITY_CLASSES],
@@ -637,6 +632,22 @@ fn scheduler() -> Option<&'static Scheduler> {
 impl Scheduler {
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_staging(&self, size: u64) {
+        let mut lanes = self.lock();
+        let grown = size > std::mem::replace(&mut lanes.staging, size);
+        if grown {
+            self.wake_starved(&mut lanes);
+        }
+    }
+
+    /// Wakes the workers that found no room in the staging buffer: what
+    /// kept them from starting a read may be gone.
+    fn wake_starved(&self, lanes: &mut Lanes) {
+        if std::mem::take(&mut lanes.starved) {
+            self.work.notify_all();
+        }
     }
 }
 
@@ -692,9 +703,7 @@ fn work(scheduler: &'static Scheduler) {
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
             let mut lanes = scheduler.lock();
             lanes.release_staging(&mut job);
-            if std::mem::take(&mut lanes.starved) {
-                scheduler.work.notify_all();
-            }
+            scheduler.wake_starved(&mut lanes);
         }
         // A read into a mip handle's transient buffer: its bytes are in
         // (or failed), and the buffer it completes is detiled and its copy
@@ -721,9 +730,7 @@ fn work(scheduler: &'static Scheduler) {
         job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
-        if std::mem::take(&mut lanes.starved) {
-            scheduler.work.notify_all();
-        }
+        scheduler.wake_starved(&mut lanes);
         scheduler.finished.notify_all();
     }
 }
@@ -731,81 +738,73 @@ fn work(scheduler: &'static Scheduler) {
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
-    /// has room for it (or nothing else holds any). If the winning lane's
-    /// front request exceeds remaining staging, allows up to `MAX_HOL_BYPASS`
-    /// smaller front requests from other lanes to bypass, then pauses bypasses
-    /// until in-flight staging drains enough for the blocked winner (or
-    /// `staged == 0` for oversized requests).
+    /// has room for it (or nothing else holds any). If it has none, the
+    /// first in that order of the other lanes' fronts it has room for
+    /// starts in its place.
+    ///
+    /// Every front so passed over counts the starts in its place
+    /// ([`Lane`]'s `bypasses`), and one passed over [`MAX_HOL_BYPASS`] times
+    /// comes before all others: nothing else starts until there is room for
+    /// it (an oversized one waits until nothing is staged). Each lane has a
+    /// count of its own, spent by actual starts only. With one count for
+    /// whichever front was blocked last, a worker that looked while the
+    /// buffer was full, or a change of the class clocks, gave the wait of
+    /// one read to another, and a large read could be passed over without
+    /// an end while driving fast.
+    ///
+    /// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+    /// crates/larp-hle/src/modules/dstorage.rs `start_read` (changelog
+    /// 0.7.4, "DirectStorage fast-driving starvation fix").
     fn start(&mut self) -> Option<Job> {
-        if let Some(blocked) = self.blocked {
-            let still_front = self
-                .lanes
-                .get(&blocked.lane)
-                .and_then(|l| l.reads.front())
-                .is_some_and(|(seq, ..)| *seq == blocked.seq);
-            if !still_front {
-                self.blocked = None;
-            }
-        }
-
         let clock = self.clock;
         let staged = self.staged;
         let staging = self.staging;
         let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
         let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
 
-        let (_, winner_id, winner_seq, winner_staging) = self
+        // (A lane that has waited its bound sorts before every other.)
+        let ((may_pass, _), winner, bytes) = self
             .lanes
             .iter()
             .filter_map(|(&id, l)| {
-                let (seq, req, _, _) = l.reads.front()?;
-                Some((key(l, *seq), id, *seq, staging_bytes(req)))
+                let (seq, req, ..) = l.reads.front()?;
+                Some(((l.bypasses < MAX_HOL_BYPASS, key(l, *seq)), id, staging_bytes(req)))
             })
-            .min_by_key(|&(k, _, _, _)| k)?;
+            .min_by_key(|&(order, ..)| order)?;
 
-        let id = if fits(winner_staging) {
-            if self.blocked.is_some_and(|b| b.seq == winner_seq) {
-                self.blocked = None;
-            }
-            winner_id
+        let id = if fits(bytes) {
+            winner
         } else {
-            // Preserve accumulated bypasses if another blocked leader takes
-            // over while `staged > 0` so alternating leaders cannot starve.
-            let bypasses = self.blocked.map_or(0, |b| b.bypasses);
-            if self.blocked.is_none_or(|b| b.seq != winner_seq) {
-                self.blocked = Some(BlockedWinner {
-                    lane: winner_id,
-                    seq: winner_seq,
-                    bypasses,
-                });
-            }
-            if bypasses >= MAX_HOL_BYPASS {
-                self.starved = true;
-                stats::refused();
-                return None;
-            }
-            let Some(bypass_id) = self
-                .lanes
-                .iter()
-                .filter_map(|(&id, l)| {
-                    let (seq, req, _, _) = l.reads.front()?;
-                    fits(staging_bytes(req)).then_some((key(l, *seq), id))
-                })
-                .min_by_key(|&(k, _)| k)
-                .map(|(_, id)| id)
-            else {
+            let next = if may_pass {
+                self.lanes
+                    .iter()
+                    .filter_map(|(&id, l)| {
+                        let (seq, req, ..) = l.reads.front()?;
+                        fits(staging_bytes(req)).then_some((key(l, *seq), id))
+                    })
+                    .min_by_key(|&(order, _)| order)
+            } else {
+                None
+            };
+            let Some((started, id)) = next else {
                 self.starved = true;
                 stats::refused();
                 return None;
             };
-            if let Some(blocked) = &mut self.blocked {
-                blocked.bypasses += 1;
+            // Every front before the one that starts had no room.
+            for lane in self.lanes.values_mut() {
+                if let Some((seq, ..)) = lane.reads.front()
+                    && key(lane, *seq) < started
+                {
+                    lane.bypasses += 1;
+                }
             }
-            bypass_id
+            id
         };
         let lane = self.lanes.get_mut(&id)?;
         let class = lane.class;
         let (seq, request, queued, into) = lane.reads.pop_front()?;
+        lane.bypasses = 0;
         let staging = staging_bytes(&request);
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
@@ -883,6 +882,7 @@ impl Lane {
             class: priority.clamp(-1, 2).wrapping_add(1) as usize,
             capacity: usize::from(capacity),
             clock: 0,
+            bypasses: 0,
             unsubmitted: Vec::new(),
             reads: VecDeque::new(),
             statuses: VecDeque::new(),
@@ -941,9 +941,12 @@ fn drop_unrun(command: Command) {
 /// Ends a queue: what was not started is dropped, and this waits for the
 /// reads already running (they write title memory).
 fn close_lane(id: u64) {
-    let Some(scheduler) = scheduler() else {
-        return;
-    };
+    if let Some(scheduler) = scheduler() {
+        close_lane_of(scheduler, id);
+    }
+}
+
+fn close_lane_of(scheduler: &Scheduler, id: u64) {
     let mut dropped = Vec::new();
     let mut dropped_requests = Vec::new();
     let mut lanes = scheduler.lock();
@@ -961,6 +964,7 @@ fn close_lane(id: u64) {
             }
         }
     }
+    let had_reads = !lane.reads.is_empty();
     for (_, r, _, into) in lane.reads.drain(..) {
         destinations.remove(r.address_destination());
         dropped_requests.push(r);
@@ -969,6 +973,11 @@ fn close_lane(id: u64) {
         }
     }
     lane.statuses.clear(); // releases their arrays
+    if had_reads {
+        // Its front may have been what the others waited behind: they go on
+        // now, not once this queue's running reads have ended.
+        scheduler.wake_starved(&mut lanes);
+    }
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
             .finished
@@ -1939,7 +1948,6 @@ mod queue_tests {
             staged: 0,
             staging,
             starved: false,
-            blocked: None,
             clock: [0; PRIORITY_CLASSES],
             now: 0,
             lane_now: [0; PRIORITY_CLASSES],
@@ -2254,6 +2262,257 @@ mod queue_tests {
             .expect("small stream resumes once oversized finishes");
         assert_eq!(resumed.lane, 2);
         lanes.finish(&resumed, Ok(()));
+    }
+
+    #[test]
+    fn start_bounds_high_lane_wait_with_full_probe() {
+        check_high_lane_wait(true);
+    }
+
+    #[test]
+    fn start_bounds_high_lane_wait_without_full_probe() {
+        check_high_lane_wait(false);
+    }
+
+    /// Two streams that fit beside each other and a high-priority read that
+    /// fits beside neither: it starts after [`MAX_HOL_BYPASS`] starts in its
+    /// place at most, whichever workers probe the full staging buffer.
+    fn check_high_lane_wait(probe_full: bool) {
+        const NORMAL: u64 = 1;
+        const HIGH_A: u64 = 2;
+        const HIGH_B: u64 = 3;
+        let mut lanes = test_lanes(10 << 20);
+        lanes.lanes.insert(NORMAL, Lane::new(0, 32));
+        lanes.lanes.insert(HIGH_A, Lane::new(1, 32));
+        lanes.lanes.insert(HIGH_B, Lane::new(1, 32));
+
+        // Both streams stay queued past the bound, so running out of them
+        // cannot rescue A.
+        for _ in 0..MAX_HOL_BYPASS + 2 {
+            push_read(&mut lanes, NORMAL, 6 << 20);
+        }
+        push_read(&mut lanes, HIGH_A, 6 << 20);
+        let array = status_array_for_test(1);
+        lanes.lanes.get_mut(&HIGH_A).unwrap().unsubmitted.push(test_status(array, 0));
+        lanes.submit(HIGH_A);
+        let lane = lanes.lanes.get_mut(&HIGH_B).unwrap();
+        for _ in 0..MAX_HOL_BYPASS + 2 {
+            let request = Request { destination_size: 60 << 20, ..test_req(4 << 20, ZLIB) };
+            lane.unsubmitted.push(Command::Read(QueuedRequest::new(request), None));
+        }
+        lanes.submit(HIGH_B);
+
+        let mut normal = lanes.start().expect("normal wins the initial class tie");
+        assert_eq!(normal.lane, NORMAL);
+        let mut waited = 0;
+        while waited <= MAX_HOL_BYPASS {
+            waited += 1;
+            // Only B fits beside normal. Its 60 MiB output costs as much at high
+            // priority as 6 MiB at normal priority, restoring the class tie.
+            let bypass = lanes.start();
+            if let Some(b) = &bypass {
+                assert_eq!(b.lane, HIGH_B);
+                assert_eq!(lanes.staged, lanes.staging);
+                if probe_full {
+                    // A third worker finding no space must not erase A's wait.
+                    assert!(lanes.start().is_none());
+                }
+            }
+
+            lanes.finish(&normal, Ok(()));
+            // Give the finishing worker a turn before B releases its 4 MiB.
+            let mut next = lanes.start();
+            if let Some(b) = bypass {
+                lanes.finish(&b, Ok(()));
+                if next.is_none() {
+                    next = lanes.start();
+                }
+            }
+            let job = next.expect("a read must start after staging drains");
+            assert_eq!(status_result(array, 0), E_PENDING);
+            if job.lane == HIGH_A {
+                lanes.finish(&job, Ok(()));
+                assert_eq!(status_result(array, 0), S_OK);
+                release(array);
+                return;
+            }
+            assert_eq!(job.lane, NORMAL);
+            normal = job;
+        }
+        panic!("high A never started within the bypass bound (probe_full={probe_full})");
+    }
+
+    #[test]
+    fn two_workers_cannot_starve_a_normal_read_across_staging_drains() {
+        const HIGH: u64 = 1;
+        const A: u64 = 2;
+        const B: u64 = 3;
+        let mut lanes = test_lanes(STAGING);
+        lanes.lanes.insert(HIGH, Lane::new(1, 8));
+        lanes.lanes.insert(A, Lane::new(0, 8));
+        lanes.lanes.insert(B, Lane::new(0, 8));
+        push_read(&mut lanes, HIGH, 16 << 20);
+        let mut high = lanes.start().unwrap();
+        push_read(&mut lanes, A, 18 << 20);
+
+        // In weighted MiB, (high, normal) goes from (160, 0) to (160, 200)
+        // after B, then (360, 200) after the next high. Both clocks advance
+        // by 200 per cycle, so A wins while blocked and loses on every drain.
+        for _ in 0..(2 * MAX_HOL_BYPASS + 2) {
+            push_read(&mut lanes, HIGH, 20 << 20);
+            if lanes.lanes[&B].reads.is_empty() {
+                push_read(&mut lanes, B, 2 << 20);
+            }
+
+            // Only B fits alongside high. Worker two may also wait for A.
+            if let Some(small) = lanes.start() {
+                assert_eq!(small.lane, B);
+                lanes.finish(&small, Ok(()));
+                // Worker two retries before worker one releases staging.
+                assert!(lanes.start().is_none());
+            }
+            lanes.finish(&high, Ok(()));
+            let next = lanes.start().expect("pending work after a full drain");
+            if next.lane == A {
+                lanes.finish(&next, Ok(()));
+                return;
+            }
+            assert_eq!(next.lane, HIGH);
+            high = next;
+        }
+        panic!("the 18 MiB normal read never started despite repeated full drains");
+    }
+
+    #[test]
+    fn removing_one_blocked_front_preserves_the_other_fronts_turn() {
+        let (first, second, small, high) = (1, 2, 3, 4);
+        let mut lanes = test_lanes(10 << 20);
+        for id in [first, second, small] {
+            lanes.lanes.insert(id, Lane::new(0, 8));
+        }
+        lanes.lanes.insert(high, Lane::new(1, 8));
+        push_read(&mut lanes, small, 6 << 20);
+        let hold = lanes.start().unwrap();
+        push_read(&mut lanes, first, 8 << 20);
+        push_read(&mut lanes, second, 8 << 20);
+        push_read(&mut lanes, second, 8 << 20);
+
+        // Both zero-clock fronts precede small. Only actual starts age them.
+        for _ in 0..MAX_HOL_BYPASS {
+            for _ in 0..=MAX_HOL_BYPASS {
+                assert!(lanes.start().is_none());
+            }
+            push_read(&mut lanes, small, 4 << 20);
+            let job = lanes.start().expect("failed probes spent the bypass budget");
+            assert_eq!(job.lane, small);
+            lanes.finish(&job, Ok(()));
+        }
+
+        lanes.lanes.remove(&first).unwrap();
+        push_read(&mut lanes, high, 1 << 20);
+        assert!(lanes.clock[lanes.lanes[&high].class] < lanes.clock[lanes.lanes[&second].class]);
+        assert!(lanes.start().is_none(), "second must keep its turn while staging drains");
+        lanes.finish(&hold, Ok(()));
+        let aged = lanes.start().unwrap();
+        assert_eq!(aged.lane, second);
+        lanes.finish(&aged, Ok(()));
+
+        // Both fit again. The next front must inherit no priority boost.
+        for expected in [high, second] {
+            let job = lanes.start().unwrap();
+            assert_eq!(job.lane, expected);
+            lanes.finish(&job, Ok(()));
+        }
+    }
+
+    #[test]
+    fn growing_staging_wakes_a_blocked_read_before_completion() {
+        check_staging_wake(false);
+    }
+
+    #[test]
+    fn closing_a_blocked_winner_wakes_other_lanes_before_close_returns() {
+        check_staging_wake(true);
+    }
+
+    fn check_staging_wake(close: bool) {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const LIMIT: Duration = Duration::from_secs(2);
+        let mut lanes = test_lanes(16 << 20);
+        lanes.lanes.insert(1, Lane::new(0, 8));
+        if close {
+            // Tie the lane clocks after the hold so the earlier 12 MiB read wins.
+            lanes.lanes.insert(2, Lane::new(0, 8));
+            push_read(&mut lanes, 2, 10 << 20);
+            let warmup = lanes.start().unwrap();
+            lanes.finish(&warmup, Ok(()));
+        }
+        push_read(&mut lanes, 1, 10 << 20);
+        let hold = lanes.start().unwrap();
+        push_read(&mut lanes, 1, 12 << 20);
+        if close {
+            for _ in 0..=MAX_HOL_BYPASS {
+                push_read(&mut lanes, 2, 1 << 20);
+            }
+            for _ in 0..MAX_HOL_BYPASS {
+                let small = lanes.start().unwrap();
+                assert_eq!(small.lane, 2);
+                lanes.finish(&small, Ok(()));
+            }
+        }
+        assert_eq!(lanes.staged, 10 << 20);
+        let scheduler = Scheduler { lanes: Mutex::new(lanes), work: Condvar::new(), finished: Condvar::new() };
+        std::thread::scope(|scope| {
+            let (ready, waiting) = mpsc::channel();
+            let s = &scheduler;
+            let worker = scope.spawn(move || {
+                let mut lanes = s.lock();
+                assert!(lanes.start().is_none());
+                // The other thread cannot take the lanes until the wait
+                // gives them up.
+                ready.send(()).unwrap();
+                let deadline = Instant::now() + LIMIT;
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let (guard, timeout) = s.work.wait_timeout(lanes, left).unwrap();
+                    lanes = guard;
+                    if timeout.timed_out() || Instant::now() >= deadline {
+                        return None;
+                    }
+                    if let Some(job) = lanes.start() {
+                        lanes.finish(&job, Ok(()));
+                        return Some((job.lane, job.staging));
+                    }
+                }
+            });
+            waiting.recv_timeout(LIMIT).unwrap();
+            let closer = if close {
+                Some(scope.spawn(move || close_lane_of(s, 1)))
+            } else {
+                s.set_staging(22 << 20);
+                None
+            };
+
+            // Even on a time-out, the close ends before anything is asserted.
+            let progress = worker.join();
+            let mut lanes = s.lock();
+            let closing = lanes
+                .lanes
+                .get(&1)
+                .is_some_and(|l| l.closed && l.reads.is_empty() && l.running.contains_key(&hold.seq));
+            lanes.finish(&hold, Ok(()));
+            drop(lanes);
+            s.finished.notify_all();
+            if let Some(closer) = closer {
+                closer.join().unwrap();
+                assert!(closing);
+                assert!(!s.lock().lanes.contains_key(&1));
+            }
+            let expected = if close { (2, 1 << 20) } else { (1, 12 << 20) };
+            assert_eq!(progress.unwrap(), Some(expected), "no progress before the hold finished");
+        });
     }
 
     /// One at a time for the tests that hand out a mip buffer. They ask
