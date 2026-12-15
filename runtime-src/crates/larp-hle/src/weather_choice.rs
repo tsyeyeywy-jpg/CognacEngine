@@ -58,10 +58,11 @@
 //! map, or a script has the weather or the clock, nor for half a minute
 //! after. When a mission begins, the weather is given back and the clock
 //! has its own pace. A weather or a pace that is not as it was left here is
-//! somebody else's and is let alone. What cannot be told: a mission that
-//! asks for the very type chosen, within one look. An online session cannot
-//! be: the layer answers as a console that is offline
-//! (`modules::xnetworking`).
+//! somebody else's and is let alone. What a script lays over the weather
+//! chosen (a blend of its own, a freeze) takes nothing of it away, and is
+//! waited for. What cannot be told: a mission that asks for the very type
+//! chosen, within one look. An online session cannot be: the layer answers
+//! as a console that is offline (`modules::xnetworking`).
 //!
 //! **Saves** (+0x2880cb0) have the clock, the date, the season and the
 //! schedule's offsets. The forced weather, a change under way and the
@@ -701,14 +702,14 @@ struct Mine {
 }
 
 impl Mine {
-    /// The title still has it as it was asked for.
+    /// The title still has it as it was asked for, whatever lies over it
+    /// ([`Sky::plain`]).
     fn still(&self, sky: &Sky) -> bool {
-        sky.plain()
-            && if sky.over < 0 {
-                sky.forced == self.to
-            } else {
-                sky.over == self.to && sky.kept && sky.forced == self.before
-            }
+        if sky.over < 0 {
+            sky.forced == self.to
+        } else {
+            sky.over == self.to && sky.kept && sky.forced == self.before
+        }
     }
 }
 
@@ -729,6 +730,8 @@ struct WeatherPlan {
     mine: Option<Mine>,
     /// It was not as asked for at the last look.
     doubt: bool,
+    /// It was, but a script's or a preset's lay over it.
+    covered: bool,
     calm: Calm,
     /// The choice at the last look, the asks for it the title did not take,
     /// and whether it is to do without it.
@@ -739,7 +742,7 @@ struct WeatherPlan {
 
 impl WeatherPlan {
     const fn new() -> Self {
-        Self { mine: None, doubt: false, calm: Calm(None), want: None, asks: 0, without: false }
+        Self { mine: None, doubt: false, covered: false, calm: Calm(None), want: None, asks: 0, without: false }
     }
 
     /// One look: what to do about the weather chosen (`want`).
@@ -761,15 +764,20 @@ impl WeatherPlan {
             return Step::Lost;
         }
         self.doubt = false;
+        self.covered = !sky.plain();
         // A change under way is let come to its end: there is no way to stop
-        // it without a cut. A preset has the sky as long as it is up.
-        if sky.over >= 0 || world.preset {
+        // it without a cut. A script has the sky as long as something of its
+        // lies over it, a preset as long as it is up.
+        if self.covered || sky.over >= 0 || world.preset {
             return Step::Nothing;
         }
         match want.filter(|_| !world.mission) {
             Some(want) if want != mine.weather && world.calm() => Step::Ask(want),
             Some(_) => Step::Nothing,
-            None => Step::Release,
+            // A mission gets it back at once, in a cutscene too: the later,
+            // the likelier the type is one it has asked for itself.
+            None if world.mission || world.calm() => Step::Release,
+            None => Step::Nothing,
         }
     }
 
@@ -777,13 +785,20 @@ impl WeatherPlan {
     fn let_go(&mut self) {
         self.mine = None;
         self.doubt = false;
+        self.covered = false;
         self.calm = Calm(None);
+    }
+
+    /// The weather is the one asked for here, and nothing lies over it.
+    fn has_it(&self) -> bool {
+        self.mine.is_some() && !self.covered
     }
 
     /// How it stands with the choice, for the menu.
     fn stands(&self, sky: &Sky) -> u8 {
         match self.mine {
             _ if self.without => STANDS_MISSING,
+            Some(_) if self.covered => STANDS_WAITS,
             Some(mine) if self.want == Some(mine.weather) && sky.over < 0 => STANDS_THERE,
             Some(_) => STANDS_MOVES,
             None => STANDS_WAITS,
@@ -1089,7 +1104,8 @@ unsafe extern "C" fn on_entry(_regs: *mut Regs) {
 }
 
 /// At the entry of the title's weather update: true while the weather is
-/// the one chosen here, which the weather fix then leaves alone.
+/// the one chosen here, which the weather fix then leaves alone. Not with a
+/// script's over it: a freeze left behind is the fix's to end.
 ///
 /// # Safety
 /// On the thread of the title's weather update, at its entry.
@@ -1106,7 +1122,7 @@ pub unsafe fn on_update() -> bool {
         let moving = matches!(state.time.phase, Phase::Moving(_));
         state.next = Some(if moving { now } else { now + POLL });
     }
-    state.weather.mine.is_some()
+    state.weather.has_it()
 }
 
 /// One look at the title, and what the choices do about it.
@@ -1124,7 +1140,7 @@ unsafe fn look(state: &mut State, base: usize, now: Instant) {
     let weather_stands = state.weather.stands(&sky);
     WEATHER_STANDS.store(weather_stands, Relaxed);
 
-    let busy = if state.weather.mine.is_some() { sky.over >= 0 } else { !sky.free() };
+    let busy = if state.weather.has_it() { sky.over >= 0 } else { !sky.free() };
     let was = state.time.phase.time();
     let turn = state.time.decide(now, time, &pace, &world, busy);
     // SAFETY: the caller's promise; `turn` is for this `pace`.
@@ -1152,7 +1168,7 @@ unsafe fn look(state: &mut State, base: usize, now: Instant) {
             ?weather,
             ?time,
             "weather and time of day: a choice has been waiting for a minute; it begins once half a minute has passed with \
-             none of this true, no type but -1 and the clock not held: {world:?}, {sky:?}, {pace:?}"
+             none of this true, no type but -1 or the one chosen here and the clock not held: {world:?}, {sky:?}, {pace:?}"
         );
     }
 }

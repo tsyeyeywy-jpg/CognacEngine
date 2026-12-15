@@ -547,7 +547,8 @@ fn with_nothing_chosen_nothing_is_asked_for() {
 
 #[test]
 fn a_mission_and_the_default_give_the_weather_back_after_the_change() {
-    for (want, world) in [(Some(Weather::Rain), MISSION_ON), (None, PLAY), (None, AWAY)] {
+    let mission_scene = World { away: true, ..MISSION_ON };
+    for (want, world) in [(Some(Weather::Rain), MISSION_ON), (Some(Weather::Rain), mission_scene), (None, PLAY)] {
         let (mut plan, sky, now) = raining();
         assert_eq!(plan.decide(now, want, &sky, &world), Step::Release);
         // The scripts' lock was taken: asked again at the next look.
@@ -556,6 +557,10 @@ fn a_mission_and_the_default_give_the_weather_back_after_the_change() {
         assert_eq!(plan.decide(now + 2 * POLL, want, &FREE, &world), Step::Nothing);
         assert_eq!(plan.stands(&FREE), STANDS_WAITS);
     }
+    // In a cutscene that is no mission's the default waits for its end.
+    let (mut plan, sky, now) = raining();
+    assert_eq!(plan.decide(now, None, &sky, &AWAY), Step::Nothing);
+    assert_eq!(plan.decide(now + POLL, None, &sky, &PLAY), Step::Release);
     // While the change is under way it is let come to its end.
     let (mut plan, mut sky, now) = (WeatherPlan::new(), FREE, Instant::now());
     asked(&mut plan, &mut sky, Weather::Rain, RAIN);
@@ -571,10 +576,7 @@ fn a_weather_somebody_else_has_changed_is_let_alone() {
         Sky { forced: -1, ..FREE },
         Sky { forced: RAIN, over: 9, kept: true, ..FREE },
         Sky { forced: RAIN, over: 9, kept: false, ..FREE },
-        Sky { forced: RAIN, from: 2, ..FREE },
-        Sky { forced: RAIN, laid: 2, ..FREE },
-        Sky { forced: RAIN, frozen: true, ..FREE },
-        Sky { forced: RAIN, handing: true, ..FREE },
+        Sky { forced: 9, frozen: true, ..FREE },
     ];
     for other in others {
         for (want, world) in [(Some(Weather::Rain), PLAY), (Some(Weather::Fog), PLAY), (None, PLAY), (Some(Weather::Rain), MISSION_ON)] {
@@ -595,6 +597,46 @@ fn a_weather_somebody_else_has_changed_is_let_alone() {
     assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
     assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Rain), &Sky { forced: -1, ..sky }, &PLAY), Step::Nothing);
     assert!(plan.mine.is_some());
+}
+
+/// A script's blend, freeze or a preset's way back over the weather chosen:
+/// nothing is done while it is there, and the weather is not forgotten, or
+/// nobody would ever take it back.
+#[test]
+fn what_a_script_lays_over_the_weather_is_waited_for() {
+    let over_it = [
+        Sky { forced: RAIN, from: 2, ..FREE },
+        Sky { forced: RAIN, laid: 2, ..FREE },
+        Sky { forced: RAIN, frozen: true, ..FREE },
+        Sky { forced: RAIN, handing: true, ..FREE },
+    ];
+    for covered in over_it {
+        for (want, world, then) in [
+            (Some(Weather::Rain), PLAY, Step::Nothing),
+            (Some(Weather::Fog), PLAY, Step::Ask(Weather::Fog)),
+            (None, PLAY, Step::Release),
+            (Some(Weather::Rain), MISSION_ON, Step::Release),
+        ] {
+            let (mut plan, sky, now) = raining();
+            assert!(plan.has_it());
+            for at in 0..50 {
+                assert_eq!(plan.decide(now + at * POLL, want, &covered, &world), Step::Nothing, "{covered:?}");
+                // The weather fix may end a freeze that was left behind.
+                assert!(!plan.has_it() && plan.mine.is_some());
+                assert_eq!(plan.stands(&covered), STANDS_WAITS);
+            }
+            assert_eq!(plan.decide(now + 50 * POLL, want, &sky, &world), then, "{covered:?}");
+            assert!(plan.has_it());
+        }
+        // The script ends it through the title's way back, which takes the
+        // weather with it: half a minute later it is asked for again.
+        let (mut plan, _, now) = raining();
+        assert_eq!(plan.decide(now, Some(Weather::Rain), &covered, &PLAY), Step::Nothing);
+        assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
+        assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Lost);
+        assert_eq!(plan.decide(now + 3 * POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
+        assert_eq!(plan.decide(now + 3 * POLL + SETTLE, Some(Weather::Rain), &FREE, &PLAY), Step::Ask(Weather::Rain));
+    }
 }
 
 #[test]
