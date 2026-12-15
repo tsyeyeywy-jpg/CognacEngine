@@ -248,6 +248,7 @@ fn start_reason_key(why: &str) -> Option<&'static str> {
         "the hook is placed once, before the title starts" => "setting.start_reason.hook",
         "the title takes the value while it runs, but draws with it only once its renderer's resources are made again" =>
             "setting.start_reason.renderer",
+        "the title is hooked at the start only, with a weather or a time chosen" => "setting.start_reason.weather_choice",
         _ => return None,
     })
 }
@@ -488,6 +489,10 @@ mod tests {
             (
                 "heap samplers are made as the title writes them, the most at its start",
                 "setting.start_reason.samplers",
+            ),
+            (
+                "the title is hooked at the start only, with a weather or a time chosen",
+                "setting.start_reason.weather_choice",
             ),
         ] {
             assert!(

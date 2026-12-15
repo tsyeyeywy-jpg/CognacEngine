@@ -94,3 +94,5 @@ These rows of the `F10` menu (Picture page) and of `settings.ini` are off, or st
 | `pipeline_prewarm` | `off`, `512`, `1024`, `2048` | readies pipelines close to those drawn before in the background (NVIDIA under Windows) | fewer pauses of 0.1 to 2 s at first sights; ten minutes and more for each side |
 | `layer_mips_off_thread` | `off`, `on` | makes streamed textures on the thread that read them | `tex_send_us` in `frames.csv` while driving |
 | `game_clock` | `off`, `on` | the game's time and weather in the F9 panel (read only) | the in-game phone and the sky |
+| `weather` | `default`, `clear`, `rain`, `thunder`, `fog`, `overcast` | a weather of your own instead of the game's schedule ([weather.md](weather.md)) | it comes over 15 seconds without a cut; a mission has its own, and yours returns half a minute after it |
+| `time_of_day` | `default`, `morning`, `day`, `evening`, `night`, `cycle` | an hour of your own; `cycle` is a day in 24 minutes ([weather.md](weather.md)) | sun, shadows and clouds move smoothly; a save made meanwhile loads with its hour and date |

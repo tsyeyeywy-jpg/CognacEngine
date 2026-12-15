@@ -120,6 +120,12 @@ pub enum Target {
     /// The title's clock and weather in the performance panels
     /// (`larp_hle::weather::clock`): 0 off, 1 on.
     GameClock,
+    /// The weather the player chose (`larp_hle::weather_choice`): 1 to 5 as
+    /// the choices have them.
+    Weather,
+    /// The time of day the player chose (`larp_hle::weather_choice`): 1 to 5
+    /// as the choices have them.
+    TimeOfDay,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -161,6 +167,7 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix | Target::GameClock => Some("off"),
+            Target::Weather | Target::TimeOfDay => Some("the title's own"),
         }
     }
 
@@ -191,6 +198,8 @@ impl Target {
             | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
+            | Target::Weather
+            | Target::TimeOfDay
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
@@ -294,6 +303,9 @@ const fn c(text: &'static str, value: f64) -> Choice {
 }
 
 const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
+/// When a weather or a time of day takes effect: at once where one of the two
+/// was chosen at the start (`larp_hle::settings` `Opt::when`).
+const HOOKED_WHEN_CHOSEN: When = When::Start("the title is hooked at the start only, with a weather or a time chosen");
 /// The title's quality levels offered in the file and menu. Its enum table
 /// (`0x146D70D18`) also has `Custom` (4) and `Special` (5), kept in
 /// [`QUALITY_EXTRA`] so they are named when read from the title without
@@ -846,6 +858,28 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "weather",
+        page: Page::Picture,
+        label: "Weather",
+        about: "Experimental: this weather, over 15 seconds, instead of the title's schedule. Missions, cutscenes and scripts with a weather of their own keep it. What the game does not mark as a mission gets yours too. Saves do not keep it. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::Weather,
+        // `larp_hle::weather_choice` `Weather::ALL`, from 1.
+        choices: &[c("clear", 1.0), c("rain", 2.0), c("thunder", 3.0), c("fog", 4.0), c("overcast", 5.0)],
+        when: HOOKED_WHEN_CHOSEN,
+        env: Some("COGNAC_WEATHER"),
+    },
+    Setting {
+        key: "time_of_day",
+        page: Page::Picture,
+        label: "Time of day",
+        about: "Experimental: the clock runs on to this hour, then a game minute takes a real one. Cycle: a day in 24 minutes. Missions have the title's clock; what the game does not mark as a mission has this one. Saves keep the hour and date reached. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        target: Target::TimeOfDay,
+        // `larp_hle::weather_choice` `Time::ALL`, from 1.
+        choices: &[c("morning", 1.0), c("day", 2.0), c("evening", 3.0), c("night", 4.0), c("cycle", 5.0)],
+        when: HOOKED_WHEN_CHOSEN,
+        env: Some("COGNAC_TIME_OF_DAY"),
+    },
+    Setting {
         key: "scaling_mode",
         page: Page::Picture,
         label: "Render scale (title's)",
@@ -1117,6 +1151,25 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+
+    /// The launcher passes these words through these variables
+    /// (`launcher/cognac/backend/features.py`, its rows `weather` and `time`).
+    #[test]
+    fn the_weather_and_the_time_of_day_take_the_launchers_words() {
+        let rows = [
+            ("weather", Target::Weather, "COGNAC_WEATHER", ["clear", "rain", "thunder", "fog", "overcast"]),
+            ("time_of_day", Target::TimeOfDay, "COGNAC_TIME_OF_DAY", ["morning", "day", "evening", "night", "cycle"]),
+        ];
+        for (key, target, env, words) in rows {
+            let s = SETTINGS.iter().find(|s| s.key == key).expect("no such option");
+            assert_eq!((s.target, s.env), (target, Some(env)));
+            assert!(matches!(s.when, When::Start(_)));
+            assert_eq!(s.choices.iter().map(|c| c.text).collect::<Vec<_>>(), words);
+            assert!(s.choices.iter().zip(1..).all(|(c, n)| c.value == f64::from(n)), "{key}");
+            assert!(!s.target.in_block());
+            assert_eq!(s.target.layer_default(), Some("the title's own"));
+        }
     }
 
     #[test]
