@@ -574,6 +574,7 @@
         "status.taken_next_start": "將在下次啟動時生效。",
         "status.texture_drop_inactive": "未生效：目前版本未接管遊戲的紋理分級選擇",
         "status.upscaler_missing": "{0} 不可用：{1}。",
+        "status.upscaler_silent": "已選擇 {0}，但它沒有執行：{1}。",
         "status.waits_frame_reset": "等待遊戲幀重置。"
     }
 }

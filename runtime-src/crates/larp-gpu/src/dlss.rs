@@ -44,6 +44,9 @@
 //! (`_nvngx.dll`), not linked: nothing of NVIDIA's is part of this program.
 //! Its parameter maps are a C++ interface, called through its table of
 //! virtual functions, whose layout is checked at start ([`Layout`]).
+//!
+//! An upscaler that is asked for and makes no picture is said, with the
+//! reason (`dlss/silent.rs`).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -53,6 +56,13 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::core::Interface;
 
 use crate::object::This;
+
+mod silent;
+mod unready;
+
+pub(crate) use silent::presented;
+use silent::Step;
+use unready::Unready;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
@@ -108,6 +118,9 @@ const UPSCALER_SHIFT: u32 = 32;
 
 /// Why DLSS and FSR, by their number less one, cannot answer in this run.
 static MISSING: [OnceLock<String>; 3] = [const { OnceLock::new() }; 3];
+/// The same of DLSS in the few words the F9 overlay has room for
+/// ([`prepare`]).
+static UNREADY: OnceLock<String> = OnceLock::new();
 
 /// The title's request for its frame reset (`g_frame_reset_request`, a
 /// byte), as an address; 0 where the reset is not hooked, and what is asked
@@ -216,11 +229,14 @@ pub fn live() -> bool {
 }
 
 /// For the settings menu: how the upscaler stands against what was asked
-/// for: which answers (and FSR's version), why one asked is not there, or
-/// when what is asked is taken; empty with nothing to say.
+/// for: which answers (and FSR's version), why one asked is not there or
+/// does not run, or when what is asked is taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
         return larp_core::i18n::format("status.not_there", &[why]);
+    }
+    if let Some((upscaler, why)) = silent::status() {
+        return larp_core::i18n::format("status.upscaler_silent", &[&upscaler, &why]);
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
@@ -964,9 +980,18 @@ fn preset_name(preset: u32) -> String {
 /// there and checks the parameter maps' layout. Ok: the line to print;
 /// Err: why DLSS is not used.
 pub fn prepare() -> Result<String, String> {
+    ready_ngx().map_err(|Unready { short, why }| {
+        let _ = UNREADY.set(short);
+        why
+    })
+}
+
+/// [`prepare`], a failure with its short form too.
+fn ready_ngx() -> Result<String, Unready> {
     let _zone = larp_tracy::zone!("upscaler: prepare");
-    let host = crate::host::host().ok_or("no host D3D12 device")?;
-    let (module, core) = load_core()?;
+    let host = crate::host::host().ok_or_else(Unready::no_device)?;
+    let (module, core) = load_core().map_err(Unready::no_core)?;
+    let export = |module, name| export(module, name).map_err(Unready::other_core);
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
     let allocate = export(module, c"NVSDK_NGX_D3D12_AllocateParameters")?;
@@ -1027,20 +1052,14 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     if !succeeded(result) {
-        return Err(format!(
-            "NGX init refused ({}; core {core})",
-            result_text(result)
-        ));
+        return Err(Unready::init_refused(result, &core));
     }
-    let layout = probe(allocate, destroy).ok_or("NGX's parameter maps have neither known layout")?;
+    let layout = probe(allocate, destroy).ok_or_else(Unready::unknown_layout)?;
     let mut caps = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { get_capability(&mut caps) };
     if !succeeded(result) || caps.is_null() {
-        return Err(format!(
-            "NGX gave no capability parameters ({})",
-            result_text(result)
-        ));
+        return Err(Unready::no_capabilities(result));
     }
     let map = Map { params: caps, layout };
     let available = map.get_i32(c"SuperSampling.Available");
@@ -1049,15 +1068,16 @@ pub fn prepare() -> Result<String, String> {
     // SAFETY: a map from `get_capability`, which the caller destroys.
     unsafe { destroy(caps) };
     if old_driver.is_some_and(|v| v != 0) {
-        return Err("DLSS needs a newer driver".to_owned());
+        return Err(Unready::old_driver());
     }
     if available != Some(1) {
-        return Err(format!(
-            "DLSS is not available (SuperSampling.Available {available:?}, FeatureInitResult {}; \
-             model folder {})",
-            init_result_text(init_result),
-            model.as_deref().unwrap_or("none: COGNAC_DLSS_PATH unset")
-        ));
+        // Most often the library is not there: NVIDIA's, which the player
+        // puts beside the program or in its `dlss` folder.
+        let program = std::env::current_exe().ok();
+        let named = folder_of(std::env::var("COGNAC_DLSS_PATH").ok());
+        let places = unready::library_places(program.as_deref().and_then(std::path::Path::parent), named.as_deref());
+        let places: Vec<_> = places.into_iter().map(|p| (p.clone(), p.is_file())).collect();
+        return Err(Unready::unavailable(available, init_result, &places));
     }
     let preset = preset(host.nvidia_device_id());
     let negate_jitter = parse_negate_jitter(std::env::var("COGNAC_DLSS_JITTER").ok().as_deref());
@@ -1095,6 +1115,7 @@ pub fn mode_picked(picked: u32, answered: u32) {
         tracing::debug!(picked, answered, "upscaler: the title's mode pick answered with FidelityFX in place of its own, run by DLSS or FSR");
     }
     FORCED.fetch_add(u64::from(picked != answered), Relaxed);
+    silent::mode_picked(picked, answered, answers());
 }
 
 /// A DLSS feature and the parameter map it is evaluated with. Released
@@ -1189,11 +1210,28 @@ static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The last dispatch's render and output size.
 static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
-/// Actual dimensions of the most recent active upscaler dispatch.
+/// Actual dimensions of the most recent active upscaler dispatch: none
+/// before its first picture, and none once its pictures have stopped. (Not
+/// tied to [`live`]: an upscaler taken at the start runs on a build whose
+/// frame reset is not hooked too, and one that was left has sizes still.)
 pub(crate) fn overlay_sizes() -> Option<[u32; 4]> {
     let sizes = SIZES.each_ref().map(|n| n.load(Relaxed));
-    (live() && sizes.iter().all(|&n| n != 0)).then_some(sizes)
+    (silent::runs() && sizes.iter().all(|&n| n != 0)).then_some(sizes)
 }
+
+/// What the F9 overlay has to say of the internal resolution, at most 34
+/// letters: the size the title renders at and its part of the output where
+/// an upscaler of the layer's runs, why where one is asked for and does not,
+/// and nothing with the title's own (the layer does not know its size) or
+/// before either is known.
+pub fn overlay_text() -> Option<String> {
+    overlay_sizes().map(sizes_text).or_else(silent::short)
+}
+
+fn sizes_text([width, height, output, _]: [u32; 4]) -> String {
+    format!("{width}x{height}  /  {:.0}%", 100.0 * width as f32 / output as f32)
+}
+
 /// The jitter passed since the last report: x and y, least and most.
 static JITTER: Mutex<Option<[f32; 4]>> = Mutex::new(None);
 /// Diagnostics: the pre-exposure passed since the last report, least and
@@ -1317,6 +1355,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
     );
     // SAFETY: the title's slot for the context.
     unsafe { context.write(Box::into_raw(Box::new(ctx)).cast()) };
+    silent::context_made();
     code
 }
 
@@ -1434,12 +1473,13 @@ fn once_unknown(call: &str, kind: u64) {
     }
 }
 
-fn once_failed(what: &str, result: u32) {
+fn once_failed(step: Step, result: u32) {
     FAILED.fetch_add(1, Relaxed);
+    silent::failed(step, result);
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Relaxed) {
         tracing::error!(
-            what,
+            what = step.what(),
             result = %result_text(result),
             "DLSS: a call failed; the title's upscaled picture is not written (said once; counted)"
         );
@@ -1474,7 +1514,7 @@ fn make_feature(
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { (ngx.allocate)(&mut params) };
     if !succeeded(result) || params.is_null() {
-        once_failed("allocating a parameter map", result);
+        once_failed(Step::Parameters, result);
         return None;
     }
     let map = Map { params, layout: ngx.layout };
@@ -1530,7 +1570,7 @@ fn make_feature(
     if !succeeded(result) || handle.is_null() {
         // SAFETY: a map from `allocate`.
         unsafe { (ngx.destroy)(params) };
-        once_failed("creating the feature", result);
+        once_failed(Step::Create, result);
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
@@ -1803,7 +1843,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         frame_ms,
     );
     if let Some(fsr) = &ctx.fsr {
-        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+        let code = crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+        if code == FFX_OK {
+            silent::picture();
+        } else {
+            silent::failed(Step::Runtime, code);
+        }
+        return code;
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
@@ -1815,6 +1861,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
             SKIPPED.fetch_add(1, Relaxed);
+            silent::failed(Step::Resource, 0);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
                 tracing::warn!(
@@ -1933,6 +1980,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             None => {}
         }
         if succeeded(result) {
+            silent::picture();
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
@@ -1957,12 +2005,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 },
             );
         } else {
-            once_failed("evaluating", result);
+            once_failed(Step::Evaluate, result);
         }
         crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
     });
     if !ran {
         SKIPPED.fetch_add(1, Relaxed);
+        silent::failed(Step::List, 0);
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(
@@ -2012,7 +2061,13 @@ mod tests {
         assert_eq!(mip_bias_reading(f32::NAN, ours), R::Other);
     }
 
-    use super::{History, PRESET_K, PRESET_M, default_preset, parse_negate_jitter, parse_preset};
+    use super::{History, PRESET_K, PRESET_M, default_preset, parse_negate_jitter, parse_preset, sizes_text};
+
+    #[test]
+    fn the_overlay_has_the_size_the_title_renders_at_and_its_part() {
+        assert_eq!(sizes_text([1712, 960, 2560, 1440]), "1712x960  /  67%");
+        assert_eq!(sizes_text([2560, 1440, 2560, 1440]), "2560x1440  /  100%");
+    }
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;

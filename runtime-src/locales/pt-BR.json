@@ -571,6 +571,7 @@
         "status.taken_next_start": "Aplicado na próxima inicialização.",
         "status.texture_drop_inactive": "sem efeito: a escolha de banda do jogo não é a da camada nesta build",
         "status.upscaler_missing": "{0} ausente: {1}.",
+        "status.upscaler_silent": "{0} está selecionado, mas não funciona: {1}.",
         "status.waits_frame_reset": "Aguardando a reinicialização de quadros do jogo."
     }
 }

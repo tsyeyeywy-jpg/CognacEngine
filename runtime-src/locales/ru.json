@@ -569,6 +569,7 @@
     "status.taken_next_start": "Применится при следующем запуске.",
     "status.texture_drop_inactive": "не действует: выбор уровня текстур игры не совпал в этом билде",
     "status.upscaler_missing": "{0} не найден: {1}.",
+    "status.upscaler_silent": "Выбран {0}, но он не работает: {1}.",
     "status.waits_frame_reset": "Ожидает сброса кадра игрой."
   }
 }
