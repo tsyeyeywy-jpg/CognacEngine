@@ -290,16 +290,59 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
 /// then ranges refused (in the card's own memory) and their bytes; ranges
 /// dropped before the card buffer was made and their bytes; reads of title
-/// memory that faulted and went through the kernel; microseconds the
-/// feed's lock was held by announcements.
-static COUNTS: [AtomicU64; 2 * EVENTS + 6] = [const { AtomicU64::new(0) }; 2 * EVENTS + 6];
+/// memory that faulted and went through the kernel.
+static COUNTS: [AtomicU64; 2 * EVENTS + 5] = [const { AtomicU64::new(0) }; 2 * EVENTS + 5];
 const REFUSED: usize = 2 * EVENTS;
 const DROPPED: usize = 2 * EVENTS + 2;
 const FAULTED: usize = 2 * EVENTS + 4;
-const HELD_US: usize = 2 * EVENTS + 5;
 
+/// Only a diagnostics build says these ([`line`], a debug line), so only it
+/// counts them: a city frame announces up to 20,000 ranges, under the feed's
+/// lock.
 fn count(at: usize, n: u64) {
-    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    if cfg!(feature = "diagnostics") {
+        COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// Nanoseconds since the last frame line in which announcements held the
+/// feed's lock ([`HELD`]), and in which submissions waited for it
+/// ([`WAITED`]). Nanoseconds: most announcements hold it for less than a
+/// microsecond.
+static LOCK_NS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+const HELD: usize = 0;
+const WAITED: usize = 1;
+
+/// Whether the feed's lock is timed ([`LOCK_NS`]): in a diagnostics build,
+/// and in any build with the card's times on (`COGNAC_CARD_TIMES`), whose
+/// line says it ([`lie_line`]). Else nobody reads it, and no announcement
+/// reads the clock.
+fn timed() -> bool {
+    cfg!(feature = "diagnostics") || crate::cardzones::times()
+}
+
+/// A stretch of time to add to one of [`LOCK_NS`]; nothing, with no clock
+/// read, where it is not asked for.
+struct Stretch(Option<std::time::Instant>);
+
+impl Stretch {
+    fn begin(timed: bool) -> Stretch {
+        Stretch(timed.then(std::time::Instant::now))
+    }
+
+    fn end(self, sum: &AtomicU64) {
+        if let Some(since) = self.0 {
+            sum.fetch_add(since.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The feed's lock for a submission: its wait is timed ([`WAITED`]).
+fn feed_for_send() -> std::sync::MutexGuard<'static, Feed> {
+    let waited = Stretch::begin(timed());
+    let feed = feed();
+    waited.end(&LOCK_NS[WAITED]);
+    feed
 }
 
 /// Upload buffers made for the feed since the start: arenas, buffers of
@@ -649,7 +692,7 @@ pub fn written(address: usize, len: usize, event: Event) {
     let mut refused = false;
     loop {
         let mut feed = feed();
-        let held = std::time::Instant::now();
+        let held = Stretch::begin(timed());
         let Some(heap) = &feed.heap else {
             drop(feed);
             drop(made);
@@ -692,7 +735,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         drop(feed);
-        count(HELD_US, held.elapsed().as_micros() as u64);
+        held.end(&LOCK_NS[HELD]);
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -1620,11 +1663,12 @@ pub(crate) fn report(frames: f64) {
 
 /// For the frame line, when the heap is fed: per frame, the copies queued
 /// and their megabytes by [`Event`], the ranges refused and dropped, and
-/// the microseconds announcements held the feed's lock. (What the copy
-/// queue was sent, and the submissions put behind it: `crate::host`
-/// `copy_line`.)
+/// the microseconds announcements held the feed's lock and submissions
+/// waited for it. (What the copy queue was sent, and the submissions put
+/// behind it: `crate::host` `copy_line`.)
 pub(crate) fn line(frames: f64) {
-    let c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
+    let c: [u64; 2 * EVENTS + 5] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
+    let [held, waited] = LOCK_NS.each_ref().map(|ns| ns.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames);
     if !made() {
         return;
     }
@@ -1649,8 +1693,8 @@ pub(crate) fn line(frames: f64) {
          enqueue {:.1} ({:.2}), the material constants {:.1} \
          ({:.2}), the record pool {:.1} ({:.2}), views' instance lists {:.1} ({:.2}), writes of ours {:.1} ({:.2}); ranges refused in the card's own \
          memory {:.2} ({:.3} MB), dropped before \
-         the card buffer was made {:.2} ({:.3} MB); the feed's lock held by announcements {:.0} microseconds; reads of \
-         title memory that faulted {:.2}",
+         the card buffer was made {:.2} ({:.3} MB); the feed's lock held by announcements {held:.0} microseconds and \
+         waited for by submissions {waited:.0}; reads of title memory that faulted {:.2}",
         w.0,
         w.1,
         f.0,
@@ -1673,10 +1717,9 @@ pub(crate) fn line(frames: f64) {
         mb(c[REFUSED + 1]),
         n(c[DROPPED]),
         mb(c[DROPPED + 1]),
-        n(c[HELD_US]),
         n(c[FAULTED]),
     );
-    lie_line(frames);
+    lie_line(frames, held, waited);
 }
 
 /// How the copies of the sends since the last line lie in the card buffer
@@ -1725,14 +1768,17 @@ fn lie(queued: &[Queued]) {
     }
 }
 
-/// Behind [`line`], where sends were counted ([`lie`]).
-fn lie_line(frames: f64) {
+/// Behind [`line`], where sends were counted ([`lie`]); with the
+/// microseconds a frame the feed's lock was held by announcements and
+/// waited for by submissions, the measure of what copying the bytes outside
+/// it could save.
+fn lie_line(frames: f64, held: f64, waited: f64) {
     let c = LIE.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
     if c[0] == 0.0 {
         return;
     }
     tracing::info!(
-        "the fed graphics heap's copies by where they lie (COGNAC_CARD_TIMES), per frame: {:.1} sends of {:.1} copies; sorted by where they go in their send, each against the furthest byte those before it reach: {:.1} begin          before it, {:.1} at it ({:.1} of them with their upload pieces touching too), {:.1} within {LIE_NEAR} bytes          behind it ({:.0} bytes between), {:.1} within {LIE_CLOSE} ({:.1} KB between), {:.1} further; the first of          each send and those further make {:.1} blocks",
+        "the fed graphics heap's copies by where they lie (COGNAC_CARD_TIMES), per frame: {:.1} sends of {:.1} copies; sorted by where they go in their send, each against the furthest byte those before it reach: {:.1} begin          before it, {:.1} at it ({:.1} of them with their upload pieces touching too), {:.1} within {LIE_NEAR} bytes          behind it ({:.0} bytes between), {:.1} within {LIE_CLOSE} ({:.1} KB between), {:.1} further; the first of          each send and those further make {:.1} blocks; the feed's lock held by announcements {held:.0} us, waited for by submissions {waited:.0} us",
         c[0],
         c[1],
         c[2],
@@ -1771,7 +1817,7 @@ fn take_queued_pieces<T>(
 /// can batch them with disjoint `small_send` copies in one `copy_send` call.
 pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     let (queued, buffer) = {
-        let mut feed = feed();
+        let mut feed = feed_for_send();
         QUEUED.store(false, Ordering::Release);
         if feed.queued.is_empty() {
             return None;
@@ -1793,7 +1839,7 @@ pub(crate) fn take_for_send(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)
 /// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
     let (queued, buffer) = {
-        let mut feed = feed();
+        let mut feed = feed_for_send();
         QUEUED.store(false, Ordering::Release);
         if feed.queued.is_empty() {
             return;
@@ -1892,6 +1938,26 @@ mod tests {
             assert_eq!(got, expected, "from={from} to={to} skip={skip:?}");
             assert_eq!(got_into, expected);
         }
+    }
+
+    /// The sum is in nanoseconds (holds of under a microsecond each add
+    /// up), and a stretch not asked for adds nothing.
+    #[test]
+    fn the_locks_time_adds_up_in_nanoseconds_and_only_where_it_is_asked_for() {
+        let sum = AtomicU64::new(0);
+        Stretch::begin(false).end(&sum);
+        assert_eq!(sum.load(Ordering::Relaxed), 0);
+        assert!(Stretch::begin(false).0.is_none(), "no clock read");
+        let began = std::time::Instant::now();
+        for _ in 0..1000 {
+            let stretch = Stretch::begin(true);
+            std::hint::black_box(&stretch);
+            stretch.end(&sum);
+        }
+        let most = began.elapsed().as_nanos() as u64;
+        let sum = sum.load(Ordering::Relaxed);
+        // (A clock of 100 ns steps: a thousand short stretches show some.)
+        assert!(sum > 0 && sum <= most, "{sum} ns of {most}");
     }
 
     #[test]
