@@ -8,13 +8,18 @@
 the existing installation:
 
     user files      user.env, user.ps1, controls.ini, options.ini, game-dir.txt, cognac-settings.json: copied
-    data\\           saves and the game's settings: copied (the two installations then go their own ways)
+    data\\           saves and the game's settings: copied (the two installations then go their own ways), all or
+                    nothing: into data.adopting first, which becomes data when every file of it matches. A new folder
+                    that was played already keeps its own: two sets of saves are never mixed
     mods\\, profiles\\                          copied
     bin\\<component>  DLSS, D3D12 Agility, FSR, XeSS, Streamline, ... as installed there: copied
     cache\\          the translated shaders, the compiled pipelines' blobs and the converted images never change once
                     written (each is written under a temporary name and renamed): hard links, no space taken. The
                     lists the runtime appends to are copied. The decoded storage cache (cache\\dstorage) is made for one
                     build of the program and written in place: left out, the runtime makes it again.
+
+--from may also be a runtime 1.3.1.5 of the former name, VictoriaEngine (the folder `runtime` of its launcher). Of its
+victoria-settings.json the new cognac-settings.json takes the values the new package starts with; the rest is named.
 
 The existing installation is only read. Nothing that is already in the new folder is replaced, except the files the new
 package ships as plain defaults and the old one has a user's version of (cognac-settings.json, options.ini,
@@ -28,6 +33,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -46,6 +52,11 @@ BLOB_PREFIX = "blobs-"
 APPENDED = ("created-pipelines.bin", "created-shaders.bin", "drawn-pipelines.txt", "quad-pipelines.txt", "warm-bad.txt")
 
 
+# A runtime of the former name (VictoriaEngine 1.3.1.5): its settings file has the keys of cognac-settings.json.
+FORMER_SETTINGS = "victoria-settings.json"
+STAGED = "data.adopting"
+
+
 class Refused(Exception):
     """The two folders cannot be used (the text is for the user)."""
 
@@ -57,7 +68,12 @@ def sha256(path: Path) -> str:
 
 def check(source: Path, target: Path) -> tuple[Path, Path]:
     source, target = source.resolve(), target.resolve()
-    if not (source / "bin").is_dir() or not ((source / "cognac-runtime.json").is_file() or (source / "cache").is_dir()):
+    if not (source / "bin").is_dir() and (source / "runtime" / "bin").is_dir():
+        source = source / "runtime"         # the launcher's folder was named: its runtime is meant
+    if not (target / "bin").is_dir() and (target / "runtime" / "bin").is_dir():
+        target = target / "runtime"
+    if not (source / "bin").is_dir() or not ((source / "cognac-runtime.json").is_file() or (source / "cache").is_dir()
+                                             or (source / "victoria-runtime.json").is_file()):
         raise Refused(f"{source} is not a Cognac installation (no bin, cognac-runtime.json or cache)")
     if not (target / "bin" / "Cognac.exe").is_file() or not (target / "cognac-runtime.json").is_file():
         raise Refused(f"{target} holds no Cognac runtime yet (bin\\Cognac.exe, cognac-runtime.json)")
@@ -87,6 +103,8 @@ class Plan:
         self.kept: list[str] = []
         self.left_out: list[str] = []
         self.shipped: list[Path] = []
+        self.texts: list[tuple[bytes, Path]] = []       # files written with what is said here
+        self.staged: list[tuple[Path, Path]] = []       # folders that take their name when every file of them is right
 
     def file(self, kind: str, source: Path, target: Path) -> None:
         if target.exists():
@@ -94,7 +112,8 @@ class Plan:
         else:
             self.steps.append((kind, source, target))
 
-    def tree(self, kind: str, source: Path, target: Path) -> None:
+    def tree(self, kind: str, source: Path, target: Path, fresh: bool = False) -> None:
+        """Every file below source; with `fresh` also those target has already (a folder made anew)."""
         if not source.is_dir():
             return
         stack = [source]
@@ -108,7 +127,10 @@ class Plan:
                         stack.append(Path(entry.path))
                     elif not entry.name.endswith(".tmp") and not entry.name.startswith(".tmp-"):
                         path = Path(entry.path)
-                        self.file(kind, path, target / path.relative_to(source))
+                        if fresh:
+                            self.steps.append((kind, path, target / path.relative_to(source)))
+                        else:
+                            self.file(kind, path, target / path.relative_to(source))
 
     def totals(self) -> dict:
         result = {"copy": [0, 0], "link": [0, 0]}
@@ -116,6 +138,64 @@ class Plan:
             result[kind][0] += 1
             result[kind][1] += source.stat().st_size
         return {kind: {"files": count, "bytes": size} for kind, (count, size) in result.items()}
+
+
+def allowed_values(target: Path) -> dict[str, list[str]]:
+    """{key: [values]} of the new package's bin\\launch.ps1, which stops a start at any other value."""
+    try:
+        text = (target / "bin" / "launch.ps1").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    table = re.search(r"\$allowed = @\{(.*?)\n\s*\}", text, re.S)
+    return {key: values.split("|") for key, values in re.findall(r"(\w+)='([^']*)'", table.group(1))} if table else {}
+
+
+def former_settings(plan: Plan, source: Path, target: Path) -> None:
+    """The settings of a runtime of the former name: the new package's file with the player's values the new package
+    starts with. A value it does not take keeps the new default and is named; a file the player never changed (its
+    hash is in the old package's list) leaves the new defaults as they are."""
+    if (target / "cognac-settings.json.shipped").is_file():
+        plan.kept.append(str(target / "cognac-settings.json"))      # taken over before: the new folder's own by now
+        return
+    try:
+        raw = (source / FORMER_SETTINGS).read_bytes()
+        theirs = json.loads(raw.decode("utf-8-sig"))
+        ours = json.loads((target / "cognac-settings.json").read_bytes().decode("utf-8-sig"))
+        if not isinstance(theirs, dict) or not isinstance(ours, dict):
+            raise ValueError("no settings in it")
+    except (OSError, ValueError) as err:
+        plan.left_out.append(f"{FORMER_SETTINGS} (cannot be read: {err}); the new defaults stay")
+        return
+    try:
+        listed = (source / "SHA256SUMS.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        listed = ""
+    if re.search(rf"(?im)^{hashlib.sha256(raw).hexdigest()}[ \t]+\*?{re.escape(FORMER_SETTINGS)}\s*$", listed):
+        plan.left_out.append(f"{FORMER_SETTINGS} (never changed since it was installed: the new defaults stay)")
+        return
+    allowed, merged, refused = allowed_values(target), dict(ours), []
+    for key, value in theirs.items():
+        if key in ours and isinstance(value, str) and value in allowed.get(key, ()):
+            merged[key] = value
+        elif value != ours.get(key):
+            refused.append(f"{key}={value}")
+    if refused:
+        plan.left_out.append(f"{FORMER_SETTINGS}: " + ", ".join(refused) + " (the new runtime does not take it: its own "
+                             "default stays)")
+    if merged != ours:
+        plan.shipped.append(target / "cognac-settings.json")
+        plan.texts.append(((json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+                           target / "cognac-settings.json"))
+
+
+def played(source: Path, target: Path) -> bool:
+    """Whether target holds a save file that source does not hold just so: the new folder went its own way."""
+    for path in target.rglob("*"):
+        if path.is_file():
+            other = source / path.relative_to(target)
+            if not other.is_file() or other.stat().st_size != path.stat().st_size or sha256(other) != sha256(path):
+                return True
+    return False
 
 
 def make_plan(source: Path, target: Path, saves=True, mods=True, components=True, cache=True, copy_cache=False) -> Plan:
@@ -126,13 +206,25 @@ def make_plan(source: Path, target: Path, saves=True, mods=True, components=True
     for name in DEFAULTED_FILES:
         if not (source / name).is_file():
             continue
-        if (target / name).is_file() and sha256(source / name) != sha256(target / name):
+        if (target / name).is_file() and (target / (name + ".shipped")).is_file():
+            plan.kept.append(str(target / name))        # taken over before: the new folder's own by now
+        elif (target / name).is_file() and sha256(source / name) != sha256(target / name):
             plan.shipped.append(target / name)
             plan.steps.append(("copy", source / name, target / name))
         else:
             plan.file("copy", source / name, target / name)
-    if saves:
-        plan.tree("copy", source / "data", target / "data")
+    if (source / FORMER_SETTINGS).is_file() and not (source / "cognac-settings.json").is_file():
+        former_settings(plan, source, target)
+    if saves and (source / "data").is_dir():
+        here = target / "data"
+        if not any(path.is_file() for path in here.rglob("*")):
+            plan.tree("copy", source / "data", target / STAGED, fresh=True)
+            plan.staged.append((target / STAGED, here))
+        elif played(source / "data", here):
+            plan.left_out.append("data (the new folder has saves of its own: two sets of saves are never mixed; move "
+                                 "its data folder away first to take the old one's again)")
+        else:
+            plan.tree("copy", source / "data", here)
     if mods:
         for name in USER_DIRS:
             plan.tree("copy", source / name, target / name)
@@ -163,10 +255,21 @@ def make_plan(source: Path, target: Path, saves=True, mods=True, components=True
     return plan
 
 
-def carry_out(plan: Plan, workers: int = 8, say=print) -> dict:
-    """Does the steps. Returns {failed: [...], made: n}. A link that cannot be made is copied instead."""
+def carry_out(plan: Plan, workers: int = 8, say=print, progress=None) -> dict:
+    """Does the steps. Returns {failed: [...], made: n}. A link that cannot be made is copied instead. `progress` (done,
+    total, None) is called from time to time; what it raises ends the work (what is copied already stays, and the next
+    run goes on from there: no file has its name before it is whole)."""
+    for staged, _final in plan.staged:
+        shutil.rmtree(staged, ignore_errors=True)       # of a run cut short: made anew from the installation
     for path in plan.shipped:
-        os.replace(path, path.with_name(path.name + ".shipped"))
+        shutil.copy2(path, path.with_name(path.name + ".shipped"))
+    for data, path in plan.texts:
+        part = path.with_name(path.name + ".adopt-part")
+        with open(part, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(part, path)
     folders = sorted({target.parent for _kind, _source, target in plan.steps})
     for folder in folders:
         folder.mkdir(parents=True, exist_ok=True)
@@ -183,9 +286,14 @@ def carry_out(plan: Plan, workers: int = 8, say=print) -> dict:
                 except OSError:
                     shutil.copy2(source, target)
                     return "copied"
-            shutil.copy2(source, target)
-            if os.path.getsize(source) != os.path.getsize(target):
+            part = target.with_name(target.name + ".adopt-part")     # a copy cut short never has the file's name
+            shutil.copy2(source, part)
+            if os.path.getsize(source) != os.path.getsize(part):
                 raise OSError("the copy has another size")
+            if STAGED in target.parts:          # saves: on the disk before anything says they are taken over
+                with open(part, "r+b") as stream:
+                    os.fsync(stream.fileno())
+            os.replace(part, target)
         except OSError as err:
             return f"{source}: {err.strerror or err}"
         return None
@@ -198,6 +306,12 @@ def carry_out(plan: Plan, workers: int = 8, say=print) -> dict:
                 copied_instead += 1
             elif answer:
                 failed.append(answer)
+            if progress is not None and not done % 16:
+                try:
+                    progress(done, len(plan.steps), None)
+                except BaseException:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                    raise
             if time.monotonic() - shown > 5:
                 shown = time.monotonic()
                 say(f"  {done} of {len(plan.steps)}")
@@ -222,6 +336,26 @@ def verify(plan: Plan, sample: int = 400) -> list[str]:
         if not os.path.samefile(source, target) and sha256(source) != sha256(target):
             problems.append(f"{target}: neither the same file nor the same content")
     return problems
+
+
+def finish(plan: Plan, problems: list[str]) -> list[str]:
+    """Gives the staged folders their names, each only when nothing in it failed. Returns what is wrong with them."""
+    out, failed = [], {line.partition(": ")[0] for line in problems}
+    for staged, final in plan.staged:
+        if failed and any(str(path) in failed for _kind, source, target in plan.steps if staged in target.parents
+                          for path in (source, target)):
+            out.append(f"{final}: not made, because files of it could not be copied (they are named above). The old installation is as it was: run this again")
+            continue
+        try:
+            if final.is_dir():          # folders without a file in them: checked when the plan was made
+                for folder in sorted((p for p in final.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+                    folder.rmdir()
+                final.rmdir()
+            if staged.is_dir():
+                os.replace(staged, final)
+        except OSError as err:
+            out.append(f"{final}: {err.strerror or err}. The copy is whole in {staged}: give it the name data")
+    return out
 
 
 def main(argv=None) -> int:
@@ -261,6 +395,7 @@ def main(argv=None) -> int:
         return 2
     result = carry_out(plan)
     problems = result["failed"] + verify(plan)
+    problems += finish(plan, problems)
     report = {"from": str(source), "to": str(target), "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "totals": totals,
               "kept": len(plan.kept), "left_out": plan.left_out, "shipped": [str(p) for p in plan.shipped],
               "copied_instead_of_linked": result["copied_instead_of_linked"], "problems": problems}

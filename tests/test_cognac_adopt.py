@@ -7,7 +7,9 @@ Two small made-up installations in the temp folder. Checked: saves, mods, user f
 and blobs are hard links (the same file, no space) while the appended lists are copies, so a list written in one
 installation never shows in the other; the decoded storage cache is left out; nothing the new folder has is replaced
 except its plain defaults, which stay beside it; the existing installation is byte for byte what it was; a running
-game, the same folder twice and a folder without a runtime are refused.
+game, the same folder twice and a folder without a runtime are refused. Saves are all or nothing: two sets are never
+mixed (the runtime opens the highest version of a save and deletes the others), and a run cut short leaves none of them
+under their name. The way from a runtime of the former name is in test_cognac_from_130.py.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -122,6 +125,73 @@ class Adopt(unittest.TestCase):
         after = contents(self.new)
         self.assertEqual(self.run_tool()[0], 0)
         self.assertEqual(contents(self.new), after)
+
+    def test_two_sets_of_saves_are_never_mixed(self):
+        # As the runtime keeps them: a new version of a save beside the old one, then the old one deleted.
+        slot = "data/7952987A/saves/u/c/SGTA50000~0011223344556677"
+        (self.old / "data/7952987A/save.bin").unlink()
+        lay(self.old, {f"{slot}/v5/0": b"old, chapter 5", f"{slot}/v5/manifest": b"m5"})
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual((self.new / slot / "v5" / "0").read_bytes(), b"old, chapter 5")
+        for root, version, words in ((self.old, "v12", b"old, chapter 6"), (self.new, "v9", b"NEW, chapter 20")):
+            for path in (root / slot / "v5").iterdir():
+                path.unlink()
+            (root / slot / "v5").rmdir()
+            lay(root, {f"{slot}/{version}/0": words, f"{slot}/{version}/manifest": b"m"})
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual([p.name for p in (self.new / slot).iterdir()], ["v9"])
+        self.assertIn("never mixed", text)
+
+    def test_settings_changed_in_the_new_folder_stay(self):
+        self.assertEqual(self.run_tool()[0], 0)
+        (self.new / "cognac-settings.json").write_bytes(b'{"profile": "mine by now"}')
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual((self.new / "cognac-settings.json").read_bytes(), b'{"profile": "mine by now"}')
+        self.assertEqual((self.new / "cognac-settings.json.shipped").read_bytes(), NEW["cognac-settings.json"])
+
+    def test_a_run_cut_short_leaves_no_saves_and_no_half_file(self):
+        lay(self.old, {f"data/7952987A/saves/{n}": b"save %d" % n for n in range(40)})
+        source, target = adopt.check(self.old, self.new)
+
+        def cut(done, total, text):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            adopt.carry_out(adopt.make_plan(source, target), workers=2, say=lambda *_: None, progress=cut)
+        self.assertFalse((self.new / "data").exists(), "saves only under the folder's working name")
+        (self.new / adopt.STAGED / "7952987A/saves/7").parent.mkdir(parents=True, exist_ok=True)
+        (self.new / adopt.STAGED / "7952987A/saves/7").write_bytes(b"sa")           # what a power cut leaves
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual({p.name: p.read_bytes() for p in (self.new / "data/7952987A/saves").iterdir()},
+                         {str(n): b"save %d" % n for n in range(40)})
+        self.assertFalse((self.new / adopt.STAGED).exists())
+        self.assertFalse([p for p in self.new.rglob("*") if p.name.endswith(".adopt-part")])
+
+    def test_saves_that_could_not_all_be_copied_do_not_take_their_name(self):
+        real = adopt.shutil.copy2
+
+        def copy2(source, target, **kw):
+            if Path(source).name == "save.bin":
+                raise OSError(5, "a bad sector")
+            return real(source, target, **kw)
+
+        with unittest.mock.patch.object(adopt.shutil, "copy2", copy2):
+            code, text = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertFalse((self.new / "data").exists())
+        self.assertIn("a bad sector", text)
+        self.assertEqual(contents(self.old), self.before)
+
+    def test_the_launchers_folders_may_be_named(self):
+        home = self.old.parent / "Cognac 1.5.0"
+        home.mkdir()
+        self.old = self.old.rename(home / "runtime").parent
+        before, self.new = contents(self.old), self.new.parent
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual((self.new / "runtime/data/7952987A/save.bin").read_bytes(), b"a save")
+        self.assertEqual(contents(self.old), before)
 
     def test_what_is_refused(self):
         code, text = self.run_tool("--to", str(self.old))
