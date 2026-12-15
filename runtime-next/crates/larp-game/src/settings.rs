@@ -63,6 +63,13 @@ pub enum Target {
     /// The levels below the title's choice every streamed texture is asked
     /// for (`larp_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
+    /// The least anisotropy of the title's anisotropic heap samplers
+    /// (`larp_gpu::sampler::ask_anisotropy`): 0 the title's own, else 2 to 16.
+    Anisotropy,
+    /// The title's plain trilinear heap samplers of repeating textures given
+    /// that anisotropy too (`larp_gpu::sampler::ask_anisotropy_all`): 0 off,
+    /// 1 on.
+    AnisotropyAll,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -112,6 +119,8 @@ impl Target {
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
+            Target::Anisotropy => Some("the title's own"),
+            Target::AnisotropyAll => Some("off"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -140,6 +149,8 @@ impl Target {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -609,6 +620,28 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_TEXTURE_DETAIL"),
     },
     Setting {
+        key: "anisotropy",
+        page: Page::Picture,
+        label: "Anisotropic filtering",
+        about: "The least anisotropy where the title filters anisotropically (roads, walls at a slant): sharper far away. Shadows are left alone.",
+        target: Target::Anisotropy,
+        choices: &[c("game", 0.0), c("8x", 8.0), c("16x", 16.0)],
+        when: When::Start("heap samplers are made as the title writes them, the most at its start"),
+        env: Some("LARP_ANISOTROPY"),
+    },
+    // Off by default: not seen in the game yet. The plan is at
+    // `larp_gpu::sampler`'s `ALL`.
+    Setting {
+        key: "anisotropy_all",
+        page: Page::Picture,
+        label: "Anisotropy for all surfaces",
+        about: "Experimental. Repeating textures the title filters without anisotropy get it too, at more GPU cost. Needs the option above at 8x or 16x.",
+        target: Target::AnisotropyAll,
+        choices: SWITCH,
+        when: When::Start("heap samplers are made as the title writes them, the most at its start"),
+        env: None,
+    },
+    Setting {
         key: "depth_of_field",
         page: Page::Picture,
         label: "Depth of field",
@@ -1053,6 +1086,25 @@ mod tests {
             assert_eq!(choice.text.parse::<f64>().unwrap(), choice.value);
         }
         assert!(SETTINGS.iter().all(|s| !s.ini_only()));
+    }
+
+    #[test]
+    fn anisotropy_is_read_at_the_start_and_for_all_surfaces_off_by_default() {
+        let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no option"));
+        let (all, strength) = (row("anisotropy_all"), row("anisotropy"));
+        assert_eq!((strength.target, strength.env), (Target::Anisotropy, Some("LARP_ANISOTROPY")));
+        assert_eq!(strength.choices, [c("game", 0.0), c("8x", 8.0), c("16x", 16.0)]);
+        assert_eq!(strength.target.layer_default(), Some("the title's own"));
+        assert_eq!((all.target, all.env), (Target::AnisotropyAll, None));
+        assert_eq!(all.choices, SWITCH);
+        assert_eq!(all.target.layer_default(), Some("off"));
+        assert_eq!(all.when, strength.when);
+        assert!(all.about.starts_with("Experimental"));
+        for s in [strength, all] {
+            assert!(matches!(s.when, When::Start(_)), "{}", s.key);
+            assert!(!s.target.in_block() && !s.at_launch() && !s.ini_only(), "{}", s.key);
+            assert!(s.label.len() < 32 && lines(s.about, 74) <= 2, "{}: {}", s.key, s.about);
+        }
     }
 
     #[test]

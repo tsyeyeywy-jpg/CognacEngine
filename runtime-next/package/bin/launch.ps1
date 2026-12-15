@@ -4,7 +4,7 @@
 # Same switches, same cognac-settings.json, same "@leonida" lines as the stable package's bin\launch.ps1, with what
 # differs for this runtime said where it is done:
 #   - bin\Cognac.exe here reads LARP_* names; it takes the COGNAC_* names set below itself (apps/larp/src/cognac.rs)
-#     and says in its log which ones it has no reader for (COGNAC_ANISOTROPY, COGNAC_CITY_FPS, ...).
+#     and says in its log which ones it has no reader for (COGNAC_CITY_FPS, COGNAC_CITY_NATIVE_MATH, ...).
 #   - The title's options go to data\<title id>\settings.ini (VODKA has one settings file, no settings-ab.ini), from
 #     tools\presets\<profile>.ini in VODKA's key names, with the lines of user-settings.ini (yours, optional) last.
 #   - Frame Warp, Neural Rendering, Ray Reconstruction and the rain fix are keys of that file in VODKA, not

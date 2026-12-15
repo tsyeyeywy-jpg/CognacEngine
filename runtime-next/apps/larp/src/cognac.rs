@@ -44,9 +44,8 @@ const OWN: &str = "LARP_";
 /// the launcher's feature table and the archived runs) that VODKA v0.7.4 has
 /// no reader for, checked name by name against this tree: they are not made
 /// into `LARP_*` variables.
-const UNREAD: [&str; 28] = [
+const UNREAD: [&str; 27] = [
     "AGILITY",
-    "ANISOTROPY",
     "BARRIER_DEDUP",
     "CITY_DETAIL",
     "CITY_FPS",
@@ -451,8 +450,8 @@ mod tests {
                 ("COGNAC_CONTROLS", "mnk"),
                 ("COGNAC_MFG_UNLOCKER", "0"),
                 ("COGNAC_FRAME_TIMES", r"D:\next\logs\frames.csv"),
-                // No reader in VODKA v0.7.4.
                 ("COGNAC_ANISOTROPY", "16x"),
+                // No reader in VODKA v0.7.4.
                 ("COGNAC_CITY_DETAIL", "1"),
                 ("COGNAC_CITY_FPS", "ab"),
                 ("COGNAC_CITY_NATIVE_MATH", "1"),
@@ -470,6 +469,7 @@ mod tests {
         assert_eq!(
             set(&plan),
             [
+                ("LARP_ANISOTROPY", "16x".to_owned()),
                 ("LARP_CACHE_DIR", r"D:\next\cache".to_owned()),
                 ("LARP_DATA_DIR", r"D:\next\data".to_owned()),
                 ("LARP_DISPLAY_MODE", "borderless".to_owned()),
@@ -493,7 +493,6 @@ mod tests {
         assert_eq!(
             plan.unread,
             [
-                "COGNAC_ANISOTROPY",
                 "COGNAC_CITY_DETAIL",
                 "COGNAC_CITY_FPS",
                 "COGNAC_CITY_NATIVE_MATH",

@@ -206,6 +206,15 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
+/// LARP_ANISOTROPY: the choice by its text (`16x`), or a number: 0 the
+/// title's own, else 2 to 16.
+fn parse_anisotropy_env(text: &str) -> Option<f64> {
+    match text.trim().trim_end_matches(['x', 'X']) {
+        t if t.eq_ignore_ascii_case("game") || t.eq_ignore_ascii_case("off") => Some(0.0),
+        t => t.parse::<f64>().ok().filter(|v| *v == 0.0 || (2.0..=16.0).contains(v)),
+    }
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -268,7 +277,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
+        Target::Anisotropy => parse_anisotropy_env(&text),
+        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr | Target::AnisotropyAll => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -322,6 +332,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::Anisotropy => larp_gpu::sampler::ask_anisotropy(value.unwrap_or(0.0) as u32),
+        Target::AnisotropyAll => larp_gpu::sampler::ask_anisotropy_all(value == Some(1.0)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
@@ -364,6 +376,8 @@ fn ours_status(target: Target) -> String {
         Target::NeuralRendering | Target::NeuralRenderingScale => larp_gpu::dlss::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
+        Target::Anisotropy => larp_gpu::sampler::anisotropy_status(),
+        Target::AnisotropyAll => larp_gpu::sampler::anisotropy_all_status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
@@ -789,6 +803,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -831,6 +847,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1160,10 +1178,14 @@ pub unsafe fn updating(manager: usize) {
 /// the update commits the change in the same frame. A change of the
 /// restart list needs no update (`larp_game::settings::When::Reset`).
 ///
+/// The census of the title's samplers (`larp_gpu::sampler::frame_passed`)
+/// counts the frames here too, for its one line.
+///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    larp_gpu::sampler::frame_passed();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1416,6 +1438,40 @@ mod tests {
         press(TOGGLE);
         assert_eq!(first_person_fov(), Some(91.0));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn anisotropy_takes_a_choice_or_a_number_and_a_new_file_leaves_the_titles() {
+        for (text, value) in [
+            ("16x", 16.0), ("8X", 8.0), (" 16 ", 16.0), ("4", 4.0), ("2x", 2.0), ("0", 0.0), ("game", 0.0), ("off", 0.0),
+        ] {
+            assert_eq!(parse_anisotropy_env(text), Some(value), "{text}");
+        }
+        for text in ["", "x", "1", "1x", "17", "32x", "-8", "high", "NaN", "inf"] {
+            assert_eq!(parse_anisotropy_env(text), None, "{text}");
+        }
+        let strength = SETTINGS.iter().find(|s| s.key == "anisotropy").unwrap();
+        for (text, pick) in [("default", None), ("game", Some(0)), ("8x", Some(1)), ("16x", Some(2)), ("16", Some(2))] {
+            assert_eq!(parse(strength, text), Some(pick), "{text}");
+        }
+        assert_eq!(parse(strength, "4x"), None);
+        // A settings file made new: the title's own samplers.
+        let file = file::File::parse(&file::default_text());
+        for key in ["anisotropy", "anisotropy_all"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
+            assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
+        }
+        // The environment wins over the file.
+        let file = file::File::parse("[picture]\nanisotropy = 8x\nanisotropy_all = on\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let strength = opts.iter_mut().find(|o| o.def.target == Target::Anisotropy).unwrap();
+        strength.env = None;
+        assert_eq!(strength.written(), Some(8.0));
+        strength.env = Some(("16x".to_owned(), 16.0));
+        assert_eq!(strength.written(), Some(16.0));
+        let all = opts.iter().find(|o| o.def.target == Target::AnisotropyAll).unwrap();
+        assert_eq!((all.written(), all.def.env), (Some(1.0), None));
     }
 
     #[test]

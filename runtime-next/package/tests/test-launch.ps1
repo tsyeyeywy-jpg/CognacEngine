@@ -99,7 +99,7 @@ Check 'default start: the dummy was started as run <title> --execute --console s
 foreach ($want in "COGNAC_CACHE_DIR=$(Join-Path $pkg 'cache')", "COGNAC_DATA_DIR=$(Join-Path $pkg 'data')", "COGNAC_DLSS_PATH=$(Join-Path $pkg 'bin\dlss')", 'COGNAC_RESOLUTION=2560x1440', 'COGNAC_UPSCALER=dlss', 'COGNAC_UPSCALER_SCALE=0.667', 'COGNAC_DLSS_PRESET=K', 'COGNAC_SHARPENING=0.4', 'COGNAC_ANISOTROPY=16x', 'COGNAC_FRAME_GENERATION=off', 'COGNAC_TEXTURE_DETAIL=0', 'COGNAC_DISPLAY_MODE=borderless', 'COGNAC_FRAME_RATE=120', 'COGNAC_WARM_MANIFEST=1', 'COGNAC_CONTROLS=mnk', 'NO_COLOR=1') {
     Check "default start: $want" ($r.env -contains $want)
 }
-foreach ($never in 'COGNAC_FRAME_WARP=', 'COGNAC_NEURAL_RENDERING=', 'COGNAC_RR=', 'COGNAC_SAFE_MODE=', 'COGNAC_SUBRENDER_WORKERS=', 'COGNAC_FRAME_GENERATOR=', 'COGNAC_MFG_UNLOCKER=', 'COGNAC_PRELOAD=', 'COGNAC_CITY_FPS=', 'LARP_', 'VICTORIA_') {
+foreach ($never in 'COGNAC_FRAME_WARP=', 'COGNAC_NEURAL_RENDERING=', 'COGNAC_RR=', 'COGNAC_SAFE_MODE=', 'COGNAC_SUBRENDER_WORKERS=', 'COGNAC_FRAME_GENERATOR=', 'COGNAC_MFG_UNLOCKER=', 'COGNAC_PRELOAD=', 'COGNAC_CITY_FPS=', 'COGNAC_MIP_BIAS=', 'LARP_', 'VICTORIA_') {
     Check "default start: no $never" (-not @($r.env | Where-Object { $_.StartsWith($never) }).Count)
 }
 Check 'default start: settings.ini holds the Metro preset in VODKA key names' ((Last 'lod_scale') -eq '0.75' -and (Last 'tex_lod_scale_buildings') -eq '1.5' -and (Last 'vehicle_max_texture_quality') -eq 'ultra')
