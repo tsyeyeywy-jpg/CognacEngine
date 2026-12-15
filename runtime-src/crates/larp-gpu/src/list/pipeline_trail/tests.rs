@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
-use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -425,15 +425,14 @@ fn a_freed_host_pipeline_is_noted() {
 
 /// The fault of 2026-12-15 over again, with a list that stands in for the
 /// driver's: a read of address 0x207 inside `SetPipelineState`. In a process
-/// of its own, as the fault ends it.
+/// of its own, as the fault ends it, and with the heap and the standard
+/// error's lock in another thread's hands: the report needs neither.
 #[test]
 fn a_fault_inside_the_call_is_reported_with_the_pipeline() {
     const CHILD: &str = "COGNAC_PIPELINE_TRAIL_TEST_FAULTS";
     const NAME: &str = "[compute 00000000000000d4]";
-    /// What the child ends with behind its report.
-    const ENDED: i32 = 77;
     if std::env::var_os(CHILD).is_some() {
-        fault(NAME, ENDED as u32);
+        fault(NAME);
     }
     let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
         .args([
@@ -446,32 +445,45 @@ fn a_fault_inside_the_call_is_reported_with_the_pipeline() {
         .output()
         .expect("the test binary started again");
     let text = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(ENDED), "{text}{}", String::from_utf8_lossy(&out.stdout));
+    let code = out.status.code();
+    assert_ne!(code, Some(STUCK as i32), "the report waits for the heap or the standard error's lock:\n{text}");
+    assert_eq!(code, Some(ENDED as i32), "{text}{}", String::from_utf8_lossy(&out.stdout));
     let own = text.lines().find(|line| line.contains(" is inside SetPipelineState with "));
     let own = own.unwrap_or_else(|| panic!("no report:\n{text}"));
     assert!(own.starts_with("  this thread (") && own.contains(NAME) && own.contains("not released since"), "{text}");
     assert!(text.contains("  host pipelines the layer released in this run: 0"), "{text}");
 }
 
-/// Faults inside `SetPipelineState`. Never returns: a handler behind the one
-/// under test ends the process, so Windows has no crash to report.
-fn fault(name: &str, code: u32) -> ! {
-    use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
+/// What the process that faults ends with: behind the report, or because
+/// none came.
+const ENDED: u32 = 77;
+const STUCK: u32 = 78;
+
+/// Ends the process at once, so that Windows has no crash to report.
+fn end(code: u32) {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-    static CODE: AtomicU32 = AtomicU32::new(0);
-    unsafe extern "system" fn end(_info: *mut EXCEPTION_POINTERS) -> i32 {
-        // SAFETY: ends this process.
-        unsafe { TerminateProcess(GetCurrentProcess(), CODE.load(Relaxed)) };
+    // SAFETY: ends this process.
+    unsafe { TerminateProcess(GetCurrentProcess(), code) };
+}
+
+/// Faults inside `SetPipelineState`. Never returns: a handler behind the one
+/// under test ends the process.
+fn fault(name: &str) -> ! {
+    use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
+    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
+    unsafe extern "system" fn after(_info: *mut EXCEPTION_POINTERS) -> i32 {
+        end(ENDED);
         0
     }
-    let faults = Arc::new(AtomicBool::new(false));
-    let list = list({
-        let faults = Arc::clone(&faults);
-        move |_| {
-            if faults.load(Relaxed) {
-                // SAFETY: none. Nothing is mapped there, which is the point.
-                std::hint::black_box(unsafe { std::ptr::without_provenance::<u8>(0x207).read_volatile() });
+    static FAULTS: AtomicBool = AtomicBool::new(false);
+    static HELD: AtomicBool = AtomicBool::new(false);
+    let list = list(|_| {
+        if FAULTS.load(Acquire) {
+            while !HELD.load(Acquire) {
+                std::hint::spin_loop();
             }
+            // SAFETY: none. Nothing is mapped there, which is the point.
+            std::hint::black_box(unsafe { std::ptr::without_provenance::<u8>(0x207).read_volatile() });
         }
     });
     let mut state = Box::<crate::draw::State>::default();
@@ -479,10 +491,25 @@ fn fault(name: &str, code: u32) -> ! {
     let (second, _) = pipeline(name);
     // The first pipeline puts the handler under test in its place.
     assert!(state.bind(&list, &first, true));
-    CODE.store(code, Relaxed);
     // SAFETY: a handler that lives as long as the process.
-    unsafe { AddVectoredExceptionHandler(0, Some(end)) };
-    faults.store(true, Relaxed);
+    unsafe { AddVectoredExceptionHandler(0, Some(after)) };
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        end(STUCK);
+    });
+    std::thread::spawn(|| {
+        while !FAULTS.load(Acquire) {
+            std::thread::yield_now();
+        }
+        let _stderr = std::io::stderr().lock();
+        // SAFETY: the process's own heap, never given back: the process ends.
+        unsafe { HeapLock(GetProcessHeap()) };
+        HELD.store(true, Release);
+        loop {
+            std::thread::park();
+        }
+    });
+    FAULTS.store(true, Release);
     state.bind(&list, &second, true);
     unreachable!("the read of 0x207 went through");
 }
