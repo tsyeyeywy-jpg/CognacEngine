@@ -6,6 +6,7 @@
 //   updateCentre(el, ctx)          the Components page's section: versions, settings, every action
 //   runUpdate(...)                 an installation's progress: download (percent, speed, size, time left),
 //                                  integrity check, unpacking, installation, the result
+//   formerCard(main, api, ui)      once, beside a VictoriaEngine (launcher 1.3.0): the offer to take its saves over
 //
 // The page never asks GitHub itself and never installs anything the backend did not verify (size, SHA-256, the
 // manifest's Ed25519 signature).
@@ -149,8 +150,8 @@ function stageText(info) {
   return part ? `${part}: ${info.label}` : info.label;
 }
 
-/** Polls the job, drawing its progress into `place`; resolves with the job's last snapshot. */
-export function followJob(api, ui, place, id) {
+/** Polls the job, drawing its progress and at the end view(ui, job) into `place`; resolves with the last snapshot. */
+export function followJob(api, ui, place, id, view = resultView) {
   const { h } = ui;
   const bar = ui.progress({ label: t("Starting…") });
   const detail = h("small", { class: "ve-update__detail", "aria-live": "polite" });
@@ -190,7 +191,7 @@ export function followJob(api, ui, place, id) {
         setTimeout(tick, JOB_MS);
         return;
       }
-      place.replaceChildren(resultView(ui, job));
+      place.replaceChildren(view(ui, job));
       notify();
       resolve(job);
     };
@@ -237,7 +238,7 @@ function notify() {
 /** The banner: shown when something newer is installable and the user has not put it off. */
 function drawBanner(main, api, ui, s) {
   const { h } = ui;
-  main.querySelector(".ve-update")?.remove();
+  main.querySelector(".ve-update:not(.ve-former, .ve-update-result)")?.remove();
   const what = updateTarget(s);
   const relevant = s.launcher.available || (s.runtime.available && s.runtime.kind !== "missing");
   if (!relevant || s.snoozed || s.busy) {
@@ -308,6 +309,80 @@ function drawLastResult(main, api, ui, s) {
   main.prepend(panel);
 }
 
+function formerResult(ui, job) {
+  const { h } = ui;
+  if (job.state !== "done") {
+    return h("div", { class: "ve-copy" },
+      h("strong", {}, job.state === "cancelled" ? t("Cancelled.") : t("The saves were not taken over.")),
+      job.error ? h("small", { class: "ve-flag warn" }, job.error) : null,
+      h("small", {}, t("The old folder is as it was.")));
+  }
+  const r = job.result || {};
+  return h("div", { class: "ve-copy" },
+    h("strong", {}, t`Saves, settings, mods and cache were taken over: ${r.files} files.`),
+    (r.settings || []).length ? h("small", {}, t`The new runtime does not take these old values, its own defaults stay: ${r.settings.join(", ")}.`) : null,
+    h("small", {}, t("Start the game and look whether your saves are there. After that the old folder can be deleted.")));
+}
+
+/** The first start beside a VictoriaEngine (launcher 1.3.0, runtime 1.3.1.5, which this launcher does not start): one
+ *  card that takes its saves, settings, mods and cache over (backend/install.py), for this time or for good declined. */
+async function formerCard(main, api, ui) {
+  let s;
+  try {
+    s = await api.get("/api/install/former");
+  } catch {
+    return;             // asked again at the next start
+  }
+  if (main.querySelector(".ve-former") || (!s.found && !s.job)) {
+    return;
+  }
+  const { h } = ui;
+  const body = h("div", { class: "ve-update__body" });
+  const actions = h("div", { class: "ve-update__actions" });
+  const question = [
+    h("small", {}, t("Take over its saves, settings, mods and cache? The old folder is only read and stays as it is.")),
+    h("small", {}, t("Do it before the first game: after that the new runtime has saves of its own, and two sets are never mixed."))];
+  const panel = h("section", { class: "ve-panel ve-update ve-former", role: "status" },
+    h("div", { class: "ve-copy" },
+      h("strong", {}, t("A former VictoriaEngine was found")),
+      s.found ? h("small", { class: "mono selectable" }, s.found) : null,
+      ...question),
+    body, actions);
+  const offer = () => actions.replaceChildren(
+    ui.button({ label: t("Do not offer again"), size: "s", onClick: async () => {
+      panel.remove();
+      await api.post("/api/install/former/decline", { source: s.found }).catch(ui.report);
+    } }),
+    ui.button({ label: t("Later"), size: "s", onClick: () => panel.remove() }),
+    ui.button({ label: t("Take over"), kind: "primary", onClick: take }));
+  async function take() {
+    actions.replaceChildren();
+    try {
+      await follow((await api.post("/api/install/former/take", { confirm: true, source: s.found })).job);
+    } catch (err) {
+      body.replaceChildren(h("small", { class: "ve-flag warn" }, err.message || String(err)));
+      offer();
+    }
+  }
+  async function follow(job) {
+    actions.replaceChildren(ui.button({ label: t("Cancel"), size: "s",
+      onClick: () => api.post(`/api/jobs/${encodeURIComponent(job)}/cancel`, {}).catch(ui.report) }));
+    const ended = await followJob(api, ui, body, job, formerResult);
+    if (ended.state === "done" || !s.found) {
+      question.forEach((line) => line.remove());
+      actions.replaceChildren(ui.button({ label: t("OK"), size: "s", onClick: () => panel.remove() }));
+    } else {
+      offer();
+    }
+  }
+  main.prepend(panel);
+  if (s.job) {
+    follow(s.job);      // started before this page was opened
+  } else {
+    offer();
+  }
+}
+
 /** The banner's loop (app.js calls it once at start; the Components page with manual=true to check now). */
 export async function autoUpdate(main, api, ui, manual = false) {
   const look = async (check) => {
@@ -336,6 +411,7 @@ export async function autoUpdate(main, api, ui, manual = false) {
     return null;
   }
   looking = true;
+  formerCard(main, api, ui);
   setTimeout(function again() {
     look(false).finally(() => setTimeout(again, LOOK_MS));
   }, FIRST_LOOK_MS);

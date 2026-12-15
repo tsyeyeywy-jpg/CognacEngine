@@ -1264,8 +1264,7 @@ def other_job(ctx) -> str | None:
 
 
 def _wait_for(title: str | None) -> str:
-    return tr('The launcher restarts for its update, and this is still running: {0}. Wait for it to end or cancel it.',
-              title or "—")
+    return tr('The update has to wait, because this is still running: {0}. Wait for it to end or cancel it.', title or "—")
 
 
 def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
@@ -1388,7 +1387,7 @@ def apply(ctx, body: dict) -> dict:
     if getattr(ctx, "update_pending", False):
         raise ApiError(Msg('The launcher update has already started.'), status=409)
     ctx.require_no_game(tr('install updates'))
-    if what in ("all", "launcher") and other_job(ctx):
+    if (what in ("all", "launcher") or ctx.jobs.running("install-take-former")) and other_job(ctx):
         raise ApiError(_wait_for(other_job(ctx)), status=409)
     manifest = None if what in ("rollback", "repair") else _need_manifest(ctx)
 

@@ -534,6 +534,10 @@ class Sweep(unittest.TestCase):
         c("POST", "/api/install/migrate-choose", {"confirm": True, "use": "new"}, expect=409)
         c("POST", "/api/install/migrate-rollback", {}, expect=400)
         c("POST", "/api/install/migrate-rollback", {"confirm": True}, expect=409)
+        self.assertIsNone(c("GET", "/api/install/former")["found"])     # no Cognac runtime is chosen here
+        c("POST", "/api/install/former/take", {}, expect=400)
+        c("POST", "/api/install/former/take", {"confirm": True, "source": "nosuch"}, expect=404)
+        self.assertIsNone(c("POST", "/api/install/former/decline", {"source": "nosuch"})["found"])
         self.assertTrue(c("GET", "/api/state")["install"]["ok"])
 
         runner_state = c("GET", "/api/runner/state")

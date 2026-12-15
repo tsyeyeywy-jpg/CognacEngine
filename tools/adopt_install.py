@@ -117,6 +117,7 @@ class Plan:
         self.texts: list[tuple[bytes, Path]] = []       # files written with what is said here
         self.staged: list[tuple[Path, Path]] = []       # folders that take their name when every file of them is right
         self.stores: list[tuple[Path, Path]] = []       # folders of decoded textures: two files that belong together
+        self.refused: list[str] = []                    # settings of the former name that keep the new defaults
 
     def file(self, kind: str, source: Path, target: Path) -> None:
         if target.exists():
@@ -205,6 +206,7 @@ def former_settings(plan: Plan, source: Path, target: Path) -> None:
             merged[key] = value
         elif value != ours.get(key):
             refused.append(f"{key}={value}")
+    plan.refused = refused
     if refused:
         plan.left_out.append(f"{FORMER_SETTINGS}: " + ", ".join(refused) + " (the new runtime does not take it: its own "
                              "default stays)")
@@ -427,6 +429,18 @@ def finish(plan: Plan, problems: list[str]) -> list[str]:
     return out
 
 
+def take_over(plan: Plan, source: Path, say=print, progress=None) -> dict:
+    """The whole work of a plan: the steps, the check, the names. Returns {made, copied_instead_of_linked, problems}.
+    With a problem the saves may be left out (finish): the existing installation is as it was, and another run goes on
+    from there. The launcher's card does the same (launcher\\cognac\\backend\\install.py)."""
+    result = carry_out(plan, say=say, progress=progress)
+    problems = result["failed"] + verify(plan)
+    if game_runs(source):
+        problems.append(f"{source}: its game was started while this ran: end it and run this again")
+    problems += finish(plan, problems)
+    return {"made": result["made"], "copied_instead_of_linked": result["copied_instead_of_linked"], "problems": problems}
+
+
 def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -463,11 +477,8 @@ def main(argv=None) -> int:
     if totals["copy"]["bytes"] + (256 << 20) > free:
         print(f"refused: {free / 1048576:.0f} MB are free on the drive of {target}", file=sys.stderr)
         return 2
-    result = carry_out(plan)
-    problems = result["failed"] + verify(plan)
-    if game_runs(source):
-        problems.append(f"{source}: its game was started while this ran: end it and run this again")
-    problems += finish(plan, problems)
+    result = take_over(plan, source)
+    problems = result["problems"]
     report = {"from": str(source), "to": str(target), "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "totals": totals,
               "kept": len(plan.kept), "left_out": plan.left_out, "shipped": [str(p) for p in plan.shipped],
               "copied_instead_of_linked": result["copied_instead_of_linked"], "problems": problems}

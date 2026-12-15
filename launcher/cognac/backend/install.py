@@ -59,6 +59,7 @@ import threading
 import time
 import traceback
 import weakref
+from pathlib import Path
 
 
 def _common():
@@ -93,6 +94,7 @@ OLD_DEFAULT_PARTS = ("Leonida", "d3d12")       # under %LOCALAPPDATA%: the core'
 MIGRATION_STORE = "data-migration"             # data-migration.json: what a copy to CognacData did, for the way back
 MIGRATION_JOB = "install-migrate-data"
 MOVE_JOB = "install-move-data"
+FORMER_JOB = "install-take-former"      # updates.apply knows the name too
 RENAME_PATIENCE = 30.0      # seconds a whole and checked copy waits for a program that still has one of its files open
 PARTIAL_MARK = ".partial-"                     # <target>.partial-<time>: a copy that is not whole yet (never in use)
 PARTIAL_NOTE = "COGNAC-UNFINISHED-COPY.txt"    # written into one that could not be removed, saying what it is
@@ -624,6 +626,8 @@ def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
         problems.append(Msg('The data folder is being copied to CognacData: wait for the copy to end, or cancel it.'))
     elif _runs(ctx, MOVE_JOB):
         problems.append(Msg('The data folder is being copied or moved right now: wait for that to end.'))
+    elif _runs(ctx, FORMER_JOB):
+        problems.append(Msg('Saves and settings are being taken over from VictoriaEngine: wait for that to end, or cancel it.'))
     return problems
 
 
@@ -1713,6 +1717,112 @@ def adopt_default(ctx, roots: list[str] | None = None, local: str | None = None)
     return chosen
 
 
+# ---------------------------------------------------------------- the installation of the former name, VictoriaEngine
+# Launcher 1.3.0 with its runtime 1.3.1.5, which this launcher does not start: its saves, settings, mods and cache are
+# offered once to a Cognac runtime that was not played yet. The work is tools\\adopt_install.py's, the guide's command.
+
+FORMER_STORE = "former-installation"    # <settings folder>\\former-installation.json: {"declined": [folded paths]}
+FORMER_MARK = "victoria-runtime.json"
+FORMER_LOOK = 200                       # folders looked at beside the launcher's own, at the most
+
+
+def _adopt():
+    return common.load_by_path("cognac_adopt_install", os.path.join(common.REPO, "tools", "adopt_install.py"))
+
+
+def _has_a_file(folder: str) -> bool:
+    return any(names for _root, _dirs, names in os.walk(folder))
+
+
+def former_installations(ctx) -> list[str]:
+    """The runtimes of the former name that have saves: those this launcher knows (1.3.0 wrote its list, taken over at
+    the first start), then the ones in the folders beside its own. Names are looked at, no disk is walked."""
+    places, out = [], []
+    runtimes = ctx.module("runtimes")
+    if runtimes is not None:
+        places += [record.get("path") for record in runtimes.load(ctx)["runtimes"].values() if isinstance(record, dict)]
+    app = norm(getattr(ctx, "app_root", None) or ctx.repo)
+    places.append(os.path.join(app, "runtime"))
+    for around in dict.fromkeys((os.path.dirname(app), os.path.dirname(os.path.dirname(app)))):
+        try:
+            with os.scandir(around) as entries:
+                beside = [entry.path for _n, entry in zip(range(FORMER_LOOK), entries) if entry.is_dir()]
+        except OSError:
+            continue
+        for folder in beside:       # the runtime, its launcher's folder, the folder an archive was extracted to
+            places += [folder, os.path.join(folder, "runtime"), os.path.join(folder, "VictoriaEngine", "runtime")]
+    for place in dict.fromkeys(norm(p) for p in places if isinstance(p, str) and p):
+        if (os.path.isfile(os.path.join(place, FORMER_MARK)) and place.casefold() not in {p.casefold() for p in out}
+                and _has_a_file(os.path.join(place, "data"))):
+            out.append(place)
+    return out
+
+
+def former_offer(ctx) -> dict:
+    """GET /api/install/former: {found, target, job}. `found` is the folder of a former runtime whose saves can be taken
+    over into `target`, the chosen Cognac runtime: only while that one has no saves of its own (two sets are never
+    mixed) and the offer was not declined."""
+    job = next((job["id"] for job in ctx.jobs.list() if job["name"] == FORMER_JOB and job["state"] == "running"), None)
+    target, found = package_root(ctx), None
+    if (job is None and ctx.can_run and target and os.path.isfile(os.path.join(target, "bin", "Cognac.exe"))
+            and not _has_a_file(os.path.join(target, "data"))):
+        kept = ctx.read_json(FORMER_STORE, {})
+        declined = kept.get("declined") if isinstance(kept, dict) else None
+        declined = declined if isinstance(declined, list) else []
+        found = next((path for path in former_installations(ctx) if path.casefold() not in declined), None)
+    return {"found": found, "target": target, "job": job}
+
+
+def decline_former(ctx, body: dict) -> dict:
+    """POST /api/install/former/decline {source}: this folder is not offered again. Nothing else changes."""
+    path = norm(common.arg_str(body, "source")).casefold()
+    ctx.update_json(FORMER_STORE, {}, lambda kept: {"declined": sorted({path, *(
+        p for p in (kept.get("declined") if isinstance(kept, dict) else None) or [] if isinstance(p, str))})})
+    return former_offer(ctx)
+
+
+def start_take_former(ctx, body: dict) -> dict:
+    """POST /api/install/former/take {confirm: true, source}: the offered folder's saves, settings, mods, components and
+    cache into the chosen runtime, as a job."""
+    if body.get("confirm") is not True:
+        raise ApiError(Msg('Taking over the former installation was not confirmed.'), status=400)
+    _require_quiet(ctx, Msg('take over the former installation'))
+    _require_no_data_job(ctx)
+    if _runs(ctx, "updates"):
+        raise ApiError(Msg('An update is already being installed.'), status=409)
+    offer = former_offer(ctx)
+    if not offer["found"] or norm(common.arg_str(body, "source")).casefold() != offer["found"].casefold():
+        raise ApiError(Msg('This installation is not offered any more: open the page again.'), status=404)
+    return {"job": ctx.jobs.start(FORMER_JOB, lambda progress: take_former(ctx, offer["found"], offer["target"], progress),
+                                  title=Msg('Taking over saves and settings from VictoriaEngine'))}
+
+
+def take_former(ctx, source: str, target: str, progress) -> dict:
+    """The job of start_take_former. The old folder is only read. Saves take their place only whole and checked; what a
+    failure or a cancel leaves in the new folder is used by the next try."""
+    adopt = _adopt()
+    progress(None, None, Msg('Looking at the files of the former installation…'))
+    try:
+        old, new = adopt.check(Path(source), Path(target))
+    except adopt.Refused as err:
+        if adopt.game_runs(Path(source)):
+            raise ApiError(Msg('The game of the former installation is running: close it first.'), status=409) from None
+        raise ApiError(str(err)) from None
+    plan = adopt.make_plan(old, new)
+    free = shutil.disk_usage(new).free
+    plan.fit(free)
+    need = plan.totals()["copy"]["bytes"]
+    if need + (1 << 30) > free:
+        raise ApiError(tr('Drive {0} has {1} GB free, and {2} GB are to be copied. Nothing was changed.', drive_of(target), gb(free), gb(need)))
+    done = adopt.take_over(plan, old, say=lambda *_: None, progress=lambda at, count, _text: progress(
+        at, count, tr('Taking over: {0} of {1} files', at, count)))
+    ctx.log(tr('From {0} to {1}: {2} files taken over.', source, target, done["made"]), *plan.left_out, *done["problems"])
+    ctx.changed("install")
+    if done["problems"]:
+        raise ApiError(tr('Not everything could be taken over: {0}. The old folder is as it was: try again, the whole list is in the launcher\'s log.', done["problems"][0]), status=500)
+    return {"from": source, "to": target, "files": done["made"], "settings": plan.refused}
+
+
 # ---------------------------------------------------------------- answers
 
 def overview(ctx) -> dict:
@@ -1804,6 +1914,9 @@ def routes(ctx) -> dict:
         ("POST", "/api/install/migrate-data"): lambda body: start_migrate_data(ctx, body),
         ("POST", "/api/install/migrate-choose"): lambda body: choose_copy(ctx, body),
         ("POST", "/api/install/migrate-rollback"): lambda body: rollback_data(ctx, body),
+        ("GET", "/api/install/former"): lambda _query: former_offer(ctx),
+        ("POST", "/api/install/former/take"): lambda body: start_take_former(ctx, body),
+        ("POST", "/api/install/former/decline"): lambda body: decline_former(ctx, body),
     }
 
 

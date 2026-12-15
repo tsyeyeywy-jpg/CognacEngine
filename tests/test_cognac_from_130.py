@@ -24,8 +24,10 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +51,7 @@ common = load("cognac_common", BACK / "common.py")
 runtimes = load("cognac_runtimes", BACK / "runtimes.py")
 updates = load("cognac_updates", BACK / "updates.py")
 library = load("cognac_library", BACK / "library.py")
+install = load("cognac_install", BACK / "install.py")
 fixtures = load("cognac_fixtures", REPO / "launcher" / "cognac" / "tools" / "fixtures.py")
 adopt = load("cognac_adopt_install", REPO / "tools" / "adopt_install.py")
 core = common.load_core()
@@ -116,7 +119,7 @@ def contents(root: Path) -> dict:
     return {p.relative_to(root).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()}
 
 
-class From130(unittest.TestCase):
+class From130Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="cognac 1.3.0 Игры ")
         self.base = Path(self._tmp.name).resolve()
@@ -157,6 +160,8 @@ class From130(unittest.TestCase):
             code = adopt.main(["--from", str(self.old / "runtime"), "--to", str(app / "runtime"), *extra])
         return code, out.getvalue()
 
+
+class From130(From130Base):
     def test_by_hand_from_beginning_to_end(self):
         app = self.new_launcher()
         new = app / "runtime"
@@ -262,6 +267,130 @@ class From130(unittest.TestCase):
         runtimes._save(ctx, {"format": 1, "active": record["id"], "runtimes": {record["id"]: dict(record, source="manual")}})
         runtimes.start(ctx)
         self.assertEqual(runtimes.active(ctx)["path"], str(app / "runtime"))
+
+
+class TheCard(From130Base):
+    """The same by the launcher itself: one card at the first start (backend/install.py, web/js/updates.js)."""
+
+    def launcher(self, app: Path, former: bool = True) -> common.Context:
+        ctx = self.first_start(app) if former else common.Context(
+            repo=str(app), settings_dir=str(self.config / "cognac"), can_run=True, core=core)
+        if not former:
+            ctx.modules.update(runtimes=runtimes)
+            runtimes.start(ctx)
+        ctx.modules["install"] = install
+        ctx.game_running = lambda: False
+        self.routes = install.routes(ctx)
+        return ctx
+
+    def offer(self) -> dict:
+        return self.routes[("GET", "/api/install/former")]({})
+
+    def take(self, source) -> str:
+        return self.routes[("POST", "/api/install/former/take")]({"confirm": True, "source": str(source)})["job"]
+
+    def test_it_is_offered_and_taken_over(self):
+        app = self.new_launcher()
+        ctx = self.launcher(app)
+        self.assertEqual(self.offer(), {"found": str(self.package), "target": str(app / "runtime"), "job": None})
+        for body in ({"source": str(self.package)}, {"confirm": True, "source": str(self.base / "Game")}):
+            with self.assertRaises(common.ApiError):
+                self.routes[("POST", "/api/install/former/take")](body)
+        ended = ctx.jobs.wait(self.take(self.package), 60)
+        self.assertEqual(ended["state"], "done", ended)
+        self.assertEqual(sorted(ended["result"]["settings"]), ["preset=J", "sharp=0.35"])
+        for name in (f"{SLOT}/v12/0", f"{SLOT}/v12/manifest", "mods/my mod/mod.asi", "cache/shaders/ab/cdef",
+                     "cache/dstorage/index.bin"):
+            self.assertEqual((app / "runtime" / name).read_bytes(), self.before["runtime/" + name][0], name)
+        self.assertEqual(json.loads((app / "runtime/cognac-settings.json").read_text(encoding="utf-8"))["profile"], "clear")
+        self.assertEqual(contents(self.old), self.before)
+        self.assertIsNone(self.offer()["found"], "the new runtime has saves now")
+        self.assertTrue(any("preset=J" in line for line in ctx.log_tail()["lines"]))
+
+    def test_it_is_found_beside_the_launcher_without_its_settings(self):
+        shutil.rmtree(self.config)                          # a new Windows, a cleaned %APPDATA%
+        app = self.new_launcher(where="Cognac-1.5.0-with-runtime/Cognac")
+        self.launcher(app, former=False)
+        self.assertEqual(self.offer()["found"], str(self.package))
+
+    def test_it_is_not_offered_again(self):
+        app = self.new_launcher()
+        ctx = self.launcher(app)
+        answer = self.routes[("POST", "/api/install/former/decline")]({"source": str(self.package)})
+        self.assertIsNone(answer["found"])
+        again = common.Context(repo=str(app), settings_dir=str(self.config / "cognac"), can_run=True, core=core)
+        again.modules.update(ctx.modules)
+        self.assertIsNone(install.former_offer(again)["found"])
+        self.assertEqual(contents(self.old), self.before)
+
+    def test_not_offered_to_a_runtime_that_was_played_or_without_saves_to_take(self):
+        app = self.new_launcher()
+        self.launcher(app)
+        (app / "runtime/data").mkdir()
+        self.assertEqual(self.offer()["found"], str(self.package), "an empty folder is no save")
+        (app / "runtime/data/title.ini").write_bytes(b"language = en")
+        self.assertIsNone(self.offer()["found"])
+        (app / "runtime/data/title.ini").unlink()
+        shutil.rmtree(self.package / "data")
+        self.assertIsNone(self.offer()["found"])
+
+    def test_cancelled_or_failed_it_is_offered_again_and_then_ends_whole(self):
+        app = self.new_launcher()
+        ctx = self.launcher(app)
+        adopt_used = install._adopt()
+        real = adopt_used.take_over
+
+        def cancelled(plan, source, say, progress):
+            def stop(*args):
+                raise common.JobCancelled()
+            return real(plan, source, say=say, progress=stop)
+
+        def failing(plan, source, say, progress):
+            plan.steps.append(("copy", source / "data/gone.bin", app / "runtime" / adopt_used.STAGED / "gone.bin"))
+            return real(plan, source, say=say, progress=progress)
+
+        for broken, state in ((cancelled, "cancelled"), (failing, "failed")):
+            with mock.patch.object(adopt_used, "take_over", broken):
+                ended = ctx.jobs.wait(self.take(self.package), 60)
+            self.assertEqual(ended["state"], state, ended)
+            self.assertFalse((app / "runtime/data").exists(), "no half set of saves under its name")
+            self.assertEqual(self.offer()["found"], str(self.package))
+        ended = ctx.jobs.wait(self.take(self.package), 60)
+        self.assertEqual(ended["state"], "done", ended)
+        self.assertEqual((app / "runtime" / SLOT / "v12/0").read_bytes(), b"a block of the save")
+        self.assertEqual(contents(self.old), self.before)
+
+    def test_no_game_and_no_update_meanwhile(self):
+        app = self.new_launcher()
+        ctx = self.launcher(app)
+        go, inside = threading.Event(), threading.Event()
+        adopt_used = install._adopt()
+
+        def slow(plan, source, say, progress):
+            inside.set()
+            go.wait(30)
+            return {"made": 0, "problems": []}
+
+        with mock.patch.object(adopt_used, "take_over", slow):
+            job = self.take(self.package)
+            self.assertTrue(inside.wait(30))
+            self.assertEqual(self.offer()["job"], job)
+            self.assertTrue(any("taken over from VictoriaEngine" in text for text in install.launch_problems(ctx)))
+            ctx.isolated, ctx.update_pending = False, False
+            with mock.patch.dict(updates._state, {"manifest": {"runtime": None, "launcher": None}}), \
+                    self.assertRaises(common.ApiError) as caught:
+                updates.apply(ctx, {"what": "runtime"})
+            self.assertIn("VictoriaEngine", caught.exception.message)
+            go.set()
+            self.assertEqual(ctx.jobs.wait(job, 60)["state"], "done")
+
+    def test_the_old_game_running_is_said(self):
+        app = self.new_launcher()
+        ctx = self.launcher(app)
+        with mock.patch.object(install._adopt(), "game_runs", lambda root: True):
+            ended = ctx.jobs.wait(self.take(self.package), 60)
+        self.assertEqual(ended["state"], "failed")
+        self.assertIn("is running", ended["error"])
 
 
 if __name__ == "__main__":
