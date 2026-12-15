@@ -3194,13 +3194,20 @@ pub(crate) enum ObjectAt {
 }
 
 /// `desc` (resource description words, of a texture of `mips` levels)
-/// with its levels from `first` on as the whole texture: width and height
-/// halved `first` times (at least 1), `first` fewer levels.
+/// with its levels from `first` on as the whole texture: width, height and
+/// a volume's depth halved `first` times (at least 1), `first` fewer levels.
+///
+/// The depth: VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-gpu/src/resource.rs (its changelog 0.7.1). Left whole, the
+/// levels filled only the front of the host texture.
 pub(crate) fn placed_desc_from(desc: &[u32; 14], first: u32, mips: u32) -> [u32; 14] {
     // SAFETY: 56 bytes in the description's layout.
     let mut d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     d.width = (d.width >> first.min(63)).max(1);
     d.height = (d.height >> first.min(31)).max(1);
+    if d.dimension == TEXTURE_3D {
+        d.depth_or_array_size = (d.depth_or_array_size >> first.min(15)).max(1);
+    }
     d.mip_levels = mips.saturating_sub(first).clamp(1, u32::from(u16::MAX)) as u16;
     let mut out = [0u32; 14];
     // SAFETY: as above, into 56 bytes.
@@ -4394,6 +4401,92 @@ mod resource_desc1_tests {
                 E_NOTIMPL
             );
             assert!(placed_out.is_null());
+        }
+    }
+}
+
+/// The host textures of volumes whose levels are shown from a later one on:
+/// VODKA v0.7.4's tests (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-gpu/src/resource.rs.
+#[cfg(test)]
+mod placed_mip_tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D12::*;
+
+    /// RGBA8, every level, 64 KiB blocks in standard order.
+    fn volume(width: u32, height: u32, depth: u32) -> [u32; 14] {
+        [TEXTURE_3D, 0, 0, 0, width, 0, height, depth, 28, 1, 0, 0x109, 0, 0]
+    }
+
+    /// The host texture of the levels of `key` from `first` on.
+    fn streamed(key: &[u32; 14], first: u32) -> D3D12_RESOURCE_DESC {
+        let shape = crate::texevents::handle_shape(key, first).unwrap();
+        assert_eq!(shape.levels(), (first, first));
+        placed_host_desc(&placed_desc_from(key, first, shape.layout().desc.mips)).unwrap()
+    }
+
+    #[test]
+    fn a_volumes_later_levels_fill_their_host_texture() {
+        let key = volume(64, 64, 32);
+        let layout = placed_layout(&key).unwrap();
+        let host = streamed(&key, 1);
+        assert_eq!(host.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE3D);
+        assert_eq!((host.Width, host.Height, host.DepthOrArraySize, host.MipLevels), (32, 32, 16, 6));
+        // The first texel of each depth slice of level 1, in the whole image.
+        let mut tiled = vec![0; layout.size as usize];
+        for z in 0..layout.subresource_depth(1) {
+            tiled[layout.offset(1, 0, 0, z).unwrap() as usize] = (z + 1) as u8;
+        }
+        let footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: 0,
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: host.Format,
+                Width: host.Width as u32,
+                Height: host.Height,
+                Depth: u32::from(host.DepthOrArraySize),
+                RowPitch: 256,
+            },
+        };
+        let part = crate::texture::Part { mip: 1, slice: 0, footprint, rows: host.Height };
+        let slice = 256 * host.Height as usize;
+        let mut upload = vec![0; slice * usize::from(host.DepthOrArraySize)];
+        assert!(crate::texture::detile_into(&layout, &tiled, upload.as_mut_ptr(), &[part]));
+        let first: Vec<u8> = upload.chunks_exact(slice).map(|s| s[0]).collect();
+        assert_eq!(first, (1..=16).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn a_volumes_levels_have_the_same_size_from_any_first_level() {
+        for key in [volume(61, 53, 31), volume(4, 4, 64), volume(64, 32, 3)] {
+            let layout = placed_layout(&key).unwrap();
+            let mips = layout.desc.mips;
+            for first in 0..mips {
+                let host = streamed(&key, first);
+                assert_eq!(u32::from(host.MipLevels), mips - first);
+                for level in first..mips {
+                    let below = level - first;
+                    let m = &layout.mips[level as usize];
+                    let size = (
+                        (host.Width >> below).max(1),
+                        (host.Height >> below).max(1),
+                        (u32::from(host.DepthOrArraySize) >> below).max(1),
+                    );
+                    assert_eq!(size, (u64::from(m.width), m.height, m.depth), "level {level} from {first}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_arrays_slices_stay_at_a_later_first_level() {
+        // 1D, 2D and 3D, linear, every level named.
+        for (dimension, height, layers) in [(2, 1, 7), (3, 32, 12), (TEXTURE_3D, 32, 15)] {
+            let key = [dimension, 0, 0, 0, 64, 0, height, 7 << 16 | layers, 28, 1, 0, 1, 0, 0];
+            assert_eq!(placed_desc_from(&key, 0, 7), key);
+            let host = streamed(&key, 3);
+            let expected = if dimension == TEXTURE_3D { 1 } else { layers };
+            assert_eq!(u32::from(host.DepthOrArraySize), expected);
+            assert_eq!((host.Width, host.Height, host.MipLevels), (8, (height >> 3).max(1), 4));
         }
     }
 }
