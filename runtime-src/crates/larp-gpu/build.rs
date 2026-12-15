@@ -16,6 +16,12 @@ fn main() {
         .cpp(true)
         .std("c++17")
         .include("d3d12ma")
+        // The allocator's `std::mutex` is made by a call, as before Visual
+        // Studio 2022 17.10. Made without one it crashes in `_Mtx_lock` at the
+        // first use on a PC whose Visual C++ runtime is older than the
+        // compiler's (14.40). From VODKA v0.7.4 (skuza-oss/vodka,
+        // GPL-3.0-or-later), this file.
+        .define("_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR", None)
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")
         .warnings(false)

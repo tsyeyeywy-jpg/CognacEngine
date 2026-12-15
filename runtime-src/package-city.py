@@ -135,6 +135,10 @@ def check_program(exe):
         raise ValueError(f'Cognac.exe is not version {RUNTIME_VERSION} (apps/larp/cognac.rc)')
     if f'cognac-runtime-v{RUNTIME_VERSION}'.encode() not in exe:
         raise ValueError(f'Cognac.exe was not built by build-city.ps1 for {RUNTIME_VERSION}')
+    # crates/larp-gpu/build.rs, `_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR`: without it the program crashes at the start on
+    # a PC whose Visual C++ runtime is older than 14.40. Its import table tells.
+    if b'_Mtx_lock\0' in exe and b'_Mtx_init_in_situ\0' not in exe:
+        raise ValueError('Cognac.exe locks a mutex it never makes: it would crash at the start with an older Visual C++ runtime')
 
 
 def checksums(files):

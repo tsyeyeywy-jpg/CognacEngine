@@ -18650,6 +18650,58 @@ fn title_window() -> Option<HWND> {
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Whether a message to a window of the title's asks it to end: the user's own
+/// close of any of its windows (close button, Alt+F4, the taskbar's menu), or a
+/// plain `WM_CLOSE` to the one that shows the picture, as Task Manager's End
+/// task, `taskkill` without `/F` and other tools send it (before the first
+/// picture: to a visible window of no owner). A console title knows neither;
+/// handed on, the second destroyed the window while the game ran on without it.
+///
+/// After VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-gpu/src/host.rs `closes_game_window` (its changelog 0.6.0).
+pub fn closes_game_window(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize) -> bool {
+    (message == WM_SYSCOMMAND && wparam & 0xFFF0 == SC_CLOSE as usize)
+        || (message == WM_CLOSE
+            && close_target(hwnd as usize, SHOWN_IN.load(Ordering::Acquire), || {
+                let window = HWND(hwnd);
+                // SAFETY: the system looks the handle up, whatever it is.
+                unsafe { IsWindowVisible(window).as_bool() && GetAncestor(window, GA_ROOTOWNER) == window }
+            }))
+}
+
+/// Whether a `WM_CLOSE` to window `hwnd` is the game's end, the picture being in
+/// window `shown` (0: there is none yet).
+fn close_target(hwnd: usize, shown: usize, visible_root: impl FnOnce() -> bool) -> bool {
+    hwnd != 0 && (hwnd == shown || (shown == 0 && visible_root()))
+}
+
+#[cfg(test)]
+mod window_close_tests {
+    use super::*;
+
+    #[test]
+    fn a_close_message_ends_the_game_only_at_the_pictures_window() {
+        assert!(close_target(5, 5, || unreachable!()));
+        assert!(!close_target(4, 5, || unreachable!()));
+        assert!(!close_target(0, 0, || unreachable!()));
+        assert!(close_target(5, 0, || true));
+        assert!(!close_target(4, 0, || false));
+    }
+
+    #[test]
+    fn the_users_close_ends_the_game_at_any_window_and_other_messages_do_not() {
+        let window = 0x10 as *mut std::ffi::c_void;
+        assert!(closes_game_window(window, WM_SYSCOMMAND, SC_CLOSE as usize));
+        // (The low four bits are the system's own.)
+        assert!(closes_game_window(window, WM_SYSCOMMAND, SC_CLOSE as usize | 3));
+        assert!(!closes_game_window(window, WM_SYSCOMMAND, SC_KEYMENU as usize));
+        assert!(!closes_game_window(window, WM_KEYDOWN, SC_CLOSE as usize));
+        assert!(!closes_game_window(window, WM_NCDESTROY, 0));
+        // No window at all is not the game's.
+        assert!(!closes_game_window(std::ptr::null_mut(), WM_CLOSE, 0));
+    }
+}
+
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
     let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);

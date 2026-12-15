@@ -7,6 +7,11 @@ use anyhow::{Context, Result};
 
 use crate::Converter;
 
+/// What an error of [`Cache::get_or_convert`] begins with when the conversion
+/// went well and only its result could not be put into the cache: a full disk,
+/// a folder that is gone, a file held by another program.
+pub const NOT_WRITTEN: &str = "the cache entry could not be written";
+
 /// Identifies one conversion result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CacheKey(blake3::Hash);
@@ -73,44 +78,50 @@ impl Cache {
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;
-        let _zone = larp_tracy::zone!("cache: write");
-        let dir = path.parent().expect("hashed path has a parent");
-        std::fs::create_dir_all(dir)?;
-        // Write-then-rename so readers never see partial output. A stale
-        // `.tmp-*` leftover from a previously crashed process must not
-        // poison the conversion: retry with a fresh name on AlreadyExists.
-        let tmp;
-        let mut file = loop {
-            let candidate = tempfile_in(dir);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&candidate)
-            {
-                Ok(file) => {
-                    tmp = candidate;
-                    break file;
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e.into()),
-            }
-        };
-        // Sync before publishing so a crash cannot leave a renamed entry
-        // whose contents never reached disk.
-        let written = file.write_all(&output).and_then(|()| file.sync_all());
-        drop(file);
-        let published = written.and_then(|()| std::fs::rename(&tmp, &path));
-        if published.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            // A concurrent process may have published the same key while we
-            // converted. If the destination now exists, treat it as a hit.
-            if is_usable(&path) {
-                return Ok(path.clone());
-            }
-        }
-        published?;
+        publish(&path, &output).context(NOT_WRITTEN)?;
         Ok(path.clone())
     }
+}
+
+/// Puts `output` at `path`, whole or (with an error) not at all.
+fn publish(path: &Path, output: &[u8]) -> Result<()> {
+    let _zone = larp_tracy::zone!("cache: write");
+    let dir = path.parent().expect("hashed path has a parent");
+    std::fs::create_dir_all(dir)?;
+    // Write-then-rename so readers never see partial output. A stale
+    // `.tmp-*` leftover from a previously crashed process must not
+    // poison the conversion: retry with a fresh name on AlreadyExists.
+    let tmp;
+    let mut file = loop {
+        let candidate = tempfile_in(dir);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                tmp = candidate;
+                break file;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    // Sync before publishing so a crash cannot leave a renamed entry
+    // whose contents never reached disk.
+    let written = file.write_all(output).and_then(|()| file.sync_all());
+    drop(file);
+    let published = written.and_then(|()| std::fs::rename(&tmp, path));
+    if published.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        // A concurrent process may have published the same key while we
+        // converted. If the destination now exists, treat it as a hit.
+        if is_usable(path) {
+            return Ok(());
+        }
+    }
+    published?;
+    Ok(())
 }
 
 /// Whether `path` holds usable cache output: an existing non-empty file.
@@ -354,6 +365,26 @@ mod tests {
         let path = dir.0.get_or_convert(&converter, b"retry").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"retry");
         assert!(!flights().lock().unwrap().contains_key(&path));
+    }
+
+    /// A caller has to be able to tell a result it can make again in memory from
+    /// an input that does not convert.
+    #[test]
+    fn a_result_that_cannot_be_written_is_told_from_a_failed_conversion() {
+        let dir = TestDir::new();
+        let converter = TestConverter(|input: &[u8]| {
+            anyhow::ensure!(input != b"bad", "no such thing");
+            Ok(input.to_vec())
+        });
+        // The cache's folder is gone, and a file stands in its place.
+        std::fs::remove_dir_all(&dir.0.root).unwrap();
+        std::fs::write(&dir.0.root, b"in the way").unwrap();
+        let written = dir.0.get_or_convert(&converter, b"good").unwrap_err();
+        assert!(format!("{written:#}").starts_with(NOT_WRITTEN), "{written:#}");
+        let converted = dir.0.get_or_convert(&converter, b"bad").unwrap_err();
+        assert!(!format!("{converted:#}").starts_with(NOT_WRITTEN), "{converted:#}");
+        assert!(format!("{converted:#}").ends_with("no such thing"), "{converted:#}");
+        std::fs::remove_file(&dir.0.root).unwrap();
     }
 
     #[test]

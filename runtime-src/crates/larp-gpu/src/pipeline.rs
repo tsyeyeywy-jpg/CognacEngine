@@ -424,11 +424,58 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
         None => Vec::new(),
     };
     let host = if quad_masked {
-        crate::shader_cache::host_shader_quad_masked(container)?
+        unstored(crate::shader_cache::host_shader_quad_masked(container), || {
+            larp_shader::emit::translate_quad_masked(container).map_err(|e| e.to_string())
+        })?
     } else {
-        crate::shader_cache::host_shader(container)?
+        unstored(crate::shader_cache::host_shader(container), || {
+            larp_shader::emit::translate(container).map_err(|e| e.to_string())
+        })?
     };
     Ok(native_half(host, programs))
+}
+
+/// What the shader cache `gave`; where the program translates and only the
+/// cache could not keep it (a full disk, a folder that is gone, a file another
+/// program holds), the translation `again`, kept in memory for this run.
+/// Without that the program counted as one that does not translate, and what it
+/// draws was missing until the end of the session. (Here and not in
+/// `crate::shader_cache`, whose text is part of every entry's key.)
+///
+/// The fault: VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), its changelog
+/// 0.7.2 and `crates/larp-gpu/src/shader_cache.rs`, after Whiskey v0.1.1 by
+/// @frizzynero.
+fn unstored<T>(gave: Result<T, String>, again: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let Err(error) = &gave else { return gave };
+    if !error.starts_with(larp_pipeline::NOT_WRITTEN) {
+        return gave;
+    }
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    TOLD.call_once(|| {
+        tracing::warn!(
+            %error,
+            "shader cache: a translated shader could not be saved. The game goes on with it from memory; until the disk \
+             takes files again, shaders are translated anew at each start. Is the disk with the cache folder full?"
+        );
+    });
+    again()
+}
+
+#[cfg(test)]
+mod unstored_tests {
+    use super::unstored;
+
+    #[test]
+    fn a_shader_the_cache_cannot_keep_is_used_from_memory() {
+        let full = format!("{}: no space left", larp_pipeline::NOT_WRITTEN);
+        assert_eq!(unstored(Err(full.clone()), || Ok(7)), Ok(7));
+        // (Nor does the second way hide why it fails.)
+        assert_eq!(unstored::<u32>(Err(full), || Err("opcode".to_owned())), Err("opcode".to_owned()));
+        // One that does not translate is not tried twice.
+        let opcode = "converter shader.dxil v2: opcode".to_owned();
+        assert_eq!(unstored::<u32>(Err(opcode.clone()), || unreachable!()), Err(opcode));
+        assert_eq!(unstored(Ok(3), || unreachable!()), Ok(3));
+    }
 }
 
 /// [`Translated`] of `host` and the console programs of its container.

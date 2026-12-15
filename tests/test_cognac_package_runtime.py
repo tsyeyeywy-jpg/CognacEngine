@@ -133,6 +133,10 @@ class PackageRuntime(unittest.TestCase):
         self.refused("build-city.ps1")
         exe.write_bytes(bytes(64))
         self.refused("no Windows program")
+        exe.write_bytes(program() + b"_Mtx_lock\0_Mtx_unlock\0")
+        self.refused("a mutex it never makes")
+        exe.write_bytes(program() + b"_Mtx_init_in_situ\0_Mtx_lock\0_Mtx_unlock\0")
+        city.runtime_files(self.root, "1.5.0")
 
     def test_both_archives_list_every_file_with_its_hash(self):
         launcher = Path(self.folder.name) / "Cognac-1.5.0-win64-portable.zip"
