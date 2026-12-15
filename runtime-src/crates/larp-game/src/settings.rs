@@ -934,7 +934,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("local_shadow_quality", "Local shadow quality", "Quality of the shadows of local lights.", 0x4b8, Kind::I32, QUALITY, When::Reset),
     untested("mirror_quality", "Mirror quality", "Quality of mirror reflections.", 0x4bc, Kind::I32, QUALITY, When::Reset),
     untested("particle_quality", "Particle quality", "Quality of particles.", 0x4c0, Kind::I32, QUALITY, When::Now),
-    untested("reflection_quality", "Reflection quality", "Quality of reflections.", 0x4c4, Kind::I32, QUALITY, When::Reset),
+    untested("reflection_quality", "Reflection quality", "Quality of reflections.", 0x4c4, Kind::I32, QUALITY, When::Start("a crash was reported after changing reflections during play")),
     untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like).", 0x4c8, Kind::I32, QUALITY, When::Reset),
     untested("tessellation", "Tessellation", "Tessellation level.", 0x4d0, Kind::I32, QUALITY, When::Now),
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
@@ -1169,6 +1169,14 @@ mod when_tests {
         // restart (or another row's frame reset), so the menu must not
         // say "at once" for it.
         let s = SETTINGS.iter().find(|s| s.key == "rt_local_shadows").expect("the option is there");
+        assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
+    }
+
+    /// Players of VODKA reported a crash after a change of it during play (its
+    /// v0.7.4 makes the change wait for the next start, GPL-3.0-or-later).
+    #[test]
+    fn reflection_quality_waits_for_the_next_start() {
+        let s = SETTINGS.iter().find(|s| s.key == "reflection_quality").expect("the option is there");
         assert!(matches!(s.when, When::Start(_)), "{:?}", s.when);
     }
 }
