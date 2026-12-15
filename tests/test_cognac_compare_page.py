@@ -640,6 +640,40 @@ class Starts(Case):
         self.assertIn("as they were", compare.restore(self.ctx, {})["text"])
         self.assertEqual(self.file_bytes(b), before)
 
+    @unittest.skipUnless(os.name == "nt", "a file Windows keeps open")
+    def test_the_other_side_does_not_start_over_settings_that_are_not_back_yet(self):
+        # Another program holds the settings file (it reads, and shares reading only) while side B ends: the file
+        # keeps B's settings. Started then, side A took those for the player's own and his were lost.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateFileW.restype = ctypes.c_void_p
+        kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                                       ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+        a = self.package("Cognac", settings=dict(METRO, cap="60", mips="2048", output="3840x2160"))
+        before = self.file_bytes(a)
+        compare.new(self.ctx, {"kind": "profiles", "runtime": a["id"], "a": "metro", "b": "quality"})
+        compare.start(self.ctx, {"side": "B"})
+        handle = kernel.CreateFileW(self.settings_file(a), 0x80000000, 1, None, 3, 0x80, None)    # GENERIC_READ, FILE_SHARE_READ
+        self.assertNotIn(handle, (None, ctypes.c_void_p(-1).value), ctypes.get_last_error())
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.spawned[-1]["process"].end()
+                self.wait_idle()
+                self.assertEqual(json.loads(self.file_bytes(a))["profile"], "quality", "held: side B's settings are still in it")
+                with self.assertRaises(common.ApiError) as refused:
+                    compare.start(self.ctx, {"side": "A"})
+        finally:
+            kernel.CloseHandle(handle)
+        self.assertEqual(refused.exception.status, 409)
+        self.assertIn("could not be given back", str(refused.exception.message))
+        self.assertEqual(len(self.spawned), 1, "nothing was started")
+        self.assertIsNotNone(compare._load(self.ctx)["touched"], "the player's own settings are still kept")
+        compare.start(self.ctx, {"side": "A"})          # the file is free again: first his settings, then side A
+        self.spawned[-1]["process"].end()
+        self.wait_idle()
+        self.assertEqual((self.file_bytes(a), compare._load(self.ctx)["touched"]), (before, None))
+
     def test_a_script_still_saving_its_session_is_waited_for(self):
         a, b = self.pair()
         lock = os.path.join(b["path"], "logs", "runtime.lock")

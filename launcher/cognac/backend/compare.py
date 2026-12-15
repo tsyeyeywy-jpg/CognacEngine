@@ -720,7 +720,11 @@ def start(ctx, body: dict) -> dict:
         if data["touched"]:
             if _busy(ctx, data["touched"]):
                 raise ApiError(Msg('The previous start has not ended yet: wait until its session is saved.'), status=409)
-            give_back(ctx)
+            given = give_back(ctx)
+            if not given["restored"]:
+                # The player's own settings are in `touched` alone while their file cannot be written: another start
+                # would put this comparison's in their place, and they would be gone for good.
+                raise ApiError(given["text"], status=409)
             data = _load(ctx)
             current = data["current"]
         path = os.path.join(own["root"], runtimes.SETTINGS_FILE)
