@@ -141,8 +141,8 @@
 //   (0x1c0), the key's view at a 16-bit key times 8 (0x318), rec20 at a 16-bit index times 416 (0x33c),
 //   the vertex layout words (0, 4, 8, 96, 112), a packed index buffer's header (0), triangle dword
 //   (0x4f4-0x500, below 2^22) and group (0x54c, below 2^15 + 12). Where the low half of vis.y is 0 the
-//   object index is 2^32 - 1, past the view's records: the console's three loads of it give 0 and so does
-//   this file, without a load;
+//   object index is 2^32 - 1, past the view's records: the console's three loads of it give 0; this file
+//   makes none of them;
 // - the wrap test (capped()) on a packed buffer's index dwords, whose offset is masked below 2^31 (0x620,
 //   0x694, 0x708); the bound stays;
 // - the element bound on a typed index buffer: 3 tri + 2 < 2^21 (tri < 2^19 at 0x2c8, 0x3d0).
@@ -152,6 +152,13 @@
 // v_log_f32, v_exp_f32 and the float-to-int conversions are the host's, which may differ from the
 // console's in the last bits and out of range; the host's sampler computes its level from the gradients
 // its own way.
+//
+// Not the console's, where its arithmetic leaves the numbers (each the same for a finite value): the guards of
+// c4183d3cbee28e8e, whose header says what each is for and where it comes from (larp #1418 and VODKA v0.7.4,
+// which have them there and not in this program, whose code in these places is the same). A visibility texel
+// with an instance and no object is no pixel of a decal, its view vector made all the same; a view vector that
+// is not finite (0x35c) is none, for its quad and for its own decals' normals; a decal's normal whose squared
+// length is 0 or a NaN is 0; the roots after the loop are 0 for a value that rounding took below 0.
 //
 // Names are from what the console code does with each value; what the title calls them is not known.
 
@@ -234,6 +241,8 @@ static uint s_rec20, s_rec180, s_decals, s_cb2, s_mats, s_keyviews, s_views, s_i
 static uint s_consts, s_vis, s_tilemasks, s_tiles, s_gb_c0, s_gb_e0, s_gb_100, s_gb_120, s_gb_140, s_gb_160, s_cbv;
 
 float mul_legacy(float a, float b) { precise float p = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : p; }
+// The root of a value that only rounding takes below 0: 0 there, and for a NaN.
+float root(float x) { precise float r = x > 0.0f ? sqrt(x) : 0.0f; return r; }
 float f16lo(uint w) { return f16tof32(w & 0xffffu); }
 float f16hi(uint w) { return f16tof32(w >> 16u); }
 float ubyte(uint w, uint k) { return float((w >> (8u * k)) & 0xffu); }   // v_cvt_f32_ubyte<k>
@@ -678,7 +687,7 @@ void apply_decal(Common g, Pixel p, uint d, inout Blend acc)
     precise float v69 = saturate(v77 + v77);
     precise float fb0 = ubyte(w140, 0u), fb1 = ubyte(w140, 1u), fb2 = ubyte(w140, 2u);
     precise float v73 = mul_legacy(r94, t1.z);
-    l69 = rsqrt(l69);
+    l69 = l69 > 0.0f ? rsqrt(l69) : 0.0f;   // no length, no normal
     v69 = mul_legacy(r81, v69);
     precise float v52 = mad(-v103, fb0, d8b0);
     precise float o99 = mul_legacy(v103, fb0);
@@ -849,8 +858,7 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
             precise float gx = s42 * (s40 * (fx + 0.5f)), gy = s43 * (s41 * (fy + 0.5f));   // v_mul_f32
             nv = octahedral(mad(asfloat(0x3c008081u), float(vis.z >> 24u), -1.0f),
                             mad(asfloat(0x3c008081u), float(vis.w >> 24u), -1.0f));
-            // obj * 12 + 8 < 2^20, except where the low half is 0 and obj is 2^32 - 1 (0x1c4): the
-            // console's index is then past the view's records and its three loads give 0.
+            // obj * 12 + 8 < 2^20, except where the low half is 0 and obj is 2^32 - 1 (0x1c4): no object.
             bool has_obj = (vis.y & 0xffffu) != 0u;
             uint fields = has_obj ? ldn_rw(s_objects, obj * 12u + 8u) : 0u;    // v19
             uint inst28 = ldn(s_instances, inst * 48u + 28u);            // v20; inst < 2^16 (0x1c0)
@@ -869,12 +877,12 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
             precise float vz = mad(s10, ndc_x, mad(s11, ndc_y, s12));             // v7
             precise float vs = mul_legacy(s8, 1.0f / ((s9 + 1.0f) - depth));      // v16
             view_vec = float3(mul_legacy(vs, vx), mul_legacy(vs, vy), mul_legacy(vs, vz));
-            has_view = true;
+            has_view = all(isfinite(view_vec));
 
-            if (!(kword == 0u || view == 0xffffffffu || 63u < mask_set)) {
+            if (has_obj && !(kword == 0u || view == 0xffffffffu || 63u < mask_set)) {
                 // 0x38c-0x1544: the triangle's position and normal at the pixel.
-                uint w0 = has_obj ? ldn_rw(s_objects, obj * 12u) : 0u;
-                uint w1 = has_obj ? ldn_rw(s_objects, obj * 12u + 4u) : 0u;
+                uint w0 = ldn_rw(s_objects, obj * 12u);
+                uint w1 = ldn_rw(s_objects, obj * 12u + 4u);
                 uint3 idx = triangle_indices(w0, vis.x & 0x7ffffu);
                 Vertices v;
                 v.slot = heap_slot(w1 << 5u);
@@ -984,9 +992,11 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
         precise float3 q0 = quad_pos(p.quad, p.pos), q1 = quad_pos(p.quad + 1u, p.pos), q2 = quad_pos(p.quad + 2u, p.pos);
         precise float3 pdx = (q1 - q0) + p.pos, pdy = (q2 - q0) + p.pos;
         p.pdx = pdx; p.pdy = pdy;
-        precise float3 w0 = quad_view(p.quad, view_vec), w1 = quad_view(p.quad + 1u, view_vec), w2 = quad_view(p.quad + 2u, view_vec);
-        precise float3 qdx = w1 - w0, qdy = w2 - w0;
-        p.qdx = qdx; p.qdy = qdy;
+        if (has_view) {
+            precise float3 w0 = quad_view(p.quad, view_vec), w1 = quad_view(p.quad + 1u, view_vec), w2 = quad_view(p.quad + 2u, view_vec);
+            precise float3 qdx = w1 - w0, qdy = w2 - w0;
+            p.qdx = qdx; p.qdy = qdy;
+        }
 
         // 0x1c98-0x2190: the decal loop; each pass takes one bit of the mask, or moves to the next word.
         uint w = 0u;                              // s85
@@ -1099,26 +1109,26 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     precise float u9 = mul_legacy(rv, s4p);
     precise float u22 = mad(-cb_, acc.a20, w22);
     ol = mad(ox2, ox2, ol);
-    u12 = sqrt(u12);
+    u12 = root(u12);
     u9 = min(asfloat(0x3e3851ecu), u9);
     ol = mad(oz_, oz_, ol);
-    u2 = sqrt(u2);
+    u2 = root(u2);
     precise float f8 = blend_ok ? pv8 : 0.0f;
-    precise float u13 = sqrt(u22);
+    precise float u13 = root(u22);
     precise float u21 = 1.0f - u12;
     precise float u14 = sqrt(u9);
     u2 = 1.0f - u2;
     precise float orr = rsqrt(ol);
     precise float u9b = 1.0f - u13;
-    precise float o12 = sqrt(u2);
+    precise float o12 = root(u2);
     precise float u2b = u14 + acc.a11;
     precise float h14 = 0.5f * oz_;
     precise float h18 = 0.5f * orr;
-    precise float o9 = sqrt(u9b);
+    precise float o9 = root(u9b);
     precise float o11 = saturate(1.0f - u2b);
     precise float enc_z = mad(h14, orr, 0.5f);   // v2
     precise float enc_y = mad(h18, oy2, 0.5f);   // v3
-    precise float o13 = sqrt(u21);
+    precise float o13 = root(u21);
     precise float enc_x = mad(h18, ox2, 0.5f);   // v4
 
     // 0x31b0-0x3344: the six targets, read and written in place.

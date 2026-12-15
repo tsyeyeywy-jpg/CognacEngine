@@ -90,8 +90,8 @@
 //   (vis.y >> 16) * 48 + 32 (0x130), the key's * 8 (0x178), the object's three words (* 12 of the
 //   16-bit low half minus 1, 0x160), the packed index header's 0 and (h << 4 & 0x1ffff0 | 12) + 4 * the
 //   19-bit triangle (0x380-0x398) and ((e >> 17) & 0x7ff0) + 12 (0x3d8-0x3e4), the vertex layout's 0,
-//   96 and 112. The object of a low half 0 is element -1 ((x - 1) * 12 with x = 0), which the
-//   console's view bounds: tested, 0 given and no load made;
+//   96 and 112. The object of a low half 0 would be element -1 ((x - 1) * 12 with x = 0): such a texel
+//   is not valid here (below), and none is read;
 // - the packed indices' words (off & 0x7ffffffc, 0x4b8, 0x52c, 0x5ac): no wrap test (`unwrapped`),
 //   the bound on 2 GiB kept: the offset can reach 2^31 - 4;
 // - every other offset (the tile list's, the masks', the view record's, the decal's, a vertex's:
@@ -109,6 +109,12 @@
 // mad, which the host may round as a multiply and an add. Not read: the normal format word (offset 8)
 // and the format-1 normals (0x888-0x960 and the other two vertices'), which the console loads and never
 // uses.
+//
+// Not the console's: a visibility texel with an instance and no object (low half 0) is not valid here. The
+// console tests the whole dword only and goes on with object -1, whose three words read as 0: the
+// index and vertex buffer would be the view at heap slot 0, whatever it is, and such a texel could choose the
+// tile's mask set and decal part. The guard of b96880482a17f632, whose header says where it comes from
+// (larp #1418 and VODKA v0.7.4, which do not have it in this program).
 //
 // Names are from what the console code does with each value; what the title calls them is not known.
 
@@ -233,7 +239,7 @@ bool pixel_position(uint table0, uint table1, uint consts, uint px, uint py, out
     // 0xdc-0x10c: the visibility texel: x the triangle (19 bits), y the instance (high 16) and
     // object + 1 (low 16), z and w two barycentrics (24 bits each).
     uint4 vis = asuint(tex(table_slot(table1, 32u)).Load(int3(px, py, 0)));
-    if (vis.y == 0u) return false;
+    if ((vis.y & 0xffffu) == 0u) return false;   // no object (the header, "Not the console's")
 
     // 0x128-0x1d0.
     uint2 c1 = table_cbv2(consts, 1u);   // 0x134
@@ -242,21 +248,15 @@ bool pixel_position(uint table0, uint table1, uint consts, uint px, uint py, out
     uint key = srv(instances.slot).Load(near(instances, (vis.y >> 16u) * 48u + 32u)) & 0xffffu;
     View objects = view_of(table_slot(table0, 3456u));
     RWByteAddressBuffer ob = uav(objects.slot);
-    // 0x160: obj is -1 for a low half of 0, and the console's read of element -1 gives 0.
-    bool has_obj = (vis.y & 0xffffu) != 0u;
-    uint fields = 0u;
-    if (has_obj) fields = ob.Load(near(objects, obj * 12u + 8u));
+    uint fields = ob.Load(near(objects, obj * 12u + 8u));   // 0x160
     View key_views = view_of(table_slot(table0, 960u));
     uint view = srv(key_views.slot).Load(near(key_views, key * 8u));
     uint mask_set = (fields & c1.x) >> (firstbitlow(c1.x) & 31u);
     if (!(key != 0u && view != 0xffffffffu && mask_set < 64u)) return false;
 
     // 0x1d4-0x250.
-    uint w0 = 0u, w1 = 0u;
-    if (has_obj) {
-        w0 = ob.Load(near(objects, obj * 12u));
-        w1 = ob.Load(near(objects, obj * 12u + 4u));
-    }
+    uint w0 = ob.Load(near(objects, obj * 12u));
+    uint w1 = ob.Load(near(objects, obj * 12u + 4u));
     const float k24 = asfloat(0x33800001u);
     precise float bz = float(vis.z & 0xffffffu);
     precise float bw = float(vis.w & 0xffffffu);

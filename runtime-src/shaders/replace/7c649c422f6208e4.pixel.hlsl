@@ -95,6 +95,13 @@
 //   0.2654 and 0.0248 (0x13e0-0x13f0), whose sums are read only by max(0.01, x) and max_zero.
 // The operands only those forms read are gone.
 //
+// Not the console's: the three logarithms that make the coordinates of the first 3-D table (B +0x240, 0xeb4)
+// are numbers for every colour, lut_log. A colour below 0 or a NaN reads the table's dark end and an infinite one
+// its bright end; in the console's arithmetic the first two give a NaN coordinate, and what a sampler does with
+// one is its own affair. A finite colour above 0 reads what it read. Adapted from VODKA v0.7.4 (skuza-oss/vodka,
+// GPL-3.0-or-later), shaders/replace, its port of larp #1418 (purple outlines), which gives an infinite colour
+// the dark end too.
+//
 // Not established:
 // - The decompile is taken to compute what the translation computes (dxil-spirv and SPIRV-Cross); the results
 //   were not compared with the translation's or the console's by running either. The compiled samples, texture
@@ -137,6 +144,8 @@ Texture2DArray<float4> heap_tex2darr(uint i) { Texture2DArray<float4> r = Resour
 
 // The console's v_max_f32 of 0 and x as the translation gives it: +0 for +-0 and a NaN, x above 0.
 float max_zero(float x) { return x > 0.0f ? x : 0.0f; }
+// log2 for a table's coordinate, a number for every x: -126 for a zero, a value below it and a NaN, at most 126.
+float lut_log(float x) { precise float r = x > 0.0f ? min(log2(x), 126.0f) : -126.0f; return r; }
 
 static float4 gl_FragCoord;
 static float4 TEXCOORD;
@@ -976,7 +985,7 @@ void frag_main()
         uint _3095 = (((_499 + 96u) >> 5u) << 2u);
         uint _3100 = _9.Load(_3095);
         uint _3101 = min(_3100, NULL_SLOT);
-        float4 _3131 = heap_tex3d(min(_9.Load(((_499 + 576u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_13, float3(mad(0.069264076650142669677734375f, log2(_201), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, log2(_203), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, log2(_202), 0.5922052860260009765625f)), 0.0f);
+        float4 _3131 = heap_tex3d(min(_9.Load(((_499 + 576u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_13, float3(mad(0.069264076650142669677734375f, lut_log(_201), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, lut_log(_203), 0.5922052860260009765625f), mad(0.069264076650142669677734375f, lut_log(_202), 0.5922052860260009765625f)), 0.0f);
         float _3132 = _3131.x;
         float _3134 = _3131.y;
         float _3136 = _3131.z;

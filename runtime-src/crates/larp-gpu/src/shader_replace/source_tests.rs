@@ -222,6 +222,56 @@ fn only_the_counting_build_adds_to_the_counters() {
     assert!(counting.len() >= 6, "only {counting:?} declare the counters: the search misses them");
 }
 
+/// The source named `name` of `sources`.
+fn source<'a>(sources: &'a [(String, String)], name: &str) -> &'a str {
+    &sources.iter().find(|(file, _)| file == name).unwrap_or_else(|| panic!("{name} is gone")).1
+}
+
+/// The visibility texel's low half is the object plus 1: a texel with an instance and a low half of 0 has no
+/// object, and object -1 would give the view at heap slot 0 as its index and vertex buffer. The four programs of
+/// the projected decals take such a texel for no pixel. After larp #1418 (purple outlines) and VODKA v0.7.4
+/// (skuza-oss/vodka, GPL-3.0-or-later), shaders/replace, which test two of the four.
+#[test]
+fn a_texel_without_an_object_is_no_pixel_of_a_decal() {
+    let mut tested = Vec::new();
+    for (name, text) in sources() {
+        let Some(index) = text.find("(vis.y & 0xffffu) - 1u") else {
+            continue;
+        };
+        let left = text[..index].contains("if ((vis.y & 0xffffu) == 0u) return false;");
+        let passed = text.contains("has_obj = (vis.y & 0xffffu) != 0u;") && text.contains("if (has_obj && !(");
+        assert!(left || passed, "{name}: goes on with object -1");
+        tested.push(name);
+    }
+    let decals = ["1f1fbd86759b3da2", "b96880482a17f632", "c4183d3cbee28e8e", "e4a9f58e3acfcf7b"];
+    assert_eq!(tested, decals.map(|hash| format!("replace/{hash}.compute.hlsl")));
+}
+
+/// A value that is no number ends as a wrong channel of the picture, purple outlines among them (larp #1418):
+/// the roots, the normal and the view vector of the decals' two resolve programs and the first table's
+/// coordinates in the final pass stay numbers. What the guards give needs a card; this keeps them in the sources.
+#[test]
+fn the_decals_and_the_final_pass_keep_their_numbers() {
+    let sources = sources();
+    for hash in ["c4183d3cbee28e8e", "e4a9f58e3acfcf7b"] {
+        let name = format!("replace/{hash}.compute.hlsl");
+        let text = source(&sources, &name);
+        for x in ["u12", "u2", "u22", "u9b", "u21"] {
+            assert!(text.contains(&format!("root({x})")), "{name}: no root of {x}");
+            assert!(!text.contains(&format!("sqrt({x})")), "{name}: a bare sqrt of {x}");
+        }
+        assert!(text.contains("l69 = l69 > 0.0f ? rsqrt(l69) : 0.0f;"), "{name}: the decal's normal");
+        assert!(text.contains("has_view = all(isfinite(view_vec));"), "{name}: the view vector");
+        assert!(!text.contains("has_view = true;"), "{name}: the view vector");
+    }
+    let name = "replace/7c649c422f6208e4.pixel.hlsl";
+    let text = source(&sources, name);
+    for x in ["_201", "_202", "_203"] {
+        assert!(text.contains(&format!("lut_log({x})")), "{name}: no guarded logarithm of {x}");
+        assert!(!text.contains(&format!("log2({x})")), "{name}: a bare log2 of {x}");
+    }
+}
+
 #[test]
 fn an_ifdef_block_ends_at_its_own_endif() {
     let text = "a\n#ifdef X\nb\n#if Y\nc\n#endif\nd\n#endif\ne\n#ifdef XY\nf\n#endif\n";

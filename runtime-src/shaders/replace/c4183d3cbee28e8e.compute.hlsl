@@ -101,6 +101,21 @@
 // console's in the last bits and out of range; the host's sampler computes its level from the
 // gradients its own way.
 //
+// Not the console's, where its arithmetic leaves the numbers (each the same for a finite value; after larp
+// #1418, purple outlines, as VODKA v0.7.4 has it: skuza-oss/vodka, GPL-3.0-or-later, shaders/replace):
+// - a visibility texel with an instance and no object (low half 0) is no pixel of a decal: the console goes
+//   on with object -1, whose descriptors read as 0, so with the view at heap slot 0 as its buffers. Its view
+//   vector is made all the same, for its quad;
+// - a view vector that is not finite (0x358: the depth where the projection divides by 0) is none: the lanes
+//   of its quad take their own, as for a lane that never made one, and its own decals' normals keep the
+//   pixel's. VODKA gives it as 0;
+// - a decal's normal whose squared length is 0 or a NaN is 0 (l69);
+// - the six roots after the loop that make a target's colour (u12, u2 and u13 of 1 - x c, with x and c up to 1
+//   and a rounding above it; o12, o9 and o13 of 1 less those) are 0 for a value below 0, where v_sqrt_f32 gives
+//   a NaN: the target takes that as 0, for a value that should be 1.
+// VODKA's guard of the variance's reciprocal (f24: 0 in place of the infinity of an empty range) is not taken:
+// the console's infinity makes a step there, which 0 would remove.
+//
 // Names are from what the console code does with each value; what the title calls them is not known.
 
 #include "view_heap_layout.hlsli"
@@ -151,6 +166,8 @@ uint4 table_cbv(uint e, uint row)
 float cb_float(uint slot, uint off) { return asfloat(srv(slot).Load(at(slot, off))); }
 
 float mul_legacy(float a, float b) { precise float p = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : p; }
+// The root of a value that only rounding takes below 0: 0 there, and for a NaN.
+float root(float x) { precise float r = x > 0.0f ? sqrt(x) : 0.0f; return r; }
 float f16lo(uint w) { return f16tof32(w & 0xffffu); }
 float f16hi(uint w) { return f16tof32(w >> 16u); }
 float ubyte(uint w, uint k) { return float((w >> (8u * k)) & 0xffu); }   // v_cvt_f32_ubyte<k>
@@ -574,7 +591,7 @@ void apply_decal(Bindings g, Pixel p, uint d, bool one_decal, inout Blend acc)
     v100 = mad(v84, p.nv.z, v100);
     l69 = mad(v96, v96, l69);
     l69 = mad(v100, v100, l69);
-    l69 = rsqrt(l69);
+    l69 = l69 > 0.0f ? rsqrt(l69) : 0.0f;   // no length, no normal
     precise float o86 = mul_legacy(l69, v85);
     precise float o87 = mul_legacy(l69, v96);
     precise float o84 = mul_legacy(l69, v100);
@@ -759,9 +776,10 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
             precise float vz = mad(s10, ndc_x, mad(s11, ndc_y, s12));             // v23
             precise float vs = mul_legacy(s8, 1.0f / ((s9 + 1.0f) - depth));      // v24
             view_vec = float3(mul_legacy(vs, vx), mul_legacy(vs, vy), mul_legacy(vs, vz));
-            has_view = true;
+            has_view = all(isfinite(view_vec));
 
-            if (!(key == 0u || view == 0xffffffffu || 63u < mask_set)) {
+            bool has_obj = (vis.y & 0xffffu) != 0u;
+            if (has_obj && !(key == 0u || view == 0xffffffffu || 63u < mask_set)) {
                 // 0x384-0x1530: the triangle's position and normal at the pixel.
                 uint w0 = uav(objects).Load(at(objects, obj * 12u));
                 uint w1 = uav(objects).Load(at(objects, obj * 12u + 4u));
@@ -856,9 +874,11 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
         precise float3 q0 = quad_pos(p.quad, p.pos), q1 = quad_pos(p.quad + 1u, p.pos), q2 = quad_pos(p.quad + 2u, p.pos);
         precise float3 pdx = (q1 - q0) + p.pos, pdy = (q2 - q0) + p.pos;
         p.pdx = pdx; p.pdy = pdy;
-        precise float3 w0 = quad_view(p.quad, view_vec), w1 = quad_view(p.quad + 1u, view_vec), w2 = quad_view(p.quad + 2u, view_vec);
-        precise float3 qdx = w1 - w0, qdy = w2 - w0;
-        p.qdx = qdx; p.qdy = qdy;
+        if (has_view) {
+            precise float3 w0 = quad_view(p.quad, view_vec), w1 = quad_view(p.quad + 1u, view_vec), w2 = quad_view(p.quad + 2u, view_vec);
+            precise float3 qdx = w1 - w0, qdy = w2 - w0;
+            p.qdx = qdx; p.qdy = qdy;
+        }
     }
     // 0x1c30-0x1c78 for every round: this lane's element against lane 0's.
     if (inside) {
@@ -1005,26 +1025,26 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
     precise float u9 = mul_legacy(rv, s4p);
     precise float u22 = mad(-cb_, acc.a20, w22);
     ol = mad(ox2, ox2, ol);
-    u12 = sqrt(u12);
+    u12 = root(u12);
     u9 = min(asfloat(0x3e3851ecu), u9);
     ol = mad(oz_, oz_, ol);
-    u2 = sqrt(u2);
+    u2 = root(u2);
     precise float f8 = blend_ok ? pv8 : 0.0f;
-    precise float u13 = sqrt(u22);
+    precise float u13 = root(u22);
     precise float u21 = 1.0f - u12;
     precise float u14 = sqrt(u9);
     u2 = 1.0f - u2;
     precise float orr = rsqrt(ol);
     precise float u9b = 1.0f - u13;
-    precise float o12 = sqrt(u2);
+    precise float o12 = root(u2);
     precise float u2b = u14 + acc.a11;
     precise float h14 = mul_legacy(0.5f, oz_);
     precise float h18 = mul_legacy(0.5f, orr);
-    precise float o9 = sqrt(u9b);
+    precise float o9 = root(u9b);
     precise float o11 = saturate(1.0f - u2b);
     precise float enc_z = mad(h14, orr, 0.5f);   // v2
     precise float enc_y = mad(h18, oy2, 0.5f);   // v3
-    precise float o13 = sqrt(u21);
+    precise float o13 = root(u21);
     precise float enc_x = mad(h18, ox2, 0.5f);   // v4
 
     // 0x3130-0x3360: the six targets, read and written in place.

@@ -45,6 +45,11 @@
 // against num_records; here a raw view's size bounds the bytes); v_rcp_f32 and v_cvt_i32_f32 are the
 // host's 1 / x and float-to-int, which may differ from the console's in the last bit and out of range.
 //
+// Not the console's: a visibility texel with an instance and no object (low half 0) is no hit here. The
+// console tests the whole dword only and goes on with object -1, whose descriptors read as 0: the
+// index and vertex buffer would be the view at heap slot 0, whatever it is. Adapted from VODKA v0.7.4
+// (skuza-oss/vodka, GPL-3.0-or-later), shaders/replace, its port of larp #1418 (purple outlines).
+//
 // Names are from what the console code does with each value; what the title calls them is not known.
 
 #include "view_heap_layout.hlsli"
@@ -195,7 +200,7 @@ bool pixel_hit(Bindings g, uint px, uint py, uint tile_texture)
     // 0xec: the visibility texel: x the triangle (19 bits), y the instance (high 16) and object + 1
     // (low 16), z and w two barycentrics (24 bits each).
     uint4 vis = asuint(tex(tile_texture).Load(int3(px, py, 0)));
-    if (vis.y == 0u) return false;
+    if ((vis.y & 0xffffu) == 0u) return false;   // no object (the header, "Not the console's")
 
     // 0x110-0x1b8.
     uint obj = (vis.y & 0xffffu) - 1u;
