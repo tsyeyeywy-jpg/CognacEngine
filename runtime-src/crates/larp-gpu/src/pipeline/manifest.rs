@@ -81,7 +81,7 @@ const TEMPORARY_AGE: Duration = Duration::from_secs(3600);
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 59] = [
+const RUNTIME_ONLY: &[&str] = &[
     "COGNAC_PRELOAD",
     "COGNAC_KEEP_GRAPHICS_PIPELINES",
     "COGNAC_KEEP_DRAWN_PIPELINES",
@@ -163,6 +163,29 @@ const RUNTIME_ONLY: [&str; 59] = [
     // The present's scaling to a full-screen window (`crate::host`
     // `window_fit`): the swap chain's size, never a pipeline.
     "COGNAC_WINDOW_UPSCALE",
+    // The menu's start options: `larp`'s `menu_choices` sets a variable for
+    // each before anything here runs, so a panel moved to another corner in
+    // F10 was another identity at the next start. The pads' motors and
+    // lights, the performance panel, the advisor, the picture's stretch, and
+    // frame generation's way out with the library that lets it through. (The
+    // rows of `larp_game::settings` are no variables: the layer reads the
+    // ones that win over a row and never sets one.)
+    "COGNAC_DS_TRIGGER_STRENGTH",
+    "COGNAC_DS_LIGHTBAR",
+    "COGNAC_DS_HAPTICS",
+    "COGNAC_HAPTICS_GAIN_DB",
+    "COGNAC_PERF_OVERLAY",
+    "COGNAC_PANEL_CORNER",
+    "COGNAC_PANEL_OPACITY",
+    "COGNAC_PANEL_SMALL_DETAIL",
+    "COGNAC_PANEL_SCALE",
+    "COGNAC_PANEL_COLOR",
+    "COGNAC_NO_ADVISOR",
+    "COGNAC_STRETCH",
+    "COGNAC_FG_BACKEND",
+    // Where it has the card report another name, the blobs' folder is
+    // another one, and that is in the identity.
+    "COGNAC_MFG_UNLOCKER",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["COGNAC_PRELOAD_", "COGNAC_LOG_"];
@@ -1035,6 +1058,21 @@ mod tests {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
         assert_ne!(with(Some(("COGNAC_RESOLUTION", "3840x2160"))), base);
+    }
+
+    /// The menu's start options are variables by the time the identity is
+    /// taken: none is in it. One added to that table is to be sorted into
+    /// [`RUNTIME_ONLY`], or left out of this test with the reason.
+    #[test]
+    fn the_menus_start_options_keep_the_warm_manifest() {
+        let larp = include_str!("../../../../apps/larp/src/run.rs");
+        let table = larp.split_once("let vars: [").and_then(|(_, rest)| rest.split_once("\n    ];"));
+        let (table, _) = table.expect("the table of `menu_choices`");
+        let names: Vec<&str> = table.split('"').filter(|text| text.starts_with("COGNAC_")).collect();
+        assert!(names.len() >= 18 && names.contains(&"COGNAC_PANEL_CORNER"), "{names:?}");
+        for name in names {
+            assert!(!affects_blobs(OsStr::new(name)), "{name}, set by the menu, changes the identity");
+        }
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a
