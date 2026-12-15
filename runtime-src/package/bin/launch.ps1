@@ -8,9 +8,12 @@
 # logs\play.log and logs\frames.csv are copied to logs\runs\<start time>_<NAME>\ with run.txt (the exe's SHA-256,
 # the switches set here, start and end), so the next start does not overwrite them. Without one the name is "play".
 # -SafeMode: a safe start. The experimental features (the rows marked experimental in the table below: Frame Warp,
-# Neural Rendering, the title's async compute, streamed textures made early) are off for this start only, whatever
-# cognac-settings.json, user.env, user.ps1 or -Set say, and COGNAC_SAFE_MODE=1 is set; nothing is written.
+# Neural Rendering, the title's async compute, streamed textures made early, the new picture rows) are off for this
+# start only, whatever cognac-settings.json, user.env, user.ps1 or -Set say, the profile metro-plus is metro, and
+# COGNAC_SAFE_MODE=1 is set; nothing is written.
 # -ProfileOnce NAME: with -CognacMode, another profile of cognac-settings.json for this start only; the file stays.
+# (metro-plus sharpens with RCAS: a sharpness of 0.4, made for NIS, is 1 for that start; another profile in the
+# place of metro-plus leaves its rows out.)
 param(
     [switch]$Intro, [switch]$SeriesS, [switch]$CardTimes,
     [string[]]$Set = @(), [string]$Label = '',
@@ -105,18 +108,18 @@ $env:COGNAC_CITY_NATIVE_MATH = '1'
 $featureRows = @(
     @{ key = 'detail'; kind = 'flag'; env = 'COGNAC_CITY_DETAIL'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = ''; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'upscaler_sharpener'; kind = 'line'; env = ''; option = 'upscaler_sharpener'; lines = ''; section = 'picture'; values = 'nis|rcas'; default = 'nis'; emit = 'on'; needs = 'sharpener-rcas'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'dlss_reactive_mask'; kind = 'line'; env = ''; option = 'dlss_reactive_mask'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'dlss-reactive-mask'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'anisotropy_all'; kind = 'line'; env = ''; option = 'anisotropy_all'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'anisotropy-all'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
+    @{ key = 'dlss_reactive_mask'; kind = 'line'; env = ''; option = 'dlss_reactive_mask'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'dlss-reactive-mask'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
+    @{ key = 'anisotropy_all'; kind = 'line'; env = ''; option = 'anisotropy_all'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'anisotropy-all'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'texture_detail'; kind = 'choice'; env = 'COGNAC_TEXTURE_DETAIL'; option = ''; lines = ''; section = 'picture'; values = '0|1|2'; default = '0'; emit = 'always'; needs = ''; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'texture_pace'; kind = 'line'; env = ''; option = 'texture_pace'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'texture-pace'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
+    @{ key = 'texture_pace'; kind = 'line'; env = ''; option = 'texture_pace'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'texture-pace'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'native_math'; kind = 'choice'; env = 'COGNAC_CITY_NATIVE_MATH'; option = ''; lines = ''; section = 'picture'; values = '1|0'; default = '1'; emit = 'on'; needs = ''; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'shadow_blocks_fix'; kind = 'lines'; env = ''; option = ''; lines = 'directional_screen_space_shadow_quality = 0|rt_directional_shadows = low|shadow_soft_shadows = low'; section = 'untested'; values = '0|1'; default = '0'; emit = 'on'; needs = ''; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'fast_shaders'; kind = 'flag'; env = 'COGNAC_FAST_SHADERS'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'fast-shaders'; valueNeeds = ''; with = ''; files = ''; profiles = 'metro-plus=1'; soft = ''; experimental = '0' }
+    @{ key = 'fast_shaders'; kind = 'flag'; env = 'COGNAC_FAST_SHADERS'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'fast-shaders'; valueNeeds = ''; with = ''; files = ''; profiles = 'metro-plus=1'; soft = ''; experimental = '1' }
     @{ key = 'reflex'; kind = 'choice'; env = 'COGNAC_REFLEX'; option = ''; lines = ''; section = 'picture'; values = 'preset|off|on|boost'; default = 'preset'; emit = 'on'; needs = 'reflex'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'fg'; kind = 'choice'; env = 'COGNAC_FRAME_GENERATION'; option = ''; lines = ''; section = 'picture'; values = 'off|2x|3x|4x|5x|6x'; default = 'off'; emit = 'always'; needs = ''; valueNeeds = '3x=fg-3x|4x=fg-4x|5x=fg-5x|6x=fg-6x'; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'fg_gen'; kind = 'choice'; env = 'COGNAC_FRAME_GENERATOR'; option = ''; lines = ''; section = 'picture'; values = 'auto|fsr|dlss|mvfg'; default = 'auto'; emit = 'always'; needs = ''; valueNeeds = 'dlss=fg-dlss|mvfg=fg-mvfg'; with = 'fg'; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'mfg_unlocker'; kind = 'flag'; env = 'COGNAC_MFG_UNLOCKER'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'mfg-unlocker'; valueNeeds = ''; with = ''; files = 'mfg\MFGUnlocker.dll'; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'pipeline_prewarm'; kind = 'line'; env = ''; option = 'pipeline_prewarm'; lines = ''; section = 'picture'; values = 'off|512|1024|2048'; default = 'off'; emit = 'on'; needs = 'pipeline-prewarm'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
+    @{ key = 'pipeline_prewarm'; kind = 'line'; env = ''; option = 'pipeline_prewarm'; lines = ''; section = 'picture'; values = 'off|512|1024|2048'; default = 'off'; emit = 'on'; needs = 'pipeline-prewarm'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'frame_warp'; kind = 'flag'; env = 'COGNAC_FRAME_WARP'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'frame-warp'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'frame_warp_deg'; kind = 'choice'; env = 'COGNAC_FRAME_WARP_MAX_DEG'; option = ''; lines = ''; section = 'picture'; values = '1.0|1.1|1.2|1.3|1.4|1.5|1.6|1.7|1.8|1.9|2.0|2.1|2.2|2.3|2.4|2.5|2.6|2.7|2.8|2.9|3.0|3.1|3.2|3.3|3.4|3.5|3.6|3.7|3.8|3.9|4.0'; default = '1.9'; emit = 'always'; needs = 'frame-warp'; valueNeeds = ''; with = 'frame_warp'; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'neural'; kind = 'flag'; env = 'COGNAC_NEURAL_RENDERING'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'neural-rendering'; valueNeeds = ''; with = ''; files = 'dlss\nvngx_dlssnr.dll|dlss-nr-compat\nvngx_dlssnr.dll'; profiles = ''; soft = ''; experimental = '1' }
@@ -229,7 +232,27 @@ try {
         $env:COGNAC_DATA_DIR = Join-Path $here 'data'
         $configFile = Join-Path $here 'cognac-settings.json'
         $cfg = Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile | ConvertFrom-Json
+        # Metro+ for one start, or another profile in its place. The two sharpening filters read the number
+        # differently: RCAS at 1 is about as sharp as NIS at 0.4, so the number goes with the filter.
+        $plusRows = 'upscaler_sharpener=rcas|dlss_reactive_mask=on|anisotropy_all=on|texture_pace=on|pipeline_prewarm=1024|fast_shaders=1'
+        $fileProfile = $cfg.profile
         if ($ProfileOnce) { $cfg.profile = $ProfileOnce }
+        # A safe start: Metro+'s options file turns the experimental rows on by itself, so the profile it is made from.
+        if ($SafeMode -and $cfg.profile -ceq 'metro-plus') { $cfg.profile = 'metro' }
+        if ($cfg.profile -ceq 'metro-plus' -and $fileProfile -cne 'metro-plus') {
+            if ($cfg.sharp -ceq '0.4' -and $cfg.upscaler_sharpener -cne 'nis' -and 'sharpener-rcas' -cin $declared) { $cfg.sharp = '1' }
+        }
+        if ($fileProfile -ceq 'metro-plus' -and $cfg.profile -cne 'metro-plus') {
+            # The rows the launcher writes into the file with Metro+ go with it, as when it is left in the launcher (a
+            # safe start keeps the filter: it is none of the experimental rows).
+            foreach ($row in $plusRows.Split('|')) {
+                $name, $value = $row.Split('=')
+                if ($ProfileOnce -and $cfg.$name -ceq $value) { $cfg.PSObject.Properties.Remove($name) }
+            }
+            if ($cfg.upscaler_sharpener -cne 'rcas') {
+                if ($cfg.sharp -ceq '1') { $cfg.sharp = '0.4' } elseif ($cfg.sharp -ceq '0.8') { $cfg.sharp = '0.3' }
+            }
+        }
         $allowed = @{
             profile='metro|metro-plus|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
@@ -323,7 +346,7 @@ try {
         $presetName = if ($cfg.profile -eq 'metro') {
             'settings-metro.ini'
         } elseif ($cfg.profile -eq 'metro-plus') {
-            # Metro with the new picture rows of the layer (not verified in the game yet): F10 switches each live.
+            # Metro with the new picture rows of the layer (not verified in the game yet).
             'settings-metro-plus.ini'
         } elseif ($cityPreset) {
             'settings-city-v2.ini'

@@ -22,7 +22,8 @@ backend/runtimes.py (the settings and the launch command), tuning.py, components
 Rules kept here as well: FSR makes one generated frame (2x); "auto" is FSR for 2x and MVFG above; Frame Warp goes
 with DLSS Super Resolution, with DLSS frame generation only when the runtime declares "frame-warp-with-dlss-fg",
 with FSR or XeSS frame generation never. "Безопасный запуск" (safe=True) leaves the experimental rows out for one
-start and sets COGNAC_SAFE_MODE=1; it writes nothing.
+start, takes Metro for Metro+ (whose options file turns them on by itself) and sets COGNAC_SAFE_MODE=1; it writes
+nothing.
 The texts are Russian, as the Cognac pages are. Standard library only.
 """
 from __future__ import annotations
@@ -82,11 +83,11 @@ OPTIONAL = (
     _row("dlss_reactive_mask", "line", ("off", "on"), "off", "Маска реактивности для DLSS",
          "Передаёт DLSS маску, которую игра даёт своему апскейлеру: меньше шлейфов за частицами, стеклом и водой. "
          "Переключается в F10.",
-         "picture", option="dlss_reactive_mask", needs=("dlss-reactive-mask",)),
+         "picture", option="dlss_reactive_mask", needs=("dlss-reactive-mask",), experimental=True),
     _row("anisotropy_all", "line", ("off", "on"), "off", "Анизотропная фильтрация для всех поверхностей",
          "Включает анизотропную фильтрацию и для обычных трилинейных текстур (дороги и стены под углом), а не "
-         "только там, где её включила игра. Переключается в F10.",
-         "picture", option="anisotropy_all", needs=("anisotropy-all",)),
+         "только там, где её включила игра. Действует со следующего запуска.",
+         "picture", option="anisotropy_all", needs=("anisotropy-all",), experimental=True),
     _row("texture_detail", "choice", ("0", "1", "2"), "0", "Детализация текстур",
          "Подгружаемые текстуры на один или два уровня грубее: каждый уровень снимает около трёх четвертей "
          "памяти ближних текстур. Для карты, у которой видеопамять заполняется.",
@@ -94,7 +95,7 @@ OPTIONAL = (
     _row("texture_pace", "line", ("off", "on"), "off", "Темп подгрузки текстур как на консоли",
          "Когда FPS ниже 30, игра улучшает меньше текстур в секунду, чем на консоли, и они дольше остаются "
          "мутными в поездке. Переключатель держит консольный темп. Переключается в F10.",
-         "picture", option="texture_pace", needs=("texture-pace",)),
+         "picture", option="texture_pace", needs=("texture-pace",), experimental=True),
     _row("native_math", "choice", ("1", "0"), "1", "Точная математика шейдеров освещения",
          "Включено по умолчанию. Выключите, если в тенях видны квадратные блоки: первый запуск после "
          "переключения заново соберёт около 18 шейдеров.",
@@ -108,7 +109,8 @@ OPTIONAL = (
     _row("fast_shaders", "flag", ("0", "1"), "0", "Быстрые шейдеры (эксперимент)",
          "Второй набор заменённых шейдеров игры. Первый запуск после переключения заново собирает пайплайны "
          "заменённых шейдеров.",
-         "picture", env="COGNAC_FAST_SHADERS", needs=("fast-shaders",), profiles={"metro-plus": "1"}),
+         "picture", env="COGNAC_FAST_SHADERS", needs=("fast-shaders",), profiles={"metro-plus": "1"},
+         experimental=True),
     # ---------------------------------------------------------------- frames and latency
     _row("reflex", "choice", ("preset", "off", "on", "boost"), "preset", "NVIDIA Reflex (низкая задержка)",
          "Обычный Reflex Low Latency: драйвер начинает кадр игры как можно позже, и управление отзывается "
@@ -134,7 +136,7 @@ OPTIONAL = (
     _row("pipeline_prewarm", "line", ("off", "512", "1024", "2048"), "off", "Прогрев пайплайнов в простое",
          "Пока игра не ждёт пайплайнов, рантайм заранее собирает те, что ещё не рисовались (число — сколько "
          "держать готовыми): меньше пауз при первом появлении объектов. Переключается в F10.",
-         "frames", option="pipeline_prewarm", needs=("pipeline-prewarm",)),
+         "frames", option="pipeline_prewarm", needs=("pipeline-prewarm",), experimental=True),
     # ---------------------------------------------------------------- experimental
     _row("frame_warp", "flag", ("0", "1"), "0", "Reflex 2 Frame Warp",
          "Экспериментально: готовый кадр сдвигается по последнему положению камеры. Рантайму для этого нужна "
@@ -264,8 +266,11 @@ SHARP_MEASURED = {("0.4", "1"), ("1", "0.4")}
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
 NEWER_VALUES = {"sharp": ("0.8", "1"), "profile": ("metro-plus",)}
-METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки, и каждую из них можно "
-                   "переключить прямо в игре (F10), чтобы сравнить.")
+METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки и обычной дальностью деталей. "
+                   "Строки картинки можно переключать прямо в игре (F10), чтобы сравнить; анизотропия всех поверхностей "
+                   "меняется только после перезапуска.")
+# What a profile is for a safe start: Metro+'s options file turns its experimental rows on by itself.
+SAFE_PROFILE = {"metro-plus": "metro"}
 
 
 def defaults() -> dict:
@@ -512,6 +517,20 @@ def profile_missing(profile: str, declared) -> list[str]:
 
 # ---------------------------------------------------------------- what a start sets
 
+def safe_settings(settings: dict) -> dict:
+    """The settings a safe start takes (bin\\launch.ps1 -SafeMode does the same): another profile for one whose options
+    file turns experimental rows on (SAFE_PROFILE), with a sharpness made for RCAS put back to NIS's where NIS is
+    the filter then. The experimental rows themselves are left out by emitted(). The same dict where nothing is to
+    be changed; the one given is never written to."""
+    profile = SAFE_PROFILE.get(settings.get("profile"))
+    if profile is None:
+        return settings
+    out = dict(settings, profile=profile)
+    if out.get("sharp") in SHARP_FOR_NIS and value_of(out, "upscaler_sharpener") != "rcas":
+        out["sharp"] = SHARP_FOR_NIS[out["sharp"]]
+    return out
+
+
 def emitted(settings: dict, declared, safe: bool = False, root: str | None = None) -> tuple[list, list, list]:
     """([(variable, value)], [(section, "option = value")], notes): the OPTIONAL variables a start sets and the
     lines it appends to the copied options file for these settings, exactly as bin\\launch.ps1's table code does.
@@ -648,11 +667,14 @@ def predict(settings: dict, declared, safe: bool = False, root: str | None = Non
     """What a start through bin\\launch.ps1 in its profile mode gives Cognac.exe for these settings (the file's
     content): {env {variable: value} (the variables a setting decides, BASE and OPTIONAL, and what the package's
     user.env leaves standing; the folders and the script's other fixed switches are not listed), options [(section,
-    line)] appended to the copied options file, preset (the profile's options file), arguments, output, render (the
+    line)] appended to the copied options file, preset (the profile's options file), profile (the one of this start:
+    a safe one takes another for Metro+), arguments, output, render (the
     size the title renders at), own {variable: value} (user.env lines that stay in effect), overridden {variable:
     [user.env's value, the start's]} (user.env lines the settings win over), user_ps1 (the package has a user.ps1:
     a script, which cannot be read ahead), notes}. The order is the script's: its own lines, then user.env, then
     the settings file's switches."""
+    if safe:
+        settings = safe_settings(settings)
     own = {name: value for name, value in user_env(root).items() if name.startswith("COGNAC_")}
     env = {"COGNAC_CITY_NATIVE_MATH": "1"}              # the script's own line, before user.env
     env.update(own)
@@ -670,7 +692,8 @@ def predict(settings: dict, declared, safe: bool = False, root: str | None = Non
         for name in EXPERIMENTAL_ENV:                   # taken away after everything else
             env.pop(name, None)
     upscaled = settings.get("upscaler", "off") != "off"
-    return {"env": env, "options": lines, "preset": preset_file(settings), "arguments": arguments(settings),
+    return {"env": env, "options": lines, "preset": preset_file(settings), "profile": settings.get("profile"),
+            "arguments": arguments(settings),
             "output": settings.get("output"),
             "render": render_size(settings.get("output", ""), settings.get("scale", "1")) if upscaled else None,
             "own": {name: value for name, value in own.items() if env.get(name) == value and name not in decided},
@@ -748,13 +771,18 @@ def sharp_offer(settings: dict, sharp_values) -> dict | None:
 
 def experimental_on(predicted: dict) -> list[str]:
     """The experimental features a start really passes (predict()'s answer): by the variable, or by the option line
-    of a row that has no variable."""
-    env, lines = predicted.get("env") or {}, {text for _section, text in predicted.get("options") or ()}
+    of a row that has no variable: the appended line, else the one the profile's own options file holds (Metro+)."""
+    env = predicted.get("env") or {}
+    lines = dict(text.split(" = ", 1) for _section, text in predicted.get("options") or () if " = " in text)
+    preset = PROFILE_EXTRAS.get(predicted.get("profile"), {})
     out = []
     for key in EXPERIMENTAL_MAIN:
         row = ROWS[key]
-        if (row["env"] and row["env"] in env) or (row["kind"] == "line" and any(
-                f"{row['option']} = {value}" in lines for value in row["values"] if value != row["default"])):
+        if row["kind"] == "line":
+            passed = lines.get(row["option"], preset.get(key, row["default"])) != row["default"]
+        else:
+            passed = bool(row["env"]) and row["env"] in env
+        if passed:
             out.append(key)
     return out
 

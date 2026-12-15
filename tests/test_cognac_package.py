@@ -281,7 +281,8 @@ class WhatARuntimeDeclares(Case):
             self.assertEqual(found["values"][key], row["default"], f"{key} is off by default")
             self.assertTrue(row["restart"])
         self.assertEqual([row["key"] for row in found["optional"] if row["experimental"]],
-                         ["frame_warp", "frame_warp_deg", "neural", "async_compute", "layer_mips_off_thread"])
+                         ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm",
+                          "frame_warp", "frame_warp_deg", "neural", "async_compute", "layer_mips_off_thread"])
         self.assertEqual(found["experimental_on"], [])
         for patch in ({"frame_warp": "1"}, {"neural": "1"}, {"reflex": "on"}, {"fg": "4x"}, {"weather": "rain"},
                       {"upscaler_sharpener": "rcas"}, {"async_compute": "1"}, {"layer_mips_off_thread": "on"}):
@@ -368,6 +369,11 @@ class WhatARuntimeDeclares(Case):
         plan = runtimes.launch_plan(ctx)["expected"]
         self.assertEqual((plan["preset"], plan["env"]["COGNAC_FAST_SHADERS"], plan["env"]["COGNAC_SHARPENING"]),
                          ("settings-metro-plus.ini", "1", "1"))
+        new = ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm"]
+        self.assertEqual(runtimes._ve_settings(ctx)["experimental_on"], new)
+        self.assertEqual(runtimes.launch_plan(ctx)["describe"]["experimental"], new, "a failed start offers the safe one")
+        safe = runtimes.launch_plan(ctx, safe=True)
+        self.assertEqual((safe["describe"]["experimental"], safe["expected"]["preset"]), ([], "settings-metro.ini"))
         self.assertIn(("picture", "upscaler_sharpener = rcas"), plan["options"])
         back = self.save(ctx, {"profile": "metro"})["values"]
         self.assertEqual({key: back[key] for key in features.PROFILE_EXTRAS["metro-plus"]},

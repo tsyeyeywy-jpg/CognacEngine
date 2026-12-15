@@ -166,10 +166,14 @@ class TheTable(unittest.TestCase):
         self.assertEqual(features.ROWS["native_math"]["default"], "1", "today's COGNAC_CITY_NATIVE_MATH=1")
         self.assertEqual(features.defaults()["fg"], "off")
         self.assertEqual(features.REQUIRED, ("fg",))
-        self.assertEqual(features.EXPERIMENTAL_MAIN, ("frame_warp", "neural", "async_compute", "layer_mips_off_thread"))
-        self.assertEqual(features.EXPERIMENTAL_ENV, ("COGNAC_FRAME_WARP", "COGNAC_FRAME_WARP_MAX_DEG",
+        self.assertEqual(features.EXPERIMENTAL_MAIN,
+                         ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm",
+                          "frame_warp", "neural", "async_compute", "layer_mips_off_thread"))
+        self.assertEqual(features.EXPERIMENTAL_ENV, ("COGNAC_FAST_SHADERS", "COGNAC_FRAME_WARP", "COGNAC_FRAME_WARP_MAX_DEG",
                                                      "COGNAC_NEURAL_RENDERING", "COGNAC_ASYNC_COMPUTE"),
                          "a row that is a line of the options file has no variable to take away")
+        # Every new row of Metro+ is experimental but its filter: RCAS is a sharpening filter like the other one.
+        self.assertEqual(set(features.PROFILE_EXTRAS["metro-plus"]) - set(features.EXPERIMENTAL), {"upscaler_sharpener"})
         self.assertNotIn("layer_mips_off_thread", features.PROFILE_EXTRAS["metro-plus"], "not part of Metro+")
         self.assertEqual(features.ROWS["frame_warp_deg"]["values"][0], "1.0")
         self.assertEqual(features.ROWS["frame_warp_deg"]["values"][-1], "4.0")
@@ -280,6 +284,13 @@ class ShippedFiles(unittest.TestCase):
         self.assertEqual(features.PROFILE_EXTRAS["metro-plus"]["fast_shaders"], "1")
         self.assertIn("ещё не проверен в игре", features.METRO_PLUS_NOTE)
         self.assertIn("F10", features.METRO_PLUS_NOTE)
+        # anisotropy_all is read when the title writes its samplers, at the start: nowhere is it said to be live.
+        for words in (text.split("[")[0], features.ROWS["anisotropy_all"]["hint"], features.METRO_PLUS_NOTE):
+            self.assertRegex(words, "read at the start|со следующего запуска|только после перезапуска")
+        # The start script knows the same rows (it takes them out where another profile stands in for Metro+ once).
+        with open(os.path.join(PACKAGE, "bin", "launch.ps1"), encoding="utf-8") as f:
+            rows = re.search(r"\$plusRows = '([^']+)'", f.read())[1]
+        self.assertEqual(dict(row.split("=") for row in rows.split("|")), features.PROFILE_EXTRAS["metro-plus"])
 
 
 class TheFeatureFile(unittest.TestCase):
@@ -528,7 +539,8 @@ class SafeStart(unittest.TestCase):
         asked = dict(OWNER, frame_warp="1", frame_warp_deg="3.0", neural="1", async_compute="1", reflex="on", fg="2x",
                      fg_gen="dlss", layer_mips_off_thread="on", texture_pace="on")
         usual = features.predict(asked, EVERY)
-        self.assertEqual(features.experimental_on(usual), ["frame_warp", "neural", "async_compute", "layer_mips_off_thread"])
+        self.assertEqual(features.experimental_on(usual),
+                         ["texture_pace", "frame_warp", "neural", "async_compute", "layer_mips_off_thread"])
         self.assertIn(("picture", "layer_mips_off_thread = on"), usual["options"])
         safe = features.predict(asked, EVERY, safe=True)
         env = safe["env"]
@@ -536,8 +548,9 @@ class SafeStart(unittest.TestCase):
             self.assertNotIn(name, env)
         self.assertEqual(env[features.SAFE_ENV], "1")
         self.assertEqual((env["COGNAC_REFLEX"], env["COGNAC_FRAME_GENERATION"]), ("on", "2x"), "the rest is as chosen")
-        self.assertEqual(safe["options"], [("picture", "texture_pace = on")],
-                         "the experimental rows' own option lines are left out too; the others stay")
+        self.assertEqual(safe["options"], [], "the experimental rows' own option lines are left out too")
+        self.assertEqual(features.predict(dict(asked, upscaler_sharpener="rcas"), EVERY, safe=True)["options"],
+                         [("picture", "upscaler_sharpener = rcas")], "a row that is not experimental stays")
         self.assertEqual(features.experimental_on(safe), [])
         with open(os.path.join(PACKAGE, "bin", "launch.ps1"), encoding="utf-8") as f:
             script = f.read()
@@ -554,6 +567,34 @@ class SafeStart(unittest.TestCase):
         self.assertEqual(set(old_script[1:1 + len(features.EXPERIMENTAL_ENV)]), {name + "=" for name in features.EXPERIMENTAL_ENV})
         self.assertIn("COGNAC_REFLEX=on", old_script)
         self.assertEqual(asked["frame_warp"], "1", "the settings given are not changed")
+
+    def test_a_safe_start_takes_metro_for_metro_plus(self):
+        # The options file of Metro+ turns the experimental rows on by itself: leaving the appended lines out is not enough.
+        extras = features.PROFILE_EXTRAS["metro-plus"]
+        by_name = dict(OWNER, profile="metro-plus")
+        saved = dict(OWNER, profile="metro-plus", sharp="1", **extras)
+        new = ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm"]
+        for name, settings in (("its name only", by_name), ("as the launcher saves it", saved)):
+            with self.subTest(file=name):
+                usual = features.predict(settings, EVERY)
+                self.assertEqual((usual["profile"], usual["preset"]), ("metro-plus", "settings-metro-plus.ini"))
+                self.assertEqual(features.experimental_on(usual), new, "so a start that failed offers the safe one")
+                safe = features.predict(settings, EVERY, safe=True)
+                self.assertEqual((safe["profile"], safe["preset"]), ("metro", "settings-metro.ini"))
+                self.assertEqual(features.experimental_on(safe), [])
+                self.assertEqual(settings["profile"], "metro-plus", "the settings given are not changed")
+        # RCAS is no experimental row: chosen in the file it stays, with the sharpness made for it. By the profile's
+        # name alone it goes with the profile, and a sharpness made for it goes back to NIS's scale.
+        kept = features.predict(saved, EVERY, safe=True)
+        self.assertEqual((kept["options"], kept["env"]["COGNAC_SHARPENING"]), ([("picture", "upscaler_sharpener = rcas")], "1"))
+        for held, wanted in (("1", "0.4"), ("0.8", "0.3"), ("0.6", "0.6"), ("0.4", "0.4")):
+            found = features.predict(dict(by_name, sharp=held), EVERY, safe=True)
+            self.assertEqual((found["options"], found["env"]["COGNAC_SHARPENING"]), ([], wanted), held)
+        # A row switched off by hand is not passed, whatever the profile's own options file says.
+        self.assertNotIn("anisotropy_all", features.experimental_on(features.predict(dict(saved, anisotropy_all="off"), EVERY)))
+        # Any other profile is left as it is, the player's own sharpness too.
+        self.assertIs(features.safe_settings(OWNER), OWNER)
+        self.assertEqual(features.predict(dict(OWNER, sharp="1"), EVERY, safe=True)["env"]["COGNAC_SHARPENING"], "1")
 
 
 class WhatAPackagesScriptTakes(unittest.TestCase):

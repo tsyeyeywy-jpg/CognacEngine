@@ -265,10 +265,32 @@ class TheTableAndTheScriptAgree(Case):
                 self.assertEqual(found["env"].get("COGNAC_SAFE_MODE"), "1")
                 for variable in features.EXPERIMENTAL_ENV:
                     self.assertNotIn(variable, found["env"])
+                for option in ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "pipeline_prewarm", "layer_mips_off_thread"):
+                    if name != "the launcher's":        # the variables alone cannot keep a line of the file out
+                        self.assertNotIn(option, " ".join(found["appended"]))
                 self.assertEqual((found["env"]["COGNAC_REFLEX"], found["env"]["COGNAC_FRAME_GENERATION"]), ("on", "4x"),
                                  "everything that is not experimental is as chosen")
                 self.assertEqual(self.state(cases[name][0]), before[name], "the settings, the caches and the saves are as they were")
         self.check("the script's own", cases["the script's own"][0], self.many({"x": cases["the script's own"]})["x"], EVERY, safe=True)
+
+    def test_a_safe_start_takes_metro_for_metro_plus(self):
+        extras = features.PROFILE_EXTRAS["metro-plus"]
+        files = {"its name only": dict(OWNER, profile="metro-plus"),
+                 "its name, sharpness 1": dict(OWNER, profile="metro-plus", sharp="1"),
+                 "its name, sharpness 0.8": dict(OWNER, profile="metro-plus", sharp="0.8"),
+                 "as the launcher saves it": dict(OWNER, profile="metro-plus", sharp="1", **extras),
+                 "metro, the player's own sharpness": dict(OWNER, sharp="1")}
+        roots = {name: self.package(settings=settings, declared=EVERY) for name, settings in files.items()}
+        found = self.many({name: (root, ("-SafeMode",)) for name, root in roots.items()})
+        for name, root in roots.items():
+            self.check(name, root, found[name], EVERY, safe=True)
+            self.assertTrue(found[name]["options"].startswith("; Cognac Metro."), name)
+            for option in ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "pipeline_prewarm"):
+                self.assertNotIn(option, found[name]["options"], name)
+        self.assertEqual({name: one["env"]["COGNAC_SHARPENING"] for name, one in found.items()},
+                         {"its name only": "0.4", "its name, sharpness 1": "0.4", "its name, sharpness 0.8": "0.3",
+                          "as the launcher saves it": "1", "metro, the player's own sharpness": "1"})
+        self.assertEqual(found["as the launcher saves it"]["appended"], ["[picture]", "upscaler_sharpener = rcas"])
 
     def state(self, root: str) -> dict:
         """The settings file, and a save and a cache file put there, by their SHA-256."""
@@ -325,11 +347,37 @@ class StrictValuesAndThePlayersOwnFiles(Case):
             self.assertTrue(once["options"].startswith(f.read().rstrip("\n")), "the other profile's options file")
         for name in ("COGNAC_RESOLUTION", "COGNAC_UPSCALER_SCALE", "COGNAC_DLSS_PRESET", "COGNAC_ANISOTROPY"):
             self.assertEqual(once["env"][name], BEFORE[name], "the 2K mode of the settings file stays")
+        self.assertEqual(once["env"]["COGNAC_SHARPENING"], "1", "0.4 was chosen for NIS; Metro+ sharpens with RCAS")
         self.assertIn(b"profile  metro-plus", once["session"]["run.txt"])
         with open(os.path.join(root, "cognac-settings.json"), encoding="utf-8") as f:
             self.assertEqual(f.read(), OWNER_FILE)
         self.assertEqual((found["wrong"]["code"], found["wrong"]["started"]), (1, False))
         self.assertIn("Invalid Cognac setting: profile", found["wrong"]["err"] + found["wrong"]["out"])
+
+    def test_the_sharpness_and_the_rows_go_with_the_profile_of_one_start(self):
+        saved = dict(OWNER, profile="metro-plus", sharp="1", **features.PROFILE_EXTRAS["metro-plus"])
+        own = dict(saved, pipeline_prewarm="2048", sharp="0.6")
+        plus, metro = ("-ProfileOnce", "metro-plus"), ("-ProfileOnce", "metro")
+        cases = {"no RCAS in this runtime": (self.package(declared=EARLIER), plus),
+                 "NIS chosen by hand": (self.package(settings=dict(OWNER, upscaler_sharpener="nis"), declared=SHIPPED), plus),
+                 "another sharpness": (self.package(settings=dict(OWNER, sharp="0.3"), declared=SHIPPED), plus),
+                 "already Metro+": (self.package(settings=dict(saved, sharp="0.4"), declared=SHIPPED), plus),
+                 "Metro for Metro+": (self.package(settings=saved, declared=EVERY), metro),
+                 "Metro for Metro+, own values": (self.package(settings=own, declared=EVERY), metro),
+                 "given by hand": (self.package(declared=SHIPPED), plus + ("-Set", "COGNAC_SHARPENING=0.5"))}
+        found = self.many(cases)
+        for name, one in found.items():
+            self.assertEqual((one["code"], one["started"]), (0, True), name + ": " + (one["err"] or one["out"]))
+        self.assertEqual({name: one["env"]["COGNAC_SHARPENING"] for name, one in found.items()},
+                         {"no RCAS in this runtime": "0.4", "NIS chosen by hand": "0.4", "another sharpness": "0.3",
+                          "already Metro+": "0.4", "Metro for Metro+": "0.4", "Metro for Metro+, own values": "0.6",
+                          "given by hand": "0.5"})
+        # Metro in the place of Metro+ for one start is Metro: the rows the launcher wrote with Metro+ are left out.
+        one = found["Metro for Metro+"]
+        self.assertEqual((one["appended"], one["options"].startswith("; Cognac Metro.")), ([], True))
+        self.assertNotIn("COGNAC_FAST_SHADERS", one["env"])
+        self.assertEqual(found["Metro for Metro+, own values"]["appended"], ["[picture]", "pipeline_prewarm = 2048"],
+                         "a value of the player's own is no row of Metro+")
 
     def test_the_session_folder_keeps_the_options_and_the_settings_it_ran_with(self):
         root = self.package(settings=dict(OWNER, shadow_blocks_fix="1"))
@@ -390,20 +438,21 @@ class ThroughTheLauncher(Case):
 
     def test_a_safe_start_and_a_library_that_was_taken_away(self):
         asked = dict(OWNER, frame_warp="1", neural="1", async_compute="1", layer_mips_off_thread="on", texture_pace="on",
-                     reflex="on")
+                     reflex="on", upscaler_sharpener="rcas")
         root = self.package(settings=asked, declared=EVERY)        # no nvngx_dlssnr.dll: the component is not there
         ctx = self.ctx_for(root)
         with open(os.path.join(root, "cognac-settings.json"), "rb") as f:
             before = f.read()
         plan = runtimes.launch_plan(ctx)
         self.assertIn("neural=1 не передан", " ".join(plan["notes"]))
-        self.assertEqual(plan["describe"]["experimental"], ["frame_warp", "async_compute", "layer_mips_off_thread"])
+        self.assertEqual(plan["describe"]["experimental"],
+                         ["texture_pace", "frame_warp", "async_compute", "layer_mips_off_thread"])
         normal = fixtures.run_start(plan["argv"], root, self.game)
         self.assertEqual((normal["code"], normal["started"]), (0, True), "the game starts all the same, the feature off")
         self.assertNotIn("COGNAC_NEURAL_RENDERING", normal["env"])
         self.assertEqual((normal["env"]["COGNAC_FRAME_WARP"], normal["env"]["COGNAC_ASYNC_COMPUTE"]), ("1", "1"))
-        self.assertEqual(normal["appended"], ["[picture]", "texture_pace = on", "layer_mips_off_thread = on",
-                                              "[untested]", "async_compute_enabled = on"])
+        self.assertEqual(normal["appended"], ["[picture]", "upscaler_sharpener = rcas", "texture_pace = on",
+                                              "layer_mips_off_thread = on", "[untested]", "async_compute_enabled = on"])
         safe = runtimes.launch_plan(ctx, safe=True)
         self.assertIn("-SafeMode", safe["argv"], "the shipped script is told: it leaves the experimental rows out itself")
         self.assertNotIn("-Set", safe["argv"])
@@ -416,9 +465,10 @@ class ThroughTheLauncher(Case):
             self.assertNotIn(variable, found["env"])
         self.assertEqual(found["env"]["COGNAC_REFLEX"], "on")
         # The experimental rows that are lines of the title's options file are left out too (the title's async
-        # compute, the streamed textures made early); what is not experimental is written as chosen.
-        self.assertEqual(found["appended"], ["[picture]", "texture_pace = on"])
-        self.assertEqual([text for _section, text in safe["expected"]["options"]], ["texture_pace = on"])
+        # compute, the streamed textures made early, the console's pace of textures); what is not experimental is
+        # written as chosen.
+        self.assertEqual(found["appended"], ["[picture]", "upscaler_sharpener = rcas"])
+        self.assertEqual([text for _section, text in safe["expected"]["options"]], ["upscaler_sharpener = rcas"])
         self.assertNotIn("async_compute_enabled = on", found["options"])
         with open(os.path.join(root, "cognac-settings.json"), "rb") as f:
             self.assertEqual(f.read(), before, "a safe start does not rewrite the settings")

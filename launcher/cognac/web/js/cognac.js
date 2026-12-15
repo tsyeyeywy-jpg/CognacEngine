@@ -121,7 +121,7 @@ export async function notices(el,api,ui,go) {
 
 /** «Безопасный запуск»: one start with the experimental features off (COGNAC_SAFE_MODE=1); nothing is written. */
 export async function safeStart(api,ui) {
-  if(!await ui.confirm({title:"Безопасный запуск?",text:"Игра запустится один раз без экспериментальных функций (Frame Warp, Neural Rendering, асинхронный compute). Сохранённые настройки, кэши и сохранения не изменятся.",confirmLabel:"Запустить"}))return;
+  if(!await ui.confirm({title:"Безопасный запуск?",text:"Игра запустится один раз без экспериментальных функций (Frame Warp, Neural Rendering, асинхронный compute, новые строки картинки), а вместо профиля Metro+ — с Metro. Сохранённые настройки, кэши и сохранения не изменятся.",confirmLabel:"Запустить"}))return;
   const answer=await api.post("/api/runner/play",{safe:true});
   if(answer&&answer.preview)await ui.modal({title:"Режим просмотра: команда безопасного запуска",
     body:ui.h("pre",{class:"mono selectable"},(answer.would_run||[]).join(" ")),actions:[{label:"Закрыть",kind:"primary",value:true}]}).open();
@@ -218,6 +218,7 @@ export async function options(el,ctx) {
         h("span",{class:"ve-flag note"},"не замер")));
     }
     if(noWorld) body.append(field(h,"Погода и время суток","В этом рантайме нет выбора погоды и времени.",h("span",{class:"ve-flag note"},"нет в рантайме")));
+    if (group==="picture") body.append(field(h,"Меню F10 в игре","Изменения в F10 действуют до выхода из игры: каждый запуск из лаунчера начинается с настроек, выбранных здесь. Строку, которой нужен перезапуск, проверяйте кнопкой «Перезапустить игру» в самом F10 — выбор сохранится до выхода.",h("span",{class:"ve-flag note"},"на один сеанс")));
     if (tabName==="Игра и пути") body.append(field(h,"Игра",data.game||"Папка не выбрана",ui.button({label:"Настройки",onClick:()=>ctx.go("settings")})),
       field(h,"Рантайм",data.root,ui.button({label:"Компоненты",onClick:()=>ctx.go("components")})));
   }
