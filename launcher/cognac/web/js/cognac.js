@@ -101,6 +101,9 @@ export async function switches(el,ctx,keys) {
   return load;
 }
 
+const AWAY="cognac.note-put-away";
+const putAway=()=>{try{return localStorage.getItem(AWAY);}catch(e){return null;}};
+
 /** What must be said before a start and after a run (a chosen upscaler whose library is missing or did not pass its
  *  check; a last run whose upscaler did not work; a start that failed with an experimental feature on), as banners
  *  in `el`. Used by the shell on every page and by the pages that want it in place. */
@@ -110,8 +113,10 @@ export async function notices(el,api,ui,go) {
   try{data=await api.get("/api/runtimes/notices");}catch(e){return;}
   const items=[];
   for(const a of data.alerts||[]) {
-    items.push(ui.banner({kind:a.level==="bad"?"bad":"warn",title:a.when==="after"?"Последний запуск":"Перед запуском",text:a.text,
-      actions:a.action&&go?ui.button({label:a.action.label,size:"s",onClick:()=>go(a.action.page)}):null}));
+    if(a.key&&putAway()===a.key)continue;       // a note the player has put away: it comes back for another file
+    items.push(ui.banner({kind:{bad:"bad",info:"info"}[a.level]||"warn",title:a.when==="after"?"Последний запуск":"Перед запуском",text:a.text,
+      actions:a.action&&go?ui.button({label:a.action.label,size:"s",onClick:()=>go(a.action.page)}):null,
+      onClose:a.key?()=>{try{localStorage.setItem(AWAY,a.key);}catch(e){/* told again next time */}}:null}));
   }
   const offer=data.safe_offer;
   if(offer) {

@@ -24,6 +24,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -282,9 +283,62 @@ class Alerts(unittest.TestCase):
         found = [a for a in pc("rtx4060", runtime=RUNTIME, log=gone)["alerts"] if a["when"] == "after"]
         self.assertEqual([a["id"] for a in found], ["upscaler-not-found"])
         self.assertIn("no nvngx_dlss.dll", found[0]["text"])
-        silent = machine.parse_log("\n".join(line for line in LOG.splitlines() if "first upscaler dispatch" not in line))
-        found = [a for a in pc("rtx4060", runtime=RUNTIME, log=silent)["alerts"] if a["when"] == "after"]
-        self.assertEqual([(a["id"], a["level"]) for a in found], [("upscaler-no-dispatch", "warn")])
+
+    def test_a_silent_upscaler_is_told_only_of_a_session_that_drew_the_world(self):
+        # The first frame is upscaled minutes after the menus: a session ended there has a long log without it.
+        silent = machine.parse_log("\n".join(line for line in LOG.splitlines() if "first upscaler dispatch" not in line)
+                                   + "\nmenu" * 900)
+        with tempfile.TemporaryDirectory() as folder:
+            log = os.path.join(folder, "play.log")
+
+            def told(draws: int | None) -> list:
+                if draws is not None:
+                    with open(os.path.join(folder, "frames.csv"), "w", encoding="utf-8") as f:
+                        f.write("frame,t_us,interval_us,draws,prep_us\n"
+                                + "".join(f"{n},{n * 33000},33000,{draws},1\n" for n in range(1, 400 + draws % 7)))
+                answer = pc("rtx4060", runtime=dict(RUNTIME, root=folder), log=silent, log_path=log)
+                return [(a["id"], a["level"]) for a in answer["alerts"] if a["when"] == "after"]
+            self.assertEqual(told(None), [], "no frames.csv: nobody knows how far the session came")
+            self.assertEqual(told(151), [], "menus only")
+            self.assertEqual(told(4211), [("upscaler-no-dispatch", "warn")])
+            real, machine.session_runs = machine.session_runs, lambda _root: True
+            try:
+                self.assertEqual(told(None), [], "the game still runs: the frame may come yet")
+            finally:
+                machine.session_runs = real
+
+    def test_a_library_of_nvidia_s_own_put_in_by_the_player_is_a_note_he_can_put_away(self):
+        changed = {"dlss": "changed", "fsr": "ok"}
+        mark = {"state": "valid", "signer": "NVIDIA Corporation", "detail": ""}
+        kind = {"machine": "x64", "dll": True, "names": {"FileVersion": "310,7,0,0"}}
+        before = sys.modules.get("cognac_authenticode")
+        sys.modules["cognac_authenticode"] = types.SimpleNamespace(signature=lambda _path: dict(mark), described=lambda _path: kind)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "bin", "dlss", "nvngx_dlss.dll")
+                os.makedirs(os.path.dirname(path))
+
+                def told(size: int) -> dict:
+                    with open(path, "wb") as f:
+                        f.write(b"x" * size)
+                    found = pc("rtx4060", runtime=dict(RUNTIME, root=folder, files_state=changed))["alerts"]
+                    self.assertEqual(len(found), 1)
+                    return found[0]
+                note = told(10)
+                self.assertEqual((note["id"], note["level"]), ("upscaler-own", "info"))
+                self.assertIn("своя библиотека DLSS 310.7.0.0 с действительной подписью NVIDIA", note["text"])
+                self.assertNotEqual(told(11)["key"], note["key"], "another file is told of again")
+                mark.update(signer="Somebody Else")
+                self.assertEqual((told(12)["id"], told(12)["level"]), ("upscaler-unverified", "bad"))
+                mark.update(signer="NVIDIA Corporation", state="invalid")
+                self.assertEqual(told(13)["id"], "upscaler-unverified", "a changed file keeps the red banner")
+        finally:
+            if before is None:
+                sys.modules.pop("cognac_authenticode", None)
+            else:
+                sys.modules["cognac_authenticode"] = before
+
+    def test_the_log_of_a_session_whose_upscaler_ran_says_nothing(self):
         self.assertEqual([a for a in pc("rtx4060", runtime=RUNTIME, log=machine.parse_log(LOG))["alerts"]], [])
 
 

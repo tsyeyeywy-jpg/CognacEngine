@@ -26,8 +26,10 @@ Nothing here starts a program or changes the PC. The texts are Russian, as the C
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
+import sys
 
 VENDOR_IDS = {0x10DE: "nvidia", 0x1002: "amd", 0x1022: "amd", 0x8086: "intel"}
 VENDOR_NAMES = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel", "other": "другой производитель"}
@@ -865,10 +867,84 @@ def legacy_profile(adapter: dict | None, ram_gb: float | None) -> str:
 # ---------------------------------------------------------------- what must be said before and after a start
 
 UPSCALER_NAMES = {"dlss": "DLSS", "fsr": "FSR"}
+WORLD_DRAWS, WORLD_FRAMES = 3000, 300       # frames of the world (as tools/analyze_frames.py counts them), about 10 s
+_signed: dict = {}                          # {(path, size, time): what own_library found}: Windows hashes the whole file
+_world: dict = {}                           # {(path, size, time): whether that frames.csv has the world in it}
 
 
-def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: dict | None = None) -> list[dict]:
-    """What a page must say prominently: [{id, level ("bad" | "warn"), when ("before" | "after"), text, action}].
+def _token(path: str) -> tuple | None:
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return path, found.st_size, found.st_mtime_ns
+
+
+def own_library(path: str) -> dict | None:
+    """{version, key} of a library the player put in place of the catalog's own when it is NVIDIA's: a 64-bit DLL
+    whose embedded signature Windows takes for valid and NVIDIA's (backend/authenticode.py; nothing is fetched).
+    None for any other file. `key` names that very file: a note about it can be put away until the file changes."""
+    token = _token(path)
+    if token is None:
+        return None
+    if token not in _signed:
+        judge = sys.modules.get("cognac_authenticode")
+        if judge is None:
+            here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "authenticode.py")
+            spec = importlib.util.spec_from_file_location("cognac_authenticode", here)
+            judge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(judge)
+            sys.modules["cognac_authenticode"] = judge
+        kind, mark = judge.described(path), judge.signature(path)
+        good = (kind["machine"] == "x64" and kind["dll"] and mark["state"] == "valid"
+                and mark["signer"].casefold().startswith("nvidia"))
+        _signed.clear()
+        _signed[token] = {"version": kind["names"].get("FileVersion", "").replace(",", ".").replace(" ", ""),
+                          "key": f"{token[1]}-{token[2]}"} if good else None
+    return _signed[token]
+
+
+def reached_world(log_path: str | None) -> bool:
+    """Whether the session of that log drew the world: its frames.csv, beside the log, has WORLD_FRAMES frames with
+    WORLD_DRAWS draws. False without the file: then nobody knows."""
+    path = os.path.join(os.path.dirname(log_path), "frames.csv") if log_path else ""
+    token = _token(path) if path else None
+    if token is None:
+        return False
+    if token not in _world:
+        count = 0
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                at = f.readline().lstrip("\ufeff").strip().split(",").index("draws")
+                for line in f:
+                    cells = line.split(",", at + 1)
+                    if len(cells) > at and cells[at].strip().isdigit() and int(cells[at]) >= WORLD_DRAWS:
+                        count += 1
+                        if count >= WORLD_FRAMES:
+                            break
+        except (OSError, ValueError):
+            return False
+        _world.clear()
+        _world[token] = count >= WORLD_FRAMES
+    return _world[token]
+
+
+def session_runs(root: str | None) -> bool:
+    """Whether a start of that package runs now: its script holds logs\\runtime.lock for itself alone until the
+    session is saved."""
+    try:
+        with open(os.path.join(root or "", "logs", "runtime.lock"), "rb"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: dict | None = None,
+           log_path: str | None = None) -> list[dict]:
+    """What a page must say prominently: [{id, level ("bad" | "warn" | "info"), when ("before" | "after"), text,
+    action, key (only of a note the player may put away)}].
     Before a start: an output no runtime has (the title would keep its own); the upscaler the settings name whose
     library is not installed, did not pass its SHA-256 check, or cannot work on the selected card: the game would
     start with the title's own scaling, soft and without sharpening. After a run: the runtime's own log saying the upscaler was not found, or never upscaled a frame."""
@@ -885,10 +961,18 @@ def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
                     "action": {"page": "graphics", "label": "Графика"}})
     if name:
         state = _dict(runtime.get("files_state")).get(chosen) or ("ok" if _dict(runtime.get("files")).get(chosen) else "missing")
+        own = (own_library(os.path.join(runtime["root"], "bin", "dlss", "nvngx_dlss.dll"))
+               if state == "changed" and chosen == "dlss" and runtime.get("root") else None)
         if state == "missing":
             out.append({"id": "upscaler-missing", "level": "bad", "when": "before", "action": to_components,
                         "text": f"{name} выбран, но библиотека не установлена — игра запустится со встроенным "
                                 "масштабированием и без резкости."})
+        elif state == "changed" and own:
+            out.append({"id": "upscaler-own", "level": "info", "when": "before", "action": None,
+                        "key": "upscaler-own-" + own["key"],
+                        "text": f"В рантайме своя библиотека DLSS{' ' + own['version'] if own['version'] else ''} с "
+                                "действительной подписью NVIDIA, а не та, что в каталоге «Компонентов»: игра возьмёт "
+                                "её. Делать ничего не нужно."})
         elif state == "changed":
             out.append({"id": "upscaler-unverified", "level": "bad", "when": "before", "action": to_components,
                         "text": f"{name} выбран, но его библиотека не прошла проверку SHA-256 (другая версия или "
@@ -903,17 +987,19 @@ def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
     asked_name = UPSCALER_NAMES.get(asked)
     if asked_name:
         seen = _dict(log.get("upscalers")).get(asked)
-        made, first = _dict(log.get("upscaler")).get("made"), _dict(log.get("upscaler")).get("first")
+        first = _dict(log.get("upscaler")).get("first")
         if seen and seen.get("available") is False:
             out.append({"id": "upscaler-not-found", "level": "bad", "when": "after", "action": to_components,
                         "text": f"В последнем запуске был выбран {asked_name}, но рантайм его не нашёл: "
                                 f"{seen.get('text') or 'причина не названа'}. Картинка шла со встроенным "
                                 "масштабированием и без резкости."})
-        elif first is None and (made is not None or (log.get("lines") or 0) > 400):
+        elif first is None and reached_world(log_path) and not session_runs(runtime.get("root")):
+            # (Never from the length of the log: the first frame is upscaled minutes after the menus, so a session
+            # ended there, or one still on its way, says nothing of it.)
             out.append({"id": "upscaler-no-dispatch", "level": "warn", "when": "after", "action": to_components,
-                        "text": f"В журнале последнего запуска нет записи о работе {asked_name} (first upscaler "
-                                "dispatch): если вы дошли до игры, масштабирование не работало и картинка была "
-                                "мягкой. Проверьте библиотеку на странице «Компоненты»."})
+                        "text": f"Последний запуск дошёл до игры, но в его журнале нет записи о работе {asked_name} "
+                                "(first upscaler dispatch): масштабирование не работало, картинка была мягкой. "
+                                "Проверьте библиотеку на странице «Компоненты»."})
     # An experimental feature that was asked for and that the runtime itself says it did not run (its own words,
     # the last line it wrote of the feature). "switched off" is not said: nothing was asked for.
     for feature, found in _dict(log.get("feature_states")).items():
@@ -964,7 +1050,7 @@ def build(raw: dict | None, facts: dict | None, *, selected: object = None, disp
             "selected": chosen["id"] if chosen else None, "selected_by": by if chosen else None, "adapter": chosen,
             "used": used, "cpu": cpu, "ram": ram, "display": screen, "displays": screens,
             "drives": drives or {"game": None, "cache": None},
-            "checks": checks(chosen, runtime, log, used), "alerts": alerts(chosen, runtime, log, used),
+            "checks": checks(chosen, runtime, log, used), "alerts": alerts(chosen, runtime, log, used, log_path),
             "recommendation": recommendation,
             "runtime": runtime or {"active": False}, "notes": notes,
             "log": ({"path": log_path, "when": log_when, **{key: log.get(key) for key in (
