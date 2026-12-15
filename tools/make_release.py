@@ -4,6 +4,7 @@
     python -I tools/make_release.py --tag v1.4.0 --launcher dist/Cognac-1.4.0-win64-portable.zip
         [--runtime dist/Cognac-runtime-1.4.0.0-win64.zip]
         [--bundle dist/Cognac-1.4.0-with-runtime-1.4.0.0-win64.zip]
+        [--bridge dist/VictoriaEngine-1.4.0-win64-portable.zip]
         [--channel stable|experimental] [--changes-en FILE] [--changes-ru FILE] [--min-launcher-update 1.3.0]
         [--runtime-min-launcher 1.4.0] [--pipeline-format N] [--reset-pipelines] [--translator TEXT]
         [--out DIR] [--sign [--key FILE]]
@@ -14,8 +15,10 @@ first: names and versions (the launcher's VERSION line, the runtime's BUILD.txt)
 the runtime as the launcher's own inspection sees it (updates.inspect_runtime_archive), and that no archive holds a
 user's file, a local profile path, a key or a game file. The manifest is validated with the launcher's own rules.
 
-Launcher 1.3.0 compatibility: the tag must be vX.Y.Z with the launcher archive Cognac-X.Y.Z-win64-portable.zip
-(what 1.3.0's own check looks for), and the release must be the latest non-prerelease for 1.3.0 to see it.
+Launcher 1.3.0 compatibility: its own check looks for VictoriaEngine-X.Y.Z-win64-portable.zip in the latest release
+that is not a pre-release and whose tag is vX.Y.Z. tools/build_release.py --bridge writes that archive from the same
+package; given here with --bridge it is checked like the others and listed in SHA256SUMS.txt. The signed manifest
+does not name it: the launchers that read the manifest never install it.
 """
 from __future__ import annotations
 
@@ -99,6 +102,26 @@ def asset(tag: str, path: Path) -> dict:
                                      f"{path.name}", "size": path.stat().st_size, "sha256": sha256(path)}
 
 
+def bridge_identity(path: Path) -> str:
+    """The version of a bridge archive (tools/build_release.py --bridge), checked against launcher 1.3.0's rules."""
+    match = re.fullmatch(r"VictoriaEngine-(\d+\.\d+\.\d+)-win64-portable\.zip", path.name)
+    if not match:
+        raise SystemExit(f"{path.name}: expected VictoriaEngine-X.Y.Z-win64-portable.zip")
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        common = z.read("VictoriaEngine/launcher/victora/backend/common.py").decode("utf-8")
+        listed = dict(reversed(line.split("  ", 1)) for line in
+                      z.read("VictoriaEngine/SHA256SUMS.txt").decode("utf-8").splitlines() if line.strip())
+        wrong = [name for name, digest in listed.items()
+                 if f"VictoriaEngine/{name}" not in names or
+                 hashlib.sha256(z.read(f"VictoriaEngine/{name}")).hexdigest() != digest]
+    if f'VERSION = "{match.group(1)}"' not in common.splitlines():
+        raise SystemExit(f"{path.name}: it does not name version {match.group(1)} where launcher 1.3.0 reads it")
+    if wrong or len(listed) != len(names) - 1:
+        raise SystemExit(f"{path.name}: its SHA256SUMS.txt does not match its files: {', '.join(wrong[:5])}")
+    return match.group(1)
+
+
 def lines(path: str | None) -> list[str]:
     if not path:
         return []
@@ -112,6 +135,7 @@ def main(argv=None) -> int:
     ap.add_argument("--launcher", type=Path)
     ap.add_argument("--runtime", type=Path)
     ap.add_argument("--bundle", type=Path)
+    ap.add_argument("--bridge", type=Path, help="the archive launcher 1.3.0 updates itself from")
     ap.add_argument("--channel", choices=("stable", "experimental"), default="stable")
     ap.add_argument("--changes-en")
     ap.add_argument("--changes-ru")
@@ -161,6 +185,13 @@ def main(argv=None) -> int:
         problems += audit(args.bundle, "Cognac/", allow_dirs=("runtime/",))
         data["bundle"] = asset(args.tag, args.bundle)
         assets.append(args.bundle)
+    if args.bridge:
+        if not args.launcher or bridge_identity(args.bridge) != data["launcher"]["version"]:
+            raise SystemExit("the bridge must come with the launcher archive of the same version")
+        if args.channel != "stable":
+            raise SystemExit("launcher 1.3.0 never sees a pre-release: a bridge belongs to a stable release")
+        problems += audit(args.bridge, "VictoriaEngine/")
+        assets.append(args.bridge)
     if problems:
         print("\n".join(problems), file=sys.stderr)
         raise SystemExit("refused: the archives hold files that must not be published")

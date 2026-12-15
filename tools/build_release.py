@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """Builds the portable release of the Cognac Launcher.
 
-    python -I tools\\build_release.py [--out DIR] [--no-zip]
+    python -I tools\\build_release.py [--out DIR] [--no-zip] [--bridge]
+        (--host CognacLauncher.exe | --webview2-nupkg FILE | --webview2-sdk DIR)
 
 Run it with the Python that is to be bundled: a 64-bit CPython 3.12 or newer for Windows, installed from python.org
 (its files are copied as they are; the PSF License allows that, and the licence goes along). The result, in
 <out>\\Cognac-<version>-win64-portable\\Cognac (default <out>: dist beside this repository's tools):
 
-    Cognac.exe       the starter (launcher\\starter\\Cognac.cs, built with the C# compiler of the
-                             .NET Framework that is part of Windows)
-    CognacLauncher.bat      the same from a console
+    CognacLauncher.exe       the launcher: a native window (launcher\\native\\host, C++20), no web server, no console
+    CognacLauncher.bat       the same launcher in a browser window, for a PC without the WebView2 Runtime
     python\\                  the bundled Python, isolated by its ._pth file (no PATH, registry or user site)
     launcher\\, tools\\, viewer\\, docs\\, mods\\, runtime\\README.txt, LICENSE, README.md, THIRD-PARTY-NOTICES.md
     SHA256SUMS.txt           every file of the package with its SHA-256
 
 and beside it the zip and SHA256SUMS.txt for the zip. No runtime, no game file, nothing of this PC's settings goes
-in. Nothing is downloaded.
+in. Nothing is downloaded: the native window is taken ready made (--host) or built here with MSVC from the sources
+and Microsoft's WebView2 SDK package given on the command line (launcher\\native\\host\\build.ps1 checks its hash).
+
+--bridge also writes VictoriaEngine-<version>-win64-portable.zip: the same launcher in the layout that launcher 1.3.0
+and its own updater expect (their release rule: that file name, the top folder VictoriaEngine, the program
+VictoriaEngine.exe, launcher\\victora\\server.py and the VERSION line in launcher\\victora\\backend\\common.py). Published
+beside the Cognac archive it lets the users of the former name update with the button they have.
 """
 from __future__ import annotations
 
@@ -32,9 +38,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 APP_TREES = ("launcher/cognac", "launcher/native/fonts")
 APP_FILES = ("tools/leonida_launcher.py", "tools/leonida_mods.py", "tools/leonida_saves.py", "tools/report_paths.py",
-             "viewer/serve.py", "LICENSE", "README.md", "CognacLauncher.bat")
+             "tools/analyze_frames.py", "viewer/serve.py", "LICENSE", "README.md", "CognacLauncher.bat")
 DOCS = ("cognac_install.md", "cognac_runtimes.md", "cognac_troubleshooting.md", "cognac_launcher.md",
-        "modding.md", "lua-modding.md")
+        "modding.md", "lua-modding.md", "WebView2-LICENSE.txt")
 SKIP_NAMES = {"__pycache__", ".git", ".pytest_cache"}
 SKIP_SUFFIXES = (".pyc", ".pyo", ".part", ".corrupt", ".tmp")
 
@@ -68,6 +74,13 @@ xz, mpdecimal), is in `python\\LICENSE.txt`.
 
 `python\\vcruntime140.dll`, `python\\vcruntime140_1.dll`: part of the Python distribution above, redistributed with
 it under the Microsoft Visual C++ Redistributable terms.
+
+## Microsoft Edge WebView2 loader
+
+`CognacLauncher.exe` contains the WebView2 loader library, statically linked from Microsoft's WebView2 SDK:
+Copyright (C) Microsoft Corporation. All rights reserved. Redistribution and use in source and binary forms are
+permitted under the conditions of the SDK's BSD-style licence (`docs\\WebView2-LICENSE.txt`). The WebView2 Runtime
+itself is part of Windows and not of this package.
 
 ## Fonts
 
@@ -143,26 +156,86 @@ def bundle_python(dst: str) -> str:
     return sys.version.split()[0]
 
 
-def csc() -> str | None:
-    root = os.environ.get("SystemRoot", r"C:\Windows")
-    for framework in ("Framework64", "Framework"):
-        path = os.path.join(root, "Microsoft.NET", framework, "v4.0.30319", "csc.exe")
-        if os.path.isfile(path):
-            return path
-    return None
+def native_window(out_exe: str, host: str | None, nupkg: str | None, sdk: str | None, ver: str) -> None:
+    """CognacLauncher.exe into the package: the file given, or built from launcher\\native\\host."""
+    if host is None:
+        if not nupkg and not sdk:
+            raise SystemExit("give the native window: --host CognacLauncher.exe, or --webview2-nupkg / --webview2-sdk to build it")
+        script = os.path.join(REPO, "launcher", "native", "host", "build.ps1")
+        build = os.path.join(REPO, "launcher", "native", "host", "build")
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", build, "-Version", ver]
+        command += ["-Nupkg", os.path.abspath(nupkg)] if nupkg else ["-WebView2Sdk", os.path.abspath(sdk)]
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        host = os.path.join(build, "CognacLauncher.exe")
+        if done.returncode != 0 or not os.path.isfile(host):
+            raise SystemExit("the native window did not build:\n" + done.stdout + done.stderr)
+    with open(host, "rb") as f:
+        head = f.read(2)
+        data = head + f.read()
+    if head != b"MZ":
+        raise SystemExit(f"{host} is not a Windows program")
+    if ver.encode("utf-16-le") not in data:
+        raise SystemExit(f"{host} is not version {ver}: build it again with -Version {ver}")
+    shutil.copy2(host, out_exe)
+    say(f"native window: {len(data)} bytes, SHA-256 {sha256(out_exe)}")
 
 
-def build_starter(out_exe: str) -> None:
-    compiler = csc()
-    if compiler is None:
-        raise SystemExit("the C# compiler of the .NET Framework 4 (csc.exe) is not on this PC")
-    source = os.path.join(REPO, "launcher", "starter", "Cognac.cs")
-    icon = os.path.join(REPO, "launcher", "cognac", "web", "img", "cognac.ico")
-    command = [compiler, "/nologo", "/target:winexe", "/optimize+", "/win32icon:" + icon, "/out:" + out_exe, source]
-    done = subprocess.run(command, capture_output=True, text=True, errors="replace")
-    if done.returncode != 0 or not os.path.isfile(out_exe):
-        raise SystemExit("the starter did not build:\n" + done.stdout + done.stderr)
-    say(f"starter: {os.path.getsize(out_exe)} bytes")
+BRIDGE_SERVER = '''"""The entry of launcher 1.3.0 under its old path: the launcher is Cognac now (launcher/cognac)."""
+import os
+import runpy
+import sys
+
+target = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cognac", "server.py")
+sys.argv[0] = target
+runpy.run_path(target, run_name="__main__")
+'''
+BRIDGE_COMMON = '''"""The version launcher 1.3.0's updater reads here. The launcher itself is launcher/cognac."""
+VERSION = "{version}"
+'''
+# What launcher 1.3.0's updater copies out of an archive: everything else at the top is left out by it.
+BRIDGE_TOP = ("python", "launcher", "docs", "viewer", "tools", "LICENSE", "README.md", "THIRD-PARTY-NOTICES.md")
+BRIDGE_ARCHIVE_LIMIT = 96 << 20
+BRIDGE_UNPACKED_LIMIT = 256 << 20
+
+
+def bridge_files(package: str, ver: str) -> dict:
+    """{name in the archive, below VictoriaEngine/: bytes or a path} of the bridge, from the finished package."""
+    files: dict = {}
+    for folder, _dirs, names in os.walk(package):
+        for file_name in names:
+            path = os.path.join(folder, file_name)
+            rel = os.path.relpath(path, package).replace(os.sep, "/")
+            if rel.split("/")[0] in BRIDGE_TOP:
+                files[rel] = path
+    files["VictoriaEngine.exe"] = os.path.join(package, "CognacLauncher.exe")
+    files["VictoraLauncher.bat"] = os.path.join(package, "CognacLauncher.bat")
+    files["launcher/victora/server.py"] = BRIDGE_SERVER.encode("utf-8")
+    files["launcher/victora/backend/common.py"] = BRIDGE_COMMON.format(version=ver).encode("utf-8")
+    return files
+
+
+def write_bridge(package: str, out_dir: str, ver: str) -> str:
+    """VictoriaEngine-<ver>-win64-portable.zip for launcher 1.3.0's own updater; returns its path."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", ver):
+        raise SystemExit(f"launcher 1.3.0 only takes a three-number version: {ver}")
+    archive = os.path.join(out_dir, f"VictoriaEngine-{ver}-win64-portable.zip")
+    if os.path.exists(archive):
+        os.remove(archive)
+    listed, total = [], 0
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for name, source in sorted(bridge_files(package, ver).items()):
+            if isinstance(source, bytes):
+                data = source
+            else:
+                with open(source, "rb") as f:
+                    data = f.read()
+            z.writestr("VictoriaEngine/" + name, data)
+            listed.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+            total += len(data)
+        z.writestr("VictoriaEngine/SHA256SUMS.txt", "".join(listed))
+    if os.path.getsize(archive) > BRIDGE_ARCHIVE_LIMIT or total > BRIDGE_UNPACKED_LIMIT or len(listed) > 11999:
+        raise SystemExit("the bridge is larger than launcher 1.3.0 accepts")
+    return archive
 
 
 def sha256(path: str) -> str:
@@ -177,6 +250,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Build the portable Cognac Launcher release.")
     ap.add_argument("--out", default=os.path.join(REPO, "dist"))
     ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--bridge", action="store_true", help="also the archive launcher 1.3.0 updates itself from")
+    ap.add_argument("--host", help="a built CognacLauncher.exe of this version")
+    ap.add_argument("--webview2-nupkg", help="Microsoft.Web.WebView2 package (.nupkg) to build the window with")
+    ap.add_argument("--webview2-sdk", help="the same package unpacked")
     args = ap.parse_args()
     ver = version()
     name = f"Cognac-{ver}-win64-portable"
@@ -207,7 +284,7 @@ def main() -> int:
     python_version = bundle_python(os.path.join(package, "python"))
     with open(os.path.join(package, "THIRD-PARTY-NOTICES.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(NOTICES.format(python_version=python_version))
-    build_starter(os.path.join(package, "Cognac.exe"))
+    native_window(os.path.join(package, "CognacLauncher.exe"), args.host, args.webview2_nupkg, args.webview2_sdk, ver)
 
     files = []
     for folder, _dirs, names in os.walk(package):
@@ -229,10 +306,14 @@ def main() -> int:
                 for file_name in sorted(names):
                     path = os.path.join(folder, file_name)
                     z.write(path, os.path.relpath(path, stage))
-        digest = sha256(archive)
+        archives = [archive]
+        if args.bridge:
+            archives.append(write_bridge(package, os.path.abspath(args.out), ver))
         with open(os.path.join(os.path.abspath(args.out), "SHA256SUMS.txt"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(f"{digest}  {os.path.basename(archive)}\n")
-        say(f"zip: {archive} ({os.path.getsize(archive) / 1048576:.1f} MB), SHA-256 {digest}")
+            for path in archives:
+                digest = sha256(path)
+                f.write(f"{digest}  {os.path.basename(path)}\n")
+                say(f"zip: {path} ({os.path.getsize(path) / 1048576:.1f} MB), SHA-256 {digest}")
     return 0
 
 

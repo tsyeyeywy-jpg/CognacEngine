@@ -9,13 +9,18 @@ Then this process:
   1. waits for the launcher to exit, and for a running game (a runtime's bin\\Cognac.exe, leonida.exe) to end;
   2. checks the archive again (SHA-256, every file against SHA256SUMS.txt, paths, the VERSION line) and unpacks the
      launcher's own folders only (never runtime\\, mods\\, caches, logs or user files);
-  3. moves every file it replaces into backup\\launcher-<old version>-<time>\\ and puts the new ones in place;
+  3. moves every file it replaces into backup\\launcher-<old version>-<time>\\ and puts the new ones in place; files
+     the previous package brought, the new one no longer has and nobody changed go to the backup as well;
   4. starts the new launcher and, with --health, waits up to two minutes for it to write the health file named in
      COGNAC_UPDATE_HEALTH (server.py does so once it serves its page);
   5. when the new launcher does not start, ends it, puts every file back and starts the previous launcher.
 
 The outcome is written to <root>\\.ve-update-result.json for the launcher to show. Launcher 1.3.0's own updater is
-the older version of this file and calls main(root, pid, sha, version) the same way.
+the older version of this file: it only takes an archive of the old names, which tools/build_release.py --bridge
+makes of the same launcher.
+
+The launcher's program is CognacLauncher.exe (the native window). A folder that came from the bridge starts with the
+program under its old name, VictoriaEngine.exe; Cognac.exe was the starter of packages before the native window.
 """
 import ctypes
 import hashlib
@@ -32,9 +37,13 @@ import time
 import traceback
 import zipfile
 
-TOP = ("python", "launcher", "docs", "viewer", "tools", "Cognac.exe", "SHA256SUMS.txt", "LICENSE",
+PROGRAM = "CognacLauncher.exe"
+FORMER_PROGRAMS = ("Cognac.exe", "VictoriaEngine.exe")      # what started the launcher in earlier packages
+TOP = ("python", "launcher", "docs", "viewer", "tools", PROGRAM, "SHA256SUMS.txt", "LICENSE",
        "README.md", "THIRD-PARTY-NOTICES.md", "CognacLauncher.bat")
-REQUIRED = ("Cognac.exe", "python/python.exe", "launcher/cognac/server.py",
+# What a package of before may have had at its top: moved to the backup when the new one has it no more.
+FORMER_TOP = TOP + FORMER_PROGRAMS + ("VictoraLauncher.bat",)
+REQUIRED = (PROGRAM, "python/python.exe", "launcher/cognac/server.py", "launcher/cognac/pipe.py",
             "launcher/cognac/backend/common.py", "launcher/cognac/backend/update_worker.py")
 HEALTH_SECONDS = 120
 GAME_WAIT_SECONDS = 600
@@ -46,6 +55,15 @@ UNPACKED_LIMIT = 512 << 20
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def program(root):
+    """What starts the launcher in this folder: CognacLauncher.exe, or the program of an earlier package; None when
+    there is none (not a portable launcher)."""
+    for name in (PROGRAM, *FORMER_PROGRAMS):
+        if (Path(root) / name).is_file():
+            return Path(root) / name
+    return None
 
 
 def safe(name):
@@ -102,9 +120,9 @@ def inspect_release(file, sha, version):
                 raise ValueError("A file is not in the checksum list: " + name)
             chosen.append((info, name, hashes.get(name)))
         names = {name for _, name, _ in chosen}
-        for key in REQUIRED[:4]:
+        for key in REQUIRED:
             if key not in names:
-                raise ValueError("Incomplete release")
+                raise ValueError("Incomplete release: no " + key)
         common = z.read("Cognac/launcher/cognac/backend/common.py").decode("utf8")
         if 'VERSION = "' + version + '"' not in common.splitlines():
             raise ValueError("Wrong launcher version")
@@ -131,7 +149,7 @@ def apply(root, stage, files, backup):
     any failure."""
     done = []
     try:
-        for name in sorted(files, key=lambda x: x != "Cognac.exe"):
+        for name in sorted(files, key=lambda x: x != PROGRAM):
             dst = root / name
             if dst.resolve() != dst or not dst.resolve().is_relative_to(root):
                 raise ValueError("Unexpected link in installation")
@@ -158,11 +176,50 @@ def apply(root, stage, files, backup):
     return done
 
 
+def listed_files(root):
+    """{name: sha256} of the package installed in root, from its own SHA256SUMS.txt; {} when it cannot be read."""
+    try:
+        text = (Path(root) / "SHA256SUMS.txt").read_text(encoding="utf8")
+    except (OSError, ValueError):
+        return {}
+    listed = {}
+    for line in text.splitlines():
+        h, separator, name = line.partition("  ")
+        if separator and re.fullmatch("[a-f0-9]{64}", h) and safe(name) and name.split("/")[0] in FORMER_TOP:
+            listed[name] = h
+    return listed
+
+
+def retire(root, former, files, backup, done):
+    """Moves files of the former package that the new one does not have into the backup: only those its checksum list
+    names and that still have the listed contents, so nothing a user added or changed goes. Appends to `done`."""
+    for name, h in sorted(former.items()):
+        path = root / name
+        if name in files or not path.is_file() or path.resolve() != path or digest(path) != h:
+            continue
+        old = backup / name
+        old.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(path, old)
+            path.unlink()
+        except OSError:
+            continue        # still open somewhere: an old file left behind does no harm
+        done.append((path, old))
+        for folder in path.parents:
+            if folder == root:
+                break
+            try:
+                folder.rmdir()      # only when nothing is left in it
+            except OSError:
+                break
+
+
 def restore(done):
     for dst, old in reversed(done):
         for attempt in range(40):
             try:
                 if old:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(old, dst)
                 else:
                     dst.unlink(missing_ok=True)
@@ -202,7 +259,7 @@ def process_paths():
 def game_running():
     for path in process_paths():
         low = path.replace("/", "\\").casefold()
-        if low.endswith(("\\bin\\cognac.exe", "\\bin\\victoriaengine.exe")) or low.endswith(("\\leonida.exe", "\\leonida_sm.exe")):
+        if low.endswith(("\\bin\\cognac.exe", "\\bin\\victoriaengine.exe", "\\leonida.exe", "\\leonida_sm.exe")):
             return True
     return False
 
@@ -280,15 +337,16 @@ def main(root, pid, sha, version, *flags):
     if not wait_pid(pid, 90):
         raise TimeoutError("Server did not exit")
     root = Path(root).resolve(strict=True)
-    if not (root / "Cognac.exe").is_file() or (root / ".git").exists():
+    if program(root) is None or (root / ".git").exists():
         raise ValueError("Expected a portable launcher")
+    former = listed_files(root)
     old_version = version_of(root / "launcher" / "cognac" / "backend" / "common.py") or "unknown"
     waited = 0
     while game_running():
         if waited >= GAME_WAIT_SECONDS:
             write_result(root, {"ok": False, "from": old_version, "to": version, "rolled_back": False,
                                 "error": "The game is running: the update was postponed, nothing was changed."})
-            subprocess.Popen([str(root / "Cognac.exe")], cwd=root)
+            subprocess.Popen([str(program(root))], cwd=root)
             return
         time.sleep(2)
         waited += 2
@@ -299,15 +357,16 @@ def main(root, pid, sha, version, *flags):
         backup = root / "backup" / f"launcher-{old_version}-{stamp}"
         backup.mkdir(parents=True, exist_ok=True)
         done = apply(root, stage, files, backup)
+        retire(root, former, set(files), backup, done)
     if not health_check:
         write_result(root, {"ok": True, "from": old_version, "to": version, "rolled_back": False})
-        subprocess.Popen([str(root / "Cognac.exe")], cwd=root)
+        subprocess.Popen([str(program(root))], cwd=root)
         trim_backups(root)
         return
     token = secrets.token_hex(8)
     health = root / f".ve-update-health-{token}.json"
     env = dict(os.environ, COGNAC_UPDATE_HEALTH=str(health))
-    process = subprocess.Popen([str(root / "Cognac.exe")], cwd=root, env=env)
+    process = subprocess.Popen([str(program(root))], cwd=root, env=env)
     healthy = wait_healthy(process, health, version)
     health.unlink(missing_ok=True)
     if healthy:
@@ -319,7 +378,7 @@ def main(root, pid, sha, version, *flags):
     restore(done)
     write_result(root, {"ok": False, "from": old_version, "to": version, "rolled_back": True,
                         "error": f"Launcher {version} did not start; version {old_version} was put back."})
-    subprocess.Popen([str(root / "Cognac.exe")], cwd=root)
+    subprocess.Popen([str(program(root))], cwd=root)
     message(f"Cognac Launcher {version} did not start. Version {old_version} was restored.\n"
             f"Backup: {backup}", error=True)
 
@@ -336,8 +395,8 @@ if __name__ == "__main__":
         except Exception:
             pass
         try:    # whatever failed, the launcher the user had comes back
-            if len(sys.argv) > 1 and (Path(sys.argv[1]) / "Cognac.exe").is_file():
-                subprocess.Popen([str(Path(sys.argv[1]) / "Cognac.exe")], cwd=sys.argv[1])
+            if len(sys.argv) > 1 and program(sys.argv[1]):
+                subprocess.Popen([str(program(sys.argv[1]))], cwd=sys.argv[1])
         except Exception:
             pass
         message("Update failed. See " + str(Path(__file__).with_name("error.log")), error=True)

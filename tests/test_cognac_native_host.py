@@ -8,6 +8,9 @@ Skipped unless COGNAC_TEST_NATIVE_HOST names a built CognacLauncher.exe that has
 or above it: the test opens a real window (for a few seconds, in preview mode with a settings folder of its own in
 the temp folder: nothing is started and nothing of the user's is read or written).
 
+Also checked: without the WebView2 Runtime (its loader pointed at a folder that is not there) the program offers the
+browser way and ends when the answer is no.
+
 Checked: a window titled "Cognac" appears; the backend is a child of the window and was started with pipe.py; no
 process of the window's tree listens on a TCP port or holds a UDP endpoint; closing the window ends the backend with
 exit code 0 and leaves no process behind.
@@ -105,6 +108,51 @@ class NativeWindow(unittest.TestCase):
                                 *[str(i) for i in ids])
             alive = [part for part in listed.split(",") if part]
         self.assertEqual(alive, [], "processes of the launcher were left behind")
+
+
+def _dialog_of(pid: int) -> int:
+    """The message box a process shows (window class #32770), or 0."""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    found = []
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def each(window, _param):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(owner))
+        name = ctypes.create_unicode_buffer(64)
+        user.GetClassNameW(window, name, 64)
+        if owner.value == pid and name.value == "#32770" and user.IsWindowVisible(window):
+            found.append(window)
+        return True
+
+    user.EnumWindows(proto(each), 0)
+    return found[0] if found else 0
+
+
+@unittest.skipUnless(sys.platform == "win32" and HOST and os.path.isfile(HOST),
+                     "set COGNAC_TEST_NATIVE_HOST to a built CognacLauncher.exe")
+class WithoutWebView2(unittest.TestCase):
+    def test_it_offers_the_browser_and_takes_no_for_an_answer(self):
+        import ctypes
+        settings = tempfile.mkdtemp(prefix="cognac-native-host-")
+        # The loader's own variable for a fixed runtime folder: one that is not there is a PC without the runtime.
+        env = dict(os.environ, WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=os.path.join(settings, "no-such-runtime"))
+        process = subprocess.Popen([HOST, "--no-run", "--settings-dir", settings], env=env)
+        try:
+            dialog, deadline = 0, time.monotonic() + 40
+            while not dialog and time.monotonic() < deadline and process.poll() is None:
+                time.sleep(0.5)
+                dialog = _dialog_of(process.pid)
+            self.assertTrue(dialog, "no message about the missing WebView2 Runtime")
+            ctypes.windll.user32.PostMessageW(dialog, 0x0111, 7, 0)     # WM_COMMAND, IDNO
+            process.wait(timeout=30)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            shutil.rmtree(settings, ignore_errors=True)
+        self.assertEqual(process.returncode, 3)
 
 
 if __name__ == "__main__":

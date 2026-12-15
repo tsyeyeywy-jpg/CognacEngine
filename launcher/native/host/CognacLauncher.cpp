@@ -17,6 +17,10 @@
 // Options, passed on to the backend: --no-run (preview: nothing is started), --settings-dir DIR, --runtime PATH.
 // Own option: --devtools (the WebView's developer tools, F12).
 //
+// Without the WebView2 Runtime (a Windows 10 without Edge updates) the window offers the way the launcher was shown
+// before: launcher\cognac\server.py, which serves the page on 127.0.0.1 to a browser window. That is the only case
+// in which a port is opened, and only after the user said yes.
+//
 // Build: launcher\native\host\build.ps1 (MSVC and the WebView2 SDK headers; the loader is linked statically).
 
 #define WIN32_LEAN_AND_MEAN
@@ -87,6 +91,12 @@ std::string Narrow(std::wstring_view text) {
     return out;
 }
 
+// The window's own few messages, in Russian on a Russian Windows and in English elsewhere (the page has its own
+// language setting, which is not known here).
+std::wstring Words(const wchar_t* english, const wchar_t* russian) {
+    return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_RUSSIAN ? russian : english;
+}
+
 // One argument of a command line, quoted the way CommandLineToArgvW reads it back.
 std::wstring QuoteArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
@@ -131,6 +141,49 @@ std::wstring LocalAppData() {
     return out;
 }
 
+// The Python that runs the backend: the one the package brings; for a copy of the source repository the one
+// COGNAC_PYTHON names or the one on PATH. Empty when there is none.
+std::wstring FindPython(const std::wstring& root) {
+    std::wstring bundled = root + L"\\python\\python.exe";
+    if (FileExists(bundled)) return bundled;
+    wchar_t named[MAX_PATH * 2] = {};
+    if (GetEnvironmentVariableW(L"COGNAC_PYTHON", named, ARRAYSIZE(named)) && FileExists(named)) return named;
+    wchar_t found[MAX_PATH * 2] = {};
+    if (SearchPathW(nullptr, L"python.exe", nullptr, ARRAYSIZE(found), found, nullptr)) return found;
+    return {};
+}
+
+// The way before this window: the launcher's page in a browser window, served by server.py on this PC only.
+bool StartInBrowser(const std::wstring& root, const std::vector<std::wstring>& passed) {
+    const std::wstring python = FindPython(root);
+    const std::wstring script = root + L"\\launcher\\cognac\\server.py";
+    if (python.empty() || !FileExists(script)) return false;
+    std::wstring line = QuoteArg(python) + L" -X utf8 -I " + QuoteArg(script);
+    for (const auto& arg : passed) line += L" " + QuoteArg(arg);
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION info{};
+    if (!CreateProcessW(python.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, root.c_str(),
+                        &startup, &info)) {
+        return false;
+    }
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return true;
+}
+
+// Launcher 1.3.0 updates itself only from an archive of its own old names, so the program arrives there as
+// VictoriaEngine.exe (tools\build_release.py --bridge). Started under that name it puts a copy beside itself under
+// its own: what the next update looks for, and the name the user is told. An existing file is left alone.
+void KeepOwnName() {
+    std::wstring path(MAX_PATH * 4, L'\0');
+    const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (size == 0 || size >= path.size()) return;
+    path.resize(size);
+    const size_t cut = path.find_last_of(L"\\/");
+    if (cut == std::wstring::npos || _wcsicmp(path.c_str() + cut + 1, L"VictoriaEngine.exe") != 0) return;
+    CopyFileW(path.c_str(), (path.substr(0, cut) + L"\\CognacLauncher.exe").c_str(), TRUE);
+}
+
 // ------------------------------------------------------------------------------------------- what may be passed on
 
 // A path the window hands to the backend: "/" and printable ASCII without spaces (the page percent-encodes the rest).
@@ -169,26 +222,19 @@ public:
 
     // Starts python with pipe.py. On failure `error` says why in words for the user.
     bool Start(const std::wstring& root, const std::vector<std::wstring>& passed, std::wstring& error) {
-        std::wstring python = root + L"\\python\\python.exe";
-        if (!FileExists(python)) {
-            // A copy of the source repository has no bundled Python: take the one named or the one on PATH.
-            wchar_t named[MAX_PATH * 2] = {};
-            if (GetEnvironmentVariableW(L"COGNAC_PYTHON", named, ARRAYSIZE(named)) && FileExists(named)) {
-                python = named;
-            } else {
-                wchar_t found[MAX_PATH * 2] = {};
-                if (SearchPathW(nullptr, L"python.exe", nullptr, ARRAYSIZE(found), found, nullptr)) python = found;
-                else {
-                    error = L"The bundled Python is missing:\n" + root + L"\\python\\python.exe\n\n"
-                            L"The package was extracted only partly, or an antivirus removed files. "
-                            L"Extract the whole archive again.";
-                    return false;
-                }
-            }
+        const std::wstring python = FindPython(root);
+        if (python.empty()) {
+            error = Words(L"The bundled Python is missing:\n", L"Не найден встроенный Python:\n") + root +
+                    L"\\python\\python.exe\n\n" +
+                    Words(L"The package was extracted only partly, or an antivirus removed files. "
+                          L"Extract the whole archive again.",
+                          L"Архив распакован не полностью или антивирус удалил файлы. Распакуйте архив целиком ещё раз.");
+            return false;
         }
         std::wstring script = root + L"\\launcher\\cognac\\pipe.py";
         if (!FileExists(script)) {
-            error = L"The launcher's files are missing:\n" + script + L"\n\nExtract the whole archive again.";
+            error = Words(L"The launcher's files are missing:\n", L"Не найдены файлы лаунчера:\n") + script + L"\n\n" +
+                    Words(L"Extract the whole archive again.", L"Распакуйте архив целиком ещё раз.");
             return false;
         }
 
@@ -487,6 +533,7 @@ private:
     void Resize();
     void Fatal(const std::wstring& text);
     void BackendFailed();
+    void OfferBrowser(HRESULT result);
 
     HWND window_ = nullptr;
     Backend backend_;
@@ -502,6 +549,7 @@ private:
     bool closing_ = false;
     bool devtools_ = false;
     bool failed_ = false;
+    bool browser_ = false;          // the user chose the browser window instead of this one
 };
 
 void App::Fatal(const std::wstring& text) {
@@ -511,12 +559,31 @@ void App::Fatal(const std::wstring& text) {
     if (window_) DestroyWindow(window_);
 }
 
+void App::OfferBrowser(HRESULT result) {
+    if (failed_ || browser_) return;
+    wchar_t code[16];
+    swprintf_s(code, L"0x%08X", static_cast<unsigned>(result));
+    const std::wstring text =
+        Words(L"Microsoft Edge WebView2 Runtime could not be used (", L"Не удалось использовать Microsoft Edge WebView2 Runtime (") +
+        code + L").\n\n" +
+        Words(L"It is part of Windows 11; on Windows 10 Microsoft offers it as the \"Evergreen WebView2 Runtime\".\n\n"
+              L"Open the launcher in a browser window instead? It is then served on this PC only (127.0.0.1).",
+              L"В Windows 11 он есть сразу, для Windows 10 Microsoft предлагает «Evergreen WebView2 Runtime».\n\n"
+              L"Открыть лаунчер в окне браузера? Тогда он будет доступен только на этом ПК (127.0.0.1).");
+    if (MessageBoxW(window_, text.c_str(), kTitle, MB_YESNO | MB_ICONWARNING) == IDYES) browser_ = true;
+    else failed_ = true;
+    if (window_) DestroyWindow(window_);
+}
+
 void App::BackendFailed() {
     const DWORD code = backend_.ExitCode();
-    std::wstring text = L"The launcher's backend ended";
-    if (code != STILL_ACTIVE) text += L" with exit code " + std::to_wstring(code);
-    text += L".\n\nIts last lines:\n" + backend_.LogTail() + L"\nThe whole output: " +
-            (backend_.LogPath().empty() ? L"(no log could be written)" : backend_.LogPath());
+    std::wstring text = code == STILL_ACTIVE
+                            ? Words(L"The launcher's backend does not answer", L"Внутренняя часть лаунчера не отвечает")
+                            : Words(L"The launcher's backend ended with exit code ", L"Внутренняя часть лаунчера завершилась с кодом ") +
+                                  std::to_wstring(code);
+    text += Words(L".\n\nIts last lines:\n", L".\n\nПоследние строки её журнала:\n") + backend_.LogTail() +
+            Words(L"\nThe whole output: ", L"\nВесь журнал: ") +
+            (backend_.LogPath().empty() ? Words(L"(no log could be written)", L"(журнал записать не удалось)") : backend_.LogPath());
     Fatal(text);
 }
 
@@ -696,9 +763,7 @@ void App::CreateWebView() {
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [this](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
                 if (FAILED(result) || !environment) {
-                    Fatal(L"Microsoft Edge WebView2 could not start (error " + std::to_wstring(static_cast<unsigned long>(result)) +
-                          L").\n\nIt is part of Windows 11. On Windows 10 install the \"Evergreen WebView2 Runtime\" from "
-                          L"Microsoft, or start CognacLauncher.bat, which opens the launcher in a browser window.");
+                    OfferBrowser(result);
                     return S_OK;
                 }
                 environment_ = environment;
@@ -706,8 +771,8 @@ void App::CreateWebView() {
                     window_, Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                                  [this](HRESULT made, ICoreWebView2Controller* controller) -> HRESULT {
                                      if (FAILED(made) || !controller) {
-                                         Fatal(L"The WebView2 window could not be created (error " +
-                                               std::to_wstring(static_cast<unsigned long>(made)) + L").");
+                                         // Closing the window while WebView2 starts ends here too: nothing to say then.
+                                         if (made != E_ABORT && !closing_) OfferBrowser(made);
                                          return S_OK;
                                      }
                                      OnController(controller);
@@ -715,11 +780,7 @@ void App::CreateWebView() {
                                  }).Get());
                 return S_OK;
             }).Get());
-    if (FAILED(started)) {
-        Fatal(L"Microsoft Edge WebView2 Runtime was not found (error " + std::to_wstring(static_cast<unsigned long>(started)) +
-              L").\n\nIt is part of Windows 11. On Windows 10 install the \"Evergreen WebView2 Runtime\" from Microsoft, "
-              L"or start CognacLauncher.bat, which opens the launcher in a browser window.");
-    }
+    if (FAILED(started)) OfferBrowser(started);
 }
 
 LRESULT CALLBACK App::WndProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -881,6 +942,12 @@ int App::Run(HINSTANCE instance, int show, const std::vector<std::wstring>& pass
     }
     backend_.Close();
     if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    if (browser_ && !StartInBrowser(root, passed)) {
+        MessageBoxW(nullptr, Words(L"The browser way did not start. Start CognacLauncher.bat by hand.",
+                                   L"Запуск через браузер не удался. Запустите CognacLauncher.bat вручную.").c_str(),
+                    kTitle, MB_OK | MB_ICONERROR);
+        return 4;
+    }
     return failed_ ? 3 : 0;
 }
 
@@ -901,6 +968,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
         passed.push_back(arg);
     }
     LocalFree(argv);
+    KeepOwnName();
 
     int code;
     {

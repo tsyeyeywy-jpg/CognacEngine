@@ -41,8 +41,12 @@ cd runtime-src; .\build-city.ps1
 ```
 
 ```powershell
-python -I tools\build_release.py --out dist\X.Y.Z
+python -I tools\build_release.py --out dist\X.Y.Z --bridge --webview2-nupkg <Microsoft.Web.WebView2 .nupkg>
 ```
+
+Окно лаунчера `CognacLauncher.exe` собирается здесь же из `launcher\native\host` (нужны MSVC и пакет WebView2 SDK от Microsoft; версия и SHA-256 пакета закреплены в `build.ps1`). Вместо пакета можно дать готовый файл: `--host <CognacLauncher.exe>`. Сборка повторяемая: одни и те же исходники дают один и тот же SHA-256.
+
+`--bridge` делает второй архив, `VictoriaEngine-X.Y.Z-win64-portable.zip`: тот же лаунчер в раскладке, которую ищет и ставит лаунчер 1.3.0. Без него пользователи старого имени обновления не увидят.
 
 ```powershell
 python -I runtime-src\package-city.py dist\X.Y.Z\Cognac-X.Y.Z-win64-portable.zip <SDL3 zip или прошлый runtime zip> --launcher-sha256 <хэш из build_release>
@@ -53,7 +57,7 @@ python -I runtime-src\package-city.py dist\X.Y.Z\Cognac-X.Y.Z-win64-portable.zip
 ## 4. Манифест, суммы, подпись
 
 ```powershell
-python -I tools\make_release.py --tag vX.Y.Z --launcher dist\X.Y.Z\Cognac-X.Y.Z-win64-portable.zip --runtime dist\X.Y.Z\Cognac-runtime-A.B.C.D-win64.zip --bundle dist\X.Y.Z\Cognac-X.Y.Z-with-runtime-A.B.C.D-win64.zip --changes-ru notes-ru.txt --changes-en notes-en.txt --sign
+python -I tools\make_release.py --tag vX.Y.Z --launcher dist\X.Y.Z\Cognac-X.Y.Z-win64-portable.zip --runtime dist\X.Y.Z\Cognac-runtime-A.B.C.D-win64.zip --bundle dist\X.Y.Z\Cognac-X.Y.Z-with-runtime-A.B.C.D-win64.zip --bridge dist\X.Y.Z\VictoriaEngine-X.Y.Z-win64-portable.zip --changes-ru notes-ru.txt --changes-en notes-en.txt --sign
 ```
 
 Перед записью `make_release.py`:
@@ -73,7 +77,7 @@ python -I tools\release_sign.py verify dist\X.Y.Z\update-manifest.json
 
 ## 5. Что показать перед публикацией
 
-- список ассетов: `Cognac-X.Y.Z-win64-portable.zip`, `Cognac-runtime-A.B.C.D-win64.zip`, `Cognac-X.Y.Z-with-runtime-A.B.C.D-win64.zip`, `update-manifest.json`, `update-manifest.sig`, `SHA256SUMS.txt`, `CHANGELOG.md`;
+- список ассетов: `Cognac-X.Y.Z-win64-portable.zip`, `VictoriaEngine-X.Y.Z-win64-portable.zip` (мост для лаунчера 1.3.0), `Cognac-runtime-A.B.C.D-win64.zip`, `Cognac-X.Y.Z-with-runtime-A.B.C.D-win64.zip`, `update-manifest.json`, `update-manifest.sig`, `SHA256SUMS.txt`, `CHANGELOG.md`;
 - состав каждого архива (по папкам верхнего уровня) и их SHA-256;
 - результаты тестов (TEST-RESULTS.md);
 - проверка вручную: в архивах нет игровых файлов, сохранений, личных данных, дампов памяти и закрытых SDK. DLSS и Agility ставятся отдельно через «Компоненты» и в архив не входят.

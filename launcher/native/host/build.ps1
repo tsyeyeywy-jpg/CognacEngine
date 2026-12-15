@@ -56,6 +56,7 @@ $src = Join-Path $PSScriptRoot 'CognacLauncher.cpp'
 $rc = Join-Path $PSScriptRoot 'CognacLauncher.rc'
 
 $commands = @(
+    "set `"PATH=$(Split-Path -Parent $vswhere);%PATH%`"",       # vcvars64.bat looks for vswhere.exe there
     "call `"$vcvars`" >nul",
     "rc /nologo /dCOGNAC_VERSION_COMMA=$comma /dCOGNAC_VERSION_TEXT=\`"$text\`" /fo `"$res`" `"$rc`"",
     ("cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /utf-8 /permissive- /DUNICODE /D_UNICODE /DNDEBUG " +

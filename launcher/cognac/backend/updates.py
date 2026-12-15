@@ -2,7 +2,9 @@
 
 What a release carries (tools/make_release.py builds it, docs in AUTOUPDATE.md):
 
-    Cognac-<L>-win64-portable.zip              the launcher (also what launcher 1.3.0 installs by itself)
+    Cognac-<L>-win64-portable.zip              the launcher
+    VictoriaEngine-<L>-win64-portable.zip      the same launcher in the layout launcher 1.3.0 installs by itself
+                                               (the bridge from the former name; nothing here reads it)
     Cognac-runtime-<R>-win64.zip               the runtime, under runtime/, with runtime/SHA256SUMS.txt
     Cognac-<L>-with-runtime-<R>-win64.zip      both, for a first installation
     update-manifest.json                               versions, sizes, SHA-256, compatibility, changes
@@ -108,8 +110,6 @@ USER_FILES = ("user.env", "user.ps1", "game-dir.txt", "controls.ini", "options.i
 MERGED_FILES = ("cognac-settings.json",)
 USER_DIRS = ("data", "cache", "logs", "mods", "profiles", "backup", "screenshots")
 RUNTIME_REQUIRED = ("bin/Cognac.exe", "bin/launch.ps1", "cognac-runtime.json", "SHA256SUMS.txt")
-LAUNCHER_TOP = ("python", "launcher", "docs", "viewer", "tools", "Cognac.exe", "SHA256SUMS.txt", "LICENSE",
-                "README.md", "THIRD-PARTY-NOTICES.md", "CognacLauncher.bat")
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _VERSION = re.compile(r"v?(\d{1,6}(?:\.\d{1,6}){0,3})(?:-([0-9A-Za-z][0-9A-Za-z.-]{0,31}))?")

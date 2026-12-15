@@ -617,8 +617,8 @@ class RuntimeInstall(unittest.TestCase):
 
 
 def launcher_zip(path: Path, version="1.4.1", extra=None, unlisted=None):
-    files = {"Cognac.exe": b"starter", "python/python.exe": b"python",
-             "launcher/cognac/server.py": b"server",
+    files = {"CognacLauncher.exe": b"window", "python/python.exe": b"python",
+             "launcher/cognac/server.py": b"server", "launcher/cognac/pipe.py": b"pipe",
              "launcher/cognac/backend/common.py": f'MODULES = ()\nVERSION = "{version}"\n'.encode(),
              "launcher/cognac/backend/update_worker.py": b"worker"}
     files.update(extra or {})
@@ -661,12 +661,53 @@ class LauncherRelease(unittest.TestCase):
             self.assertEqual((root / "launcher/a.py").read_bytes(), b"old")
             self.assertFalse((root / "launcher/b.py").exists())
 
-    def test_the_release_rule_of_launcher_1_3_0(self):
-        # Launcher 1.3.0 offers a release only for a three-number tag with its portable zip: the manifest's launcher
-        # asset carries exactly that name, so every 1.4.x release is visible to 1.3.0's own check too.
-        data = u.validate_manifest(manifest_for(tag="v1.4.1", launcher="1.4.1"))
-        self.assertRegex(data["tag"], r"^v\d+\.\d+\.\d+$")
-        self.assertEqual(data["launcher"]["asset"]["name"], "Cognac-1.4.1-win64-portable.zip")
+    def test_a_package_without_its_program_or_its_backend_is_refused(self):
+        with folder() as base:
+            for missing in ("CognacLauncher.exe", "launcher/cognac/pipe.py", "python/python.exe"):
+                archive = launcher_zip(base / "x.zip")
+                with zipfile.ZipFile(archive) as z:
+                    files = {i.filename.removeprefix("Cognac/"): z.read(i) for i in z.infolist()}
+                files.pop(missing)
+                files["SHA256SUMS.txt"] = sums({k: v for k, v in files.items() if k != "SHA256SUMS.txt"})
+                with zipfile.ZipFile(archive, "w") as z:
+                    for name, data in files.items():
+                        z.writestr("Cognac/" + name, data)
+                with self.assertRaises(ValueError, msg=missing):
+                    worker.inspect_release(archive, sha(archive.read_bytes()), "1.4.1")
+
+    def test_the_program_is_found_under_its_former_names(self):
+        with folder() as root:
+            self.assertIsNone(worker.program(root))
+            for name in ("VictoriaEngine.exe", "Cognac.exe", "CognacLauncher.exe"):     # each wins over those before
+                (root / name).write_bytes(b"MZ")
+                self.assertEqual(worker.program(root), root / name)
+
+    def test_files_the_new_package_no_longer_has_go_to_the_backup_unless_changed(self):
+        with folder() as root:
+            files = {"Cognac.exe": b"starter", "launcher/victora/server.py": b"old entry", "docs/kept.md": b"kept",
+                     "launcher/cognac/edited.py": b"as shipped"}
+            for name, data in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            (root / "SHA256SUMS.txt").write_bytes(sums(files) + f"{sha(b'x')}  runtime/bin/Cognac.exe\n".encode())
+            (root / "runtime/bin").mkdir(parents=True)
+            (root / "runtime/bin/Cognac.exe").write_bytes(b"x")                     # never the launcher's to remove
+            (root / "launcher/cognac/edited.py").write_bytes(b"changed by the user")
+            (root / "launcher/victora/mine.txt").write_bytes(b"the user's own")
+            former = worker.listed_files(root)
+            self.assertNotIn("runtime/bin/Cognac.exe", former)
+            done = []
+            worker.retire(root, former, {"docs/kept.md", "CognacLauncher.exe"}, root / "backup/launcher-1", done)
+            self.assertFalse((root / "Cognac.exe").exists())
+            self.assertFalse((root / "launcher/victora/server.py").exists())
+            self.assertTrue((root / "launcher/victora/mine.txt").exists())
+            self.assertTrue((root / "launcher/cognac/edited.py").exists())
+            self.assertTrue((root / "docs/kept.md").exists())
+            self.assertTrue((root / "runtime/bin/Cognac.exe").exists())
+            self.assertEqual((root / "backup/launcher-1/Cognac.exe").read_bytes(), b"starter")
+            worker.restore(done)
+            self.assertEqual((root / "Cognac.exe").read_bytes(), b"starter")
+            self.assertEqual((root / "launcher/victora/server.py").read_bytes(), b"old entry")
 
 
 if __name__ == "__main__":
