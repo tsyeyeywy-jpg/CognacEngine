@@ -65,6 +65,7 @@ FORMER_SETTINGS_DIR = "victora"
 _FORMER_REPO = (b"tsyeyeywy-jpg/VictoriaEngine", b"tsyeyeywy-jpg/CognacEngine")
 _FORMER_KEEP = re.compile(rb"https?://[^\s\"'<>`)\]]+"
                           rb"|[A-Za-z]:(?:\\\\|\\|/)+VictoriaEngine[A-Za-z0-9_.-]*")
+_FORMER_PATH = re.compile(rb'"[A-Za-z]:(?:\\\\|/)[^"\r\n]*"')       # an absolute path, a whole JSON string
 _FORMER_NAMES = ((b"Victoria Engine", b"Cognac"), (b"VICTORIA ENGINE", b"COGNAC"), (b"VictoriaEngine", b"Cognac"),
                  (b"victoriaengine", b"cognac"), (b"VICTORIAENGINE", b"COGNAC"), (b"VICTORA Engine", b"Cognac"),
                  (b"VICTORIA", b"COGNAC"), (b"Victoria", b"Cognac"), (b"victoria", b"cognac"),
@@ -82,7 +83,15 @@ def rename_former(data: bytes) -> bytes:
         kept.append(match.group(0))
         return b"\0K%d\0" % (len(kept) - 1)
 
-    work = _FORMER_KEEP.sub(hold, data.replace(*_FORMER_REPO))
+    def hold_folder(match: re.Match) -> bytes:      # what is there under its name keeps it: the player's folders
+        try:
+            there = os.path.exists(json.loads(match.group(0)))
+        except ValueError:
+            there = False
+        return hold(match) if there else match.group(0)
+
+    work = _FORMER_PATH.sub(hold_folder, data.replace(*_FORMER_REPO))
+    work = _FORMER_KEEP.sub(hold, work)
     for old, new in _FORMER_NAMES:
         work = work.replace(old, new)
     return re.sub(rb"\0K(\d+)\0", lambda m: kept[int(m.group(1))], work)

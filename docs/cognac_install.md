@@ -58,12 +58,36 @@ The interface is in English; **Settings → Language** switches it to Russian.
 The launcher looks for updates and installs them after you agree: the archive's signature and checksum are verified,
 the old version is kept, and it comes back by itself if the new one does not start. By hand: extract the new version
 to a new folder. Your settings, the list of runtimes and the folders are kept in `%APPDATA%\Leonida\cognac` and are
-found again.
-
-Launcher 1.3.0 was called VictoriaEngine. It offers this update like any other and is CognacEngine afterwards.
+found again: the runtime you played with stays the chosen one, in its old folder. Your saves stay in that folder's
+`runtime\data`: do not delete it before you copied them, as below.
 
 To try a new runtime beside the one you play with, see `tools\adopt_install.py`: it fills a new runtime folder with
-copies of your saves, mods and settings and shares the shader cache with the old one, which stays as it is.
+copies of your saves, mods and settings and shares the shader cache with the old one, which stays as it is. It only
+fills a folder that was not played yet: two sets of saves are never mixed.
+
+## Coming from VictoriaEngine (launcher 1.3.0, runtime 1.3.1.5)
+
+Once, by hand. The project was renamed, and launcher 1.3.0 takes archives only from a repository named VictoriaEngine,
+so its update button does not find the new releases. This launcher does not start runtime 1.3.1.5.
+
+1. Extract `Cognac-<version>-with-runtime-<version>-win64.zip` to a new folder, beside the old one. Do not delete the old
+   folder: your saves are in its `runtime\data`.
+2. Close the game and the old launcher. In PowerShell, in the new folder (the one with `CognacLauncher.exe`), with the
+   path of your old one:
+
+   ```powershell
+   .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
+   ```
+
+   The old folder is only read. Copied are the saves and the game's settings (`data`), `mods`, `user.env`, `user.ps1`,
+   the libraries you installed on the Components page, and the cache (as hard links where both folders are on one NTFS
+   drive: no space taken; on another drive it is left out unless you add `--copy-cache`). Of `victoria-settings.json` the
+   new `cognac-settings.json` takes every value the new runtime knows; the others are named and keep their defaults.
+   `--dry-run` shows what would be done.
+3. Open `CognacLauncher.exe`. Your game folder is set already, and the runtime of the new folder is chosen. The old one is
+   listed as *Unsupported* in **Settings → Runtime**; you can still play it with its own launcher.
+
+Once you have seen that your saves are there, the old folder can be deleted.
 
 ## Uninstall
 

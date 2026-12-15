@@ -19,11 +19,25 @@ A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same
 
 Игра, моды, сохранения, готовые кэши и библиотеки NVIDIA, AMD и Intel в архивы не входят.
 
-### Обновление с VictoriaEngine
+### Переход с VictoriaEngine (лаунчер 1.3.0, рантайм 1.3.1.5)
 
-Лаунчер 1.3.0 предложит обновление сам и после него станет CognacEngine. Настройки и список рантаймов сохранятся,
-сохранения и моды остаются в папке рантайма. Старые версии обновляются вручную: распакуйте новый лаунчер в отдельную
-папку и выберите в нём свой рантайм.
+Один раз, вручную: проект переименован, и кнопка обновления в 1.3.0 новые выпуски не находит. Рантайм 1.3.1.5 новый
+лаунчер не запускает, поэтому нужен архив вместе с рантаймом.
+
+1. Распакуйте `Cognac-<версия>-with-runtime-<версия>-win64.zip` в новую папку. **Старую папку не удаляйте: ваши
+   сохранения лежат в ней, в `runtime\data`.**
+2. Закройте игру и старый лаунчер. Откройте PowerShell в новой папке (там, где `CognacLauncher.exe`) и выполните,
+   подставив путь к старой:
+
+   ```powershell
+   .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
+   ```
+
+   Команда копирует сохранения, настройки, моды, компоненты и кэш. Старая папка только читается. Значения настроек,
+   которых новый рантайм не знает, команда назовёт и оставит по умолчанию.
+3. Откройте `CognacLauncher.exe`: папка игры уже указана, рантайм из новой папки выбран.
+
+Когда убедитесь, что сохранения на месте, старую папку можно удалить.
 
 ## Installing
 
@@ -36,7 +50,26 @@ A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same
 5. The tuning page reads your graphics card, processor, memory and display and suggests a profile for that PC.
 
 No game files, mods, saves, ready-made caches or NVIDIA, AMD or Intel libraries are in the archives.
-Launcher 1.3.0 (VictoriaEngine) offers the update by itself and becomes CognacEngine; settings are kept.
+
+### Coming from VictoriaEngine (launcher 1.3.0, runtime 1.3.1.5)
+
+Once, by hand: the project was renamed, and the update button of 1.3.0 does not find the new releases. The new launcher
+does not start runtime 1.3.1.5, so take the archive with the runtime.
+
+1. Extract `Cognac-<version>-with-runtime-<version>-win64.zip` to a new folder. **Do not delete the old folder: your
+   saves are in it, in `runtime\data`.**
+2. Close the game and the old launcher. Open PowerShell in the new folder (the one with `CognacLauncher.exe`) and run,
+   with the path of your old folder:
+
+   ```powershell
+   .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
+   ```
+
+   It copies saves, settings, mods, components and the cache. The old folder is only read. Values of settings the new
+   runtime does not know are named and keep their defaults.
+3. Open `CognacLauncher.exe`: your game folder is set already, and the runtime of the new folder is chosen.
+
+Once you have seen that your saves are there, the old folder can be deleted.
 
 ## What is in this repository
 

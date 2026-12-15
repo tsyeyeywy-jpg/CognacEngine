@@ -2810,15 +2810,38 @@ def routes(ctx) -> dict:
     }
 
 
+def _settle_active(ctx) -> None:
+    """The active Cognac package checked again at the start. The package of the former name (VictoriaEngine, which this
+    launcher does not start) and one whose folder was deleted give way to the package beside the launcher when that
+    one can start the game. Any other choice stays, a drive that is not connected now included."""
+    with _lock:
+        data = load(ctx)
+        current = data["runtimes"].get(data.get("active") or "")
+        if not isinstance(current, dict) or current.get("adapter") != "cognac-package":
+            return
+        fresh = inspect(current)
+        fresh["source"], fresh["added"] = current.get("source") or "local", current.get("added")
+        del data["runtimes"][data["active"]]        # under the id of its former name until now
+        data["runtimes"][fresh["id"]] = fresh
+        data["active"] = fresh["id"]
+        path = fresh["path"]
+        former = os.path.isfile(os.path.join(path, "victoria-runtime.json"))
+        gone = not os.path.isdir(path) and os.path.isdir(os.path.splitdrive(path)[0] + os.sep)
+        if fresh["status"] == "unsupported" and (former or gone):
+            beside = [r for r in data["runtimes"].values() if r.get("source") == "bundled"
+                      and r.get("adapter") == "cognac-package" and r.get("status") != "unsupported" and not r.get("experimental")]
+            if beside:
+                data["active"] = beside[0]["id"]
+        _save(ctx, data)
+
+
 def start(ctx) -> None:
     """At the launcher's start: the runtimes of its own places are remembered, an explicit one (--runtime / --repo)
     too, and the launcher is pointed at the active one."""
     ctx.app_root = getattr(ctx, "app_root", None) or ctx.repo
     try:
         discover_own(ctx)
-        current = active(ctx)
-        if current and current.get("adapter") == "cognac-package":
-            remember(ctx, [inspect(current)], current.get("source") or "local")
+        _settle_active(ctx)
         given = getattr(ctx, "runtime_argument", None)
         if given:
             records = identify(given)
