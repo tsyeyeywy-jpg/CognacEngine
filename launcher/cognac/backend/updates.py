@@ -751,7 +751,11 @@ def runtime_info(root: Path | None, manifest: dict | None = None) -> dict:
     """What the folder holds: kind "official" (a published Cognac build), "local" (a Cognac build
     from source or changed), "foreign" (another runtime, or a Cognac package of another line such as Cognac Next: never
     replaced by the stable one the releases carry), "missing"."""
-    if root is None or not root.is_dir():
+    names = None
+    with contextlib.suppress(OSError):
+        names = {name.casefold() for name in os.listdir(root)} if root is not None else None
+    if root is None or not root.is_dir() or names is not None and names <= {"readme.txt"}:
+        # The launcher-only archive has `runtime` with a README.txt in it: a place for a runtime, not another one.
         return {"kind": "missing", "path": str(root) if root else "", "version": None}
     data = common.read_json_file(str(root / "cognac-runtime.json"), None)
     if not isinstance(data, dict) or data.get("runtime") != "Cognac":
@@ -788,6 +792,24 @@ def active_runtime_root(ctx) -> Path | None:
 
 def app_root(ctx) -> Path:
     return Path(getattr(ctx, "app_root", None) or ctx.repo)
+
+
+def install_target(ctx, root: Path | None) -> Path | None:
+    """Where "Install the runtime" puts it: the chosen folder when that is gone, else `runtime` beside the launcher, or
+    `runtime-cognac` when another runtime is in that one (1.3.1.5 of the former name; never replaced). None while a
+    Cognac runtime is there already."""
+    if root is not None:
+        if runtime_info(root)["kind"] == "missing":
+            return root
+        if (root / "cognac-runtime.json").exists():
+            return None
+    beside = app_root(ctx) / "runtime"
+    if (beside / "cognac-runtime.json").exists():
+        return None
+    if runtime_info(beside)["kind"] == "missing":
+        return beside
+    other = app_root(ctx) / "runtime-cognac"
+    return other if runtime_info(other)["kind"] == "missing" else None
 
 
 def portable(ctx) -> bool:
@@ -830,14 +852,13 @@ def status(ctx) -> dict:
             _set_state(manifest=manifest)
     root = active_runtime_root(ctx)
     runtime = runtime_info(root, manifest)
-    target = root or (app_root(ctx) / "runtime")
+    target = install_target(ctx, root)
     launcher = {"current": common.VERSION, "latest": None, "available": False, "portable": portable(ctx),
                 "size": None, "can_update": False, "reason": None}
     rt = {"current": runtime.get("version"), "latest": None, "available": False, "size": None,
-          "kind": runtime["kind"], "path": runtime["path"] or str(target), "compatible": True,
+          "kind": runtime["kind"], "path": runtime["path"] or str(target or ""), "compatible": True,
           "needs_consent": runtime["kind"] == "local", "rollback": runtime.get("rollback"),
-          "install_target": str(target), "can_install": runtime["kind"] in ("missing",) and (
-              not (target / "cognac-runtime.json").exists())}
+          "install_target": str(target or ""), "can_install": target is not None}
     release = None
     if manifest is not None:
         lm, rm = manifest.get("launcher"), manifest.get("runtime")
@@ -1405,8 +1426,8 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
         result["runtime"] = found
         return result
     if what == "install-runtime":
-        target = root if root is not None and runtime_info(root)["kind"] == "missing" else app_root(ctx) / "runtime"
-        if (target / "cognac-runtime.json").exists():
+        target = install_target(ctx, root)
+        if target is None:
             raise UpdateError(Msg('A runtime is already installed there: use Update instead.'))
         result["runtime"] = _runtime_job(ctx, manifest, target, True, progress, register=True)
         return result
@@ -1422,7 +1443,7 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
             # The runtime needs the new launcher: it is offered again by the new launcher after the restart.
             ctx.update_json(SETTINGS_FILE, {}, lambda d: {**(d if isinstance(d, dict) else {}),
                                                          "pending_runtime": rm["version"]})
-        elif what == "runtime":
+        elif newer:
             raise UpdateError(tr('Runtime {0} needs launcher {1} or newer: update the launcher first.', rm["version"],
                                  rm["min_launcher"]))
     if what in ("launcher", "all") and manifest.get("launcher"):

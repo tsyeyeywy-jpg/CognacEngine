@@ -114,6 +114,7 @@ class Ctx:
         self.store, self.events, self.modules = {}, [], {}
         self.bus = SimpleNamespace(publish=lambda *a: self.events.append(a))
         self.jobs = SimpleNamespace(running=lambda name=None: False)
+        self.require_no_game = lambda what: None
 
     def module(self, name):
         return self.modules.get(name)
@@ -634,6 +635,87 @@ class RuntimeInstall(unittest.TestCase):
             self.assertEqual(json.loads((root / "cognac-settings.json").read_text(encoding="utf-8"))["scale"], "0.667")
             u.rollback_runtime(root)
             self.assertEqual((root / "cognac-settings.json").read_bytes(), shipped)
+
+
+class InstallTheRuntime(unittest.TestCase):
+    """"Install the runtime" from the button to the files: every place the page offers it for is one the job takes."""
+
+    MANIFEST = {"tag": "v1.5.0", "channel": "stable", "released": "2026-12-16T00:00:00Z", "changes": {}, "notes_url": None,
+                "caches": None, "launcher": None}
+
+    def context(self, base: Path, chosen: Path | None = None):
+        app = base / "Cognac"
+        app.mkdir()
+        ctx = Ctx(app, [])
+        record = {"adapter": "cognac-package", "path": str(chosen)} if chosen else None
+        ctx.modules["runtimes"] = SimpleNamespace(active=lambda c: record, identify_folder_or_below=lambda path: [])
+        archive = runtime_zip(base / "r.zip", runtime_files("1.5.0.0"))
+        manifest = dict(self.MANIFEST, runtime={
+            "version": "1.5.0.0", "min_launcher": "1.4.0", "known_builds": {}, "exe_sha256": sha(b"MZ new runtime"),
+            "asset": {"name": "r.zip", "size": archive.stat().st_size, "sha256": "0" * 64, "url": "x"}})
+        return app, ctx, manifest, archive
+
+    def work(self, ctx, manifest, archive, what="install-runtime"):
+        real = u.install_runtime
+        with mock.patch.object(u, "download", lambda url, path, *a, **k: path.write_bytes(archive.read_bytes())), \
+                mock.patch.object(u, "install_runtime", lambda *a, **k: real(*a, check_exe=lambda r, v: None, **k)):
+            return u._work(ctx, what, True, manifest, lambda *a: None)
+
+    def shown(self, ctx, manifest):
+        with mock.patch.dict(u._state, {"manifest": manifest}):
+            return u.status(ctx)["runtime"]
+
+    def test_into_the_launcher_only_archive(self):
+        # tools/build_release.py puts runtime\\README.txt into the archive without a runtime: an empty place.
+        with folder() as base:
+            app, ctx, manifest, archive = self.context(base)
+            (app / "runtime").mkdir()
+            (app / "runtime" / "README.txt").write_text("A runtime may be put here.", encoding="utf-8")
+            shown = self.shown(ctx, manifest)
+            self.assertEqual((shown["kind"], shown["can_install"], shown["install_target"]),
+                             ("missing", True, str(app / "runtime")))
+            self.work(ctx, manifest, archive)
+            self.assertEqual(u.runtime_info(app / "runtime", manifest)["kind"], "official")
+            # Installed now: the page offers it no more, and the job refuses a second one.
+            ctx.modules["runtimes"].active = lambda c: {"adapter": "cognac-package", "path": str(app / "runtime")}
+            self.assertFalse(self.shown(ctx, manifest)["can_install"])
+            with self.assertRaises(u.UpdateError):
+                self.work(ctx, manifest, archive)
+
+    def test_where_no_folder_is_and_where_the_chosen_one_was_deleted(self):
+        with folder() as base:
+            app, ctx, manifest, archive = self.context(base)
+            self.assertEqual(self.shown(ctx, manifest)["install_target"], str(app / "runtime"))
+            self.work(ctx, manifest, archive)
+            self.assertTrue((app / "runtime" / "bin" / "Cognac.exe").is_file())
+        with folder() as base:
+            app, ctx, manifest, archive = self.context(base, chosen=base / "my own")
+            self.assertEqual(self.shown(ctx, manifest)["install_target"], str(base / "my own"))
+            self.work(ctx, manifest, archive)
+            self.assertTrue((base / "my own" / "bin" / "Cognac.exe").is_file())
+
+    def test_beside_another_runtime_which_is_never_replaced(self):
+        with folder() as base:
+            app, ctx, manifest, archive = self.context(base, chosen=base / "Cognac" / "runtime")
+            other = {"victoria-runtime.json": b'{"format": 1, "runtime": "VictoriaEngine"}', "data/save.bin": b"a save"}
+            for name, data in other.items():
+                (app / "runtime" / name).parent.mkdir(parents=True, exist_ok=True)
+                (app / "runtime" / name).write_bytes(data)
+            shown = self.shown(ctx, manifest)
+            self.assertEqual((shown["kind"], shown["can_install"], shown["install_target"]),
+                             ("foreign", True, str(app / "runtime-cognac")))
+            self.work(ctx, manifest, archive)
+            self.assertTrue((app / "runtime-cognac" / "bin" / "Cognac.exe").is_file())
+            self.assertEqual({p.relative_to(app / "runtime").as_posix(): p.read_bytes()
+                              for p in (app / "runtime").rglob("*") if p.is_file()}, other)
+
+    def test_an_update_of_a_runtime_that_is_current_says_so(self):
+        with folder() as base:
+            app, ctx, manifest, archive = self.context(base, chosen=base / "Cognac" / "runtime")
+            self.work(ctx, manifest, archive)
+            with self.assertRaises(u.UpdateError) as caught:
+                self.work(ctx, manifest, archive, what="runtime")
+            self.assertEqual(str(caught.exception), "Everything is up to date.")
 
 
 def launcher_zip(path: Path, version="1.4.1", extra=None, unlisted=None):
