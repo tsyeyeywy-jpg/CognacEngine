@@ -283,7 +283,8 @@ pub(crate) fn view_slot_returning(handle: u64) {
 /// Makes the host slot for the record at `handle` again, whatever it was
 /// made from (`crate::rt`: a structure view whose top level was built
 /// since; a submission's drain: a slot that shows a texture, or a loaded
-/// handle, whose levels it sent), as `by` makes it.
+/// handle, whose levels it sent), as `by` makes it. A view only draws make,
+/// written there since, a drain leaves as it is.
 pub(crate) fn remake(handle: u64, by: host::By) {
     with_host_or_pending(handle, |host, index| host.remake(index, handle, by));
 }

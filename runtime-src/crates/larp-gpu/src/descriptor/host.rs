@@ -1717,7 +1717,8 @@ impl HostHeap {
     }
 
     /// [`HostHeap::mirror_by`]; `again`: the record is taken for changed
-    /// whether it is or not ([`HostHeap::remake`]).
+    /// whether it is or not ([`HostHeap::remake`]), but by a drain one of a
+    /// view only draws make ([`is_a_draws`]).
     ///
     /// The record is read under the lock over `made` and judged under it
     /// to the end: a making that read it before the lock could make the
@@ -1782,6 +1783,7 @@ impl HostHeap {
         // Generations start at 1, so a made slot's key is never 0.
         let key = u64::from(generation) << 32 | u64::from(i);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
+        let again = again && !is_a_draws(by, view.as_ref());
         // A slot the title freed while it showed a texture of
         // `crate::texevents`' registry keeps showing it until the title's
         // pool has it back, for the lists that may pick it by an index from
@@ -2237,6 +2239,16 @@ impl HostHeap {
         }
         text
     }
+}
+
+/// Whether a making by `by` that is to make a slot again leaves its record's
+/// `view` to the draws: a drain's, of a view only they make
+/// ([`View::is_buffer`]). The drain asks for the slot of a texture it sent;
+/// the title wrote this view into it since, and a draw may have made it whose
+/// list runs right behind the drain. Taken for changed it would be left for
+/// later: null while that list reads it.
+fn is_a_draws(by: By, view: Option<&View>) -> bool {
+    by == By::Drain && view.is_some_and(View::is_buffer)
 }
 
 /// Logs `what` the first time it happens.
@@ -5393,6 +5405,24 @@ mod tests {
         assert!(!sampler_in_views(&View::Constant(0, 256), "test"));
         assert!(!sampler_in_views(&View::Shader(0, None), "test"));
         assert!(!sampler_in_views(&View::Unordered(0, 0, None), "test"));
+    }
+
+    /// A drain that makes slots again leaves those a draw made
+    /// (`super::super::placed_tests` has the whole way on a device).
+    #[test]
+    fn a_drain_leaves_the_views_only_draws_make() {
+        let placed = |unordered, dimension| {
+            View::Placed(unordered, [dimension, 0, 0, 0, 64, 0, 64, 0x1_0001, 28, 1, 0, 0, 0, 0], [0; 16])
+        };
+        // Views of buffers, and an unordered access view of a placed texture.
+        for view in [View::Constant(0x1_0000, 256), placed(false, 1), placed(true, 1), placed(true, 3)] {
+            assert!(is_a_draws(By::Drain, Some(&view)), "{view:?}");
+            // The title's own write makes it again (`super::super::placed_record`).
+            assert!(!is_a_draws(By::Write, Some(&view)) && !is_a_draws(By::Draw, Some(&view)), "{view:?}");
+        }
+        // What a drain is for, a placed texture, and a record of no view.
+        assert!(!is_a_draws(By::Drain, Some(&placed(false, 3))));
+        assert!(!is_a_draws(By::Drain, None));
     }
 
     /// A sampler's record at a slot of a heap of views, through both ways a

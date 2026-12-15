@@ -88,3 +88,30 @@ fn a_view_placed_before_its_heap_is_bound_is_made_with_the_host_heap() {
     assert!(heap.host.get().is_none());
     assert!(heap.host().expect("its host heap").keeps(5));
 }
+
+#[test]
+#[ignore = "requires a D3D12 device; run alone (the registry is the process's)"]
+fn a_drain_leaves_the_buffer_view_a_draw_made_in_a_textures_slot() {
+    let host = crate::host::host().expect("a D3D12 device");
+    let heap = view_heap();
+    let shown = heap.host().expect("its host heap");
+    let (index, handle) = (7, heap.handle(7).unwrap());
+    // All of it before one submission: a texture's view, a raw view of a
+    // buffer written over it, and the slot's making for the draws that pick
+    // it by an index (`crate::draw`'s pass over such views).
+    place(memory(), handle);
+    let address = memory();
+    let buffer = [1, 0, 0, 0, BYTES as u32, 0, 1, 0x1_0001, 0, 1, 0, 1, 0, 0];
+    let mut words = [0u32; 16];
+    (words[0], words[1], words[2]) = (39, 1, 0x1688);
+    (words[6], words[8]) = (BYTES as u32 / 4, 1);
+    (words[10], words[11]) = (address as u32, (address >> 32) as u32);
+    create_placed_srv(std::ptr::null_mut(), &buffer, &words, handle);
+    assert!(!shown.keeps(index), "a buffer view is made for a draw only");
+    shown.mirror(index, handle, true);
+    assert!(shown.keeps(index), "the buffer's host copy");
+    // The drain makes the slots again that the texture's event wrote; the
+    // lists behind it read this one.
+    host.execute(&[]);
+    assert!(shown.keeps(index), "null for the lists that read the buffer");
+}
