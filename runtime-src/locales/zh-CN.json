@@ -491,7 +491,7 @@
         "setting.texture_streaming_quality.label": "纹理流式加载",
         "setting.texture_upgrades_a_frame.about": "流式加载器每帧最多执行的纹理细节升级次数。",
         "setting.texture_upgrades_a_frame.label": "每帧纹理升级数",
-        "setting.time_of_day.about": "实验性：时钟在几秒内走到该时段，之后游戏中的一分钟等于现实中的一分钟。循环：24 分钟为一天。时间从不倒退，而是日期向前推进，并会写入存档。任务中使用游戏自身的时钟；等待某一时刻的脚本会等得更久。尚未在游戏中确认。仅限游戏版本 1.0.2.1。",
+        "setting.time_of_day.about": "实验性：时钟在一分钟内走到该时段，之后游戏中的一分钟等于现实中的一分钟。循环：24 分钟为一天。时间从不倒退，而是日期向前推进，并会写入存档。任务中使用游戏自身的时钟；等待某一时刻的脚本会等得更久。尚未在游戏中确认。仅限游戏版本 1.0.2.1。",
         "setting.time_of_day.label": "时段",
         "setting.timecycle_quality.about": "昼夜时间循环效果品质。",
         "setting.timecycle_quality.label": "昼夜效果品质",

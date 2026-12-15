@@ -490,7 +490,7 @@
         "setting.texture_streaming_quality.label": "紋理串流載入",
         "setting.texture_upgrades_a_frame.about": "串流載入器每幀最多執行的紋理細節升級次數。",
         "setting.texture_upgrades_a_frame.label": "每幀紋理升級數",
-        "setting.time_of_day.about": "實驗性：時鐘在幾秒內走到該時段，之後遊戲中的一分鐘等於現實中的一分鐘。循環：24 分鐘為一天。時間從不倒退，而是日期向前推進，並會寫入存檔。任務中使用遊戲本身的時鐘；等待某一時刻的腳本會等得更久。尚未在遊戲中確認。僅限遊戲版本 1.0.2.1。",
+        "setting.time_of_day.about": "實驗性：時鐘在一分鐘內走到該時段，之後遊戲中的一分鐘等於現實中的一分鐘。循環：24 分鐘為一天。時間從不倒退，而是日期向前推進，並會寫入存檔。任務中使用遊戲本身的時鐘；等待某一時刻的腳本會等得更久。尚未在遊戲中確認。僅限遊戲版本 1.0.2.1。",
         "setting.time_of_day.label": "時段",
         "setting.timecycle_quality.about": "晝夜時間循環效果品質。",
         "setting.timecycle_quality.label": "晝夜效果品質",

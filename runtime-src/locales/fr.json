@@ -491,7 +491,7 @@
         "setting.texture_streaming_quality.label": "Streaming textures",
         "setting.texture_upgrades_a_frame.about": "Nombre maximal de hausses de niveau de texture par image.",
         "setting.texture_upgrades_a_frame.label": "Hausses texture/image",
-        "setting.time_of_day.about": "Expérimental : l'horloge avance en quelques secondes jusqu'à ce moment, puis une minute du jeu dure une vraie minute. Cycle : un jour en 24 minutes. Le temps ne recule jamais : la date avance, et les sauvegardes la gardent. Les missions ont l'horloge du jeu ; les scripts qui attendent une heure attendent plus longtemps. Pas encore confirmé en jeu. Version 1.0.2.1 du jeu uniquement.",
+        "setting.time_of_day.about": "Expérimental : l'horloge avance en moins d'une minute jusqu'à ce moment, puis une minute du jeu dure une vraie minute. Cycle : un jour en 24 minutes. Le temps ne recule jamais : la date avance, et les sauvegardes la gardent. Les missions ont l'horloge du jeu ; les scripts qui attendent une heure attendent plus longtemps. Pas encore confirmé en jeu. Version 1.0.2.1 du jeu uniquement.",
         "setting.time_of_day.label": "Moment de la journée",
         "setting.timecycle_quality.about": "Qualité des effets du cycle jour/nuit.",
         "setting.timecycle_quality.label": "Qualité cycle jour/nuit",

@@ -390,7 +390,7 @@
         "setting.map_msaa.label": "Multisampling della mappa",
         "setting.texture_upgrades_a_frame.about": "Aggiornamenti di dettaglio delle texture che lo streamer fa al massimo per frame.",
         "setting.texture_upgrades_a_frame.label": "Aggiornamenti texture per frame",
-        "setting.time_of_day.about": "Sperimentale: l'orologio avanza in pochi secondi fino a quest'ora, poi un minuto di gioco dura un minuto reale. Ciclo: un giorno in 24 minuti. Il tempo non torna mai indietro: avanza la data, e i salvataggi la conservano. Le missioni hanno l'orologio del gioco; gli script che aspettano un'ora aspettano di più. Non ancora confermato in gioco. Solo versione 1.0.2.1 del gioco.",
+        "setting.time_of_day.about": "Sperimentale: l'orologio avanza in meno di un minuto fino a quest'ora, poi un minuto di gioco dura un minuto reale. Ciclo: un giorno in 24 minuti. Il tempo non torna mai indietro: avanza la data, e i salvataggi la conservano. Le missioni hanno l'orologio del gioco; gli script che aspettano un'ora aspettano di più. Non ancora confermato in gioco. Solo versione 1.0.2.1 del gioco.",
         "setting.time_of_day.label": "Ora del giorno",
         "setting.mirror_quality.about": "Qualità dei riflessi degli specchi.",
         "setting.mirror_quality.label": "Qualità degli specchi",

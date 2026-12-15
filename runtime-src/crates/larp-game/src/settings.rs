@@ -735,7 +735,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "time_of_day",
         page: Page::Picture,
         label: "Time of day",
-        about: "Experimental: the clock runs on to this hour in seconds, then a game minute takes a real one. Cycle: a day in 24 minutes. Time never goes back: the date moves on instead, and saves keep it. Missions have the title's own clock; scripts that wait for an hour wait longer. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        about: "Experimental: the clock runs on to this hour within a minute, then a game minute takes a real one. Cycle: a day in 24 minutes. Time never goes back: the date moves on instead, and saves keep it. Missions have the title's own clock; scripts that wait for an hour wait longer. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::TimeOfDay,
         // `larp_hle::weather_choice` `Time::ALL`, from 1.
         choices: &[c("morning", 1.0), c("day", 2.0), c("evening", 3.0), c("night", 4.0), c("cycle", 5.0)],

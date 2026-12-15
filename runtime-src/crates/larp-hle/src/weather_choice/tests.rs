@@ -36,6 +36,15 @@ impl Title {
         }
     }
 
+    /// With this factor of the title's day, and so far into the minute.
+    fn with(mut self, scale: f32, into: u32) -> Title {
+        self.scale = scale;
+        self.began = self.timer.wrapping_sub(into);
+        self.into = into;
+        self.seconds = (into as f32 * 60.0 / self.now() as f32) as u32;
+        self
+    }
+
     fn pace(&self) -> Pace {
         Pace {
             minute: self.minutes % DAY,
@@ -172,11 +181,8 @@ fn a_minute_takes_what_it_is_to_take_at_every_hour_of_the_titles_day() {
 #[test]
 fn the_clocks_seconds_stay_where_they_are_when_the_pace_changes() {
     for scale in [0.5f32, 1.0, 1.3] {
-        for into in (0..4000).step_by(13) {
-            let mut title = Title::at(12, 0);
-            title.scale = scale;
-            title.began = title.timer.wrapping_sub(into.min(title.now() - 20));
-            title.update(0);
+        for into in (0..3840).step_by(13) {
+            let mut title = Title::at(12, 0).with(scale, into);
             let before = title.clone();
             for ms in [HELD_MS, CYCLE_MS, title.now()] {
                 let pace = title.pace();
@@ -196,14 +202,14 @@ fn the_clock_runs_on_to_the_hour_and_then_almost_stands() {
     for time in [Time::Morning, Time::Day, Time::Evening, Time::Night] {
         let part = time.part().unwrap();
         for start in (0..DAY).step_by(37) {
-            for (frame, scale) in [(4, 1.0f32), (17, 1.0), (17, 2.3), (17, 0.6), (33, 1.0), (70, 1.0)] {
+            for (frame, scale) in [(4, 1.0f32), (17, 1.0), (17, 2.5), (17, 0.6), (33, 1.0), (40, 2.5), (33, 6.0), (70, 1.0)] {
                 let what = format!("{time:?} from {start}, {frame} ms a frame, scale {scale}");
-                let mut title = Title::at(start / 60, start % 60);
-                title.scale = scale;
+                let mut title = Title::at(start / 60, start % 60).with(scale, 700);
+                let own = 1000.0 / title.now() as f32;
                 let (mut plan, mut now) = calm_plan(&title);
                 let (began, from) = (now, title.minutes);
                 let inside = part.has(start, ROOM);
-                run((&mut plan, &mut title, &mut now), Some(time), frame, MOST_MOVING, |plan, title, step| {
+                run((&mut plan, &mut title, &mut now), Some(time), frame, S * 300, |plan, title, step| {
                     // Never a jump by the title's own measure (+0x3565e20).
                     assert!(step as f32 * scale <= 150.0, "{what}: {step} game seconds in one frame");
                     // The title's pace is let be on the way.
@@ -218,9 +224,10 @@ fn the_clock_runs_on_to_the_hour_and_then_almost_stands() {
                     assert!(took <= MS * 2 * frame && title.minutes <= from + 1, "{what}");
                 } else {
                     assert!(title.minutes - from <= part.left(start) + 1, "{what}: {} minutes", title.minutes - from);
-                    // A whole day in a quarter of a minute at sixty frames.
-                    let most = if frame <= 17 && scale <= 1.0 { 17 } else { 60 };
-                    assert!(took <= S * most, "{what}: {took:?}");
+                    // As quick as the two limits let it, but for some seconds
+                    // of its gentle beginning and end.
+                    let most = FASTEST.min(MOST_A_FRAME / (60.0 * scale) * 1000.0 / frame as f32 - own);
+                    assert!(took.as_secs_f32() <= part.left(start) as f32 / most + 8.0, "{what}: {took:?}");
                 }
                 // Then a game minute takes a real one.
                 assert_eq!(title.now(), HELD_MS, "{what}");
@@ -237,7 +244,7 @@ fn the_way_begins_and_ends_gently() {
     let mut title = Title::at(8, 0);
     let (mut plan, mut now) = calm_plan(&title);
     let mut steps = Vec::new();
-    run((&mut plan, &mut title, &mut now), Some(Time::Evening), 17, MOST_MOVING, |plan, _, step| {
+    run((&mut plan, &mut title, &mut now), Some(Time::Evening), 17, S * 60, |plan, _, step| {
         steps.push(step);
         matches!(plan.phase, Phase::Moving(_))
     });
@@ -247,6 +254,25 @@ fn the_way_begins_and_ends_gently() {
     // frame much quicker than the one before.
     assert!(steps[..6].iter().all(|s| *s <= 2) && steps[steps.len() - 6..].iter().all(|s| *s <= 4), "{steps:?}");
     assert!(steps.windows(2).all(|s| s[1] <= s[0] + s[0] / 4 + 3), "{steps:?}");
+}
+
+#[test]
+fn a_stall_on_the_way_is_no_jump() {
+    // From eleven o'clock round to the next morning.
+    let mut title = Title::at(11, 0).with(2.5, 0);
+    let (mut plan, mut now) = calm_plan(&title);
+    let mut frames = 0;
+    while plan.phase != Phase::There(Time::Morning) {
+        let turn = plan.decide(now, Some(Time::Morning), &title.pace(), &PLAY, false);
+        title.take(turn);
+        let frame = if frames % 20 == 19 { 200 } else { 16 };
+        let step = title.update(frame);
+        assert!(step as f32 * title.scale <= 150.0, "{step} game seconds in one frame");
+        now += MS * frame;
+        frames += 1;
+        assert!(frames < 20_000);
+    }
+    assert!((DAY + 7 * 60..DAY + 7 * 60 + 3).contains(&title.minutes), "{}", title.minutes);
 }
 
 #[test]
@@ -422,7 +448,7 @@ fn a_clock_that_does_not_go_is_not_given_more_and_more() {
         let turn = plan.decide(now, Some(Time::Night), &title.pace(), &PLAY, false);
         title.take(turn);
         now += MS * 17;
-        assert!(now - began < 2 * MOST_MOVING);
+        assert!(now - began < MOST_STILL + S);
     }
     assert_eq!((plan.phase, title.factor), (Phase::Own, 1.0));
     let minutes = title.minutes;
@@ -439,6 +465,20 @@ fn nothing_is_begun_before_half_a_minute_of_play() {
     }
     plan.decide(start + S * 71, Some(Time::Night), &title.pace(), &PLAY, false);
     assert!(matches!(plan.phase, Phase::Moving(_)));
+}
+
+#[test]
+fn what_keeps_a_choice_waiting_is_told_once_after_a_minute() {
+    let (mut waits, now) = (Waits(None), Instant::now());
+    let mission = (MISSION_ON, FREE, false);
+    let script = (PLAY, Sky { forced: 3, ..FREE }, false);
+    let mut at = |s: u32, why| waits.look(why, now + S * s);
+    assert!(!at(0, Some(mission)) && !at(59, Some(mission)));
+    assert!(at(60, Some(mission)) && !at(63, Some(mission)) && !at(500, Some(mission)));
+    // Something else in the way: a minute from there.
+    assert!(!at(503, Some(script)) && !at(562, Some(script)) && at(563, Some(script)));
+    // Nothing waits any more, then something does again.
+    assert!(!at(566, None) && !at(569, Some(script)) && at(629, Some(script)));
 }
 
 const FREE: Sky = Sky { forced: -1, over: -1, kept: false, from: -1, laid: -1, frozen: false, handing: false };
@@ -784,10 +824,9 @@ fn the_title_is_as_the_checks_have_it() {
     unsafe { checks(image.as_ptr() as usize, image.len()) }.unwrap();
     assert!(image[WEATHER_UPDATE..].starts_with(&WEATHER_UPDATE_PROLOGUE));
 
-    // What is written of the clock's nobody else goes by. Each place in the
-    // code whose four bytes could be a displacement to it, for all the
-    // lengths an instruction may have after them, is one of the clock's own
-    // functions.
+    // What is written of the clock's nobody else goes by: every place in the
+    // code that could be an instruction's displacement to it lies in one of
+    // the clock's own functions.
     let clock = [
         0x103_44a0..0x103_44e0, // the pace
         0x151_20b0..0x151_223b, // the update
@@ -801,11 +840,23 @@ fn the_title_is_as_the_checks_have_it() {
     for section in info.sections.iter().filter(|s| s.characteristics & EXECUTE != 0) {
         let from = section.rva as usize;
         let code = &image[from..from + section.virtual_size.min(section.file_size) as usize];
-        for (i, four) in code.windows(4).enumerate() {
-            let at = from + i;
-            let next = (at + 4) as i64 + i64::from(i32::from_le_bytes([four[0], four[1], four[2], four[3]]));
+        for (i, b) in code.windows(6).enumerate() {
+            // An operand by its distance from the next instruction, which
+            // begins after the operation's own number, if it has one.
+            let [op, operand, d @ ..] = [b[0], b[1], b[2], b[3], b[4], b[5]];
+            if operand & 0xc7 != 5 {
+                continue;
+            }
+            let numbers: &[i64] = match op {
+                0x69 | 0x81 | 0xc7 => &[2, 4],
+                0x6b | 0x80 | 0x83 | 0xc0 | 0xc1 | 0xc6 => &[1],
+                0xf7 => &[0, 2, 4],
+                _ => &[0, 1],
+            };
+            let at = from + i + 2;
+            let next = (at + 4) as i64 + i64::from(i32::from_le_bytes(d));
             for (n, global) in [FACTOR, MINUTE_BEGAN, INTO_MINUTE].into_iter().enumerate() {
-                if matches!(global as i64 - next, 0 | 1 | 2 | 4) {
+                if numbers.contains(&(global as i64 - next)) {
                     assert!(clock.iter().any(|f| f.contains(&at)), "title+{at:#x} reaches title+{global:#x}");
                     reached[n] += 1;
                 }

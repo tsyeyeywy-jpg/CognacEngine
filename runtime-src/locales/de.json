@@ -491,7 +491,7 @@
         "setting.texture_streaming_quality.label": "Textur-Streaming",
         "setting.texture_upgrades_a_frame.about": "Maximale Textur-Detailstufen-Upgrades pro Frame durch den Streamer.",
         "setting.texture_upgrades_a_frame.label": "Textur-Upgrades/Frame",
-        "setting.time_of_day.about": "Experimentell: die Uhr läuft in Sekunden bis zu dieser Tageszeit vor, danach dauert eine Spielminute eine echte. Zyklus: ein Tag in 24 Minuten. Die Zeit geht nie zurück: stattdessen rückt das Datum vor, auch in Spielständen. Missionen haben die Uhr des Spiels; Skripte, die auf eine Stunde warten, warten länger. Im Spiel noch nicht bestätigt. Nur Spielversion 1.0.2.1.",
+        "setting.time_of_day.about": "Experimentell: die Uhr läuft binnen einer Minute bis zu dieser Tageszeit vor, danach dauert eine Spielminute eine echte. Zyklus: ein Tag in 24 Minuten. Die Zeit geht nie zurück: stattdessen rückt das Datum vor, auch in Spielständen. Missionen haben die Uhr des Spiels; Skripte, die auf eine Stunde warten, warten länger. Im Spiel noch nicht bestätigt. Nur Spielversion 1.0.2.1.",
         "setting.time_of_day.label": "Tageszeit",
         "setting.timecycle_quality.about": "Qualität der Tageszeit-Effekte.",
         "setting.timecycle_quality.label": "Tageszeit-Qualität",

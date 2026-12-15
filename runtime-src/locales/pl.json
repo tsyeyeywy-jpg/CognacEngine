@@ -487,7 +487,7 @@
         "setting.texture_streaming_quality.label": "Strumieniowanie tekstur",
         "setting.texture_upgrades_a_frame.about": "Maksymalna liczba ulepszeń szczegółowości tekstur wykonywanych przez streaming w jednej klatce.",
         "setting.texture_upgrades_a_frame.label": "Ulepszenia tekstur na klatkę",
-        "setting.time_of_day.about": "Eksperymentalne: zegar w kilka sekund dochodzi do tej pory, potem minuta gry trwa prawdziwą minutę. Cykl: doba w 24 minuty. Czas nigdy się nie cofa: przesuwa się data, a zapisy ją zachowują. Misje mają zegar gry; skrypty czekające na godzinę czekają dłużej. Jeszcze niepotwierdzone w grze. Tylko wersja gry 1.0.2.1.",
+        "setting.time_of_day.about": "Eksperymentalne: zegar w niecałą minutę dochodzi do tej pory, potem minuta gry trwa prawdziwą minutę. Cykl: doba w 24 minuty. Czas nigdy się nie cofa: przesuwa się data, a zapisy ją zachowują. Misje mają zegar gry; skrypty czekające na godzinę czekają dłużej. Jeszcze niepotwierdzone w grze. Tylko wersja gry 1.0.2.1.",
         "setting.time_of_day.label": "Pora dnia",
         "setting.timecycle_quality.about": "Jakość efektów pory dnia.",
         "setting.timecycle_quality.label": "Jakość pory dnia",

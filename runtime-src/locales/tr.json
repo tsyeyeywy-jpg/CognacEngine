@@ -488,7 +488,7 @@
         "setting.texture_streaming_quality.label": "Doku akış kalitesi",
         "setting.texture_upgrades_a_frame.about": "Akış yöneticisinin kare başına yapabileceği en fazla doku yükseltmesi.",
         "setting.texture_upgrades_a_frame.label": "Kare başı doku yüks.",
-        "setting.time_of_day.about": "Deneysel: saat birkaç saniyede bu vakte ilerler, sonra bir oyun dakikası gerçek bir dakika sürer. Döngü: 24 dakikada bir gün. Zaman asla geri gitmez: bunun yerine tarih ilerler ve kayıtlarda kalır. Görevlerde oyunun kendi saati işler; belirli bir saati bekleyen betikler daha uzun bekler. Oyunda henüz doğrulanmadı. Yalnızca oyun sürümü 1.0.2.1.",
+        "setting.time_of_day.about": "Deneysel: saat bir dakika içinde bu vakte ilerler, sonra bir oyun dakikası gerçek bir dakika sürer. Döngü: 24 dakikada bir gün. Zaman asla geri gitmez: bunun yerine tarih ilerler ve kayıtlarda kalır. Görevlerde oyunun kendi saati işler; belirli bir saati bekleyen betikler daha uzun bekler. Oyunda henüz doğrulanmadı. Yalnızca oyun sürümü 1.0.2.1.",
         "setting.time_of_day.label": "Günün saati",
         "setting.timecycle_quality.about": "Günün saati efektlerinin kalitesi.",
         "setting.timecycle_quality.label": "Günün saati kalitesi",

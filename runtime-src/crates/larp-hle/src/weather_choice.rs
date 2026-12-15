@@ -36,10 +36,11 @@
 //!   from two and a half the title would take it for a jump (+0x3565e20)
 //!   and start smoothing its light anew.
 //! - Standing, and the cycle. A game minute takes 5000 milliseconds divided
-//!   by two factors (+0x10344a0). One is the title's, by the time of its
-//!   day; the other (+0x7f028e0) it sets to 1 when a session starts and
-//!   reads in that one function. That one is written, and with it the
-//!   minute's beginning, so that the clock's seconds stay where they are.
+//!   by two factors (+0x10344a0). One is the title's: a curve over the day in
+//!   its data, 1 without (+0x4345340), so how long its day takes cannot be
+//!   read in the program. The other (+0x7f028e0) it sets to 1 when a session
+//!   starts and reads in that one function. That one is written, and with it
+//!   the minute's beginning, so that the clock's seconds stay where they are.
 //!
 //! The title's own ways were left alone on purpose. Setting the time
 //! (+0x3013920) is a cut. Adding to it (+0x3013930), as the title's presets
@@ -102,6 +103,9 @@ const MOST_ASKS: u8 = 3;
 /// Lines of the log a run, so that a script that keeps taking the weather
 /// back does not fill it.
 const MOST_LINES: u32 = 200;
+/// A choice that has waited so long for the same gets a line that says for
+/// what: in the game one sees only that nothing comes.
+const TELL_AFTER: Duration = Duration::from_secs(60);
 
 /// Minutes of a day.
 const DAY: u32 = 24 * 60;
@@ -110,7 +114,7 @@ const DAY: u32 = 24 * 60;
 const TITLE_MINUTE_MS: u32 = 5000;
 /// The same once the clock is at the hour chosen: a real minute.
 const HELD_MS: u32 = 60_000;
-/// The same for `cycle`: a day in 24 minutes, five times the title's pace.
+/// The same for `cycle`: a day in 24 minutes, at every hour alike.
 const CYCLE_MS: u32 = 1000;
 /// The clock being run on: at most so many game minutes a second, ...
 const FASTEST: f32 = 120.0;
@@ -120,13 +124,15 @@ const RAMP: f32 = 1.5;
 const EASE: f32 = 0.7;
 /// ... not slower than this near the end, ...
 const SLOWEST: f32 = 2.0;
-/// ... and at most so many game seconds a frame, times the first factor of
-/// the pace: the title takes more than 150 for a jump.
+/// ... and at most so many game seconds a frame, those the clock goes by
+/// itself with them, times the first factor of the pace: the title takes more
+/// than 150 for a jump.
 const MOST_A_FRAME: f32 = 120.0;
 /// A frame counts for no longer than this, so that a stall is no jump.
 const LONGEST_FRAME: Duration = Duration::from_millis(50);
-/// A way that takes longer is given up: the clock does not go.
-const MOST_MOVING: Duration = Duration::from_secs(90);
+/// No game minute for so long on the way: the clock does not go, and the way
+/// is given up.
+const MOST_STILL: Duration = Duration::from_secs(10);
 /// An hour that is chosen while it is on is kept if it has this many game
 /// minutes to go, else the clock goes round to its beginning.
 const ROOM: u32 = 60;
@@ -858,9 +864,11 @@ struct Way {
     to: Time,
     part: Part,
     began: Instant,
-    /// The last look, and the game minutes that were left then.
+    /// The last look, the game minutes that were left then, and when they
+    /// last became fewer.
     seen: Instant,
     left: u32,
+    went: Instant,
 }
 
 impl Way {
@@ -872,12 +880,15 @@ impl Way {
             return 0;
         }
         let since = |then: Instant| now.saturating_duration_since(then);
+        let frame = since(self.seen).min(LONGEST_FRAME).as_secs_f32();
         let left = self.part.left(pace.minute) as f32 - pace.into as f32 / own as f32;
+        // Game minutes a second: the title's own, and what comes to them.
         let start = 1000.0 / own as f32;
         let up = start * (FASTEST / start).powf((since(self.began).as_secs_f32() / RAMP).min(1.0));
         let speed = up.min(FASTEST).min((left / EASE).max(SLOWEST));
-        let minutes = speed * since(self.seen).min(LONGEST_FRAME).as_secs_f32();
-        (minutes.min(MOST_A_FRAME / (60.0 * pace.scale)).min(left) * own as f32) as u32
+        let most = MOST_A_FRAME / (60.0 * pace.scale) - start * frame;
+        // Below nothing is nothing (`as`).
+        ((speed * frame).min(most).min(left) * own as f32) as u32
     }
 }
 
@@ -896,7 +907,7 @@ impl Phase {
     fn towards(time: Time, minute: u32, now: Instant) -> Phase {
         match time.part() {
             Some(part) if !part.has(minute, ROOM) => {
-                Phase::Moving(Way { to: time, part, began: now, seen: now, left: part.left(minute) })
+                Phase::Moving(Way { to: time, part, began: now, seen: now, left: part.left(minute), went: now })
             }
             _ => Phase::There(time),
         }
@@ -982,8 +993,11 @@ impl TimePlan {
                     if way.part.has(minute, 0) {
                         return Phase::There(want);
                     }
-                } else if !world.away && now.saturating_duration_since(way.began) <= MOST_MOVING {
-                    return Phase::Moving(Way { left, ..way });
+                } else {
+                    let went = if left < way.left { now } else { way.went };
+                    if !world.away && now.saturating_duration_since(went) <= MOST_STILL {
+                        return Phase::Moving(Way { left, went, ..way });
+                    }
                 }
             }
             // Nothing yet, or another time was chosen.
@@ -1004,17 +1018,43 @@ impl TimePlan {
     }
 }
 
+/// What a choice waits for to end: who may want the weather and the clock,
+/// the weather, and whether a script or a preset has the clock.
+type Why = (World, Sky, bool);
+
+/// Since when a choice has waited for the same, and whether the log has it.
+struct Waits(Option<(Why, Instant, bool)>);
+
+impl Waits {
+    /// One look: true once for what has kept a choice waiting for
+    /// [`TELL_AFTER`].
+    fn look(&mut self, why: Option<Why>, now: Instant) -> bool {
+        let Some(why) = why else {
+            self.0 = None;
+            return false;
+        };
+        if let Some((was, since, told)) = &mut self.0
+            && *was == why
+        {
+            return !*told && now.saturating_duration_since(*since) >= TELL_AFTER && !std::mem::replace(told, true);
+        }
+        self.0 = Some((why, now, false));
+        false
+    }
+}
+
 struct State {
     next: Option<Instant>,
     weather: WeatherPlan,
     time: TimePlan,
+    waits: Waits,
     /// Lines written to the log.
     said: u32,
 }
 
 impl State {
     const fn new() -> Self {
-        Self { next: None, weather: WeatherPlan::new(), time: TimePlan::new(), said: 0 }
+        Self { next: None, weather: WeatherPlan::new(), time: TimePlan::new(), waits: Waits(None), said: 0 }
     }
 
     /// Whether one more line may go to the log.
@@ -1081,14 +1121,16 @@ unsafe fn look(state: &mut State, base: usize, now: Instant) {
     let step = state.weather.decide(now, weather, &sky, &world);
     // SAFETY: the caller's promise.
     let sky = unsafe { take(state, base, step, sky) };
-    WEATHER_STANDS.store(state.weather.stands(&sky), Relaxed);
+    let weather_stands = state.weather.stands(&sky);
+    WEATHER_STANDS.store(weather_stands, Relaxed);
 
     let busy = if state.weather.mine.is_some() { sky.over >= 0 } else { !sky.free() };
     let was = state.time.phase.time();
     let turn = state.time.decide(now, time, &pace, &world, busy);
     // SAFETY: the caller's promise; `turn` is for this `pace`.
     unsafe { give(base, &pace, turn) };
-    TIME_STANDS.store(state.time.stands(time), Relaxed);
+    let time_stands = state.time.stands(time);
+    TIME_STANDS.store(time_stands, Relaxed);
     let is = state.time.phase.time();
     if was != is && state.say() {
         let (hour, minute) = (pace.minute / 60, pace.minute % 60);
@@ -1102,6 +1144,16 @@ unsafe fn look(state: &mut State, base: usize, now: Instant) {
                 pace.own()
             ),
         }
+    }
+
+    let waits = weather.is_some() && weather_stands == STANDS_WAITS || time.is_some() && time_stands == STANDS_WAITS;
+    if state.waits.look(waits.then_some((world, sky, pace.held)), now) && state.say() {
+        tracing::info!(
+            ?weather,
+            ?time,
+            "weather and time of day: a choice has been waiting for a minute; it begins once half a minute has passed with \
+             none of this true, no type but -1 and the clock not held: {world:?}, {sky:?}, {pace:?}"
+        );
     }
 }
 

@@ -489,7 +489,7 @@
         "setting.texture_streaming_quality.label": "Calidad del streaming de texturas",
         "setting.texture_upgrades_a_frame.about": "Mejoras de detalle de textura que hace el streaming como mucho por fotograma.",
         "setting.texture_upgrades_a_frame.label": "Mejoras de textura por fotograma",
-        "setting.time_of_day.about": "Experimental: el reloj avanza en segundos hasta esta hora y luego un minuto del juego dura uno real. Ciclo: un día en 24 minutos. El tiempo nunca retrocede: avanza la fecha, y las partidas guardadas la conservan. Las misiones usan el reloj del juego; los scripts que esperan una hora esperan más. Aún sin confirmar en el juego. Solo versión 1.0.2.1 del juego.",
+        "setting.time_of_day.about": "Experimental: el reloj avanza en menos de un minuto hasta esta hora y luego un minuto del juego dura uno real. Ciclo: un día en 24 minutos. El tiempo nunca retrocede: avanza la fecha, y las partidas guardadas la conservan. Las misiones usan el reloj del juego; los scripts que esperan una hora esperan más. Aún sin confirmar en el juego. Solo versión 1.0.2.1 del juego.",
         "setting.time_of_day.label": "Hora del día",
         "setting.timecycle_quality.about": "Calidad de los efectos de la hora del día.",
         "setting.timecycle_quality.label": "Calidad de la hora del día",
