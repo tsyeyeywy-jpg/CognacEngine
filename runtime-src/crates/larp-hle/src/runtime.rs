@@ -264,27 +264,107 @@ pub fn title() -> Title {
 /// about 4 ms per 5.3 ms block) and cannot tune the timer on the console;
 /// a desktop process waits in 15.6 ms ticks unless it asks for finer ones,
 /// and Windows 11 drops that request while the window is hidden unless the
-/// process opts out. Process-wide, for the whole run.
+/// process opts out. A process in the background may also be run slower to save
+/// power, as while the title gets ready behind another window; it opts out of
+/// that as well. Process-wide, for the whole run.
 pub fn use_console_timers() {
-    use windows_sys::Win32::Media::timeBeginPeriod;
+    opt_out_of_throttling(opt_out_of);
+    // SAFETY: a plain process setting.
+    unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
+}
+
+/// Has `ask` opt out of both ways to slow the process down at once, or, where
+/// Windows refuses that, of each alone: one older than 11 does not know the
+/// timers' and refuses a call that names it. The timers come last: the title's
+/// sound needs them.
+///
+/// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-hle/src/runtime.rs.
+fn opt_out_of_throttling(mut ask: impl FnMut(u32) -> bool) {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMERS,
+    };
+    if !ask(SPEED | TIMERS) {
+        ask(SPEED);
+        ask(TIMERS);
+    }
+}
+
+/// Opts the process out of the kinds of throttling in `kinds`; whether Windows
+/// took it.
+fn opt_out_of(kinds: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
-    let keep = PROCESS_POWER_THROTTLING_STATE {
+    let state = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        ControlMask: kinds,
         StateMask: 0,
     };
-    // SAFETY: plain process settings; `keep` outlives the call.
-    unsafe {
+    // SAFETY: a plain process setting; `state` outlives the call.
+    let taken = unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
-            (&raw const keep).cast(),
-            size_of_val(&keep) as u32,
-        );
-        timeBeginPeriod(1);
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+    } != 0;
+    if !taken {
+        let e = std::io::Error::last_os_error();
+        tracing::debug!("power saving: Windows did not take the process out of {kinds:#x}: {e}");
+    }
+    taken
+}
+
+#[cfg(test)]
+#[test]
+fn throttling_is_refused_as_a_whole_or_each_kind_alone() {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMERS,
+    };
+    let asked = |known: u32| {
+        let mut calls = Vec::new();
+        opt_out_of_throttling(|kinds| {
+            calls.push(kinds);
+            kinds & !known == 0
+        });
+        calls
+    };
+    assert_eq!(asked(SPEED | TIMERS), [SPEED | TIMERS]);
+    // Windows 10 knows the speed alone.
+    assert_eq!(asked(SPEED), [SPEED | TIMERS, SPEED, TIMERS]);
+    assert_eq!(asked(0), [SPEED | TIMERS, SPEED, TIMERS]);
+}
+
+/// What the Windows this runs on has of it afterwards.
+#[cfg(test)]
+#[test]
+fn the_process_is_out_of_throttling_for_good() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED, PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling,
+    };
+    use_console_timers();
+    let mut state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: 0,
+        StateMask: 0,
+    };
+    // SAFETY: `state` is as large as said and outlives the call.
+    let told = unsafe {
+        GetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw mut state).cast(),
+            size_of_val(&state) as u32,
+        )
+    } != 0;
+    if told {
+        assert_eq!((state.ControlMask & SPEED, state.StateMask), (SPEED, 0), "kinds {:#x}", state.ControlMask);
+        println!("out of {:#x}", state.ControlMask);
     }
 }
