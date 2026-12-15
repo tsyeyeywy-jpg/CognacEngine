@@ -2992,19 +2992,42 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
 
 /// The pipeline workers' stack size, if not the default (2 MiB).
 ///
-/// The host driver compiles on these threads: under Wine, vkd3d-proton's
-/// DXIL to SPIR-V translation recurses deep enough to pass 2 MiB on some of
-/// the title's programs (taken from the Darner fork, `0a7cc751e`).
-/// `COGNAC_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset, 64 MiB
-/// under Wine, the default elsewhere. Reserved, not committed: it costs
-/// address space, not memory.
+/// The host driver compiles on these threads, and a program's translation may
+/// run on the same one before it. On Windows they get 8 MiB: players of VODKA
+/// ran out of 2 (after VODKA v0.7.4, skuza-oss/vodka, GPL-3.0-or-later,
+/// crates/larp-gpu/src/pipeline.rs; its #481, reported by rinsrevenge in
+/// #905). Under Wine vkd3d-proton's DXIL to SPIR-V translation recurses
+/// deeper still: 64 MiB (taken from the Darner fork, `0a7cc751e`).
+/// `COGNAC_WORKER_STACK_MB=<n>` sets another size (`0`: the default).
+/// Reserved, not committed: it costs address space, not memory.
 pub(super) fn worker_stack() -> Option<usize> {
-    let mb = std::env::var("COGNAC_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
-    match mb {
-        Some(0) => None,
-        Some(mb) => Some(mb.min(1024) << 20),
-        None => crate::host::on_wine().then_some(64 << 20),
+    stack_bytes(std::env::var("COGNAC_WORKER_STACK_MB").ok().as_deref(), crate::host::on_wine())
+}
+
+/// [`worker_stack`] for what the variable asks (no number: as if unset).
+fn stack_bytes(asked: Option<&str>, wine: bool) -> Option<usize> {
+    let asked = asked.and_then(|v| v.trim().parse::<usize>().ok());
+    let mb = asked.unwrap_or(if wine { 64 } else { 8 }).min(1024);
+    (mb != 0).then_some(mb << 20)
+}
+
+#[test]
+fn the_workers_have_eight_mebibytes_of_stack_unless_asked() {
+    for nothing in [None, Some(""), Some("big"), Some("-1")] {
+        assert_eq!(stack_bytes(nothing, false), Some(8 << 20), "{nothing:?}");
+        assert_eq!(stack_bytes(nothing, true), Some(64 << 20), "{nothing:?}");
     }
+    assert_eq!(stack_bytes(Some("0"), false), None);
+    assert_eq!(stack_bytes(Some(" 16 "), false), Some(16 << 20));
+    assert_eq!(stack_bytes(Some("4096"), true), Some(1 << 30));
+    // A worker with it has that much: 6 MiB of frames, three times the default.
+    fn deep(left: u32) -> u32 {
+        let mut frame = [0u32; 16 << 10];
+        std::hint::black_box(&mut frame)[left as usize] = 1;
+        if left == 0 { 0 } else { deep(left - 1) + std::hint::black_box(&frame)[left as usize] }
+    }
+    let worker = std::thread::Builder::new().stack_size(stack_bytes(None, false).expect("a size"));
+    assert_eq!(worker.spawn(|| deep(96)).expect("a thread").join().expect("its stack holds"), 96);
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
