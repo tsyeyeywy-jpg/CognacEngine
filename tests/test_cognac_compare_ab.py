@@ -50,6 +50,23 @@ class Compare(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def test_the_options_file_of_the_sessions_is_compared(self):
+        a, b = session(self.base, "a", 50.0), session(self.base, "b", 50.0)
+        (a / "options.ini").write_text("[picture]\n# a comment = 1\nlighting_quality = medium\npipeline_prewarm = off\n", encoding="utf-8")
+        (b / "options.ini").write_text("[picture]\nlighting_quality = high\nLighting_Quality = medium\npipeline_prewarm = 1024\n", encoding="utf-8")
+        picture, other = ab.differences([ab.measure(a), ab.measure(b)])
+        self.assertEqual(picture, [])          # the later line of a row wins, and case does not matter
+        self.assertEqual(other, ["options.ini, pipeline_prewarm: a = off, b = 1024"])
+        (b / "options.ini").write_text("lighting_quality = high\n", encoding="utf-8")
+        picture, other = ab.differences([ab.measure(a), ab.measure(b)])
+        self.assertEqual(picture, ["options.ini, lighting_quality: a = medium, b = high"])
+        with self.assertRaisesRegex(ab.Refused, "lighting_quality"):
+            ab.report([ab.measure(a)], [ab.measure(b)])
+        (b / "options.ini").unlink()
+        picture, other = ab.differences([ab.measure(a), ab.measure(b)])
+        self.assertEqual(picture, [])
+        self.assertIn("записан не во всех заездах", other[0])
+
     def test_a_clear_gain_and_the_thresholds(self):
         a = [session(self.base, f"a{i}", ms, hitches=4) for i, ms in enumerate((60.0, 61.0, 62.0))]
         b = [session(self.base, f"b{i}", ms) for i, ms in enumerate((48.0, 47.5, 49.0))]

@@ -31,6 +31,9 @@ HERE = Path(__file__).resolve().parent
 PICTURE = ("RESOLUTION", "UPSCALER", "UPSCALER_SCALE", "DLSS_PRESET", "SHARPENING", "ANISOTROPY", "FRAME_GENERATION",
            "TEXTURE_DETAIL", "FRAME_RATE")
 PREFIXES = ("COGNAC_", "VICTORIA_", "LARP_", "VODKA_")
+OPTIONS = "options.ini"          # the profile's options file as the session used it, kept by launch.ps1 since 1.5.0.0
+# Rows of it that change the work or its pacing and not the picture.
+NOT_PICTURE = ("pipeline_prewarm", "texture_pace", "texture_upgrades_a_frame", "game_clock", "frame_rate", "layer_mips_off_thread")
 # (key of scene_metrics, title, digits, True when more is better)
 FIGURES = (("fps", "FPS", 2, True), ("dense", "FPS без карты и паузы (кадры от 3000 отрисовок)", 2, True), ("low1", "1 % low, FPS", 2, True), ("low01", "0,1 % low, FPS", 2, True),
            ("p50", "p50, мс", 2, False), ("p95", "p95, мс", 2, False), ("p99", "p99, мс", 2, False),
@@ -72,6 +75,22 @@ def switches(run: Path) -> dict:
     return found
 
 
+def options(run: Path) -> dict | None:
+    """{row: value} of the options file the session ran with (a later line of the same row wins, as in the runtime);
+    None when the session kept none."""
+    try:
+        text = (run / OPTIONS).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return None
+    found = {}
+    for line in text.splitlines():
+        line = line.strip()
+        key, separator, value = line.partition("=")
+        if separator and line[0] not in "#;[":
+            found[key.strip().lower()] = value.strip()
+    return found
+
+
 def identity(run: Path) -> dict:
     found = {}
     try:
@@ -96,7 +115,8 @@ def measure(run: Path, min_draws: int = 3000) -> dict:
     metrics = af.scene_metrics(world)
     window = metrics["windows"].get(1.0)
     dense = [row.interval_us for row in world if row.draws >= min_draws]
-    return {"run": run, "identity": identity(run), "switches": switches(run), "seconds": metrics["seconds"],
+    return {"run": run, "identity": identity(run), "switches": switches(run), "options": options(run),
+            "seconds": metrics["seconds"],
             "frames": metrics["frames"], "fps": metrics["fps"],
             "dense": 1e6 * len(dense) / sum(dense), "low1": metrics["low1"], "low01": metrics["low01"],
             "p50": metrics["p50"], "p95": metrics["p95"], "p99": metrics["p99"],
@@ -114,6 +134,16 @@ def differences(sessions: list[dict]) -> tuple[list[str], list[str]]:
             line = f"{name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'не задано'}"
                                            for s, v in zip(sessions, values))
             (picture if name in PICTURE else other).append(line)
+    kept = [s for s in sessions if s.get("options") is not None]
+    for name in sorted({name for s in kept for name in s["options"]}):
+        values = [s["options"].get(name) for s in kept]
+        if len(set(values)) > 1:
+            line = f"{OPTIONS}, {name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'не задано'}"
+                                                      for s, v in zip(kept, values))
+            (other if name in NOT_PICTURE else picture).append(line)
+    if kept and len(kept) < len(sessions):
+        other.append(f"{OPTIONS} записан не во всех заездах: его строки сравнить нельзя "
+                     f"({', '.join(s['run'].name for s in sessions if s.get('options') is None)})")
     return picture, other
 
 
