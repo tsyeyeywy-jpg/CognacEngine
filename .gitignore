@@ -4,3 +4,4 @@ __pycache__/
 *.corrupt
 dist/
 logs/
+launcher/native/host/build/

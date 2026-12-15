@@ -1,0 +1,40 @@
+// Resources of CognacLauncher.exe: the Cognac icon, the manifest and the version block.
+#include <winver.h>
+#include "resource.h"
+
+#ifndef COGNAC_VERSION_COMMA
+#define COGNAC_VERSION_COMMA 0,0,0,0
+#define COGNAC_VERSION_TEXT "0.0.0.0"
+#endif
+
+IDI_COGNAC ICON "..\\..\\cognac\\web\\img\\cognac.ico"
+
+1 24 "CognacLauncher.exe.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION COGNAC_VERSION_COMMA
+PRODUCTVERSION COGNAC_VERSION_COMMA
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Cognac Launcher"
+            VALUE "ProductName", "Cognac"
+            VALUE "InternalName", "CognacLauncher"
+            VALUE "OriginalFilename", "CognacLauncher.exe"
+            VALUE "FileVersion", COGNAC_VERSION_TEXT
+            VALUE "ProductVersion", COGNAC_VERSION_TEXT
+            VALUE "LegalCopyright", "GPL-3.0-or-later"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
