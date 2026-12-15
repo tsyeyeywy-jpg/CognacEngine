@@ -63,6 +63,15 @@ const BLEND_US: u64 = 1_500;
 /// So does one that asks within this time while the title's clock stands
 /// where it stood: still the same tick ([`HandOut::share`]).
 const TICK_US: u64 = 50_000;
+/// Counts in one ask from which the hand turns the view fast enough for the
+/// asks before and after to find some too ([`Evenness`]): slower motion leaves
+/// an ask without any by itself.
+const TURNS: u32 = 8;
+/// Asks further apart than this are no motion going on: a menu, a loading
+/// screen.
+const BREAK_US: u64 = 250_000;
+/// How often the log says how evenly the motion came ([`log_motion`]).
+const MINUTE_US: u64 = 60_000_000;
 /// Maximum age of the cached radial-wheel hint before falling back to a live HUD check.
 const RADIAL_HINT_MAX_AGE_US: u64 = 50_000;
 
@@ -79,8 +88,12 @@ static CAM: Counts = Counts::new();
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 /// Frames the title had begun ([`larp_gpu::frame::current`]) at that ask.
 static LAST_LOOK_FRAME: AtomicU64 = AtomicU64::new(0);
-/// The last hand-out, for the second camera.
-static HANDED: Mutex<HandOut> = Mutex::new(HandOut::NONE);
+/// When those were reported, for the log.
+static REPORTED: Reported = Reported::new();
+/// What the look cameras' asks leave behind.
+static LOOK: Mutex<Look> = Mutex::new(Look::NEW);
+/// When [`log_motion`] last told of a minute (µs since [`START`]).
+static TOLD_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Two signed sums in one word: a report that comes while the camera takes
@@ -169,6 +182,112 @@ impl HandOut {
     }
 }
 
+/// When motion was reported: the longest time between two reports since the
+/// camera last took it. Two relaxed atomics a report.
+struct Reported {
+    /// The last one (µs since [`START`]).
+    last: AtomicU64,
+    longest: AtomicU64,
+}
+
+impl Reported {
+    const fn new() -> Self {
+        Self { last: AtomicU64::new(0), longest: AtomicU64::new(0) }
+    }
+
+    fn at(&self, now: u64) {
+        let apart = now.saturating_sub(self.last.swap(now, Ordering::Relaxed));
+        self.longest.fetch_max(apart, Ordering::Relaxed);
+    }
+
+    fn take_longest(&self) -> u64 {
+        self.longest.swap(0, Ordering::Relaxed)
+    }
+}
+
+/// How evenly the mouse's motion comes to the look cameras, for the log. While
+/// the hand turns the view every ask finds motion, so one that finds none
+/// between two that do is a step in the picture: the reports came late, or the
+/// hand stood still for just that moment. Nothing here tells the two apart; a
+/// few a minute are the hand's, one in every few asks is the reports'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Evenness {
+    /// Asks that found [`TURNS`] counts or more.
+    turns: u32,
+    /// Asks without motion, each alone between two of those.
+    empty: u32,
+    /// The longest time between two reports while the view turned (µs).
+    gap: u64,
+    before: Before,
+}
+
+/// What the ask before found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Before {
+    /// A turn.
+    Turn,
+    /// Nothing, after a turn.
+    Empty,
+    Other,
+}
+
+impl Evenness {
+    const NEW: Self = Self { turns: 0, empty: 0, gap: 0, before: Before::Other };
+
+    /// An ask that found `motion`, `apart` after the one before, with `gap` the
+    /// longest time between two reports since then.
+    fn ask(&mut self, (dx, dy): (i32, i32), apart: u64, gap: u64) {
+        let before = if apart > BREAK_US { Before::Other } else { self.before };
+        let counts = dx.unsigned_abs().saturating_add(dy.unsigned_abs());
+        self.before = match before {
+            _ if counts >= TURNS => Before::Turn,
+            Before::Turn if counts == 0 => Before::Empty,
+            _ => Before::Other,
+        };
+        if self.before == Before::Turn {
+            self.turns += 1;
+            self.empty += u32::from(before == Before::Empty);
+            if before != Before::Other {
+                self.gap = self.gap.max(gap);
+            }
+        }
+    }
+
+    /// The numbers so far, which start again.
+    fn take(&mut self) -> Self {
+        std::mem::replace(self, Self { before: self.before, ..Self::NEW })
+    }
+}
+
+/// What the look cameras' asks leave behind: for each other, and for the log.
+struct Look {
+    handed: HandOut,
+    evenness: Evenness,
+}
+
+impl Look {
+    const NEW: Self = Self { handed: HandOut::NONE, evenness: Evenness::NEW };
+
+    /// [`HandOut::ask`], counted.
+    fn ask(
+        &mut self,
+        gathered: &Counts,
+        reported: &Reported,
+        camera: usize,
+        now: u64,
+        clock: u32,
+        dropped: bool,
+    ) -> (i32, i32) {
+        let before = self.handed.at;
+        let motion = self.handed.ask(gathered, camera, now, clock, dropped);
+        // Not for a second camera, which has the motion of the first.
+        if self.handed.at != before {
+            self.evenness.ask(motion, now.saturating_sub(before), reported.take_longest());
+        }
+        motion
+    }
+}
+
 fn parse_direct_camera(value: Option<&str>) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
         None => true,
@@ -246,9 +365,11 @@ fn cached_radial_wheel_active() -> bool {
 
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
-    if BASE.load(Ordering::Relaxed) != 0 {
-        CAM.add(dx, dy);
+    if (dx == 0 && dy == 0) || BASE.load(Ordering::Relaxed) == 0 {
+        return;
     }
+    CAM.add(dx, dy);
+    REPORTED.at(now_us());
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
@@ -304,7 +425,30 @@ fn take_motion_at(block: usize, now: u64, frame: u64, clock: u32) -> (i32, i32) 
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let last_frame = LAST_LOOK_FRAME.swap(frame, Ordering::Relaxed);
     let dropped = motion_dropped(last, last_frame, now, frame);
-    HANDED.lock().unwrap_or_else(|e| e.into_inner()).ask(&CAM, block, now, clock, dropped)
+    look().ask(&CAM, &REPORTED, block, now, clock, dropped)
+}
+
+fn look() -> std::sync::MutexGuard<'static, Look> {
+    LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Writes what the asks left for the log: once a minute, if the mouse turned
+/// the view, how evenly its motion came. The pad's 8 ms poll calls it, so no
+/// thread of the title's waits for the log.
+pub fn log_motion() {
+    let now = now_us();
+    if now.saturating_sub(TOLD_US.load(Ordering::Relaxed)) < MINUTE_US {
+        return;
+    }
+    TOLD_US.store(now, Ordering::Relaxed);
+    let Evenness { turns, empty, gap, .. } = look().evenness.take();
+    if turns != 0 {
+        tracing::info!(
+            "mouse camera: the view turned in {turns} looks over the last minute, {empty} between two of them \
+             found no motion; longest time between two reports while it turned {:.1} ms",
+            gap as f32 / 1000.0
+        );
+    }
 }
 
 unsafe extern "C" fn look_entered(regs: *mut Regs) {
@@ -506,7 +650,7 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Counts, HandOut, parse_direct_camera};
+    use super::{Counts, Evenness, HandOut, Look, Reported, parse_direct_camera};
 
     #[test]
     fn both_counts_keep_their_signs_in_one_word() {
@@ -577,6 +721,93 @@ mod tests {
         }
         // All but what came after the last ask of A.
         assert_eq!((by_a, by_b), (100 * 49 - 9, 100 * 49 - 9));
+    }
+
+    /// Ten seconds of a hand that turns the view steadily, with 1000 reports a
+    /// second of 4 counts, and a camera that asks 60 times a second. The
+    /// reports arrive as they are made, or (`pumped`) at the passes of a message
+    /// loop, 60 a second too, which come now before the ask and now after it.
+    fn steady_turn(pumped: bool) -> (Evenness, i32) {
+        let ask = |n: u64| n * 16_667;
+        let pass = |n: u64| (ask(n) as f64 + 3_000.0 * (n as f64 / 1.5).sin()) as u64;
+        let (gathered, reported, mut look) = (Counts::new(), Reported::new(), Look::NEW);
+        let (mut made, mut passes, mut found) = (1_000, 1, 0);
+        for n in 1..=600 {
+            let now = ask(n);
+            while made <= now {
+                let mut arrives = made;
+                if pumped {
+                    while pass(passes) < made {
+                        passes += 1;
+                    }
+                    arrives = pass(passes);
+                }
+                if arrives > now {
+                    break;
+                }
+                gathered.add(4, 0);
+                reported.at(arrives);
+                made += 1_000;
+            }
+            found += look.ask(&gathered, &reported, 0x1000, now, (now / 1_000) as u32, false).0;
+        }
+        (look.evenness.take(), found)
+    }
+
+    #[test]
+    fn the_minute_tells_late_reports_from_even_ones() {
+        let (even, all) = steady_turn(false);
+        assert_eq!((even.turns, even.empty, even.gap), (600, 0, 1_000));
+        assert_eq!(all, 4 * 10_000);
+        // The same motion by a message loop: the view turns as far, in steps.
+        let (late, as_many) = steady_turn(true);
+        assert!(late.empty > 30, "{late:?}");
+        assert!((15_000..=23_000).contains(&late.gap), "{late:?}");
+        assert!(all - as_many < 4 * 25, "{as_many} of {all}");
+    }
+
+    #[test]
+    fn rests_and_slow_motion_are_no_late_reports() {
+        const ASK: u64 = 16_667;
+        let minute = |asks: &[(i32, u64, u64)]| {
+            let mut evenness = Evenness::NEW;
+            for &(dx, apart, gap) in asks {
+                evenness.ask((dx, 0), apart, gap);
+            }
+            evenness.take()
+        };
+        // Turn, rest, turn: two asks and more without motion are the hand's, and
+        // so is the time they took.
+        let rest = minute(&[(40, ASK, 1_000), (0, ASK, 0), (0, ASK, 0), (-40, ASK, 34_000), (-40, ASK, 900)]);
+        assert_eq!((rest.turns, rest.empty, rest.gap), (3, 0, 900));
+        // One alone between two turns counts, with the time between its reports.
+        let step = minute(&[(40, ASK, 1_000), (0, ASK, 0), (80, ASK, 17_000)]);
+        assert_eq!((step.turns, step.empty, step.gap), (2, 1, 17_000));
+        // A few counts an ask: there is nothing to find in some.
+        let slow = minute(&[(3, ASK, 5_000), (0, ASK, 0), (3, ASK, 20_000), (0, ASK, 0), (40, ASK, 30_000)]);
+        assert_eq!((slow.turns, slow.empty, slow.gap), (1, 0, 0));
+        // The camera was not asked for between two of them (a menu).
+        let menu = minute(&[(40, ASK, 1_000), (0, ASK, 0), (40, 900_000, 900_000)]);
+        assert_eq!((menu.turns, menu.empty, menu.gap), (2, 0, 0));
+        // Each minute starts with nothing, and goes on where the last stopped.
+        let mut evenness = Evenness::NEW;
+        evenness.ask((40, 0), ASK, 1_000);
+        evenness.ask((0, 0), ASK, 0);
+        assert_eq!(evenness.take().turns, 1);
+        evenness.ask((40, 0), ASK, 17_000);
+        assert_eq!((evenness.turns, evenness.empty), (1, 1));
+    }
+
+    #[test]
+    fn a_second_camera_of_the_tick_is_not_counted() {
+        let (gathered, reported, mut look) = (Counts::new(), Reported::new(), Look::NEW);
+        for tick in 1..=10u64 {
+            gathered.add(40, 0);
+            let (now, clock) = (tick * 50_000, tick as u32 * 50);
+            assert_eq!(look.ask(&gathered, &reported, 0x1000, now, clock, false), (40, 0));
+            assert_eq!(look.ask(&gathered, &reported, 0x2000, now + 9_000, clock, false), (40, 0));
+        }
+        assert_eq!((look.evenness.turns, look.evenness.empty), (10, 0));
     }
 
     #[test]
