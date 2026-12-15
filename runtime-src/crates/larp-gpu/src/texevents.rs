@@ -1715,7 +1715,24 @@ pub(crate) fn left(view: &View) {
 /// The entry at `address` is another's, or none, from now on: a staged view
 /// of it (`crate::descriptor::stage`) is made again at its next use.
 fn told(address: u64) {
-    crate::descriptor::stage::changed(address, address + 1);
+    if crate::mips::is_handle(address) {
+        crate::descriptor::stage::mip_changed(address);
+    } else {
+        crate::descriptor::stage::changed(address, address + 1);
+    }
+}
+
+/// A placed texture's address is told with the copies of the memory there, a mip
+/// handle is not: draws would find all their buffers again for it.
+#[test]
+fn a_mip_handle_is_not_told_as_memory() {
+    use crate::descriptor::stage::{met_since, seq};
+    let (handle, address) = (crate::mips::HANDLE | 0xAB_CE00, 0x5A5C_0000_1000);
+    let before = seq();
+    told(handle);
+    told(address);
+    assert!(!met_since(before, (handle, handle + 1)));
+    assert!(met_since(before, (address, address + 1)));
 }
 
 /// Why [`lookup`] found no host texture for a record.
