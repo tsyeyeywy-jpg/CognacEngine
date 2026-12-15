@@ -10,6 +10,8 @@
 //! written yet log once with their caller, so a run lists what to do next.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+pub(crate) mod pipeline_trail;
+
 use std::mem::offset_of;
 
 use crate::object::{

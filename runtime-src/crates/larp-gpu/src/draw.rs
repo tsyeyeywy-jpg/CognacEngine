@@ -3534,8 +3534,12 @@ impl State {
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
         if self.host_pipeline != p.pso.as_raw() as usize {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
+            // Noted for a crash report before the call: the driver has
+            // faulted inside it (2026-12-15).
+            crate::list::pipeline_trail::setting(p, list.id(), || {
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(&p.pso) }
+            });
             self.host_pipeline = p.pso.as_raw() as usize;
             list.keep_pipeline(&p.pso, &p.root, &p.name);
             // Its first binding in the run (the frame times' `first_binds`):
