@@ -27,11 +27,11 @@
 // store and read of it here; the tiled lighting reads the byte as a plain visibility (byte / 255), which the
 // console's layout breaks into blocks. The other replacements of the same atlas and its two translated writers
 // (e6ac855a4cddb16d and eb9a057a81d18c42, crates/larp-shader/src/emit/by_hash/code.rs) take the same layout.
-// The lanes that append a tile to one of the pass's two lists are counted in one ballot, the one taken before the
-// first lane's atomic add. The decompiled text took it again after the add, of the same condition and with the same
-// lanes; dxc -O3 moved that second ballot of the second list into the two sides of the branch around the add, where the
-// first lane sees only itself and the others miss it: two tiles got one place and the last place was never written.
-// From VODKA v0.7.4 (larpcity/larp #3958, Hoernchen).
+// The lanes that append a tile to one of the pass's two lists (up to 2 of the 32: 0 and 8) are counted in one ballot,
+// the one taken before the first lane's atomic add. The decompiled text took it again after the add, of the same
+// condition and with the same lanes; dxc -O3 moved that second ballot of the second list into the two sides of the
+// branch around the add, where the first lane sees only itself and the others miss it: two tiles got one place of the
+// list and the last place was never written. From VODKA v0.7.4 (larpcity/larp #3958, Hoernchen).
 // Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), this file.
 #include "view_heap_layout.hlsli"
 
