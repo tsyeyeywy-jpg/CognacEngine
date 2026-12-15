@@ -8,6 +8,7 @@ nvidia-smi nor PowerShell, and every parser is fed made-up text and numbers.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -632,6 +633,144 @@ class Recommendation(unittest.TestCase):
         self.assertTrue(rows["gpu_percent"]["ok"])
         self.assertFalse(rows["cpu_temp_c"]["ok"])
         self.assertEqual(rows["cpu_temp_c"]["why"], hardware.WHY_CPU_TEMP)
+
+
+class NativeProbe(unittest.TestCase):
+    """`CognacLauncher.exe --probe` first, gpu_probe.py when it fails. The host here is a stand-in program (a few
+    lines of Python behind the script launcher this Python comes with), and gpu_probe.py is a stand-in too, so that
+    nothing of this PC is asked."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fixtures = load("cognac_fixtures", os.path.join(REPO, "launcher", "cognac", "tools", "fixtures.py"))
+        cls.tmp = tempfile.mkdtemp(prefix="cognac-native-probe-")
+        cls.host = cls.fixtures.script_program(os.path.join(cls.tmp, "host", "CognacLauncher.exe"), (
+            "import json, os, sys, time\n"
+            "mode = open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), 'mode.txt')).read().strip()\n"
+            "assert sys.argv[1:] == ['--probe'], sys.argv\n"
+            "if mode == 'hang':\n    time.sleep(6)\n"
+            "if mode == 'exit':\n    sys.exit(1)\n"
+            "if mode == 'garbage':\n    print('not json at all')\n    sys.exit(0)\n"
+            "if mode == 'list':\n    print('[1, 2]')\n    sys.exit(0)\n"
+            "print(json.dumps({'probe_version': 2 if mode == 'version' else 1, 'who': 'native', 'dxgi': {'adapters': []}}))\n"))
+        cls.python_probe = os.path.join(cls.tmp, "probe.py")
+        with open(cls.python_probe, "w", encoding="utf-8") as f:
+            f.write("import json\nprint(json.dumps({'probe_version': 1, 'who': 'python', 'dxgi': {'adapters': []}}))\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        if self.host is None:
+            self.skipTest("this Python has no script launcher to make a stand-in program of")
+        self.kept = (hardware.PROBE, hardware.PROBE_TIMEOUT_S, dict(hardware._caps), os.environ.get(hardware.NATIVE_HOST_ENV))
+        hardware.PROBE = self.python_probe
+        hardware._caps.update(raw=None, error=None, busy=False, at=0.0, source=None, native=None)
+        os.environ[hardware.NATIVE_HOST_ENV] = self.host
+        self.ctx = FakeContext()
+        self.ctx.isolated, self.ctx.can_run = False, True        # a launcher that may run things
+
+    def tearDown(self):
+        hardware.PROBE, hardware.PROBE_TIMEOUT_S = self.kept[0], self.kept[1]
+        hardware._caps.clear()
+        hardware._caps.update(self.kept[2])
+        if self.kept[3] is None:
+            os.environ.pop(hardware.NATIVE_HOST_ENV, None)
+        else:
+            os.environ[hardware.NATIVE_HOST_ENV] = self.kept[3]
+
+    def mode(self, word: str) -> None:
+        with open(os.path.join(os.path.dirname(self.host), "mode.txt"), "w", encoding="utf-8") as f:
+            f.write(word)
+
+    def test_the_native_program_answers(self):
+        self.mode("good")
+        self.assertEqual(hardware.native_probe_command(), [self.host, "--probe"])
+        data, error = hardware.run_probe(self.ctx)
+        self.assertEqual((data["who"], error), ("native", None))
+        self.assertEqual(hardware.state(self.ctx)["probe"], {"source": "native", "native_error": None})
+        self.assertIsNotNone(hardware.refresh_capabilities(self.ctx))
+        self.assertEqual(hardware._caps_answer(self.ctx)["probe"]["source"], "native")
+
+    def test_garbage_an_exit_code_another_version_and_a_hang_fall_back_to_gpu_probe_py(self):
+        hardware.PROBE_TIMEOUT_S = 20.0
+        for word, said in (("garbage", "JSON"), ("list", "object"), ("exit", "code 1"), ("version", "version 2")):
+            with self.subTest(host=word):
+                self.mode(word)
+                data, error = hardware.run_probe(self.ctx)
+                self.assertEqual((data["who"], error), ("python", None))
+                probe = hardware.state(self.ctx)["probe"]
+                self.assertEqual(probe["source"], "python")
+                self.assertIn(said, probe["native_error"])
+        self.mode("hang")
+        hardware.PROBE_TIMEOUT_S = 1.5
+        data, error = hardware.run_probe(self.ctx)
+        self.assertEqual((data["who"], error), ("python", None))
+        self.assertIn("did not answer within", hardware.state(self.ctx)["probe"]["native_error"])
+
+    def test_only_the_launcher_s_own_program_is_ever_run(self):
+        other = os.path.join(os.path.dirname(self.host), "Other.exe")
+        shutil.copyfile(self.host, other)
+        for value in (other, os.path.join(self.tmp, "nowhere", "CognacLauncher.exe"), "", os.path.dirname(self.host)):
+            with self.subTest(value=value):
+                self.assertIsNone(hardware.native_probe_command({hardware.NATIVE_HOST_ENV: value}))
+        self.assertEqual(hardware.native_probe_command({hardware.NATIVE_HOST_ENV: f'"{self.host}"'}), [self.host, "--probe"])
+        os.environ[hardware.NATIVE_HOST_ENV] = other
+        self.mode("good")
+        data, _error = hardware.run_probe(self.ctx)
+        self.assertEqual(data["who"], "python")
+        self.assertEqual(hardware.state(self.ctx)["probe"], {"source": "python", "native_error": None})
+
+    def test_what_the_launcher_starts_does_not_inherit_the_variable(self):
+        kept = hardware._native_host
+        self.ctx.hardware_fixture = self.fixtures.fixture("rtx4060")        # so that `start` reads nothing of this PC
+        try:
+            hardware.start(self.ctx)
+            self.assertNotIn(hardware.NATIVE_HOST_ENV, os.environ)
+            self.assertEqual(hardware.native_probe_command(), [self.host, "--probe"])
+            hardware.start(self.ctx)        # started again (another settings folder): still known
+            self.assertEqual(hardware.native_probe_command(), [self.host, "--probe"])
+        finally:
+            hardware.stop(self.ctx)
+            hardware._native_host = kept
+
+    def test_a_preview_and_a_made_up_pc_run_neither(self):
+        self.mode("good")
+        self.ctx.can_run = False                    # --no-run with the usual settings: gpu_probe.py as ever, never the host
+        self.assertEqual(hardware.run_probe(self.ctx)[0]["who"], "python")
+        calls = []
+        real = common.quiet_run
+        common.quiet_run = lambda *a, **k: calls.append(a) or (0, "{}")
+        try:
+            self.ctx.isolated = True                # a test's preview: nothing at all is started
+            self.assertIsNone(hardware.run_probe(self.ctx)[0])
+            self.ctx.isolated, self.ctx.can_run = False, True
+            self.ctx.hardware_fixture = self.fixtures.fixture("rtx4060")
+            data, error = hardware.run_probe(self.ctx)
+            self.assertIsNone(data)
+            self.assertIn("made-up PC", str(error))
+            self.assertEqual(hardware.state(self.ctx)["probe"]["source"], "fixture")
+        finally:
+            common.quiet_run = real
+        self.assertEqual(calls, [])
+
+    def test_gpu_probe_py_answers_whatever_a_monitor_is_called(self):
+        probe = load("cognac_gpu_probe_names", os.path.join(BACKEND, "gpu_probe.py"))
+        told = {"probe_version": 1, "displays": [{"name": "Монитор 液晶 27"}]}
+        probe.probe = lambda with_d3d12=True: told
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")     # a Russian Windows' pipe: it has no 液晶
+        real, sys.stdout = sys.stdout, out
+        try:
+            self.assertEqual(probe.main([]) if os.name == "nt" else 0, 0)
+        finally:
+            sys.stdout = real
+        if os.name == "nt":
+            self.assertEqual(hardware.probe_answer(0, out.buffer.getvalue().decode("utf-8")), (told, None))
+
+    def test_the_probe_version_this_launcher_reads_is_gpu_probe_py_s(self):
+        probe = load("cognac_gpu_probe_under_test", os.path.join(BACKEND, "gpu_probe.py"))
+        self.assertEqual(hardware.PROBE_VERSION, probe.PROBE_VERSION)
 
 
 if __name__ == "__main__":

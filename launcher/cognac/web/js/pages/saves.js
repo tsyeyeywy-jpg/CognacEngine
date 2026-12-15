@@ -1,5 +1,6 @@
 // Cognac Launcher — page "Сохранения" (owner: LIBRARY).
-// The D3D12 runtime's save containers under the data folder, as tools/leonida_saves.py reads them (backend/library.py):
+// The game's save containers as tools/leonida_saves.py reads them (backend/library.py), of the active Cognac package (its
+// own data folder) or under the launcher's data folder for another runtime:
 // the containers with size, date, version and what their bytes are; a backup of one or all (a ZIP in save-backups),
 // restore from a backup (the current saves are backed up first), a copy under a new name, delete (moved to
 // save-backups\deleted, never erased), export and import of one blob through the PC's own file dialog, and a
@@ -445,7 +446,8 @@ export default {
         : "";
       pathsHost.replaceChildren(ui.section({ title: t("Where they are") }, ui.card({},
         ui.kv([
-          [t("Data folder"), mono(data.data_dir), t("set in the launcher settings, shared with the old Leonida launcher")],
+          [t("Data folder"), mono(data.data_dir), data.package ? t("the active Cognac package keeps its saves in its own folder")
+            : t("set in the launcher settings")],
           [t("Saves"), mono(data.root), data.root_exists ? null : t("the folder does not exist yet")],
           [t("Backups", 1), mono(data.backups_dir)],
         ], { stack: true }))));

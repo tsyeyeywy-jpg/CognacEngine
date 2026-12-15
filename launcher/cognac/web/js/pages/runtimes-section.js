@@ -86,6 +86,14 @@ export function runtimeSection(ctx) {
       runtime.settings_cleared && runtime.settings_cleared.length
         ? [t("Cleared from the environment"), mono(runtime.settings_cleared.join(", "))] : null,
       [t("Path"), h("span", { class: "mono selectable", title: runtime.path }, fmt.path(runtime.path, 72))],
+      // A Cognac package: what it says it can do (cognac-features.json: the pages offer only these switches), and
+      // that its data and its caches are its own, so two packages side by side never share a save or a cache.
+      runtime.adapter === "cognac-package"
+        ? [t("Optional features"), (runtime.runtime_features || []).length
+          ? h("span", { class: "mono" }, runtime.runtime_features.join(", "))
+          : t("none declared (no list in cognac-features.json)")] : null,
+      runtime.own_data ? [t("Its own data and cache"), h("div", { class: "runtime__lines" },
+        mono(fmt.path(runtime.own_data, 72), runtime.own_data), mono(fmt.path(runtime.own_cache, 72), runtime.own_cache))] : null,
       [t("Where from"), SOURCES[runtime.source] || runtime.source || fmt.DASH],
     ].filter(Boolean);
     const notes = [];
@@ -127,7 +135,8 @@ export function runtimeSection(ctx) {
       icon: runtime.family === "victory" ? "layers" : "package",
       title: runtime.label || runtime.kind,
       subtitle: runtime.active ? t("Active: the next start uses it") : null,
-      actions: h("div", { class: "row" }, ui.badge(runtime.status_text, tone)),
+      actions: h("div", { class: "row" }, runtime.experimental ? ui.badge(t("experimental", 1), "warn") : null,
+        ui.badge(runtime.status_text, tone)),
     },
     ui.kv(facts),
     mappedBlock,

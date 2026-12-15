@@ -10,7 +10,25 @@ What it reads, and from where (nothing is guessed and nothing of the game is cop
     detection   no disk is walked: on each fixed drive the root's own folders are listed (one level) and those whose
                 name says gta, leonida, victory or vice are looked into (the folder and its Game\\ subfolder), with
                 <drive>:\\XboxGames\\*\\Content, the VICTORY_GAME_DIR and LEONIDA_GAME_DIR variables and the folder
-                already set. Data folders: <drive>:\\LeonidaData and the script's default.
+                already set. Data folders: the one in use, the older ones (<drive>:\\LeonidaData and the old default
+                %LOCALAPPDATA%\\Leonida\\d3d12, when they exist) and the places of a CognacData folder
+                (%LOCALAPPDATA%\\CognacData and <drive>:\\CognacData, there already or not).
+    data folder a new install keeps its saves, settings and caches in a folder named CognacData. The core
+                (tools/leonida_launcher.py data_root) and the start script fall back to %LOCALAPPDATA%\\Leonida\\d3d12
+                when launcher.json names no data_dir, so the name is given the only way that reaches every module and
+                the start's -Data: at the launcher's start, a launcher.json without a data_dir on a PC with no older
+                data folder gets data_dir = %LOCALAPPDATA%\\CognacData (adopt_default). An install that has an older
+                folder keeps working where it is: nothing is moved by itself. The page offers a copy into a CognacData
+                folder (migrate_data): the copy is made beside its place as CognacData.partial-<time>, every file of
+                it is checked against its source (count, size, SHA-256), and only then is it renamed and launcher.json
+                pointed at it. The old folder is only ever read: it stays as the rollback copy. A CognacData that
+                already holds something is a conflict: nothing is copied, merged or switched until the user says
+                which copy to use. data-migration.json in the settings folder keeps what was done, for the way back.
+                Made for a shader cache of hundreds of thousands of files and for a PC whose power may go at any
+                moment: the source is listed once and everything else is compared as it is walked; what the game
+                cannot make again (all but the *cache* folders) is flushed to the disk as it is copied; the rename
+                is flushed before launcher.json changes; a copy the launcher did not live to end is found again
+                under its .partial name and said on the page.
     builds      d3d12\\target\\{diag,play}\\leonida.exe and built-with.txt, NVIDIA's DLSS and Streamline files.
     folders     the data folder (-Data), its cache-2 (LEONIDA_CACHE_DIR: shaders and pipelines) and data (saves), the
                 logs (%LOCALAPPDATA%\\Leonida\\logs), the captures, NVIDIA's own DXCache (shown, never touched), and
@@ -22,19 +40,25 @@ What it reads, and from where (nothing is guessed and nothing of the game is cop
                 written in a newer format every settings file is copied to backup-<time>-format<n> (nothing is
                 deleted); a newer format than this launcher knows is left as it is.
 
-Routes: GET /api/install/overview, POST /api/install/detect, /use, /cache-sizes, /old-cache, /move-data.
-Cross-module: launch_problems(ctx) -> [str] (the runner refuses a start with them).
+Routes: GET /api/install/overview, POST /api/install/detect, /use, /cache-sizes, /old-cache, /move-data,
+/migrate-data, /migrate-choose, /migrate-rollback.
+Cross-module: launch_problems(ctx) -> [str] (the runner refuses a start with them), default_data_dir() -> str (the
+CognacData folder of a new install).
 """
 from __future__ import annotations
 
+import concurrent.futures
+import hashlib
 import importlib.util
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import time
 import traceback
+import weakref
 
 
 def _common():
@@ -63,7 +87,19 @@ NAME_WORDS = ("gta", "leonida", "victory", "vice", "scarlett")
 # Known places under a drive's root, looked at directly.
 KNOWN_GAME_DIRS = (r"GTA6\Game", r"GTA 6\Game", r"GTAVI\Game", r"Games\GTA6",
                    r"Games\GTA 6")
-DATA_DIR_NAMES = ("LeonidaData",)
+DATA_DIR_NAME = "CognacData"                   # the data folder of a new install, and the name a copy is made under
+OLD_DATA_DIR_NAMES = ("LeonidaData",)          # older names: recognised where they are, never moved by themselves
+OLD_DEFAULT_PARTS = ("Leonida", "d3d12")       # under %LOCALAPPDATA%: the core's and the start script's default
+MIGRATION_STORE = "data-migration"             # data-migration.json: what a copy to CognacData did, for the way back
+MIGRATION_JOB = "install-migrate-data"
+MOVE_JOB = "install-move-data"
+PARTIAL_MARK = ".partial-"                     # <target>.partial-<time>: a copy that is not whole yet (never in use)
+PARTIAL_NOTE = "COGNAC-UNFINISHED-COPY.txt"    # written into one that could not be removed, saying what it is
+HASH_CHUNK = 1 << 20
+VERIFY_THREADS = 4                             # files read at once when a copy is checked against its source
+VERIFY_BATCH = 64                              # files between two words to the job (its progress, its cancel)
+HISTORY_KEPT = 20
+CONFLICT_ROWS = 40                             # top-level names of the two folders shown side by side, at the most
 OWNER_CMD = "Play-VIctory.cmd"
 REFERENCE_PROFILE = "rtx3060-next"
 # The settings' format (settings-format.json): 1 = before 2026-12-06 (no such file); 2 = config.json version 2.
@@ -79,6 +115,9 @@ LIST_LIMIT = 400              # entries of a drive's root looked at, at the most
 _lock = threading.RLock()
 _detected: dict = {}          # id(ctx) -> {"game_dir": [paths], "data_dir": [paths], "at": seconds}
 _format_note: dict = {}       # id(ctx) -> what the migration did or why it did not
+# Kept by the context itself, not by its id: a context that is gone takes its entry along (an id is given again).
+_older = weakref.WeakKeyDictionary()      # ctx -> [the older data folders seen at the start or by the last search]
+_adopted = weakref.WeakKeyDictionary()    # ctx -> the CognacData folder this start gave a new install
 
 
 # ---------------------------------------------------------------- small helpers (pure where they can be)
@@ -200,13 +239,77 @@ def _listdir(path: str, limit: int = LIST_LIMIT) -> list[str]:
         return []
 
 
+def _local_base() -> str:
+    """%LOCALAPPDATA%: where the old default data folder lives and where the one of a new install is made."""
+    return os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+
+
+def old_default_data_dir(local: str | None = None) -> str:
+    """The data folder the core and the start script use when launcher.json names none
+    (%LOCALAPPDATA%\\Leonida\\d3d12): an older data folder. "" when `local` is ""."""
+    local = _local_base() if local is None else local
+    return os.path.join(local, *OLD_DEFAULT_PARTS) if local else ""
+
+
+def default_data_dir(local: str | None = None) -> str:
+    """The data folder of a new install: %LOCALAPPDATA%\\CognacData. "" when `local` is ""."""
+    local = _local_base() if local is None else local
+    return os.path.join(local, DATA_DIR_NAME) if local else ""
+
+
+def data_kind(path: str, local: str | None = None) -> str:
+    """What a data folder is by its name and place, whether it exists or not: "cognac" (a folder named CognacData),
+    "older" (an older name: LeonidaData, or the old default %LOCALAPPDATA%\\Leonida\\d3d12) or "other" (a folder the
+    user named)."""
+    path = norm(path)
+    name = os.path.basename(path.rstrip("\\/")).casefold()
+    if name == DATA_DIR_NAME.casefold():
+        return "cognac"
+    if name in (old.casefold() for old in OLD_DATA_DIR_NAMES):
+        return "older"
+    old_default = old_default_data_dir(local)
+    if path and old_default and norm(old_default).casefold() == path.casefold():
+        return "older"
+    return "other"
+
+
+def older_data_folders(roots: list[str], local: str) -> list[str]:
+    """The older data folders that exist: <root>\\LeonidaData of each drive root and the old default. One os.stat
+    each: no disk is walked."""
+    found = []
+    for root in roots:
+        for name in OLD_DATA_DIR_NAMES:
+            path = os.path.join(root, name)
+            if os.path.isdir(path):
+                found.append(norm(path))
+    old_default = old_default_data_dir(local)
+    if old_default and os.path.isdir(old_default):
+        found.append(norm(old_default))
+    return found
+
+
+def new_install_data_dir(settings: dict, roots: list[str], local: str) -> str | None:
+    """The CognacData folder a new install starts with, or None when this is not one: launcher.json names a data
+    folder already, or an older data folder exists (it then stays in use where it is, and the page offers the
+    copy)."""
+    if str(settings.get("data_dir", "")).strip() or not local:
+        return None
+    if older_data_folders(roots, local):
+        return None
+    return norm(default_data_dir(local))
+
+
 def detect(roots: list[str] | None = None, environ: dict | None = None, current: dict | None = None,
            local: str | None = None) -> dict:
     """Likely game and data folders, without walking a disk: {"game_dir": [{path, exe, source}], "data_dir": [{path,
-    source, cache, saves}]} (the game folders with the executable first). `roots`, `environ` and `local` stand in
-    for this PC's in tests."""
+    source, exists, cache, saves, kind}]} (the game folders with the executable first). The data folders are the one
+    in use, the older ones that exist (kind "older": <root>\\LeonidaData, the old default) and the places of a
+    CognacData folder (kind "cognac": the default of a new install and each root's, there already or not: a place
+    not made yet is an offer). `roots`, `environ` and `local` (the user's %LOCALAPPDATA%; "" for none) stand in for
+    this PC's in tests."""
     roots = _fixed_drives() if roots is None else roots
     environ = os.environ if environ is None else environ
+    local = _local_base() if local is None else local
     current = current or {}
     games: dict = {}
 
@@ -245,23 +348,28 @@ def detect(roots: list[str] | None = None, environ: dict | None = None, current:
             return
         data[path.casefold()] = {"path": path, "source": source, "exists": os.path.isdir(path),
                                  "cache": os.path.isdir(os.path.join(path, "cache-2")),
-                                 "saves": os.path.isdir(os.path.join(path, "data"))}
+                                 "saves": os.path.isdir(os.path.join(path, "data")),
+                                 "kind": data_kind(path, local)}
 
-    if current.get("data_dir"):
-        add_data(current["data_dir"], Msg('selected now'), must_exist=False)
+    # The folder in use: the one launcher.json names, else the core's fallback (the old default).
+    in_use = str(current.get("data_dir", "")).strip() or (old_default_data_dir(local) if current else "")
+    if in_use:
+        add_data(in_use, Msg('selected now'), must_exist=False)
+    # The older folders, only where they are: an install that has one keeps working with it.
     for root in roots:
-        for name in DATA_DIR_NAMES:
-            add_data(os.path.join(root, name), tr('known place on {0}', (drive_of(root) or root)))
-    local = local if local is not None else _local_default()
+        for name in OLD_DATA_DIR_NAMES:
+            add_data(os.path.join(root, name), tr('older data folder on {0}', (drive_of(root) or root)))
     if local:
-        add_data(local, Msg("the script's default (%LOCALAPPDATA%\\Leonida\\d3d12)"), must_exist=False)
-    found_data = sorted(data.values(), key=lambda d: (not d["cache"], not d["exists"], d["path"]))
+        add_data(old_default_data_dir(local), Msg('older default (%LOCALAPPDATA%\\Leonida\\d3d12)'))
+        add_data(default_data_dir(local), Msg('the default of a new install (%LOCALAPPDATA%\\CognacData)'),
+                 must_exist=False)
+    # A CognacData folder in each root: one that is there, or the place where one can be made.
+    for root in roots:
+        add_data(os.path.join(root, DATA_DIR_NAME), tr('CognacData on {0}', (drive_of(root) or root)),
+                 must_exist=False)
+    found_data = sorted(data.values(), key=lambda d: (not d["cache"], not d["exists"], d["kind"] != "cognac",
+                                                      d["path"]))
     return {"game_dir": found_games, "data_dir": found_data}
-
-
-def _local_default() -> str:
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return os.path.join(base, "Leonida", "d3d12")
 
 
 # ---------------------------------------------------------------- the owner's Play-VIctory.cmd
@@ -504,7 +612,16 @@ def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
     place = None if skip_disk else disk(cache)
     if place and place["free_gb"] < CACHE_STOP_GB:
         problems.append(tr('Drive {0} (shader cache) has {1} GB free — less than {2:g} GB: the launch script will not start (free up space or choose another data folder).', (place['drive']), (place['free_gb']), (CACHE_STOP_GB)))
+    if _copy_runs(ctx):
+        # A game that writes into the folder being read would make the copy something else than its source.
+        problems.append(Msg('The data folder is being copied to CognacData: wait for the copy to end, or cancel it.'))
     return problems
+
+
+def _copy_runs(ctx) -> bool:
+    """Whether the copy of the data folder to CognacData runs now (cheap: the jobs' own list)."""
+    jobs = getattr(ctx, "jobs", None)
+    return bool(jobs is not None and jobs.running(MIGRATION_JOB))
 
 
 def warnings(ctx, caps: dict | None = None) -> list[str]:
@@ -723,13 +840,821 @@ def start_move_data(ctx, body: dict) -> dict:
     if body.get("confirm") is not True:
         raise ApiError(Msg('Moving the data folder was not confirmed.'), status=400)
     _require_quiet(ctx, Msg('move the data folder'))
+    _require_no_data_job(ctx)
     source = ctx.data_root()
     chosen = ctx.pick_folder(Msg('New data folder (caches and saves)'), os.path.dirname(source))
     if not chosen:
         return {"chosen": False}
-    return {"chosen": True, "job": ctx.jobs.start("install-move-data",
+    return {"chosen": True, "job": ctx.jobs.start(MOVE_JOB,
                                                   lambda progress: move_data(ctx, source, chosen, progress),
                                                   title=Msg('Moving the data folder'))}
+
+
+def _require_no_data_job(ctx) -> None:
+    """ApiError (409) while the data folder is being copied to CognacData or moved: one of them at a time, and the
+    folder in use is not changed under either."""
+    if ctx.jobs.running(MIGRATION_JOB) or ctx.jobs.running(MOVE_JOB):
+        raise ApiError(Msg('The data folder is being copied or moved right now: wait for that to end.'), status=409)
+
+
+# ---------------------------------------------------------------- the data folder of a new install: CognacData
+
+NOTHING_COPIED = Msg('Nothing was copied: the old folder and the data folder setting are as they were.')
+
+
+def _scope(ctx) -> tuple[list[str], str]:
+    """(drive roots, the user's %LOCALAPPDATA%) where this launcher looks for data folders and makes a CognacData one
+    by itself. A launcher with a settings folder of its own (ctx.isolated: a test, --settings-dir) looks at neither:
+    nothing of the user's is offered or adopted there (its "Find on drives" still searches, as before)."""
+    if getattr(ctx, "isolated", False):
+        return [], ""
+    return _fixed_drives(), _local_base()
+
+
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _has_entries(path: str) -> bool:
+    """Whether a folder holds anything at all (one look, nothing is walked); False when it is not there."""
+    try:
+        with os.scandir(path) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        return False
+
+
+def _inside(child: str, parent: str) -> bool:
+    return (child.rstrip("\\/") + os.sep).casefold().startswith((parent.rstrip("\\/") + os.sep).casefold())
+
+
+def _place_id(path: str) -> str:
+    """The name the page gives back for a folder of this module's own lists (a path never comes from the page)."""
+    return hashlib.sha256(norm(path).casefold().encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _said(*parts) -> str:
+    """Texts joined into one, each put into the interface's language here (a Msg joined to another text would stay
+    English: an answer's texts are only put into the language whole)."""
+    return " ".join(str(common.localize(part)) for part in parts if part)
+
+
+def _os_text(err: BaseException) -> str:
+    if isinstance(err, OSError) and err.strerror:
+        return err.strerror
+    return f"{type(err).__name__}: {err}"
+
+
+# ---- what was done, kept for the page and for the way back (data-migration.json)
+
+def _store_of(data: object) -> dict:
+    """data-migration.json as this module reads it: {version, last: the last thing done or None, history: the ended
+    ones, done: the older folders already dealt with (folded paths), default_declined: the user went back to the
+    old default by hand}. Anything of another shape reads as not there."""
+    data = data if isinstance(data, dict) else {}
+    last, history, done = data.get("last"), data.get("history"), data.get("done")
+    return {"version": 1,
+            "last": last if isinstance(last, dict) else None,
+            "history": [row for row in history if isinstance(row, dict)] if isinstance(history, list) else [],
+            "done": [path for path in done if isinstance(path, str)] if isinstance(done, list) else [],
+            "default_declined": data.get("default_declined") is True}
+
+
+def _store(ctx) -> dict:
+    return _store_of(ctx.read_json(MIGRATION_STORE, {}))
+
+
+def _remember(ctx, record: dict | None, done_add: str | None = None, done_remove: str | None = None,
+              default_declined: bool | None = None) -> None:
+    """Keeps `record` as the last thing done with the data folder; one that has ended goes into the history too
+    (without a conflict's table). Its texts are kept in the interface's language of the moment."""
+    kept = common.localize(dict(record)) if record is not None else None
+
+    def change(data):
+        store = _store_of(data)
+        if kept is not None:
+            store["last"] = kept
+            if kept.get("state") not in ("copying", "verified"):
+                slim = {key: value for key, value in kept.items() if key != "conflict"}
+                store["history"] = (store["history"] + [slim])[-HISTORY_KEPT:]
+        if done_add:
+            store["done"] = sorted(set(store["done"]) | {norm(done_add).casefold()})
+        if done_remove:
+            store["done"] = sorted(set(store["done"]) - {norm(done_remove).casefold()})
+        if default_declined is not None:
+            store["default_declined"] = bool(default_declined)
+        return store
+
+    ctx.update_json(MIGRATION_STORE, {}, change)
+
+
+def _settled(last: dict | None, current: str, running: bool) -> dict | None:
+    """The last record as it stands now, for the page and for the way back. A copy the launcher did not live to end
+    reads as "interrupted" (nothing was switched; `whole` says whether the copy was already verified under its own
+    name), unless launcher.json names the verified copy: then the switch was made and only its note was not."""
+    if last is None:
+        return None
+    last = dict(last)
+    in_use = bool(last.get("now")) and norm(str(last["now"])).casefold() == current.casefold()
+    if last.get("state") in ("copying", "verified") and not running:
+        whole = last["state"] == "verified"
+        if whole and in_use:
+            before = norm(str(last.get("in_use_before") or "")).casefold()
+            last["state"] = "switched" if before != current.casefold() else "copied"
+        else:
+            last["state"] = "interrupted"
+            last["whole"] = whole
+            if not (last.get("partial") and os.path.isdir(str(last["partial"]))):
+                last["partial"] = None
+    last["in_use"] = in_use
+    return last
+
+
+def _remember_failure(ctx, record: dict) -> None:
+    """The record of a copy that did not end well. The settings folder may be what failed: the error the user is
+    told must not be replaced by this one."""
+    try:
+        _remember(ctx, record)
+    except Exception:   # said on the console; the copy's own error goes to the page
+        traceback.print_exc()
+
+
+# ---- reading two folders
+
+# A shader cache is hundreds of thousands of files (one PC's: 470 000 files, 24 GB): a folder is listed once into
+# an inventory, and everything it is compared with afterwards is walked and compared as it comes, never kept.
+
+def _walk(root: str):
+    """Everything under a folder, links not followed: ("file", relative path, size, mtime_ns), ("dir", relative
+    path, 0, 0) (a parent before its children) and ("link", relative path, 0, 0) for a symbolic link, a junction and
+    whatever is neither a file nor a folder. OSError when something in it cannot be listed: a folder that does not
+    read is never taken for an empty one."""
+    pending = [""]
+    while pending:
+        rel = pending.pop()
+        with os.scandir(os.path.join(root, rel) if rel else root) as entries:
+            for entry in entries:
+                name = os.path.join(rel, entry.name) if rel else entry.name
+                if entry.is_symlink() or entry.is_junction():
+                    yield "link", name, 0, 0
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(name)
+                    yield "dir", name, 0, 0
+                elif entry.is_file(follow_symlinks=False):
+                    info = entry.stat(follow_symlinks=False)
+                    yield "file", name, info.st_size, info.st_mtime_ns
+                else:
+                    yield "link", name, 0, 0
+
+
+def _counted(entries, progress):
+    """`entries` as they come, with a word to the job every 500 files (which is also where a cancel is heard)."""
+    files = 0
+    for entry in entries:
+        if entry[0] == "file":
+            files += 1
+            if progress is not None and files % 500 == 0:
+                progress(None, None, tr('{0} files…', (files)))
+        yield entry
+
+
+def _empty_inventory() -> dict:
+    return {"files": {}, "dirs": [], "links": [], "bytes": 0}
+
+
+def _inventory(root: str, progress=None) -> dict:
+    """What a folder holds: {"files": {relative path: (size, mtime_ns)}, "dirs": [relative paths, a parent before its
+    children], "links": [relative paths that are no file and no folder: see _walk], "bytes": the files' sizes
+    together}."""
+    found = _empty_inventory()
+    for kind, rel, size, mtime in _counted(_walk(root), progress):
+        if kind == "file":
+            found["files"][rel] = (size, mtime)
+            found["bytes"] += size
+        else:
+            found["dirs" if kind == "dir" else "links"].append(rel)
+    return found
+
+
+def _entries_of(inventory: dict):
+    """An inventory as _walk gives a folder."""
+    for rel, (size, mtime) in inventory["files"].items():
+        yield "file", rel, size, mtime
+    for rel in inventory["dirs"]:
+        yield "dir", rel, 0, 0
+    for rel in inventory["links"]:
+        yield "link", rel, 0, 0
+
+
+def _compare(root: str, plan: dict, times: bool) -> dict:
+    """A folder against an inventory, walked once and not kept: {same, files, bytes, at}. `same`: it holds exactly
+    the inventory's files with their sizes (with `times`, their times of change too), its folders and no link; `at`:
+    the first relative path where it does not ("" when something is only missing), with `got` and `want` (sizes)
+    when that is a file of another size."""
+    files, dirs = plan["files"], set(plan["dirs"])
+    out = {"same": True, "files": 0, "bytes": 0, "at": None}
+    seen_dirs = 0
+
+    def differs(rel: str, **more) -> None:
+        if out["same"]:
+            out.update(same=False, at=rel, **more)
+
+    if os.path.isdir(root):
+        for kind, rel, size, mtime in _walk(root):
+            if kind == "file":
+                out["files"] += 1
+                out["bytes"] += size
+                want = files.get(rel)
+                if want is None:
+                    differs(rel)
+                elif want[0] != size:
+                    differs(rel, got=size, want=want[0])
+                elif times and want[1] != mtime:
+                    differs(rel)
+            elif kind == "dir":
+                seen_dirs += 1
+                if rel not in dirs:
+                    differs(rel)
+            else:
+                differs(rel)
+    if out["files"] != len(files) or seen_dirs != len(dirs):
+        differs("")
+    return out
+
+
+def _tops(entries) -> dict:
+    """What lies under each name at the top of a folder: {folded name: {name, files, bytes, print}}. `print` is a
+    sum over the files' (folded relative path, size): the same for the same names and sizes in any order, so two
+    folders are compared without either list being kept."""
+    out: dict = {}
+    for kind, rel, size, _mtime in entries:
+        top, _sep, rest = rel.partition(os.sep)
+        row = out.setdefault(top.casefold(), {"name": top, "files": 0, "bytes": 0, "print": 0})
+        if kind == "file":
+            row["files"] += 1
+            row["bytes"] += size
+            mark = hashlib.blake2b(f"{rest.casefold()}\0{size}".encode("utf-8", "surrogatepass"), digest_size=8)
+            row["print"] = (row["print"] + int.from_bytes(mark.digest(), "big")) & 0xFFFFFFFFFFFFFFFF
+    return out
+
+
+def conflict_of(source: str, old: dict, target: str, new: dict) -> dict:
+    """Two data folders side by side, by the names at their top (`old` and `new`: their _tops): {source, target:
+    {path, files, bytes}, entries: [{name, source: {files, bytes} or None, target: the same, same}], more, both,
+    only_source, only_target, same}. `same` is about names and sizes only: nothing is hashed for a conflict, and the
+    page says so."""
+    rows = []
+    for key in sorted(set(old) | set(new)):
+        a, b = old.get(key), new.get(key)
+        rows.append({"name": (a or b)["name"],
+                     "source": {"files": a["files"], "bytes": a["bytes"]} if a else None,
+                     "target": {"files": b["files"], "bytes": b["bytes"]} if b else None,
+                     "same": bool(a and b and (a["files"], a["bytes"], a["print"]) == (b["files"], b["bytes"],
+                                                                                       b["print"]))})
+
+    def whole(tops: dict, path: str) -> dict:
+        return {"path": path, "files": sum(row["files"] for row in tops.values()),
+                "bytes": sum(row["bytes"] for row in tops.values())}
+
+    return {"source": whole(old, source), "target": whole(new, target),
+            "entries": rows[:CONFLICT_ROWS], "more": max(0, len(rows) - CONFLICT_ROWS),
+            "both": sum(1 for row in rows if row["source"] and row["target"]),
+            "only_source": sum(1 for row in rows if not row["target"]),
+            "only_target": sum(1 for row in rows if not row["source"]),
+            "same": bool(rows) and all(row["same"] for row in rows)}
+
+
+# ---- the copy
+
+def _copy_file(source: str, target: str) -> None:
+    """One file of the data folder into the unfinished copy, with its times and attributes. The only writer of a
+    copy (a test stands in for it to stop a copy in its middle)."""
+    shutil.copy2(source, target)
+
+
+def _kept_data(rel: str) -> bool:
+    """Whether a file of the data folder is something the game cannot make again (saves, settings, anything not
+    known): everything but what lies under a top folder with "cache" in its name (cache-2, cache, cache-quarantine,
+    victory-cache...), which the runtime translates again by itself when an entry does not read back."""
+    return "cache" not in rel.partition(os.sep)[0].casefold()
+
+
+def _flush_file(path: str) -> None:
+    """Has a file's bytes written to the disk now, so that a power cut after this cannot lose them (they would
+    otherwise wait in the system's memory for some seconds). Its times and its read-only mark stay as they are."""
+    mode = None
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except PermissionError:
+        mode = os.stat(path).st_mode            # a read-only file: writable for the moment of the flush
+        os.chmod(path, stat.S_IWRITE)
+        try:
+            fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+        except OSError:
+            os.chmod(path, mode)
+            raise
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+        if mode is not None:
+            os.chmod(path, mode)
+
+
+def _flush_quietly(path: str) -> None:
+    """_flush_file for a small file of the launcher's own (launcher.json, data-migration.json), where a failure
+    changes nothing that was done."""
+    try:
+        _flush_file(path)
+    except OSError:
+        pass
+
+
+def _settle(folder: str) -> None:
+    """Asks the file system to write to the disk what was just done to the folders of `folder`'s drive (the rename
+    that gave the copy its name): a small file is made in the folder, flushed and removed, and a flush makes the
+    file system write its journal up to there. Without it a power cut could leave launcher.json naming a folder
+    whose rename never reached the disk. Whatever fails here is left alone: the copy is whole and checked either
+    way."""
+    probe = os.path.join(folder, f".cognac-sync-{os.getpid()}.tmp")
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+    try:
+        os.remove(probe)
+    except OSError:
+        pass
+
+
+def sha256_of(path: str, tick=None) -> str:
+    """The SHA-256 of a file's bytes; `tick(count)` is told of every piece read (progress, and the cancel)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(HASH_CHUNK)
+            if not block:
+                break
+            digest.update(block)
+            if tick is not None:
+                tick(len(block))
+    return digest.hexdigest()
+
+
+def _new_partial(target: str) -> str:
+    """Makes <target>.partial-<time> beside the target and returns it: a folder this copy alone made, so everything
+    in it is the copy's and can be removed with it. A CognacData folder is thereby never half a copy."""
+    parent = os.path.dirname(target)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for attempt in range(1000):
+        path = f"{target}{PARTIAL_MARK}{stamp}" + (f"-{attempt}" if attempt else "")
+        try:
+            os.mkdir(path)
+        except FileExistsError:
+            continue
+        return path
+    raise FileExistsError(f"{target}{PARTIAL_MARK}{stamp}")
+
+
+def _remove_tree(path: str) -> None:
+    """Deletes an unfinished copy: only ever a folder named *.partial-* that this module made (ValueError for any
+    other). Links are not followed (shutil.rmtree removes a link, never what it names)."""
+    if PARTIAL_MARK not in os.path.basename(path.rstrip("\\/")):
+        raise ValueError(f"not an unfinished copy: {path}")
+
+    def retry(function, name, _error):
+        os.chmod(name, stat.S_IWRITE)       # a read-only file, copied with its attribute
+        function(name)
+
+    shutil.rmtree(path, onexc=retry)
+
+
+def _discard_partial(partial: str, source: str) -> str | None:
+    """Removes the unfinished copy. None when it is gone; when it cannot be removed, its path: it then stays under
+    its .partial name (nothing ever uses a folder of that name) with a note in it that says what it is."""
+    if not partial or not os.path.lexists(partial):
+        return None
+    try:
+        _remove_tree(partial)
+    except OSError:
+        pass                # said to the user below: the folder stays under its .partial name
+    if not os.path.lexists(partial):
+        return None
+    try:
+        with open(os.path.join(partial, PARTIAL_NOTE), "w", encoding="utf-8", newline="\n") as f:
+            f.write(tr('This folder is an unfinished copy of {0}, made by Cognac Launcher on {1}. Nothing uses it: it can be deleted.', (source), (time.strftime("%Y-%m-%d %H:%M"))) + "\n")
+    except OSError:
+        pass
+    return partial
+
+
+def _check_copy(source: str, target: str) -> None:
+    """ApiError with the reason a copy of `source` into `target` cannot even begin. Nothing is made or changed."""
+    if source.casefold() == target.casefold():
+        raise ApiError(Msg('It is the same folder.'))
+    if _inside(target, source):
+        raise ApiError(Msg('The new folder cannot be inside the old one.'))
+    if _inside(source, target):
+        raise ApiError(Msg('The old folder is inside the new one: choose another place.'))
+    if os.path.exists(source) and not os.path.isdir(source):
+        raise ApiError(tr('The data folder is a file, not a folder: {0}.', (source)))
+    if os.path.lexists(target) and _is_link(target):
+        raise ApiError(tr('{0} is a link to another folder: choose another place.', (target)))
+    problem = data_problem(target)
+    if problem:
+        raise ApiError(problem)
+
+
+def _verify_copy(source: str, copy: str, plan: dict, progress, done: int, total: int) -> None:
+    """ApiError unless `copy` holds exactly the files of `plan` (their count, names and sizes) and each of them has
+    the SHA-256 of its source, read again from the disk. `done` of `total` bytes is where the progress stands."""
+    count = len(plan["files"])
+    got = _compare(copy, plan, times=False)
+    if got["files"] != count:
+        raise ApiError(tr('The copy does not hold the files of the data folder: {0} of {1}.', (got["files"]), (count)))
+    if "want" in got:
+        raise ApiError(tr('The copy of {0} has another size: {1} bytes, its source has {2}.', (got["at"]), (got["got"]), (got["want"])))
+    if got["bytes"] != plan["bytes"]:
+        raise ApiError(tr('The copy has another size than the data folder: {0} bytes of {1}.', (got["bytes"]), (plan["bytes"])))
+    if not got["same"]:
+        raise ApiError(tr('The copy does not hold what the data folder holds: {0}.', (got["at"] or "?")))
+
+    def matches(rel: str):
+        try:
+            return sha256_of(os.path.join(source, rel)) == sha256_of(os.path.join(copy, rel))
+        except OSError as err:
+            return err
+
+    # Reading is what takes the time with hundreds of thousands of small files: a few files are read at once, and
+    # their answers are taken in the files' order (the first file that fails is the one named).
+    names = sorted(plan["files"])
+    readers = concurrent.futures.ThreadPoolExecutor(max_workers=VERIFY_THREADS, thread_name_prefix="cognac-verify")
+    try:
+        for start in range(0, count, VERIFY_BATCH):
+            batch = names[start:start + VERIFY_BATCH]
+            progress(done, total, tr('Verifying {0} of {1}: {2}', (start + 1), (count), (batch[0])))
+            for rel, same in zip(batch, readers.map(matches, batch)):
+                if isinstance(same, OSError):
+                    raise ApiError(tr('{0} could not be read again to be checked: {1}.', (rel), (_os_text(same))))
+                if not same:
+                    raise ApiError(tr('The copy of {0} does not match its source: the SHA-256 differs.', (rel)))
+                done += 2 * plan["files"][rel][0]
+    finally:
+        readers.shutdown(wait=True, cancel_futures=True)
+
+
+def migrate_data(ctx, source: str, target: str, progress) -> dict:
+    """Copies the data folder `source` into a new CognacData folder `target` and, once every file of the copy was
+    checked against its source (count, size, SHA-256), points launcher.json at it. `source` is only ever read: it
+    stays where it is, whole, as the rollback copy.
+
+    A `target` that already holds something is a conflict: nothing is copied, merged or overwritten and nothing is
+    switched; the answer ({state: "conflict", conflict}) says what each folder holds, and /migrate-choose takes the
+    user's choice. Otherwise the copy is made in <target>.partial-<time> beside the target and renamed to it at the
+    end. When anything stops it (an error, a cancel, a file that changed meanwhile, the game started) that folder is
+    removed (or, if it cannot be, left under its .partial name with a note in it), launcher.json is not touched, and
+    the reason is raised as an ApiError and kept in data-migration.json for the page.
+
+    Returns {state: "switched" | "copied" | "conflict", from, to, files, bytes, switched, ...}; "copied" is a copy
+    made into the folder already in use (there was nothing to switch)."""
+    source, target = norm(source), norm(target)
+    in_use = norm(ctx.data_root())
+    record = {"at": time.time(), "from": source, "to": target, "stage": "check",
+              "setting_before": str(ctx.settings().get("data_dir", "")).strip(), "in_use_before": in_use,
+              "before_existed": os.path.isdir(in_use)}
+    try:
+        return _migrate(ctx, source, target, progress, record)
+    except common.JobCancelled:
+        _remember_failure(ctx, dict(record, state="cancelled", ended=time.time()))
+        ctx.changed("install")
+        raise
+    except ApiError as err:
+        _remember_failure(ctx, dict(record, state="failed", error=err.message, ended=time.time()))
+        ctx.changed("install")
+        raise
+    except Exception as err:
+        traceback.print_exc()
+        text = _said(tr('The copy to {0} did not work: {1}.', (target), (_os_text(err))),
+                     NOTHING_COPIED if record["stage"] in ("check", "conflict") else None)
+        _remember_failure(ctx, dict(record, state="failed", error=text, ended=time.time()))
+        ctx.changed("install")
+        raise ApiError(text, status=500) from None
+
+
+def _migrate(ctx, source: str, target: str, progress, record: dict) -> dict:
+    try:
+        _check_copy(source, target)
+    except ApiError as err:
+        raise ApiError(_said(err.message, NOTHING_COPIED), status=err.status) from None
+    progress(None, None, tr('Reading the old data folder…'))
+    try:
+        plan = _inventory(source, progress) if os.path.isdir(source) else _empty_inventory()
+    except OSError as err:
+        raise ApiError(_said(tr('The old data folder {0} cannot be read: {1}.', (source), (_os_text(err))),
+                             NOTHING_COPIED), status=500) from None
+    count, need = len(plan["files"]), plan["bytes"]
+    record.update(files=count, bytes=need)
+    if plan["links"]:
+        names = ", ".join(plan["links"][:3]) + ("…" if len(plan["links"]) > 3 else "")
+        raise ApiError(_said(tr('The data folder holds links to other places ({0}): the launcher does not follow them, so it cannot make a whole copy.', (names)), NOTHING_COPIED))
+    if _has_entries(target):
+        # The conflict. Both folders hold something: nothing is copied, merged or overwritten, and nothing is
+        # switched until the user says which copy to use.
+        progress(None, None, tr('Reading the CognacData folder…'))
+        try:
+            new = _tops(_counted(_walk(target), progress))
+        except OSError as err:
+            raise ApiError(_said(tr('The folder {0} already holds something and cannot be read: {1}.', (target), (_os_text(err))), NOTHING_COPIED), status=500) from None
+        conflict = conflict_of(source, _tops(_entries_of(plan)), target, new)
+        record.update(state="conflict", stage="conflict", conflict=conflict, ended=time.time())
+        _remember(ctx, record)
+        ctx.changed("install")
+        return {"state": "conflict", "from": source, "to": target, "files": count, "bytes": need,
+                "switched": False, "conflict": conflict}
+    usage = common.disk_usage(target)
+    if usage is not None and usage["free_mb"] * 1048576 < need + MOVE_KEEP_FREE_GB * 1024 ** 3:
+        raise ApiError(_said(tr('Drive {0} has {1} GB free, and the data folder needs {2} GB plus {3:g} GB of headroom.', (drive_of(usage["path"]) or usage["path"]), (round(usage["free_mb"] / 1024, 1)), (gb(need)), (MOVE_KEEP_FREE_GB)), NOTHING_COPIED))
+
+    partial = None
+    total = max(1, need * 3)            # the bytes are read three times: the copy, then the source and the copy again
+    try:
+        partial = _new_partial(target)
+        record.update(stage="copy", partial=partial)
+        _remember(ctx, dict(record, state="copying"))
+        for rel in plan["dirs"]:
+            os.makedirs(os.path.join(partial, rel), exist_ok=True)
+        copied = 0
+        for index, rel in enumerate(sorted(plan["files"])):
+            record["at_file"] = rel
+            progress(copied, total, tr('Copying {0} of {1}: {2}', (index + 1), (count), (rel)))
+            _copy_file(os.path.join(source, rel), os.path.join(partial, rel))
+            if _kept_data(rel):
+                _flush_file(os.path.join(partial, rel))     # saves and settings: on the disk before they are checked
+            copied += plan["files"][rel][0]
+        for rel in reversed(plan["dirs"]):
+            try:
+                shutil.copystat(os.path.join(source, rel), os.path.join(partial, rel))
+            except OSError:
+                pass                    # a folder's own times: nothing the game reads
+        record.pop("at_file", None)
+        record["stage"] = "verify"
+        _verify_copy(source, partial, plan, progress, copied, total)
+        record["stage"] = "switch"
+        progress(total, total, tr('Every file matches. Switching to the CognacData folder…'))
+        if not _compare(source, plan, times=True)["same"]:
+            raise ApiError(Msg('The old data folder changed while it was being copied: the copy is not used.'))
+        if ctx.game_running():
+            raise ApiError(Msg('The game was started while the data folder was being copied: the copy is not used.'))
+        if str(ctx.settings().get("data_dir", "")).strip() != record["setting_before"]:
+            raise ApiError(Msg('The data folder was changed in the settings while the copy ran: the copy is not used.'))
+        if _has_entries(target):
+            raise ApiError(tr('The folder {0} got files of its own while the copy ran: nothing in it was touched.', (target)))
+        if os.path.lexists(target):
+            os.rmdir(target)            # an empty folder of that name: the whole copy takes its place
+        os.replace(partial, target)
+        _settle(target)                 # the rename is on the disk before launcher.json may name the folder
+    except BaseException as err:
+        left = _discard_partial(partial, source) if partial else None
+        record["partial"] = left
+        if not isinstance(err, Exception) or isinstance(err, common.JobCancelled):
+            raise
+        if isinstance(err, ApiError):
+            head = err.message
+        elif record.get("at_file") and record["stage"] == "copy":
+            head = tr('The copy stopped at {0}: {1}.', (record["at_file"]), (_os_text(err)))
+        else:
+            head = tr('The copy stopped: {0}.', (_os_text(err)))
+        if partial is None:
+            tail = NOTHING_COPIED
+        elif left is None:
+            tail = tr('The unfinished copy was removed. The old folder {0} and the data folder setting are as they were.', (source))
+        else:
+            tail = tr('The unfinished copy could not be removed: it is in {0} (nothing uses it: delete it by hand). The old folder {1} and the data folder setting are as they were.', (left), (source))
+        if not isinstance(err, (ApiError, OSError)):
+            traceback.print_exc()       # not a fault of the disk: a mistake of this code, said on the console too
+        raise ApiError(_said(head, tail), status=500) from None
+
+    # From here the copy is whole and checked, under its own name. The way back is written down before the switch.
+    switched = target.casefold() != record["in_use_before"].casefold()
+    record.pop("partial", None)
+    record.update(stage="switch", now=target, how="copied", verified={"files": count, "bytes": need,
+                                                                     "algorithm": "sha256"})
+    try:
+        _remember(ctx, dict(record, state="verified"))
+        _flush_quietly(os.path.join(ctx.settings_dir, MIGRATION_STORE + ".json"))
+        if switched:
+            ctx.update_settings(data_dir=target)
+            if norm(ctx.data_root()).casefold() != target.casefold():
+                raise OSError(0, "launcher.json did not keep the new folder")
+            _flush_quietly(getattr(ctx, "settings_path", None) or ctx.core.config_path())
+    except Exception as err:
+        traceback.print_exc()
+        raise ApiError(tr('The copy in {0} is whole and verified, but the launcher could not switch to it ({1}). The old folder {2} is still in use and was not touched; start the copy again to choose the CognacData copy.', (target), (_os_text(err)), (source)), status=500) from None
+    record.update(state="switched" if switched else "copied", ended=time.time())
+    try:
+        _remember(ctx, record, done_add=source)
+    except Exception:   # the switch is made and was written down as verified: the page reads it from that
+        traceback.print_exc()
+    ctx.changed()
+    ctx.log(tr('Data folder copied to {0} and verified ({1} files, {2} bytes, SHA-256 of every file). The old folder {3} was left as it is.', (target), (count), (need), (source)))
+    return {"state": record["state"], "from": source, "to": target, "files": count, "bytes": need,
+            "verified": record["verified"], "switched": switched, "old_kept": source,
+            "seconds": round(record["ended"] - record["at"], 1)}
+
+
+def start_migrate_data(ctx, body: dict) -> dict:
+    """POST /api/install/migrate-data {confirm: true, source: <id>, target: <id> | pick: true}: the copy of an older
+    data folder (one of migration_view's sources, by its id) into a CognacData folder (one of that source's targets,
+    or CognacData in a folder chosen in the system's dialog). Answers {chosen, job, from, to}; in preview nothing is
+    copied: {preview, would_run}."""
+    if body.get("confirm") is not True:
+        raise ApiError(Msg('Copying the data folder to CognacData was not confirmed.'), status=400)
+    _require_quiet(ctx, Msg('copy the data folder'))
+    _require_no_data_job(ctx)
+    wanted = common.arg_str(body, "source", max_len=64)
+    found = next((row for row in migration_view(ctx)["sources"] if row["id"] == wanted), None)
+    if found is None:
+        raise ApiError(Msg('There is no such older data folder any more: open the page again.'), status=404)
+    source = found["path"]
+    if body.get("pick") is True:
+        chosen = ctx.pick_folder(Msg('Where to make the CognacData folder'), os.path.dirname(source))
+        if not chosen:
+            return {"chosen": False}
+        chosen = norm(chosen)
+        target = chosen if data_kind(chosen, "") == "cognac" else os.path.join(chosen, DATA_DIR_NAME)
+    else:
+        wanted = common.arg_str(body, "target", max_len=64)
+        place = next((row for row in found["targets"] if row["id"] == wanted), None)
+        if place is None:
+            raise ApiError(Msg('There is no such place for the CognacData folder any more: open the page again.'), status=404)
+        target = place["path"]
+    _check_copy(norm(source), norm(target))
+    if not ctx.can_run:
+        return dict(common.preview(["copy", source, target]))
+    job = ctx.jobs.start(MIGRATION_JOB, lambda progress: migrate_data(ctx, source, target, progress),
+                         title=Msg('Copying the data folder to CognacData'))
+    return {"chosen": True, "job": job, "from": source, "to": target}
+
+
+def choose_copy(ctx, body: dict) -> dict:
+    """POST /api/install/migrate-choose {confirm: true, use: "old" | "new"}: after a conflict, which of the two
+    folders the launcher uses: the older one ("old") or the CognacData one ("new"), each as it is. Nothing is copied,
+    merged or deleted; only launcher.json may change (and can be switched back). Answers the overview."""
+    if body.get("confirm") is not True:
+        raise ApiError(Msg('The choice between the two data folders was not confirmed.'), status=400)
+    use = common.arg_choice(body, "use", ("old", "new"))
+    _require_quiet(ctx, Msg('choose the data folder'))
+    _require_no_data_job(ctx)
+    last = _store(ctx)["last"]
+    if (not last or last.get("state") != "conflict" or not isinstance(last.get("from"), str) or not last["from"]
+            or not isinstance(last.get("to"), str) or not last["to"]):
+        raise ApiError(Msg('There are no two data folders to choose between: start the copy to CognacData first.'), status=409)
+    source, target = norm(last["from"]), norm(last["to"])
+    chosen = target if use == "new" else source
+    if use == "new" and not _has_entries(target):
+        raise ApiError(tr('The CognacData folder {0} holds nothing now: start the copy again.', (target)), status=409)
+    problem = data_problem(chosen)
+    if problem:
+        raise ApiError(problem)
+    in_use = norm(ctx.data_root())
+    record = {"at": time.time(), "from": source, "to": target, "how": "chosen", "chosen": use, "now": chosen,
+              "setting_before": str(ctx.settings().get("data_dir", "")).strip(), "in_use_before": in_use,
+              "before_existed": os.path.isdir(in_use), "ended": time.time()}
+    record["state"] = "switched" if chosen.casefold() != in_use.casefold() else "kept"
+    _remember(ctx, record, done_add=source)             # the way back is written down before the switch
+    if record["state"] == "switched":
+        ctx.update_settings(data_dir=chosen)
+        ctx.log(tr('Data folder: {0} is used now (chosen); {1} was left as it is.', (chosen), (source if use == "new" else target)))
+    ctx.changed()
+    return overview(ctx)
+
+
+def _rollback_info(last: dict | None, current: str) -> dict:
+    """Whether the last switch of the data folder can be undone: {available, to: the folder it would go back to,
+    why: the reason it cannot, when there was a switch}."""
+    if not last or last.get("state") != "switched" or "setting_before" not in last:
+        return {"available": False, "to": None, "why": None}
+    back = str(last.get("in_use_before") or "")
+    if norm(str(last.get("now") or "")).casefold() != current.casefold():
+        return {"available": False, "to": back, "why": None}       # another folder was chosen since
+    if last.get("before_existed") and not os.path.isdir(back):
+        return {"available": False, "to": back,
+                "why": tr('The folder {0} is no longer there: there is nothing to switch back to.', (back))}
+    return {"available": True, "to": back, "why": None}
+
+
+def rollback_data(ctx, body: dict) -> dict:
+    """POST /api/install/migrate-rollback {confirm: true}: launcher.json back to the data folder it named before the
+    last switch. The folder switched away from is kept as it is: nothing is deleted. Answers the overview."""
+    if body.get("confirm") is not True:
+        raise ApiError(Msg('Switching back to the previous data folder was not confirmed.'), status=400)
+    _require_quiet(ctx, Msg('switch the data folder back'))
+    _require_no_data_job(ctx)
+    last = _settled(_store(ctx)["last"], norm(ctx.data_root()), False)
+    info = _rollback_info(last, norm(ctx.data_root()))
+    if not info["available"]:
+        raise ApiError(info["why"] or Msg('There is nothing to switch back: the launcher did not switch the data folder.'), status=409)
+    before = str(last["setting_before"])
+    left = norm(ctx.data_root())
+    ctx.update_settings(data_dir=before)
+    record = {key: value for key, value in last.items() if key not in ("in_use", "whole")}
+    record.update(state="rolled-back", rolled_back_at=time.time())
+    # Going back to no setting at all is a choice: the next start must not take it for a new install.
+    _remember(ctx, record, done_remove=last.get("from"), default_declined=True if not before else None)
+    ctx.changed()
+    ctx.log(tr('Data folder switched back to {0}. The folder {1} was kept as it is.', (norm(ctx.data_root())), (left)))
+    return overview(ctx)
+
+
+def target_places(source: str, roots: list[str], local: str) -> list[dict]:
+    """Where a CognacData folder for a copy of `source` may be: beside the older folder first (the old default's goes
+    to the default of a new install), then the default, then each drive root; each {id, path, where, exists,
+    has_data, drive, free_gb, problem, suggested}. The first is the suggested one."""
+    source = norm(source)
+    places: dict = {}
+
+    def add(path: str, where: str) -> None:
+        path = norm(path)
+        if (not path or path.casefold() in places or path.casefold() == source.casefold() or _inside(path, source)
+                or _inside(source, path)):
+            return
+        room = disk(path)
+        places[path.casefold()] = {"id": _place_id(path), "path": path, "where": where,
+                                   "exists": os.path.isdir(path), "has_data": _has_entries(path),
+                                   "drive": (room or {}).get("drive") or drive_of(path),
+                                   "free_gb": (room or {}).get("free_gb"), "problem": data_problem(path) or None,
+                                   "suggested": False}
+
+    old_default = old_default_data_dir(local)
+    if not (old_default and norm(old_default).casefold() == source.casefold()):
+        add(os.path.join(os.path.dirname(source), DATA_DIR_NAME), Msg('beside the older folder'))
+    if local:
+        add(default_data_dir(local), Msg('the default of a new install (%LOCALAPPDATA%\\CognacData)'))
+    for root in roots:
+        add(os.path.join(root, DATA_DIR_NAME), tr('CognacData on {0}', (drive_of(root) or root)))
+    out = list(places.values())
+    if out:
+        out[0]["suggested"] = True
+    return out
+
+
+def migration_view(ctx) -> dict:
+    """What the page shows of the data folder's name: {name, kind, current, sources, last, rollback, job, adopted,
+    default}. `sources` are the older data folders a copy to CognacData is offered for: the one in use when its name
+    is an older one, and those found that were not dealt with yet; each {id, path, in_use, exists, has_data, cache,
+    saves, targets}. Cheap: the folders are looked at, never walked."""
+    roots, local = _scope(ctx)
+    current = norm(ctx.data_root())
+    store = _store(ctx)
+    with _lock:
+        seen = _older.get(ctx)
+        adopted = _adopted.get(ctx)
+    if seen is None:
+        seen = older_data_folders(roots, local)
+        with _lock:
+            _older[ctx] = seen
+    sources = []
+
+    def add_source(path: str, in_use: bool) -> None:
+        sources.append({"id": _place_id(path), "path": path, "in_use": in_use, "exists": os.path.isdir(path),
+                        "has_data": _has_entries(path), "cache": os.path.isdir(os.path.join(path, "cache-2")),
+                        "saves": os.path.isdir(os.path.join(path, "data")),
+                        "targets": target_places(path, roots, local)})
+
+    kind = data_kind(current, local)
+    if kind == "older":
+        add_source(current, True)
+    for path in seen:
+        if path.casefold() != current.casefold() and path.casefold() not in store["done"] and os.path.isdir(path):
+            add_source(path, False)
+    running = next((job["id"] for job in ctx.jobs.list() if job["name"] == MIGRATION_JOB
+                    and job["state"] == "running"), None)
+    last = _settled(store["last"], current, running is not None)
+    return {"name": DATA_DIR_NAME, "kind": kind, "current": current, "sources": sources, "last": last,
+            "rollback": _rollback_info(last, current), "job": running, "adopted": adopted,
+            "default": default_data_dir(local) or None}
+
+
+def adopt_default(ctx, roots: list[str] | None = None, local: str | None = None) -> str | None:
+    """A new install keeps its data in CognacData: when launcher.json names no data folder and no older one exists
+    (new_install_data_dir), data_dir becomes %LOCALAPPDATA%\\CognacData. The setting is the only thing written: the
+    folder itself is made by the first start, as the old default was. Returns the folder, or None when nothing was
+    adopted: an existing install is never repointed, and neither is one whose user switched back to the old default.
+    `roots` and `local` stand in for this PC's in tests."""
+    if roots is None or local is None:
+        roots, local = _scope(ctx)
+    chosen = new_install_data_dir(ctx.settings(), roots, local)
+    if chosen is None or _store(ctx)["default_declined"]:
+        return None
+    ctx.update_settings(data_dir=chosen)
+    with _lock:
+        _adopted[ctx] = chosen
+    return chosen
 
 
 # ---------------------------------------------------------------- answers
@@ -752,10 +1677,13 @@ def overview(ctx) -> dict:
     with _lock:
         note = _format_note.get(id(ctx))
         found = _detected.get(id(ctx))
+    migration = migration_view(ctx)
     return {
         "game": report,
         "data": {"path": data, "set": bool(str(settings.get("data_dir", "")).strip()), "problem": data_problem(data)
-                 or None, "disk": disk(data), "default": _local_default()},
+                 or None, "disk": disk(data), "default": migration["default"], "kind": migration["kind"],
+                 "has_data": _has_entries(data)},
+        "migration": migration,
         "builds": builds(ctx),
         "build_in_use": (describe or {}).get("build"),
         "profile": {"id": (describe or {}).get("profile_id"), "name": (describe or {}).get("profile_name"),
@@ -781,6 +1709,8 @@ def _detect(ctx) -> dict:
         found = detect(current=ctx.settings())
     with _lock:
         _detected[id(ctx)] = dict(found, at=time.time())
+        # The older data folders this search saw: the page offers their copy to CognacData.
+        _older[ctx] = [row["path"] for row in found["data_dir"] if row["kind"] == "older" and row["exists"]]
     return dict(found, at=time.time())
 
 
@@ -798,6 +1728,7 @@ def _use(ctx, body: dict) -> dict:
         problem = game_problem(path)
     else:
         ctx.require_no_game(Msg('change the data folder'))
+        _require_no_data_job(ctx)
         problem = data_problem(path)
     if problem:
         raise ApiError(problem)
@@ -814,6 +1745,9 @@ def routes(ctx) -> dict:
         ("POST", "/api/install/cache-sizes"): lambda _body: start_cache_sizes(ctx),
         ("POST", "/api/install/old-cache"): lambda body: start_old_cache(ctx, body),
         ("POST", "/api/install/move-data"): lambda body: start_move_data(ctx, body),
+        ("POST", "/api/install/migrate-data"): lambda body: start_migrate_data(ctx, body),
+        ("POST", "/api/install/migrate-choose"): lambda body: choose_copy(ctx, body),
+        ("POST", "/api/install/migrate-rollback"): lambda body: rollback_data(ctx, body),
     }
 
 
@@ -838,9 +1772,23 @@ def start(ctx) -> None:
         _format_note[id(ctx)] = note
     if note.get("backup"):
         ctx.log(tr('Launcher settings converted to format {0}; copy of the previous ones: {1}', (FORMAT), (note['backup'])))
+    # The data folder's name, before any other module reads launcher.json: a new install gets CognacData; an
+    # install with an older data folder keeps it (the page offers the copy; nothing is moved by itself).
+    try:
+        roots, local = _scope(ctx)
+        with _lock:
+            _older[ctx] = older_data_folders(roots, local)
+        adopted = adopt_default(ctx, roots, local)
+    except Exception:   # settings that cannot be written: the launcher goes on with the folder it had
+        traceback.print_exc()
+        adopted = None
+    if adopted:
+        ctx.log(tr('New install: saves, settings and caches are kept in {0}.', (adopted)))
 
 
 def stop(ctx) -> None:
     with _lock:
         _format_note.pop(id(ctx), None)
         _detected.pop(id(ctx), None)
+        _older.pop(ctx, None)
+        _adopted.pop(ctx, None)

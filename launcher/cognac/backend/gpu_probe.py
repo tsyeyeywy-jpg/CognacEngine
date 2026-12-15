@@ -555,7 +555,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"probe_version": PROBE_VERSION, "error": 'Windows only'}))
         return 0
     data = probe(with_d3d12="--no-d3d12" not in argv)
-    sys.stdout.write(json.dumps(data, ensure_ascii=False))
+    # ASCII only: a pipe has the system's code page (cp1251), and a monitor's name may not be in it.
+    sys.stdout.write(json.dumps(data))
     sys.stdout.flush()
     return 0
 

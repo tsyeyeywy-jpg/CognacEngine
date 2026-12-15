@@ -16,9 +16,16 @@ the page file is never touched):
     processes   NtQuerySystemInformation(SystemProcessInformation): private bytes (what counts against commit) and
                 working set of every process, by program name (one `tasklist /FO CSV` when that call fails).
 
+    pc          backend/machine.py: this PC as ONE account for every page (each adapter with its own and its shared
+                memory apart, keyed by vendor:device:subsystem; the adapter Cognac.exe really used, from its log; the
+                processor, RAM, the selected monitor, the game's and the cache's drives; GPU, Direct3D 12, DLSS, FSR,
+                XeSS, Reflex and frame generation in the active runtime; the one recommendation). pc(ctx) gathers it.
+
 Routes: GET /api/hardware/facts[?refresh=1], /history?seconds=N, /processes?limit=N&all=0|1, /warnings?console=..,
-/latest, /capabilities; POST /api/hardware/capabilities/refresh (a job: gpu_probe.py again), /optimize {apply}.
-Cross-module: facts(ctx), warnings(ctx, console), latest(), recommend(ctx), capabilities(ctx), explain_for(...).
+/latest, /capabilities, /pc[?refresh=1&target=1440p]; POST /api/hardware/capabilities/refresh (a job: gpu_probe.py
+again), /optimize {apply}, /pc/select {adapter, display}.
+Cross-module: facts(ctx), warnings(ctx, console), latest(), recommend(ctx), capabilities(ctx), explain_for(...),
+pc(ctx, refresh=False, target=None).
 """
 from __future__ import annotations
 
@@ -57,6 +64,9 @@ def _common():
 common = _common()
 ApiError = common.ApiError
 Msg, tr, pl = common.Msg, common.tr, common.pl
+# This PC as one account (adapters by id, the adapter used, the checks, the one recommendation): backend/machine.py.
+machine = common.load_by_path("cognac_machine", os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.py"))
+PC_FILE = "tuning"          # <settings folder>\tuning.json: the adapter and the monitor the player chose
 
 HISTORY = 900               # samples kept: one a second, fifteen minutes
 INTERVAL = 1.0              # seconds between two samples
@@ -99,6 +109,8 @@ PROFILE_NAMES = {"performance": Msg('Performance'), "lite": Msg('Light graphics'
 PROFILE_TIERS = {"performance": Msg('Very low'), "lite": Msg('Low'), "balanced": Msg('Average'), "quality": Msg('High'),
                  "ultra": Msg('Ultra'), "rtx3060": "RTX 3060 12 GB", "rtx3060-next": Msg('RTX-optimized'),
                  "custom": Msg('Custom settings')}
+
+REFERENCE_PROFILES = ("rtx3060", "rtx3060-next")     # measured on, and recommended to, the RTX 3060 12 GB only
 
 # What the runtime needs (READ IN CODE: d3d12/README.md "How to run it": Windows 10/11 x64, a CPU with AVX2, a
 # Direct3D 12 card with shader model 6.6 and mesh shaders; d3d12/scripts/play-nvidia.ps1: Windows 10's own Direct3D 12
@@ -404,12 +416,12 @@ def recommend_for(facts: dict | None, caps: dict | None = None, play_build: bool
     if isinstance(caps, dict) and isinstance(caps.get("gpu"), dict) and caps["gpu"].get("name"):
         found = explain_for(facts, caps, play_build=play_build)
         return found["profile"], found["reason"]
-    cards = [c for c in (facts or {}).get("gpus", []) if isinstance(c, dict) and isinstance(c.get("name"), str)]
-    nvidia = [c for c in cards if "nvidia" in c["name"].casefold() or "geforce" in c["name"].casefold()]
-    card = (nvidia or cards or [{}])[0]
+    # The card by backend/machine.py's rule (a discrete card before an integrated one, an RTX card first), and the
+    # RTX 3060 profiles for a desktop RTX 3060 only: a 3060 Ti, a laptop card or any other model never gets them.
+    card = machine.default_adapter(machine.adapters_of(None, facts)) or {}
     name = str(card.get("name") or "")
-    memory = _number(card.get("vram_gb")) or _number((facts or {}).get("vram_gb"))
-    if "rtx 3060" in name.casefold():
+    memory = _number(card.get("vram_gb")) or (_number((facts or {}).get("vram_gb")) if card.get("kind") != "integrated" else None)
+    if re.search(r"\bRTX\s*3060\b(?!\s*Ti)", name, re.I) and not card.get("laptop"):
         if memory is not None and memory < 11:
             return "performance", (tr('{0} with {1} GB: the "RTX 3060 12 GB" profile is designed for 12 GB of video memory, so start with the "Performance" profile (the shortest draw distances and the least grass).', (name), (gb_text(memory, 0))))
         if play_build:
@@ -427,15 +439,6 @@ def _version_tuple(text: object) -> tuple[int, int] | None:
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
-def _pick_adapter(adapters: list[dict]) -> dict | None:
-    """The card a start uses: NVIDIA's with the most memory, else the hardware adapter with the most memory."""
-    hardware = [a for a in adapters if isinstance(a, dict) and not a.get("software")]
-    if not hardware:
-        return None
-    nvidia = [a for a in hardware if a.get("vendor_id") == 0x10DE]
-    return max(nvidia or hardware, key=lambda a: a.get("dedicated_vram_mb") or 0)
-
-
 def _vendor_of(vendor_id: object, name: str) -> str:
     return {0x10DE: "nvidia", 0x1002: "amd", 0x1022: "amd", 0x8086: "intel"}.get(vendor_id, _vendor(name or ""))
 
@@ -449,9 +452,20 @@ def _nvml_match(adapter: dict, devices: list[dict]) -> dict | None:
     return next((d for d in devices if isinstance(d, dict) and str(d.get("name") or "").casefold() == name), None)
 
 
-def summarize_capabilities(raw: dict | None, facts: dict | None = None) -> dict | None:
+def _reference_card(gpu: dict | None) -> bool:
+    """Whether `gpu` (an entry of summarize_capabilities) is the measured card: a desktop RTX 3060 with its 12 GB."""
+    gpu = gpu or {}
+    return machine.is_reference({"class": machine.gpu_class(gpu.get("vendor") or "", str(gpu.get("name") or ""),
+                                                            gpu.get("kind") or "discrete",
+                                                            gpu.get("architecture"))[0],
+                                 "name": gpu.get("name"), "vram_gb": gpu.get("vram_gb"), "laptop": gpu.get("laptop")})
+
+
+def summarize_capabilities(raw: dict | None, facts: dict | None = None, selected: str | None = None) -> dict | None:
     """The probe's JSON (gpu_probe.py) as the pages show it: {gpu, gpus, cpu, ram, drives, displays, power,
-    requirements, errors, read_at}. None when there is no probe answer at all."""
+    requirements, errors, read_at}. None when there is no probe answer at all. Each card carries the id, the kind
+    and the own/shared memory backend/machine.py gives it; `gpu` is the adapter of that id when `selected` names
+    one (the player's choice on "Подбор настроек"), else the card a start most likely uses."""
     if not isinstance(raw, dict):
         return None
     facts = facts if isinstance(facts, dict) else {}
@@ -461,9 +475,12 @@ def summarize_capabilities(raw: dict | None, facts: dict | None = None) -> dict 
     devices = [d for d in nvml.get("devices") or [] if isinstance(d, dict)]
     power = raw.get("power") if isinstance(raw.get("power"), dict) else {}
     gpus = []
-    for adapter in adapters:
+    # The same adapters as backend/machine.py lists them (same order): its id, kind and own/shared memory.
+    known = machine.adapters_of(raw, facts)
+    for place, adapter in enumerate(adapters):
         if adapter.get("software"):
             continue
+        ident = known[place] if place < len(known) and known[place]["source"] == "dxgi" else {}
         d3d = adapter.get("d3d12") if isinstance(adapter.get("d3d12"), dict) else {}
         device = _nvml_match(adapter, devices) or {}
         name = str(adapter.get("name") or device.get("name") or "")
@@ -477,6 +494,8 @@ def summarize_capabilities(raw: dict | None, facts: dict | None = None) -> dict 
                                                                             else None)
         vram_mb = _number(device.get("memory_total_mb")) or _number(adapter.get("dedicated_vram_mb"))
         gpus.append({
+            "id": ident.get("id"), "luid": ident.get("luid"), "kind": ident.get("kind"), "class": ident.get("class"),
+            "dedicated_mb": ident.get("dedicated_mb"), "shared_mb": ident.get("shared_mb"),
             "name": name, "vendor": vendor, "vendor_id": adapter.get("vendor_id"),
             "device_id": adapter.get("device_id"),
             "vram_gb": round(vram_mb / 1024, 1) if vram_mb else None,
@@ -499,10 +518,11 @@ def summarize_capabilities(raw: dict | None, facts: dict | None = None) -> dict 
             "laptop_why": (Msg('card name') if laptop_name else (Msg('has a battery') if power.get("battery") else None)),
             "outputs": len(adapter.get("outputs") or []),
         })
-    main = None
-    picked = _pick_adapter(adapters)
-    if picked is not None:
-        main = next((g for g in gpus if g["name"] == str(picked.get("name") or "")), None)
+    # By its id, never by its name: two cards of one model, or of one name, stay two.
+    main = next((g for g in gpus if selected and g["id"] == selected), None)
+    if main is None:
+        picked = machine.default_adapter(known)
+        main = next((g for g in gpus if picked is not None and g["id"] == picked["id"]), None)
     features = raw.get("cpu_features") if isinstance(raw.get("cpu_features"), dict) else {}
     cpu = {"name": facts.get("cpu") or None, "cores": facts.get("cores"), "threads": facts.get("threads"),
            "avx2": features.get("avx2"), "avx512f": features.get("avx512f")}
@@ -594,13 +614,19 @@ def explain_for(facts: dict | None, caps: dict | None, play_build: bool | None =
         elif ram_gb is not None and ram_gb < 30:
             profile = "lite"
             why = (tr('{0} GB of RAM: Series S takes about 27 GB of committable memory (RAM plus page file) — a lighter profile', (gb_text(ram_gb, 0))))
-        elif gpu.get("architecture") in ("ampere", "ada", "blackwell") and gpu.get("dlss") and vram >= 11:
+        elif (gpu.get("architecture") in ("ampere", "ada", "blackwell") and gpu.get("dlss") and vram >= 11
+              and _reference_card(gpu)):
+            # The card the two RTX 3060 profiles were measured on, and only that card: no other one is ever given a
+            # profile or a text of this card's name (machine.is_reference).
             if play_build:
                 profile = "rtx3060-next"
                 why = (tr("{0}: the RTX-optimized profile is this project's RTX 3060 12 GB reference (-Preset rtx3060-next, like Play-VIctory.cmd)", (what)))
             else:
                 profile = "rtx3060"
                 why = (tr('{0}: the RTX 3060 12 GB profile (-Preset rtx3060-12gb); the RTX-optimized one needs the play build (d3d12\\target\\play)', (what)))
+        elif gpu.get("dlss") and vram >= 11:
+            profile = "balanced"
+            why = (tr('{0}: there are no measurements for this card, so the game\'s medium set ("Balanced") with DLSS is the starting point', (what)))
         else:
             profile = "balanced"
             why = tr('{0}: the game\'s medium set ("Balanced")', (what))
@@ -618,10 +644,10 @@ def explain_for(facts: dict | None, caps: dict | None, play_build: bool | None =
             factors.append({"label": Msg('DLSS frame generation', 1), "value": Msg('no'),
                             "effect": Msg('RTX 40/50 is needed (Ada or Blackwell by NVML): not suggested'), "tone": None})
 
-    measured = profile in ("rtx3060-next", "rtx3060") and bool(name) and "3060" in str(name)
+    measured = profile in ("rtx3060-next", "rtx3060") and _reference_card(gpu)
     if not measured:
         factors.append({"label": Msg('Measurements'), "value": Msg('none for this card'),
-                        "effect": (Msg('the frame rate is not promised: on the measured PC (RTX 3060 12 GB) the frame is bound by one CPU thread, so watch the scene FPS on the "Monitoring" page')),
+                        "effect": (Msg('the frame rate is not promised: on the measured reference PC the frame is bound by one CPU thread, so watch the scene FPS on the "Monitoring" page')),
                         "tone": "warn"})
 
     # The processor and the memory.
@@ -1415,6 +1441,9 @@ def _facts_loop(ctx, stopping: threading.Event, refresh: threading.Event) -> Non
 def facts(ctx) -> dict | None:
     """What this PC has (cached; the shape of core.read_facts, with extras); None while it is not known. Never runs
     PowerShell on the caller's thread: the fast path only, when nothing is cached yet."""
+    fixture = _fixture(ctx)
+    if fixture is not None:     # a made-up PC (preview and tests): this PC is not read
+        return fixture.get("facts") or {}
     with _lock:
         cached = _facts["facts"]
         busy = _facts["busy"]
@@ -1508,8 +1537,14 @@ def _recommendation(found: dict | None, ctx=None) -> dict | None:
 
 # ---------------------------------------------------------------- the capability probe (gpu_probe.py)
 
-_caps: dict = {"raw": None, "error": None, "busy": False, "at": 0.0}
+_caps: dict = {"raw": None, "error": None, "busy": False, "at": 0.0, "source": None, "native": None}
 PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu_probe.py")
+PROBE_VERSION = 1                       # what a probe's answer says of itself (gpu_probe.py PROBE_VERSION)
+# The native window (launcher\native\host: CognacLauncher.exe) gives its own path to its backend in this variable;
+# `CognacLauncher.exe --probe` prints the same JSON as gpu_probe.py, from C++, in a process of its own.
+NATIVE_HOST_ENV = "COGNAC_NATIVE_HOST"
+NATIVE_HOST_NAME = "CognacLauncher.exe"
+_native_host = ""                       # its value, once `start` took it out of the environment
 
 
 def remember_capabilities(raw: dict | None, error: str | None = None) -> None:
@@ -1518,14 +1553,20 @@ def remember_capabilities(raw: dict | None, error: str | None = None) -> None:
         _caps.update(raw=raw if isinstance(raw, dict) else None, error=error, busy=False, at=time.time())
 
 
-def run_probe(ctx) -> tuple[dict | None, str | None]:
-    """(raw answer, error) of one run of gpu_probe.py in a process of its own (time limit PROBE_TIMEOUT_S). Never in
-    a test's preview (nothing is started there)."""
-    if not common.WINDOWS:
-        return None, WHY_NOT_WINDOWS
-    if not _may_spawn(ctx):
-        return None, Msg("the probe is not run in the launcher's test mode")
-    code, out = common.quiet_run([sys.executable, "-I", PROBE], timeout=PROBE_TIMEOUT_S)
+def native_probe_command(environ=None) -> list[str] | None:
+    """[<CognacLauncher.exe>, "--probe"] when the native window named itself (COGNAC_NATIVE_HOST) and that path is an
+    existing file of that very name; None otherwise (the launcher was started as a script, or the variable names
+    something else: nothing but the launcher's own program is ever run from it)."""
+    named = environ.get(NATIVE_HOST_ENV) if environ is not None else os.environ.get(NATIVE_HOST_ENV) or _native_host
+    path = str(named or "").strip().strip('"')
+    if not path or os.path.basename(path).casefold() != NATIVE_HOST_NAME.casefold() or not os.path.isfile(path):
+        return None
+    return [path, "--probe"]
+
+
+def probe_answer(code: int | None, out: str, version: int | None = None) -> tuple[dict | None, str | None]:
+    """(the JSON object a probe printed, None) or (None, why not): no answer in time, an exit code, not JSON, not an
+    object, or (with `version`) another probe version than this launcher reads."""
     if code is None:
         return None, tr('the probe did not answer within {0:.0f} s', (PROBE_TIMEOUT_S))
     if code != 0:
@@ -1535,7 +1576,39 @@ def run_probe(ctx) -> tuple[dict | None, str | None]:
         data = json.loads(out)
     except ValueError:
         return None, Msg('the probe did not answer with JSON')
-    return (data, None) if isinstance(data, dict) else (None, Msg('the probe did not answer with an object'))
+    if not isinstance(data, dict):
+        return None, Msg('the probe did not answer with an object')
+    if version is not None and data.get("probe_version") != version:
+        return None, tr('the probe answered as version {0}, and version {1} is read', (data.get("probe_version")), (version))
+    return data, None
+
+
+def run_probe(ctx) -> tuple[dict | None, str | None]:
+    """(raw answer, error) of one probe of this PC in a process of its own (time limit PROBE_TIMEOUT_S, no window):
+    the native window's `CognacLauncher.exe --probe` first, when it named itself and the launcher may run things;
+    when that fails, does not answer in time or does not print a JSON object of the probe version read here,
+    gpu_probe.py exactly as ever. Which of the two answered, and why the native one did not, is kept for the
+    diagnostics (state.hardware.probe). Never for a made-up PC, and never in a test's preview (nothing is started
+    there); in any preview (--no-run) the native program is not run."""
+    if _fixture(ctx) is not None:
+        return None, Msg('a made-up PC is shown: this PC is not probed')
+    if not common.WINDOWS:
+        return None, WHY_NOT_WINDOWS
+    if not _may_spawn(ctx):
+        return None, Msg("the probe is not run in the launcher's test mode")
+    native_why = None
+    command = native_probe_command() if getattr(ctx, "can_run", True) else None
+    if command is not None:
+        data, native_why = probe_answer(*common.quiet_run(command, timeout=PROBE_TIMEOUT_S), version=PROBE_VERSION)
+        if data is not None:
+            with _lock:
+                _caps.update(source="native", native=None)
+            return data, None
+    data, error = probe_answer(*common.quiet_run([sys.executable, "-I", PROBE], timeout=PROBE_TIMEOUT_S))
+    with _lock:
+        _caps.update(source="python" if data is not None else _caps.get("source"),
+                     native=str(native_why) if native_why else None)
+    return data, error
 
 
 def refresh_capabilities(ctx) -> dict | None:
@@ -1553,13 +1626,14 @@ def refresh_capabilities(ctx) -> dict | None:
 def capabilities(ctx) -> dict | None:
     """What the probe read (summarize_capabilities' shape, with this PC's facts); None before the first answer.
     Cheap: no process is started here."""
+    fixture = _fixture(ctx) if ctx is not None else None
     with _lock:
-        raw = _caps["raw"]
+        raw = fixture["raw"] if fixture is not None else _caps["raw"]
     if raw is None:
         return None
     with _lock:
-        known = _facts["facts"]
-    caps = summarize_capabilities(raw, known)
+        known = (fixture.get("facts") or {}) if fixture is not None else _facts["facts"]
+    caps = summarize_capabilities(raw, known, selected=_choice(ctx).get("adapter") if ctx is not None else None)
     if caps is not None and ctx is not None:
         repo = getattr(ctx, "repo", None)
         agility = bool(repo) and any(os.path.isfile(os.path.join(repo, "d3d12", "target", build, "D3D12",
@@ -1582,9 +1656,17 @@ def _caps_answer(ctx) -> dict:
     workers = {"count": safe_workers(threads, found), "threads": threads,
                "commit_free_gb": (found or {}).get("commit_free_gb"),
                "rule": Msg('logical processors − 2, at most 14, and at most (free committable memory − 3 GB) / 1 GB: a shader build process takes up to 0.9 GB (Shader Center, shaders.py Governor)')}
+    # The two profiles measured on the RTX 3060 12 GB are named only to that card (or when they are the choice):
+    # no other card is shown a profile of another card's name.
+    own = _reference_card((caps or {}).get("gpu")) or (explained or {}).get("profile") in REFERENCE_PROFILES
+    tiers = {key: value for key, value in PROFILE_TIERS.items() if own or key not in REFERENCE_PROFILES}
+    names = {key: value for key, value in PROFILE_NAMES.items() if own or key not in REFERENCE_PROFILES}
+    with _lock:
+        probe = {"source": "fixture" if _fixture(ctx) is not None else _caps.get("source"),
+                 "native_error": _caps.get("native")}
     return {"capabilities": caps, "error": None if caps else (error or Msg('capabilities not read yet')),
             "reading": busy, "read_at": at or None, "explain": explained, "play_build": play,
-            "tiers": PROFILE_TIERS, "names": PROFILE_NAMES, "workers": workers}
+            "tiers": tiers, "names": names, "workers": workers, "probe": probe}
 
 
 def optimize(ctx, apply: bool) -> dict:
@@ -1611,6 +1693,133 @@ def optimize(ctx, apply: bool) -> dict:
                 pass        # a profile without that cap among its own: the profile's cap stays
         result.update(applied=True, profile=state.get("profile"), profile_name=state.get("profile_name"))
     return result
+
+
+# ---------------------------------------------------------------- this PC as one account (backend/machine.py)
+
+def _choice(ctx) -> dict:
+    """{adapter, display}: what the player chose on "Подбор настроек" (<settings>\\tuning.json); {} without one."""
+    read = getattr(ctx, "read_json", None)
+    if not callable(read):
+        return {}
+    try:
+        found = read(PC_FILE, {})
+    except Exception:   # a settings folder that cannot be read: no choice
+        return {}
+    return {key: found.get(key) for key in ("adapter", "display") if isinstance(found.get(key), str)}
+
+
+def _fixture(ctx) -> dict | None:
+    """The made-up PC the launcher was started with (`--hardware-fixture`, preview and tests only), or None."""
+    found = getattr(ctx, "hardware_fixture", None)
+    return found if isinstance(found, dict) and isinstance(found.get("raw"), dict) else None
+
+
+def _runtime_view(ctx) -> dict:
+    """What the active runtime has, as backend/runtimes.py says it (cognac_info); {"active": False} without one."""
+    module = ctx.module("runtimes") if hasattr(ctx, "module") else None
+    info = getattr(module, "cognac_info", None)
+    if not callable(info):
+        return {"active": False}
+    try:
+        return info(ctx) or {"active": False}
+    except Exception:   # another module's mistake must not hide this PC
+        traceback.print_exc()
+        return {"active": False}
+
+
+_log_cache: dict = {}        # {key: (path, mtime, size), log}: the newest log is read once per state of its file
+
+
+def _last_log(runtime: dict) -> tuple[dict | None, str | None, float | None]:
+    """(parsed header, path, time) of the newest log of the active Cognac runtime; (None, None, None) without one."""
+    root = runtime.get("root")
+    if not root:
+        return None, None, None
+    newest = None
+    for rel in (("logs", "play.log"), ("logs", "city-v2-validation", "play.log")):
+        path = os.path.join(root, *rel)
+        try:
+            when = os.path.getmtime(path)
+        except OSError:
+            continue
+        if newest is None or when > newest[1]:
+            newest = (path, when)
+    if newest is None:
+        return None, None, None
+    try:
+        key = (newest[0], newest[1], os.path.getsize(newest[0]))
+    except OSError:
+        return None, None, None
+    with _lock:
+        if _log_cache.get("key") == key:
+            return _log_cache["log"], newest[0], newest[1]
+    found = machine.parse_log(machine.read_log_head(newest[0]))
+    with _lock:
+        _log_cache.update(key=key, log=found)
+    return found, newest[0], newest[1]
+
+
+def adapter(ctx) -> dict | None:
+    """The adapter the pages calculate for (the player's choice, else machine.default_adapter), as backend/machine.py
+    describes it; None when no adapter is known. Cheap: what is cached, no log and no runtime looked at."""
+    fixture = _fixture(ctx)
+    if fixture is not None:
+        raw, known = fixture["raw"], fixture.get("facts") or {}
+    else:
+        with _lock:
+            raw, known = _caps["raw"], _facts["facts"]
+    cards = machine.hardware_adapters(machine.adapters_of(raw, known))
+    return machine.find_adapter(cards, _choice(ctx).get("adapter")) or machine.default_adapter(cards)
+
+
+def pc(ctx, refresh: bool = False, target: str | None = None) -> dict:
+    """This PC as one account (backend/machine.py build): what every page shows and the one recommendation. With
+    `refresh` the facts and the probe are read again first ("Обновить данные"); `target` is the output the
+    recommendation is made for (1080p, 1440p, 4k; the selected monitor's without one)."""
+    fixture = _fixture(ctx)
+    if fixture is not None:
+        raw, known, error, at = fixture["raw"], fixture.get("facts") or {}, None, fixture["raw"].get("read_at")
+    else:
+        if refresh:
+            found, error = _read_facts(ctx, slow_allowed=False)
+            if found is not None:
+                _store_facts(found, None)
+            if _may_spawn(ctx):
+                refresh_capabilities(ctx)
+        known = facts(ctx) or {}
+        with _lock:
+            raw, error, at = _caps["raw"], _caps["error"], _caps["at"]
+    choice = _choice(ctx)
+    runtime = _runtime_view(ctx)
+    log, log_path, log_when = _last_log(runtime)
+    game = ctx.game_dir() if hasattr(ctx, "game_dir") else ""
+    cache = runtime.get("cache") or (ctx.data_root() if hasattr(ctx, "data_root") else "")
+    drives = {"game": machine.drive_of(game, common.disk_usage), "cache": machine.drive_of(cache, common.disk_usage)}
+    return machine.build(raw, known, selected=choice.get("adapter"), display=choice.get("display"), runtime=runtime,
+                         log=log, log_path=log_path, log_when=log_when, drives=drives, target=target,
+                         fixture={key: fixture[key] for key in ("name", "title", "note") if key in fixture}
+                         if fixture else None,
+                         error=None if raw else (str(error) if error else None), read_at=at or None)
+
+
+def select_pc(ctx, body: dict) -> dict:
+    """Remembers which adapter (by its id) and which monitor the pages calculate for; "" or null = by itself again."""
+    now = pc(ctx)
+    change = {}
+    if "adapter" in body:
+        wanted = common.arg_str(body, "adapter", "", max_len=80)
+        if wanted and machine.find_adapter(now["adapters"], wanted) is None:
+            raise ApiError(Msg('This PC has no such display adapter: refresh the data and choose again.'), status=404)
+        change["adapter"] = wanted or None
+    if "display" in body:
+        wanted = common.arg_str(body, "display", "", max_len=80)
+        if wanted and not any(d.get("device") == wanted for d in now["displays"]):
+            raise ApiError(Msg('This PC has no such monitor: refresh the data and choose again.'), status=404)
+        change["display"] = wanted or None
+    ctx.update_json(PC_FILE, {}, lambda data: data.update(change))
+    ctx.changed("hardware")
+    return pc(ctx)
 
 
 SENSORS = (("cpu_percent", Msg('CPU load', 1), Msg('NtQuerySystemInformation, once a second')),
@@ -1651,7 +1860,7 @@ def routes(ctx) -> dict:
                 _refresh.set()
                 with _facts_ready:     # the fast path takes well under a second; PowerShell is left to its thread
                     _facts_ready.wait_for(lambda: not _facts["busy"], timeout=4.0)
-            else:
+            elif _fixture(ctx) is None:
                 found, error = _read_facts(ctx, slow_allowed=False)
                 _store_facts(found, error)
         found = facts(ctx)
@@ -1675,6 +1884,13 @@ def routes(ctx) -> dict:
 
     def post_optimize(body: dict) -> dict:
         return optimize(ctx, common.arg_bool(body, "apply", False))
+
+    def get_pc(query: dict) -> dict:
+        return pc(ctx, refresh=common.arg_bool(query, "refresh", False),
+                  target=common.arg_str(query, "target", "", max_len=12) or None)
+
+    def post_select_pc(body: dict) -> dict:
+        return select_pc(ctx, body)
 
     def get_history(query: dict) -> dict:
         seconds = common.arg_int(query, "seconds", 300, lo=1, hi=HISTORY)
@@ -1717,26 +1933,38 @@ def routes(ctx) -> dict:
             ("GET", "/api/hardware/latest"): get_latest,
             ("GET", "/api/hardware/capabilities"): get_capabilities,
             ("POST", "/api/hardware/capabilities/refresh"): post_refresh_capabilities,
-            ("POST", "/api/hardware/optimize"): post_optimize}
+            ("POST", "/api/hardware/optimize"): post_optimize,
+            ("GET", "/api/hardware/pc"): get_pc,
+            ("POST", "/api/hardware/pc/select"): post_select_pc}
 
 
 def state(ctx) -> dict:
     """This module's part of GET /api/state: cached things only."""
     with _lock:
         found, error, busy = _facts["facts"], _facts["error"], _facts["busy"]
+    fixture = _fixture(ctx)
+    if fixture is not None:
+        found, error, busy = fixture.get("facts") or {}, None, False
     last = latest()
     with _lock:
-        caps_ready, caps_error = _caps["raw"] is not None, _caps["error"]
+        caps_ready, caps_error = _caps["raw"] is not None or fixture is not None, _caps["error"]
+        probe = {"source": "fixture" if fixture is not None else _caps.get("source"), "native_error": _caps.get("native")}
     return {"ready": found is not None, "facts": found, "facts_error": None if found else error,
             "facts_reading": busy, "latest": last, "sampling": _sampler is not None, "history_seconds": HISTORY,
             "recommended": _recommendation(found, ctx), "sensors": sensors(last),
-            "capabilities_ready": caps_ready, "capabilities_error": None if caps_ready else caps_error}
+            "capabilities_ready": caps_ready, "capabilities_error": None if caps_ready else caps_error,
+            # Which probe answered: "native" (CognacLauncher.exe --probe), "python" (gpu_probe.py), "fixture" (a
+            # made-up PC), None (none yet); and why the native one was not taken when it was tried.
+            "probe": probe}
 
 
 def start(ctx) -> None:
     """Starts the sampler (and its nvidia-smi child) and the thread that reads the facts."""
-    global _sampler, _facts_thread, _facts_stop, _refresh
+    global _sampler, _facts_thread, _facts_stop, _refresh, _native_host
     stop(ctx)
+    # Read once and taken out: what the launcher starts inherits the environment, and a runtime counts every COGNAC_
+    # variable it does not know as a setting (its list of pipelines to prepare would be another one).
+    _native_host = os.environ.pop(NATIVE_HOST_ENV, _native_host)
     _facts_stop, _refresh = threading.Event(), threading.Event()
     sampler = Sampler(ctx, spawn=_may_spawn(ctx))
     with _lock:
@@ -1745,6 +1973,12 @@ def start(ctx) -> None:
     if cached and isinstance(cached.get("nvidia"), dict):
         sampler._gpu_main = cached["nvidia"].get("index")
     sampler.start()
+    fixture = _fixture(ctx)
+    if fixture is not None:
+        # A made-up PC (preview and tests): its facts and its probe answer stand for this PC's, which is not read.
+        _store_facts(dict(fixture.get("facts") or {}), None)
+        remember_capabilities(fixture["raw"])
+        return
     _facts_thread = threading.Thread(target=_facts_loop, args=(ctx, _facts_stop, _refresh),
                                      name="cognac-hardware-facts", daemon=True)
     _facts_thread.start()

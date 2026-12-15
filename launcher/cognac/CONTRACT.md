@@ -13,12 +13,15 @@ python -I tests\test_cognac_server.py                                 # the skel
 python -I tests\test_cognac_<area>.py                                 # your area's tests (your own file)
 python -I tests\test_cognac_integration.py                            # the whole launcher: every route, every page
 node --input-type=module --check < launcher\cognac\web\js\pages\<id>.js  # syntax of a page module
+python -I launcher\cognac\tools\preview.py --hardware rtx4060 --port 8792   # preview: a made-up PC and package
 ```
 
 Options of `server.py`: `--port N` (default: any free port on 127.0.0.1), `--no-window` (print the URL, open
 nothing, never end by itself), `--no-run` (preview: `ctx.can_run` is False, nothing is ever started), `--stay` (keep
 serving after the window closed), `--settings-dir DIR` (a settings folder of its own: see "isolated" below),
-`--repo DIR` (the checkout whose scripts are meant; default: this one). Without `--port`, `--no-window`,
+`--repo DIR` (the checkout whose scripts are meant; default: this one), `--hardware-fixture NAME` (only with
+`--no-run`: a made-up PC of `tools/fixtures.py` stands for this PC's hardware, and the pages say that they show test
+data). Without `--port`, `--no-window`,
 `--settings-dir` and `--no-run` a second start opens the window of the launcher that already runs
 (`%LOCALAPPDATA%\Leonida\cognac-launcher.json`). The window is Edge, else Chrome, in `--app` mode with the profile
 `%LOCALAPPDATA%\Leonida\cognac-webview` (else the default browser). The server ends when no page has been
@@ -44,7 +47,9 @@ also in a Windows job object that ends with the launcher's process (`common.kill
 | `backend/appearance.py`, `pages/settings.*`, `pages/about.*`, `docs/cognac_launcher.md` | SETTINGS |
 | `web/img/*`, `tools/make_icon.py` | ART |
 | `tests/test_cognac_integration.py` (the whole launcher in preview mode: every route, every page file) | INTEGRATION |
+| `backend/machine.py` (this PC as ONE account: adapters, the adapter the runtime used, checks, alerts, the one recommendation; a helper, not a module), `backend/features.py` (the Cognac runtime's switches in ONE table; a helper), `backend/tuning.py`, `pages/tuning.*`, `web/js/cognac.js` (the Cognac package's panels on the Graphics, Settings and Hardware pages), `tools/fixtures.py` (TEST DATA: made-up PCs and packages, the stand-in for a runtime), `tools/preview.py`, `tests/test_cognac_{machine,features,launch,package,pairs,tuning}.py`, `../../runtime-src/package/**` (the package's `bin\launch.ps1`, `cognac-features.json`, option files) | TUNING |
 | `backend/runtimes.py`, `backend/starters.py` (reads a package's starters, never runs them), `pages/runtimes-section.js`, `tests/test_cognac_runtimes.py`, `docs/cognac_runtimes.md` | RUNTIMES |
+| `backend/components.py`, `backend/components.json`, `backend/authenticode.py` (a file's Authenticode signature as Windows judges it, offline; nothing is loaded or run), `pages/components.*`, `tests/test_cognac_components.py` | COMPONENTS |
 
 Every backend module and page started as a stub (one `GET /api/<module>/ping` route, `state()` returning `{}`; a
 page with the empty state "Раздел в разработке"). Replace the body, keep the shape. A file only you need goes under
@@ -102,7 +107,7 @@ a route or a job.
 ## A backend module
 
 `backend/<name>.py`, loaded by path in this order: `install, runtimes, config, hardware, runner, controls, library,
-maintenance, shaders, appearance` (`common.MODULES`; install first, so its `start` brings the settings' format up to
+maintenance, shaders, appearance, components, tuning, updates` (`common.MODULES`; install first, so its `start` brings the settings' format up to
 date before any other module reads a file; runtimes next, so that `ctx.repo` names the active runtime before any
 other module looks for its scripts or builds), under the name `cognac_<name>`; then each `start(ctx)` in that order, and at the end
 each `stop(ctx)` in reverse. A module that raises while loading, in `routes(ctx)` or in `start(ctx)` is named in
@@ -143,9 +148,17 @@ Handlers run on the server's request threads, several at once: guard shared stat
 
 A route that deletes, moves, restores or wipes something takes `confirm: true` in its body, sent by the page after
 its `ctx.confirm`, and refuses (400) without it: the saves' restore, delete and import, the clean-ups, the cache
-quarantine, the old cache's quarantine and the data folder's move (`/api/install/old-cache`, `/move-data`), the
+quarantine, the old cache's quarantine, the data folder's move, its copy to CognacData, the choice after that copy's
+conflict and its rollback (`/api/install/old-cache`, `/move-data`, `/migrate-data`, `/migrate-choose`,
+`/migrate-rollback`), the
 resets (`/api/config/reset`, `/api/controls/reset` of `keys`, `keyboard` and `all`,
-`/api/appearance/reset`, `/api/maintenance/reset/*`), the builds and the DLSS download.
+`/api/appearance/reset`, `/api/maintenance/reset/*`), the builds, the DLSS download and the removal of an imported
+component (`/api/components/remove`: the file is moved into the runtime's `backup\components-<time>`, never erased).
+`/api/components/install` and `/api/components/import` take no `confirm`: the page asks before a download, and an
+import starts with the system's file dialog, where the player picks the file himself. So do the settings picked for
+this PC (`/api/tuning/apply`, `/undo`, `/profile/apply`, `/profile/delete`) and the reset of a settings file that does
+not read (`/api/runtimes/cognac/reset`). A Cognac package's `cognac-settings.json` is never written in preview or
+with `--settings-dir` (409).
 
 ### Cross-module functions
 
@@ -157,16 +170,20 @@ resets (`/api/config/reset`, `/api/controls/reset` of `keys`, `keyboard` and `al
 | `hardware.facts(ctx) -> dict \| None` | this PC (cached; the shape of `core.read_facts`) |
 | `hardware.warnings(ctx, console) -> list[str]` | what stands in the way of a start, in Russian |
 | `hardware.latest() -> dict \| None` | the last once-a-second sample (below) |
-| `hardware.recommend(ctx) -> str` | the profile id for this PC's card: on an RTX 3060 with 11 GB or more `"rtx3060-next"` (the RTX-optimized profile) when `d3d12\target\play\leonida.exe` exists, else `"rtx3060"`; `"performance"` otherwise (with the probe's answer, `hardware.explain_for` decides instead: below); `state.hardware.recommended` is `{profile, name, reason}` (the Play page shows it). The one recommendation: config's first profile, its reset and the Graphics page's badge use it too (`config.recommendation`, through `hardware.recommend_for`) |
+| `hardware.recommend(ctx) -> str` | the profile id for this PC's card: on an RTX 3060 with 11 GB or more `"rtx3060-next"` (the RTX-optimized profile) when `d3d12\target\play\leonida.exe` exists, else `"rtx3060"`; `"performance"` otherwise (with the probe's answer, `hardware.explain_for` decides instead: below); `state.hardware.recommended` is `{profile, name, reason}` (the Play page shows it). The one recommendation: config's first profile, its reset and the Graphics page's badge use it too (`config.recommendation`, through `hardware.recommend_for`). "An RTX 3060" here is the measured card and no other: a desktop RTX 3060 (not Ti, not a laptop's) with its 12 GB (`machine.is_reference`); `state.config.hidden_profiles` names the two profiles made for it on any other card (not shown there unless already chosen) |
+| `hardware.pc(ctx, refresh=False, target=None) -> dict` | THIS PC AS ONE ACCOUNT, the same on every page (`backend/machine.py` `build`; `GET /api/hardware/pc[?refresh=1&target=1440p]`): `{adapters [{id, luid, index, name, model, vendor, vendor_id, device_id, subsys_id, kind ("discrete"\|"integrated"\|"unknown"), class ("rtx50".."rtx20"\|"rtx"\|"nvidia"\|"radeon"\|"arc"\|"integrated"\|"unknown"), dedicated_mb, shared_mb, vram_mb, vram_gb (its OWN memory; the shared memory of the system is never counted as video memory), driver, laptop, source}], selected, selected_by ("player"\|"auto"), adapter, used {known, name, model, matches [ids]} (the adapter the runtime's last log names; `known: false` is shown as «неизвестно»), cpu, ram, display, displays, drives {game, cache}, checks [{id: gpu\|d3d12\|dlss\|fsr\|xess\|reflex\|fg, state: "yes"\|"no"\|"unknown", text}], alerts [{id, level, when: "before"\|"after", text, action}], recommendation {label, basis ("reference"\|"memory"\|"general"), measured, values, reasons, warnings, prompt, fps_cap}, runtime (`runtimes.cognac_info`), log {path, when, build, resolution, console, switches, upscalers, frame_generation, features, feature_states, upscaler} (the head of the active runtime's newest log), source, fixture}`. An adapter's `id` is `pci-<vendor>-<device>-<subsystem>-<n>`, never its name. `POST /api/hardware/pc/select {adapter, display}` keeps the player's choice (`<settings>\tuning.json`). The recommendation is made for the output and the frame cap the settings hold now, unless `target` names another output; only a desktop RTX 3060 12 GB gets the measured reference, an unknown adapter the general careful profile with a prompt to name the configuration by hand |
+| `hardware.adapter(ctx) -> dict \| None`, `hardware.reference_card(ctx) -> bool \| None` | the adapter the pages calculate for (cheap), and whether it is the measured card |
 | `hardware.capabilities(ctx) -> dict \| None` | what `backend/gpu_probe.py` read (DXGI, D3D12 `CheckFeatureSupport`, NVML, the drives' bus and seek penalty, the screens, the battery, AVX2), summarized: `{gpu, gpus, cpu, ram, drives, displays, power, requirements, errors, read_at}`; `null` before the probe answered. Cheap: the probe runs in a process of its own at the start and with each reading of the facts, never in a test's preview |
 | `hardware.explain_for(facts, caps, play_build=None) -> dict` | Auto Detect & Optimize: `{profile, tier, name, reason, measured, factors: [{label, value, effect, tone}], blockers, warnings, suggest}` from the capabilities (never from the card's name alone); `POST /api/hardware/optimize {apply}` applies it through `config.choose_profile` |
 | `hardware.process_rows() -> (rows, source)` | every process `{name, pid, private_mb, ws_mb}` by one system call (`source` `"ntquery"`, `"tasklist"` or `"none"`) |
-| `runtimes.launch_plan(ctx, prepare=False) -> dict` | the command of a start through the active runtime: `{argv, cwd, env, adapter, runtime, dropped, notes}` (`dropped`: switches the runtime's script does not take, left out; `env`: variables to add, a `None` value takes that variable out of the inherited environment, as a package's starter clears it, `core.spawn` honours it; `notes`: texts the runner writes to the launch log; a fork package's plan also has `starter`, the chain it follows); `ApiError` 409 with `stage` (`runtime`, `game`) and `problems` [{stage, text, fix, path}] when something stops it. `runner.play` uses it whenever the module loaded |
+| `runtimes.cognac_info(ctx) -> dict` | what the active Cognac package has: `{active, root, cache, label, experimental, version, features (what its `cognac-features.json` declares), upscalers, profiles, outputs, fg, choices {key: [values this package takes]}, files, files_state {dlss, fsr: "ok"\|"missing"\|"changed"}, reflex, values, settings_file}`; `{"active": False}` for any other runtime. Reads files only |
+| `runtimes.notices(ctx) -> dict`, `runtimes.safe_offer(ctx) -> dict \| None` | `GET /api/runtimes/notices`: `{alerts, safe_offer}`: what every page must say before a start (the chosen upscaler's library missing or failing its check: the game would start with the title's own scaling and no sharpening) and after a run (the runtime's own log: the upscaler not found or never dispatched, Frame Warp or Neural Rendering asked for and refused); the shell draws them above every page, `web/js/cognac.js` `notices(el, api, ui, go)` draws them in place. `safe_offer`: a start that failed with an experimental feature on (kept in `<settings>\safe-start.json` until a start goes well or the feature is switched off) |
+| `runtimes.launch_plan(ctx, prepare=False, safe=False, label=None) -> dict` | (a Cognac package's plan also has `set`, the `-Set` words, and `expected`, what the start gives the runtime: `features.predict`; `safe`: «Безопасный запуск», the experimental features off for this one start and nothing written; `label`: the session's name under the package's `logs\runs`; `POST /api/runner/play {safe, label}` hands both on) the command of a start through the active runtime: `{argv, cwd, env, adapter, runtime, dropped, notes}` (`dropped`: switches the runtime's script does not take, left out; `env`: variables to add, a `None` value takes that variable out of the inherited environment, as a package's starter clears it, `core.spawn` honours it; `notes`: texts the runner writes to the launch log; a fork package's plan also has `starter`, the chain it follows); `ApiError` 409 with `stage` (`runtime`, `game`) and `problems` [{stage, text, fix, path}] when something stops it. `runner.play` uses it whenever the module loaded |
 | `runtimes.preflight(ctx, prepare=False) -> list[dict]` | what stops a start, each `{stage, text, fix, path}`; `[]` when it can go. Reads files only |
 | `runtimes.preflight_notes(ctx) -> list[dict]` | what a start should know but that does not stop it, each `{stage, text, path}`: the package's `game-dir.txt` (or `*_GAME_DIR`) naming another folder than the launcher's game folder (the launcher's is used; the file is left as it is). `GET /api/runtimes/preflight` answers `{problems, notes}` |
 | `runtimes.listing(ctx) -> dict`, `runtimes.active(ctx) -> dict \| None` | the remembered runtimes (`{runtimes: [view], active, statuses, kinds, families}`) and the active record; `state.runtimes.active` is the active one's view (`{id, adapter, kind, family, family_name, prefix, path, exe, label, status, status_text, version, build, branch, sha256, commit, builds, settings_file, starter, starters, consoles: {console: chain}, settings: {name: value}, settings_cleared, mapped, notes, problems, limits, source, active, features}`). `adapter` is one of `leonida-script`, `victory-script`, `victory-cli`, `leonida-cli`, `fork-package` or `<family>-cli` (`larp-cli`, `acme-cli`, `fork-cli`); `family` comes from the executable's settings prefix (`LARP_CACHE_DIR` → `larp`), never from a file name |
 | `starters.read_starter(root, starter, exe, prefix, game_dir=None) -> dict` | what a package's `.cmd`/`.bat` (and the PowerShell scripts it calls) would run, read statically: `{file, chain, runs, args, env, env_clear, cwd, how, script, output, dirs, reads, options, option_source, params, declared, unknown, fails, others, game_dir}`; a value it cannot know is a `starters.Unknown` with the reason, never a guess. Nothing is run, nothing is written |
-| `install.launch_problems(ctx, skip_disk=False) -> list[str]` | what stands in the way of a start, in the words the page shows: no game folder, no `game_scarlett_master.exe` in it, a data folder that cannot be made or written, under 1 GB free for the caches (`skip_disk`: the start passes `-SkipMemoryCheck`, which lets the script go on too); `[]` when nothing does. Cheap: `runner.play` refuses a start with them (400, `details.problems`), `runner.preflight` shows them as its refusal |
+| `install.launch_problems(ctx, skip_disk=False) -> list[str]` | what stands in the way of a start, in the words the page shows: no game folder, no `game_scarlett_master.exe` in it, a data folder that cannot be made or written, under 1 GB free for the caches (`skip_disk`: the start passes `-SkipMemoryCheck`, which lets the script go on too), the data folder being copied to CognacData right now (job `install-migrate-data`); `[]` when nothing does. Cheap: `runner.play` refuses a start with them (400, `details.problems`), `runner.preflight` shows them as its refusal |
 | `runner.is_running() -> bool` | a start of this launcher runs: the game, or its shader preparation (`-PrepareOnly`) |
 | `runner.busy_kind() -> "play" \| "prepare" \| None` | what that start is |
 | `runner.last_run(ctx) -> dict \| None` | the newest entry of the run history |
@@ -186,6 +203,87 @@ Call another module through `ctx.module("config")`, which is `None` when it did 
 runner starts the game; only the runner stops it (gently first: `common.find_windows` + `common.close_window`, then
 after 20 s `core.stop_tree`).
 
+**The Cognac package (`backend/runtimes.py`, `backend/features.py`, `backend/tuning.py`).** A package is one folder:
+`cognac-runtime.json` (exactly `{"format": 1, "runtime": "Cognac"}`: released launchers compare it byte for byte),
+`bin\Cognac.exe`, `bin\launch.ps1`, `cognac-settings.json`, `tools\presets\settings-*.ini`, and optionally
+`cognac-features.json` = `{"format": 1, "features": [ids], "label": "...", "experimental": true}`: what the runtime
+says it can do (a missing or broken file declares nothing), its own name and the experimental mark. Rules:
+- ONE TABLE (`features.OPTIONAL`): settings key -> feature id -> environment variable or line of the title's options
+  file. Every such key is OPTIONAL in the settings file and off by default; a switch whose feature the active
+  runtime does not declare is shown unavailable with the reason, is never saved (409) and never passed. The table
+  is printed as PowerShell by `python -I launcher\cognac\backend\features.py`; the shipped `bin\launch.ps1` holds
+  exactly that text between its `cognac-features` marks (a test keeps the two together). `features.table()` is the
+  table for a report.
+- THE SETTINGS FILE IS NEVER REPLACED SILENTLY. A byte order mark is read over; a key the launcher does not know and
+  a value it does not list stay in the file until the player changes that very key; a file that does not read is
+  not written until the player resets it (`POST /api/runtimes/cognac/reset {confirm}`; the old file stays beside
+  the new as `.unreadable-<time>`). The file holds the 22 keys every package has, and an optional key only while it
+  is not at its default (or while its profile would set it otherwise): a file of before the optional switches gains
+  none by being saved.
+- ONLY WHAT THE PACKAGE'S OWN SCRIPT TAKES (`runtimes._ve_choices`, `features.base_choices`): the values of the 22
+  keys are cut to the `$allowed` table of that package's `bin\launch.ps1` (the 1.4.0.0 package stops at sharpness
+  0.8 or 1, at the profile metro-plus and at frame generation above 2x); a line of the options file is offered only
+  where that script writes lines. A value of a newer package found in the file is shown as refused and stops the
+  start with the reason (`runtimes.preflight`).
+- A START IS ALWAYS IN THE SCRIPT'S PROFILE MODE (`-CognacMode clear`): the script reads the settings file itself,
+  and those settings win over the package's `user.env`. `-Set` carries only what an older script would not do (the
+  optional variables it does not know; City Detail taken away where it forces it for Metro). A safe start is
+  `-SafeMode` where the script has it, else `-Set COGNAC_SAFE_MODE=1,<each experimental variable>=`.
+- SHARPNESS: the two filters read the number differently (RCAS 1 is about NIS 0.4: `features.SHARP_NOTE`). Metro+
+  takes 1 with its RCAS filter; Metro and the fixed 2K mode stay at 0.4. When the number held was made for the
+  other filter the page OFFERS the matching one (`sharp_offer` of `GET /api/runtimes/cognac`); nothing changes it
+  by itself.
+- `GET /api/tuning/state`, `POST /api/tuning/{wish,manual,select,apply,undo,save-profile,profile/apply,
+  profile/delete}`, `GET /api/tuning/launch-check`: the page «Подбор настроек». A plan never turns frame
+  generation, Frame Warp or Neural Rendering on and never changes the output by itself; the frame cap is a target,
+  kept apart from what was measured. The launch check puts side by side what the page shows, what the file holds
+  and what the start gives the runtime (`features.predict`), and compares it with the runtime's last log.
+- TWO PACKAGES BESIDE THE LAUNCHER: `<launcher>\runtime` (first, the active one while none is chosen) and
+  `<launcher>\runtime-next` are both listed (`runtimes.own_places`); the choice is kept in `runtimes.json` and
+  never changed by a later start. Each package has its own settings, data, cache and logs.
+
+**The probe of this PC (`backend/hardware.py` `run_probe`).** When the native window named itself in
+`COGNAC_NATIVE_HOST` and that path is an existing file called `CognacLauncher.exe`, `[that file, "--probe"]` is run
+first (no window, the probe's time limit); when it fails, does not answer in time or does not print a JSON object
+whose `probe_version` is the one read here, `backend/gpu_probe.py` is run exactly as before. Which of the two
+answered is `state.hardware.probe` = `{source: "native"|"python"|"fixture"|null, native_error}`. Neither is run for
+a made-up PC (`--hardware-fixture`), nor in a test's preview; the native program is not run in any preview.
+
+**Components (`backend/components.py`).** `GET /api/components/list` answers the nine downloads of
+`backend/components.json`, each pinned by SHA-256. `GET /api/components/experimental[?refresh=1]` answers the cards
+of the two experimental features and writes nothing: `{root, pc: {error, adapter, fixture}, frame_warp: {title,
+download (always false), declared, ready, state ("ok"|"warn"|"note"), state_text, facts [str], files, checks [{id,
+label, text, state}], enable, credit}, neural: {title, declared, ready, current
+("rtx50"|"rtx40"|"rtx30"|"rtx20"|"other"|null), backend ("nr"|"nr-compat"|null), state, state_text, facts, signature,
+files, checks, matrix [{id, label, backend, first, backend_text, driver, verified, state_text, current}], cost,
+enable}}`; a file of `files` is `{id, title, description, note, version, path, sha, size, spec, tag, mine, state
+("ok"|"missing"|"changed"|"link"|"unknown"), found (its SHA-256), why, named, lines [str]}`. It reads
+`hardware.pc(ctx)` (the selected adapter's class, class_source, architecture and driver, the active runtime's
+declared features, the runtime's own lines in its last log, the fixture); without that answer the cards say
+"unknown" (`pc.error`). Of the runtime's line about a feature only its first words are read: "not there: refused"
+(or "not there" in a line of another shape) is a refusal, "not there: switched off" and "available: ..." are not;
+the line itself is shown as written. `refresh` hashes the files and judges their signatures anew. The files are
+import-only (`components.json` "import-only"): Cognac may not redistribute them and has no address to download them
+from. `nr` (NVIDIA's nvngx_dlssnr.dll 310.9.16.0, `bin\dlss`) and `nr-compat` (the openNR compat-fp16-310.9.16 build,
+`bin\dlss-nr-compat`) are accepted by their pinned SHA-256 (and size) alone; the signature of `nr` is shown beside it.
+`latewarp` (NVIDIA's nvngx_latewarp.dll for Reflex 2 Frame Warp, `bin\dlss`), of which no hash is known, is accepted
+by its Authenticode signature: a 64-bit DLL with a valid embedded signature of NVIDIA Corporation
+(`backend/authenticode.py`: WinVerifyTrust with no window, no revocation check and nothing fetched) that is not
+another library of NVIDIA (one picked under another nvngx_*.dll name, or one whose version resource names DLSS, Ray
+Reconstruction, DLSS-G or Streamline). NVIDIA's libraries need not name themselves in that resource, so one that
+does not say Frame Warp, latewarp or Reflex is still taken, with `named` false: its row shows what the resource
+says, and the card says that it cannot confirm what the file is. The SHA-256 of what was imported is kept in the
+runtime's `backup\components-imports.json`, so that a check can say whether the file is still that one. The card also
+reads (never writes) the other places the runtime finds that library in, in its order: `bin\dlss`, `bin`,
+`bin\streamline`, then `C:\ProgramData\NVIDIA\NGX\models\latewarp` (three folders deep). `POST
+/api/components/import {id}` opens the system's file dialog, copies the chosen file into a staging folder beside
+`bin`, judges the copy (400 with the reason when it is refused) and puts it in place with a backup of what it
+replaces; it answers the cards plus `imported` or `cancelled`. `POST /api/components/remove {id, confirm: true}` moves
+the file into the runtime's `backup\components-<time>` and answers the cards plus `removed` and `moved_to`. Both are
+refused with 409 in preview, while the game runs and while another installation runs; an id that is no import-only
+component is 404. A row of the matrix reads «проверено» only when `components.json` lists it in that backend's
+`verified`; today no row is listed. Nothing here switches a feature on.
+
 ### `ctx` (a `common.Context`)
 
 | Member | What |
@@ -195,11 +293,12 @@ after 20 s `core.stop_tree`).
 | `ctx.app_root` | the folder the launcher itself sits in (its `runtime` folder may hold a bundled runtime) |
 | `ctx.runtime_argument` | the `--runtime` / `--repo` path given at start, or `None` |
 | `ctx.can_run` | False with `--no-run` and in tests: start nothing (no game, no script, no dialog, no Explorer); answer `common.preview(command)` = `{"preview": true, "would_run": [...]}` instead |
-| `ctx.isolated` | True with `--settings-dir` (tests): then `launcher.json` lives in that folder and starts with `data_dir` = `<dir>\data` and `mods_dir` = `<dir>\mods`, so nothing of the user's saves, caches or mods is listed, moved or deleted; `ctx.game_running()` does not look at the PC's processes |
+| `ctx.isolated` | True with `--settings-dir` (tests): then `launcher.json` lives in that folder and starts with `data_dir` = `<dir>\data` and `mods_dir` = `<dir>\mods`, so nothing of the user's saves, caches or mods is listed, moved or deleted; `ctx.game_running()` does not look at the PC's processes; the install module adopts no CognacData folder there and offers nothing of the PC's drives by itself; a reset of the data folder gives `<dir>\data` back (`appearance.default_folder`) |
 | `ctx.settings_dir` | where `read_json`/`write_json` keep files: `%APPDATA%\Leonida\cognac` (or the `--settings-dir`) |
 | `ctx.settings() -> dict` | the core's `launcher.json` (`game_dir`, `data_dir`, `mods_dir`, the first launcher's options), shared with the old launcher |
 | `ctx.save_settings(d) -> dict`, `ctx.update_settings(**changes) -> dict` | write it (the core keeps the keys it knows) and return it as kept |
-| `ctx.game_dir()`, `ctx.data_root()`, `ctx.mods_dir()` | the folders in use (the data folder falls back to the script's default, mods to `<repo>\mods`) |
+| `ctx.game_dir()`, `ctx.data_root()`, `ctx.mods_dir()` | the folders in use (the data folder is launcher.json's `data_dir`; a new install is given `%LOCALAPPDATA%\CognacData` by `install.start`, which writes `data_dir` once when it is empty and no older data folder exists; with no `data_dir` the core falls back to the old default `%LOCALAPPDATA%\Leonida\d3d12`; mods fall back to `<repo>\mods`) |
+| `install.default_data_dir(local=None) -> str` | the data folder of a new install: `%LOCALAPPDATA%\CognacData` (`""` when `local` is `""`); also what the Settings page's reset of the data folder gives back (`appearance.default_folder`) |
 | `ctx.read_json(name, default)` | `<settings_dir>\<name>.json`; a copy of `default` when missing, unreadable, not JSON (kept as `<name>.json.corrupt`) or not the type of `default`. `name`: letters, digits, `-`, `_` |
 | `ctx.write_json(name, data)` | written whole or not at all (a `.part` file, then one rename), UTF-8, `\n` |
 | `ctx.update_json(name, default, change)` | read, `change(data)` (returns the new data or changes it in place), write, under one lock |
@@ -294,9 +393,9 @@ promise resolves as with Esc.
 
 ## The page
 
-`web/index.html` (no inline script or style) loads `css/tokens.css`, `base.css`, `components.css`, the fourteen
+`web/index.html` (no inline script or style) loads `css/tokens.css`, `base.css`, `components.css`, the sixteen
 `css/pages/<id>.css` and `js/app.js` as a module. `app.js` asks for `/api/state`, imports `js/pages/<id>.js` for
-`home, install, system, graphics, shaders, controls, mods, saves, monitor, logs, tools, storage, settings, about` (each by itself: one that fails is
+`home, install, components, system, tuning, graphics, shaders, controls, mods, saves, monitor, logs, tools, storage, settings, about` (each by itself: one that fails is
 shown as an error on its own page and in a banner), builds the rail (pages of `order` >= 90 stand at its foot), routes
 by hash (`#/graphics`, `#/controls/foot`), opens the event stream, and shows the banners, toasts, jobs and dialogs.
 
@@ -315,7 +414,7 @@ export default {
 };
 ```
 
-Ids, titles, icons and orders: home "Играть" `play` 10, install "Установка" `package` 14, system "Оборудование" `cpu` 16, graphics "Графика" `sliders` 20, shaders "Шейдеры"
+Ids, titles, icons and orders: home "Играть" `play` 10, install "Установка" `package` 14, components "Компоненты" `package` 15, system "Оборудование" `cpu` 16, tuning "Подбор настроек" `target` 18, graphics "Графика" `sliders` 20, shaders "Шейдеры"
 (its header: «Центр шейдеров») `layers` 25, controls "Управление" `gamepad` 30, mods "Моды" `puzzle` 40, saves "Сохранения" `save` 50, monitor "Мониторинг" `activity` 60, logs "Журналы" `list` 65, tools
 "Инструменты" `tools` 70, storage "Хранилище" `hard-drive` 80, settings "Настройки" `settings` 90, about "О
 лаунчере" `info` 100. `mount` may be async (return a promise of the cleanup). A page imports nothing: everything

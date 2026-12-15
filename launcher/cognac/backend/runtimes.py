@@ -46,6 +46,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import importlib.util
+import json
 import mmap
 import ntpath
 import os
@@ -97,6 +98,8 @@ def _starters():
 
 
 starters = _starters()
+# The Cognac runtime's switches, feature -> settings key -> variable, in one table: backend/features.py.
+features = common.load_by_path("cognac_features", os.path.join(os.path.dirname(os.path.abspath(__file__)), "features.py"))
 
 FILE = "runtimes"                 # <settings folder>\runtimes.json
 FORMAT = 1
@@ -1344,16 +1347,32 @@ class ForkPackage(Adapter):
 
 # Settings are shared with the standalone starter. Never accept a path or a command from the page.
 _VE_DEFAULTS = {'profile': 'clear', 'console': 'series-s', 'output': '1920x1080', 'scale': '0.667', 'mode': 'borderless', 'hdr': '0', 'vsync': '0', 'tearing': '1', 'cap': '60', 'pacing': '0', 'upscaler': 'dlss', 'preset': 'K', 'sharp': '0.4', 'fg': 'off', 'af': '16x', 'controls': 'auto', 'prompts': 'auto', 'triggers': '1', 'mods': '1', 'intro': '0', 'mips': '2048', 'warm': '1'}
-_VE_ALLOWED = {'profile': ['metro', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.667', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
+_VE_ALLOWED = {'profile': ['metro', 'metro-plus', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.667', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6', '0.8', '1'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
+# The 22 keys every Cognac package has had since 1.3.1.5 (bin\launch.ps1 refuses a file without one of them).
+_VE_BASE_KEYS = tuple(_VE_DEFAULTS)
+
+
+# The optional switches (backend/features.py OPTIONAL): each off by default and optional in the file, so a settings
+# file of before them reads, and starts, exactly as it did.
+_VE_DEFAULTS = {**_VE_DEFAULTS, **features.defaults()}
+_VE_ALLOWED = {**_VE_ALLOWED, **features.allowed()}
+SETTINGS_FILE = "cognac-settings.json"
+# A profile whose options file a package may lack (an older package): offered only where the file is.
+_VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini"}
 
 
 # What choosing a profile sets besides its preset file (bin/launch.ps1 picks the file): real engine switches only,
 # each one a setting of its own the user may change afterwards. City Clear and Quality render at 0.667 of the
 # output (1280x720 for 1080p, DLSS Quality); 0.45 (864x480) is no longer anyone's default. Stable 25 caps the
 # frame rate and paces frames evenly: a steady 40 ms instead of 30-55 ms swings, not a faster game. The legacy
-# "city" and "classic" keep the values they have.
+# "city" and "classic" keep the values they have. No profile turns the City Detail filter on (2026-12-15: it stood
+# in for the sharpening the player chose and softened the picture); it is the optional setting `detail`.
+# Metro+ is Metro with the layer's new picture rows (features.PROFILE_EXTRAS): not verified in the game yet. Its
+# sharpness is 1 where its RCAS filter comes on (RCAS 1 is about NIS 0.4: features.SHARP_NOTE), else Metro's 0.4:
+# _ve_profile_sharp.
 _VE_PROFILE_SETS = {
     "metro": {"scale": "0.667", "preset": "K", "sharp": "0.4", "af": "16x", "pacing": "0"},
+    "metro-plus": {"scale": "0.667", "preset": "K", "sharp": "0.4", "af": "16x", "pacing": "0"},
     "clear": {"scale": "0.667", "cap": "60", "pacing": "0"},
     "quality": {"scale": "0.667", "cap": "60", "pacing": "0"},
     "balanced": {"scale": "0.58", "cap": "60", "pacing": "0"},
@@ -1362,45 +1381,391 @@ _VE_PROFILE_SETS = {
 }
 
 
+_SCRIPTS: dict = {}     # {path: (time, size, text)} of the packages' launch scripts read
+
+
+def _ve_script(root) -> str | None:
+    """The text of the package's bin\\launch.ps1 (read, never run; kept by the file's time and size); None when it
+    cannot be read."""
+    path = os.path.join(root, "bin", "launch.ps1")
+    try:
+        found = os.stat(path)
+        kept = _SCRIPTS.get(path)
+        if kept is None or kept[:2] != (found.st_mtime_ns, found.st_size):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                kept = _SCRIPTS[path] = (found.st_mtime_ns, found.st_size, f.read())
+        return kept[2]
+    except OSError:
+        return None
+
+
+def _ve_choices(root) -> dict:
+    """{key: [values]} that may be saved for the package in `root`: the launcher's own lists cut to what the
+    package's own bin\\launch.ps1 takes (features.base_choices: an older package's script stops the start at a value
+    it does not list, as "Invalid Cognac setting: sharp" for 0.8), and a profile whose options file the package
+    lacks left out. Nothing outside these lists is offered, saved, recommended or applied for that package."""
+    choices = features.base_choices(_VE_ALLOWED, _ve_script(root))
+    choices["profile"] = [p for p in choices["profile"] if p not in _VE_PROFILE_FILES
+                          or os.path.isfile(os.path.join(root, "tools", "presets", _VE_PROFILE_FILES[p]))]
+    return choices
+
+
+def _ve_file(root) -> dict:
+    """cognac-settings.json as it is on the disk: {state ("ok" | "missing" | "unreadable"), why, raw {key: value}
+    (the keys the launcher knows, with a value this package takes, as the file holds them), refused {key: value} (a
+    key it knows with a value that is not listed: a hand edit, or a value of a newer package than this one, named
+    in `newer`), extra {key: value} (keys it does not know)}. A byte order
+    mark is read over (Windows PowerShell and some editors write one). The file is NEVER renamed or replaced here:
+    until 2026-12-15 a file with a BOM was put aside as .corrupt and the 1080p defaults took its place."""
+    path = os.path.join(root, SETTINGS_FILE)
+    out = {"state": "ok", "why": None, "raw": {}, "refused": {}, "extra": {}, "newer": [], "path": path}
+    choices = _ve_choices(root)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        out.update(state="missing", why="файла нет")
+        return out
+    except (OSError, ValueError) as err:
+        out.update(state="unreadable", why=f"{type(err).__name__}: {err}")
+        return out
+    if not isinstance(data, dict):
+        out.update(state="unreadable", why="в файле не объект JSON")
+        return out
+    for key, value in data.items():
+        if key not in _VE_ALLOWED:
+            out["extra"][key] = value
+        elif isinstance(value, str) and value in choices[key]:
+            out["raw"][key] = value
+        else:
+            out["refused"][key] = value
+            if isinstance(value, str) and value in _VE_ALLOWED[key]:
+                out["newer"].append(key)        # a value this launcher knows and this package's script does not
+    return out
+
+
+def _ve_values(raw: dict, declared) -> dict:
+    """The settings as a page shows them and a start takes them: the file's values; for an optional key the file
+    does not hold, what its profile turns on by itself (Metro+: the rows of its options file, as far as the runtime
+    declares them); else the default."""
+    profile = raw.get("profile", _VE_DEFAULTS["profile"])
+    own = features.profile_extras(profile, declared) if profile in features.PROFILE_EXTRAS else {}
+    return {**_VE_DEFAULTS, **own, **raw}
+
+
+def _ve_kept(values: dict, declared) -> dict:
+    """What of `values` the settings file holds: the 22 keys every package has, always; an optional key only when it
+    is not at its default, or when the profile would set it otherwise by itself (then the file must say so). So a
+    file of before the optional switches gains none of them until the player turns one on, and a start with another
+    profile (bin\\launch.ps1 -ProfileOnce) finds no line of the player's against that profile's own."""
+    own = features.profile_extras(values["profile"], declared) if values["profile"] in features.PROFILE_EXTRAS else {}
+    return {key: value for key, value in values.items()
+            if key in _VE_BASE_KEYS or value != _VE_DEFAULTS[key] or own.get(key, value) != value}
+
+
+def _ve_profile_sharp(values: dict, choices: dict, previous: str | None) -> str | None:
+    """The sharpness choosing a profile sets with its filter: Metro+ with RCAS on takes 1 (about NIS 0.4), where the
+    package takes that value; left for a profile that says nothing of sharpness, the 1 goes back to 0.4 with the
+    filter. None: the profile's own set (or the player's value) stands."""
+    if values["profile"] == "metro-plus":
+        return "1" if values.get("upscaler_sharpener") == "rcas" and "1" in choices["sharp"] else "0.4"
+    if previous == "metro-plus" and values["sharp"] in features.SHARP_FOR_NIS and "sharp" not in _VE_PROFILE_SETS.get(values["profile"], {}):
+        return "0.4"
+    return None
+
+
 def _ve_read(root):
-    data = common.read_json_file(os.path.join(root, "cognac-settings.json"), {})
-    return {k: data[k] if isinstance(data, dict) and data.get(k) in _VE_ALLOWED[k] else v
-            for k, v in _VE_DEFAULTS.items()}
+    """The settings a page shows: the file's values, the default for a key it does not hold (or holds wrongly)."""
+    return _ve_values(_ve_file(root)["raw"], _ve_declared(root))
 
 
-def _ve_settings(ctx, patch=None):
+def _ve_declared(root) -> list:
+    """The optional features the runtime package in `root` declares (cognac-features.json); [] without the file."""
+    return features.read_features(root)["features"]
+
+
+def _ve_context(ctx, root) -> dict:
+    """What a switch's availability depends on besides the runtime: the package's files, what its own launch script
+    handles, and the selected card."""
+    context = {"root": root, "class": None, "vendor": None, "script_keys": features.script_keys(_ve_script(root))}
+    hardware = ctx.module("hardware") if hasattr(ctx, "module") else None
+    selected = getattr(hardware, "adapter", None)
+    if callable(selected):
+        try:
+            card = selected(ctx) or {}
+        except Exception:   # another module's mistake: the card is then not known, and nothing is refused for it
+            traceback.print_exc()
+            card = {}
+        context.update({"class": card.get("class"), "vendor": card.get("vendor")})
+    return context
+
+
+def _ve_profiles(root) -> list:
+    return _ve_choices(root)["profile"]
+
+
+def _ve_optional(declared, current, context=None, choices=None) -> list:
+    """The optional switches as the pages draw them: each with its words, whether the active runtime has it and, when
+    not, the reason; each value likewise. All of them take effect at the next start."""
+    found = features.availability(declared, current, context)
+    rows = []
+    for row in features.OPTIONAL:
+        info = found[row["key"]]
+        names = features.VALUE_NAMES.get(row["key"], features.ON_OFF)
+        for value in row["values"]:         # a value the package's own script does not take (an older package)
+            if choices is not None and value not in choices[row["key"]] and info["values"][value] is None:
+                info["values"][value] = "Скрипт запуска этой сборки рантайма не принимает это значение."
+        rows.append({"key": row["key"], "label": row["label"], "hint": row["hint"], "group": row["group"],
+                     "group_name": features.GROUP_NAMES[row["group"]], "kind": row["kind"],
+                     "to": row["env"] or (row["option"] and f"{row['option']} = …") or "; ".join(row["lines"]),
+                     "default": row["default"], "experimental": row["experimental"], "with": row["with_key"] or None,
+                     "number": list(row["number"]) if row["number"] else None,
+                     "toggle": len(row["values"]) == 2 and set(row["values"]) <= {"0", "1", "off", "on"},
+                     "on_value": next((v for v in row["values"] if v in ("1", "on")), None),
+                     "off_value": next((v for v in row["values"] if v in ("0", "off")), None),
+                     "available": info["available"], "reason": info["reason"], "blocked": info.get("blocked"),
+                     "note": info.get("note"),
+                     "values": [{"value": v, "label": names.get(v, v), "reason": info["values"][v]} for v in row["values"]],
+                     "restart": True})
+    return rows
+
+
+def _ve_optional_values(declared, context, key) -> list:
+    """The values of an optional switch the active runtime takes now ([] when it does not have the switch)."""
+    info = features.availability(declared, {}, context)[key]
+    return [value for value, reason in info["values"].items() if info["available"] and reason is None]
+
+
+def _ve_settings(ctx, patch=None, force=False):
+    """The Cognac package's settings (cognac-settings.json), read; with `patch` changed first. `force`: the launcher's
+    own tests of the write path in an isolated folder (never a page's request)."""
+    rec = active(ctx)
+    if not rec or rec.get("adapter") != "cognac-package":
+        if patch is not None:
+            raise ApiError("Сначала выберите Cognac.", status=409)
+        return {"active": False}
+    root = rec["path"]
+    context = _ve_context(ctx, root)
     with _lock:
-        rec = active(ctx)
-        if not rec or rec.get("adapter") != "cognac-package":
-            if patch is not None:
-                raise ApiError("Сначала выберите Cognac.", status=409)
-            return {"active": False}
-        root = rec["path"]
-        current = _ve_read(root)
-        choices = _VE_ALLOWED
-        if not os.path.isfile(os.path.join(root, "tools", "presets", "settings-metro.ini")):
-            choices = {**_VE_ALLOWED, "profile": [p for p in _VE_ALLOWED["profile"] if p != "metro"]}
+        file = _ve_file(root)
+        declared_file = features.read_features(root)
+        declared = declared_file["features"]
+        current = _ve_values(file["raw"], declared)
+        choices = _ve_choices(root)
         if patch is not None:
             if rec.get("status") == "unsupported":
                 raise ApiError("Проверьте папку сборки.",status=409)
-            if not ctx.can_run or ctx.isolated:
+            if (not ctx.can_run or ctx.isolated) and not force:
                 raise ApiError("В режиме просмотра изменения отключены.", status=409)
             if not isinstance(patch, dict) or any(k not in choices or v not in choices[k] for k,v in patch.items()):
                 raise ApiError("Проверьте значения настроек.", status=400)
             if not CognacRuntime().detect(root):
                 raise ApiError("Пакет Cognac не найден.", status=409)
-            if patch.get("profile") in _VE_PROFILE_SETS and patch.get("profile") != current.get("profile"):
-                current.update({k: v for k, v in _VE_PROFILE_SETS[patch["profile"]].items() if k not in patch})
+            if file["state"] == "unreadable":
+                # A file the launcher cannot read is never replaced by its defaults behind the player's back.
+                raise ApiError(f"{SETTINGS_FILE} не читается ({file['why']}): лаунчер не заменяет файл, который не смог "
+                               "прочитать. Исправьте его или сбросьте кнопкой «Сбросить файл настроек».", status=409,
+                               file=file["path"])
+            before = features.problems(current, declared, context)
+            previous = current["profile"]
+            if patch.get("profile") in _VE_PROFILE_SETS and patch.get("profile") != previous:
+                current.update({k: v for k, v in _VE_PROFILE_SETS[patch["profile"]].items()
+                                if k not in patch and v in choices[k]})
+            if "profile" in patch and patch["profile"] != previous:
+                # A profile's extras (Metro+: the new picture rows) come on with it, as far as the active runtime
+                # declares them, and go off again when it is left; each stays a switch of its own afterwards.
+                extras = features.profile_extras(patch["profile"], declared, previous)
+                current.update({k: v for k, v in extras.items() if k not in patch})
             current.update(patch)
+            if "profile" in patch and patch["profile"] != previous and "sharp" not in patch:
+                sharp = _ve_profile_sharp(current, choices, previous)
+                if sharp is not None:
+                    current["sharp"] = sharp
             if patch.get("tearing") == "1" and "vsync" not in patch:
                 current["vsync"] = "0"
             if current["vsync"] == "1":
                 current["tearing"] = "0"
             if current["fg"] != "off" and current["upscaler"] == "off":
                 current["fg"] = "off"
-            common.write_json_file(os.path.join(root, "cognac-settings.json"), current)
+            # Nothing the active runtime does not declare, and no forbidden pairing (Frame Warp with FSR frame
+            # generation), is ever written: the reason is said and the file stays as it was.
+            new = [text for text in features.problems(current, declared, context) if text not in before]
+            if new:
+                raise ApiError(" ".join(new), status=409, problems=new)
+            # What the file holds besides: keys this launcher does not know, and values it does not list (a hand
+            # edit), stay as they are until the player changes that very key. Nothing is replaced silently.
+            kept = {k: v for k, v in file["refused"].items() if k not in patch}
+            common.write_json_file(file["path"], {**file["extra"], **_ve_kept(current, declared), **kept})
+            file = _ve_file(root)
+            current = _ve_values(file["raw"], declared)
+        refused = [{"key": k, "value": v if isinstance(v, (str, int, float, bool)) or v is None else str(v)[:80],
+                    "default": _VE_DEFAULTS[k], "newer": k in file["newer"]} for k, v in file["refused"].items()]
+        notes = {}
+        if "metro-plus" in choices["profile"]:
+            missing = features.profile_missing("metro-plus", declared)
+            notes["metro-plus"] = features.METRO_PLUS_NOTE + (
+                " Активный рантайм не объявляет: " + ", ".join(missing) + " — эти строки он пропустит." if missing else "")
         return {"active":True, "values":current, "defaults":_VE_DEFAULTS, "choices":choices,
-                "game":ctx.game_dir(), "root":root}
+                "game":ctx.game_dir(), "root":root, "features": declared,
+                "features_file": {"state": declared_file["state"], "label": declared_file["label"],
+                                  "experimental": declared_file["experimental"]},
+                "optional": _ve_optional(declared, current, context, choices),
+                "problems": features.problems(current, declared, context),
+                # Two sharpening filters, two scales: said under the sharpness row; and the value to OFFER (a
+                # button, never a silent change) when the number held was made for the other filter.
+                "sharp_note": features.SHARP_NOTE if "rcas" in _ve_optional_values(declared, context, "upscaler_sharpener") else None,
+                "sharp_offer": features.sharp_offer(current, choices["sharp"]),
+                "experimental_on": [key for key in features.EXPERIMENTAL_MAIN if features.on(current, key)],
+                "file": {"state": file["state"], "why": file["why"], "refused": refused, "name": SETTINGS_FILE},
+                "profile_notes": notes, "base_keys": list(_VE_BASE_KEYS)}
+
+
+def _ve_reset(ctx, body):
+    """A settings file the launcher cannot read, put aside and written anew from the defaults: only when asked, only
+    with `confirm`, and the unreadable file stays beside it as cognac-settings.json.unreadable-<time>."""
+    if body.get("confirm") is not True:
+        raise ApiError("Сброс файла настроек не подтверждён.", status=400)
+    rec = active(ctx)
+    if not rec or rec.get("adapter") != "cognac-package":
+        raise ApiError("Сначала выберите Cognac.", status=409)
+    if not ctx.can_run or ctx.isolated:
+        raise ApiError("В режиме просмотра изменения отключены.", status=409)
+    ctx.require_no_game("сбросить файл настроек")
+    with _lock:
+        file = _ve_file(rec["path"])
+        if file["state"] == "ok":
+            raise ApiError(f"{SETTINGS_FILE} читается: сбрасывать нечего. Значения меняются на странице «Графика».",
+                           status=409)
+        aside = None
+        if file["state"] == "unreadable":
+            aside = file["path"] + time.strftime(".unreadable-%Y%m%d-%H%M%S")
+            os.replace(file["path"], aside)
+        common.write_json_file(file["path"], {key: _VE_DEFAULTS[key] for key in _VE_BASE_KEYS})
+    answer = _ve_settings(ctx)
+    answer["kept"] = aside
+    return answer
+
+
+SAFE_FILE = "safe-start"        # <settings folder>\\safe-start.json: a start that failed with an experimental feature on
+FAILED_VERDICTS = ("not-started", "crashed", "fatal-log", "no-frame")
+
+
+def safe_offer(ctx) -> dict | None:
+    """«Безопасный запуск» offered by itself: {when, features [labels], text} after a start of this launcher that
+    failed (did not start, crashed, ended on a fatal log line, showed no frame; never one the player stopped) while
+    an experimental feature was passed to it. Kept in safe-start.json, so it is still offered after the launcher was
+    closed; taken back by the next start that goes well, by a safe start, and when the features are switched off."""
+    runner = ctx.module("runner") if hasattr(ctx, "module") else None
+    supervisor = getattr(runner, "SUP", None)
+    snap = None
+    try:
+        snap = supervisor.snapshot() if supervisor is not None else None
+    except Exception:   # the runner's own state: without it only what was kept is known
+        traceback.print_exc()
+    kept = ctx.read_json(SAFE_FILE, {})
+    kept = kept if isinstance(kept, dict) and kept.get("features") else None
+    if snap and not snap.get("busy") and snap.get("kind") == "play" and snap.get("settled"):
+        describe = snap.get("describe") if isinstance(snap.get("describe"), dict) else {}
+        experimental = [key for key in describe.get("experimental") or [] if key in features.ROWS]
+        failed = (snap.get("tone") == "bad" or snap.get("verdict") in FAILED_VERDICTS) and not snap.get("stop")
+        when = snap.get("ended_at")
+        if experimental and not describe.get("safe") and failed:
+            fresh = {"when": when, "keys": experimental, "features": [features.ROWS[key]["label"] for key in experimental],
+                     "text": str(common.localize(snap.get("verdict_text") or "")) or "Запуск не удался."}
+            if not kept or kept.get("when") != when:
+                ctx.write_json(SAFE_FILE, fresh)
+            kept = fresh
+        elif kept and (kept.get("when") or 0) < (when or 0):
+            ctx.write_json(SAFE_FILE, {})       # a later start that went well, or a safe one: the offer is spent
+            kept = None
+    if kept:
+        rec = active(ctx)
+        if rec and rec.get("adapter") == "cognac-package":
+            current = _ve_read(rec["path"])
+            if not any(features.on(current, key) for key in kept.get("keys") or []):
+                ctx.write_json(SAFE_FILE, {})   # the features were switched off since
+                return None
+        return {"when": kept.get("when"), "features": kept.get("features") or [],
+                "text": "Последний запуск с функциями «" + "», «".join(kept.get("features") or []) + "» не удался: "
+                        + str(kept.get("text") or "")}
+    return None
+
+
+def notices(ctx) -> dict:
+    """GET /api/runtimes/notices: what a page must say prominently: {alerts (backend/machine.py alerts: a chosen
+    upscaler whose library is missing or did not pass its check, before a start; a last run whose upscaler did not
+    work, after it), safe_offer}. The shell shows them on every page."""
+    hardware = ctx.module("hardware") if hasattr(ctx, "module") else None
+    found = []
+    rec = active(ctx)
+    if hardware is not None and hasattr(hardware, "pc") and rec and rec.get("adapter") == "cognac-package":
+        try:
+            found = hardware.pc(ctx).get("alerts") or []
+        except Exception:   # another module's mistake must not take every page's banner row with it
+            traceback.print_exc()
+    return {"alerts": found, "safe_offer": safe_offer(ctx)}
+
+
+def _ve_library(ctx, root, key, rel) -> str:
+    """"ok" | "missing" | "changed": a component's files by the components module's own check (SHA-256 against the
+    pinned list, remembered per file state); by the file's presence alone when that module did not load."""
+    if not os.path.isfile(os.path.join(root, "bin", *rel)):
+        return "missing"
+    components = ctx.module("components") if hasattr(ctx, "module") else None
+    inspect_one = getattr(components, "inspect", None)
+    if callable(inspect_one):
+        try:
+            import pathlib
+            found = inspect_one(pathlib.Path(root) / "bin", key)
+            return "ok" if found.get("ok") else ("missing" if found.get("missing") and not found.get("changed") else "changed")
+        except Exception:   # the check itself failed: the file is there, and that is all that is known
+            traceback.print_exc()
+    return "ok"
+
+
+def cognac_info(ctx) -> dict:
+    """What the active Cognac runtime has, for backend/machine.py (the capability checks, the alerts and the
+    recommendation): {active, root, cache, name, label, experimental, version, features (declared), features_file,
+    upscalers, profiles, outputs, fg, choices, files {dlss, fsr, xess, streamline}, files_state {dlss, fsr}, reflex
+    (the value a start gives: the switch, else the active profile's options file), values, settings_file}.
+    {"active": False} when the active runtime is not a Cognac package. Reads files only."""
+    rec = active(ctx)
+    if not rec or rec.get("adapter") != "cognac-package":
+        return {"active": False}
+    root = rec["path"]
+    file = _ve_file(root)
+    declared_file = features.read_features(root)
+    declared = declared_file["features"]
+    current = _ve_values(file["raw"], declared)
+    base = _ve_choices(root)
+    profiles = base["profile"]
+    allowed = {key: [v for v in values if v in base[key]] or [features.ROWS[key]["default"]]
+               for key, values in features.choices(declared).items()}
+    choices = {**base, **allowed}
+
+    def there(*rel):
+        return os.path.isfile(os.path.join(root, "bin", *rel))
+
+    reflex = None
+    try:
+        with open(os.path.join(root, "tools", "presets", features.preset_file(current)), encoding="utf-8",
+                  errors="replace") as f:
+            found = re.search(r"^\s*reflex\s*=\s*([a-z]+)", f.read(), re.M)
+            reflex = found.group(1) if found else None
+    except OSError:
+        pass
+    if "reflex" in declared and current.get("reflex", "preset") != "preset":
+        reflex = current["reflex"]
+    return {"active": True, "root": root, "cache": os.path.join(root, "cache"), "name": "Cognac",
+            "label": declared_file["label"] or "Cognac", "experimental": declared_file["experimental"],
+            "version": rec.get("version"), "features": declared, "features_file": declared_file["state"],
+            "upscalers": list(base["upscaler"]), "profiles": profiles, "outputs": list(base["output"]),
+            "fg": allowed["fg"], "choices": choices,
+            "files": {"dlss": there("dlss", "nvngx_dlss.dll"), "fsr": there("fsr", "amd_fidelityfx_loader_dx12.dll"),
+                      "xess": there("xess", "libxess.dll"), "streamline": there("streamline", "sl.interposer.dll")},
+            "files_state": {"dlss": _ve_library(ctx, root, "dlss", ("dlss", "nvngx_dlss.dll")),
+                            "fsr": _ve_library(ctx, root, "fsr", ("fsr", "amd_fidelityfx_loader_dx12.dll"))},
+            "reflex": reflex, "values": current, "settings_file": file["state"]}
 
 
 def _ve_check(ctx, refresh=False):
@@ -1412,17 +1777,24 @@ def _ve_check(ctx, refresh=False):
     checks = []
     def add(label, detail, good):
         checks.append({"label":label, "text":detail, "state":"ok" if good else "note" if good is None else "warn"})
+    # The card, its memory, the driver and the recommendation: the one account of this PC (hardware.pc, made by
+    # backend/machine.py), the same every page shows. Never the card's name alone, never a profile of another card.
     hardware = ctx.module("hardware")
     facts = (hardware.facts(ctx) or {}) if hardware else {}
-    caps = ((hardware.refresh_capabilities(ctx) if refresh else hardware.capabilities(ctx)) or {}) if hardware else {}
-    if hardware and not caps and not refresh:
-        caps = hardware.refresh_capabilities(ctx) or {}
-    gpu = caps.get("gpu") or {}
-    ram = facts.get("ram_gb")
-    vram = gpu.get("vram_gb") or facts.get("vram_gb")
-    add("Видеокарта", f"{gpu.get('name') or facts.get('gpu') or 'Нет данных'} · {vram or '—'} ГБ VRAM",
-        vram >= 8 if vram else None)
-    driver = gpu.get("driver") or caps.get("nvml_driver")
+    pc = hardware.pc(ctx, refresh=refresh) if hardware and hasattr(hardware, "pc") else {}
+    gpu = pc.get("adapter") or {}
+    ram = (pc.get("ram") or {}).get("total_gb") or facts.get("ram_gb")
+    vram = gpu.get("vram_gb")
+    shared = gpu.get("shared_mb")
+    add("Видеокарта", (f"{gpu['name']} · {gpu['kind_name']} · {vram if vram is not None else '—'} ГБ собственной памяти"
+                       + (f" · общая память {round(shared / 1024, 1)} ГБ (не видеопамять)" if shared else "")) if gpu
+        else "Нет данных", (vram >= 8 if vram is not None else None) if gpu.get("kind") != "integrated" else False)
+    used = pc.get("used") or {}
+    add("Адаптер последнего запуска", (used["name"] + (" · совпадает с выбранным" if gpu.get("id") in (used.get("matches") or [])
+                                                        else " · не тот, для которого идёт расчёт"))
+        if used.get("known") else "неизвестно · " + str(used.get("why") or "запустите игру"),
+        (gpu.get("id") in (used.get("matches") or [])) if used.get("known") else None)
+    driver = gpu.get("driver")
     add("Драйвер видеокарты", f"Версия {driver}" if driver else "Версия не определена", True if driver else None)
     page = facts.get("page_mode")
     add("Файл подкачки Windows", {"auto":"Размер выбирает Windows", "system":"Системный размер",
@@ -1442,6 +1814,17 @@ def _ve_check(ctx, refresh=False):
     missing = [v for v in ("bin/Cognac.exe","bin/launch.ps1","bin/D3D12/D3D12Core.dll",
         "tools/presets/settings-city-v2.ini","tools/presets/settings-city-clear.ini","cognac-settings.json") if not (root/v).is_file()]
     add("Cognac", "Не найдены " + ", ".join(missing) if missing else "EXE, Direct3D 12 и профили на месте", not missing)
+    file = info["file"]
+    if file["state"] == "unreadable":
+        add("Файл настроек", f"{file['name']} не читается ({file['why']}): запуск остановится. Лаунчер файл не заменяет.", False)
+    elif file["refused"]:
+        add("Файл настроек", "Значения не из списка: " + ", ".join(f"{r['key']}={r['value']}" for r in file["refused"])
+            + " — запуск с ними остановится; выберите значение на странице «Графика».", False)
+    declared_state = info["features_file"]["state"]
+    add("Возможности рантайма", {"ok": "cognac-features.json: " + (", ".join(info["features"]) or "список пуст"),
+                                  "missing": "Файла cognac-features.json нет: дополнительные функции выключены",
+                                  "broken": "cognac-features.json не читается: дополнительные функции выключены"}[declared_state],
+        True if declared_state == "ok" else None if declared_state == "missing" else False)
     manifest = common.read_json_file(str(root/"tools/cognac-shaders.json"), {})
     if not isinstance(manifest, dict): manifest = {}
     matched = 0
@@ -1458,6 +1841,11 @@ def _ve_check(ctx, refresh=False):
     ready = all((cache/name).is_file() and (cache/name).stat().st_size>0 for name in ("created-pipelines.bin","created-shaders.bin"))
     add("Кэш пайплайнов", ("Индексы на месте" if ready else "Прогрейте кэш на вкладке «Шейдеры»") +
         (" · прогрев при запуске включён" if info["values"]["warm"]=="1" else " · прогрев выключен"),ready)
+    for row in pc.get("checks") or []:
+        if row["id"] in ("d3d12", "dlss", "fsr", "xess", "reflex", "fg"):
+            add(row["label"] + " в рантайме" if row["id"] != "d3d12" else row["label"],
+                row["state_text"] + " · " + row["text"],
+                True if row["state"] == "yes" else None)
     if gpu.get("vendor")=="nvidia":
         heap = None
         logs = [root/"logs/play.log",root/"logs/city-v2-validation/play.log"]
@@ -1478,26 +1866,55 @@ def _ve_check(ctx, refresh=False):
         not overlap if code==0 else None)
     free = round(shutil.disk_usage(root).free/2**30,1)
     add("Оперативная память и диск", f"{ram or '—'} ГБ ОЗУ · свободно {free} ГБ на диске кэша", free>=10 and ram>=15 if ram else None)
-    return {"active": True, "checks":checks, "recommended": {"console":"series-s","profile":"clear","cap":"60",
-        "output":"1920x1080","scale":"0.667","fg":"off","warm":"1","upscaler":"dlss","af":"16x","mips":"2048"}
-        if gpu.get("vendor")=="nvidia" and vram and vram>=11 and "3060" in str(gpu.get("name")) else {}}
+    # The recommendation is the one of this PC's account: for the selected adapter, by its class and its own
+    # memory, with its own label ("Рекомендуется для RTX 4060 · 8 ГБ"), and for the output the settings hold NOW
+    # (until 2026-12-15 a button "Профиль RTX 3060" wrote 1920x1080 for any card); an unknown adapter gets the
+    # general conservative values and is asked to name its configuration.
+    advice = pc.get("recommendation") or {}
+    values = {k: v for k, v in (advice.get("values") or {}).items()
+              if k in info["choices"] and v in info["choices"][k]}
+    if values:
+        values["warm"] = "1"
+    names = {"profile": "Профиль графики", "console": "Профиль консоли", "output": "Разрешение", "scale": "Масштаб рендера",
+             "upscaler": "Масштабирование", "preset": "Модель DLSS", "sharp": "Резкость", "af": "Фильтрация текстур",
+             "fg": "Генерация кадров", "cap": "Лимит FPS", "mips": "Кэш текстур, МиБ", "warm": "Прогрев по индексу",
+             "texture_detail": "Детализация текстур"}
+    changes = [{"key": k, "label": names.get(k, k), "old": info["values"].get(k), "new": v}
+               for k, v in values.items() if info["values"].get(k) != v]
+    return {"active": True, "checks": checks, "recommended": {c["key"]: c["new"] for c in changes},
+            "recommendation": {key: advice.get(key) for key in (
+                "label", "basis", "measured", "summary", "reasons", "warnings", "prompt", "output_name", "model",
+                "vram_gb", "adapter")},
+            "changes": changes, "alerts": pc.get("alerts") or [],
+            "adapters": [{"id": a["id"], "name": a["name"], "kind_name": a["kind_name"], "vram_gb": a["vram_gb"]}
+                         for a in pc.get("adapters") or []],
+            "selected": pc.get("selected"), "fixture": pc.get("fixture")}
 
 
 class CognacRuntime:
-    """The bundled Cognac integration. The package owns its profiles, cache and saves."""
+    """The bundled Cognac integration. The package owns its profiles, cache and saves. Several such packages may
+    stand side by side (the project's own runtime, a new build to try, the experimental Cognac Next): each is its
+    folder, with its own cognac-settings.json, cache, data and logs, and says what it can do in
+    cognac-features.json."""
 
     id = "cognac-package"
     name = "Cognac"
     family = "cognac-engine"
     features = ("prepare", "process-mark")
+    safe_start = True                # command(..., safe=True): a start with the experimental features off
     EXE = os.path.join("bin", "Cognac.exe")
     SCRIPT = os.path.join("bin", "launch.ps1")
     PRESET = os.path.join("tools", "presets", "settings-city-v2.ini")
     MANIFEST = "cognac-runtime.json"
     BRAND = b"Cognac build"
 
+    def kind(self, record: dict):
+        """The package's own name where its cognac-features.json gives one ("Cognac Next"), else "Cognac"."""
+        return record.get("runtime_label") or self.name
+
     def detect(self, root):
-        # {"format": 1, "runtime": "Cognac"}, and from runtime 1.4.0.0 its "version" as well.
+        # {"format": 1, "runtime": "Cognac"}, and from runtime 1.4.0.0 its "version" as well. Nothing else: the
+        # released launchers take the file only so, and what a runtime can do is said in cognac-features.json.
         data = common.read_json_file(os.path.join(root, self.MANIFEST), None)
         if (not isinstance(data, dict) or data.get("format") != 1 or data.get("runtime") != "Cognac"
                 or set(data) - {"format", "runtime", "version"}
@@ -1513,8 +1930,19 @@ class CognacRuntime:
         notes = []
         if not self.detect(root):
             problems.append(_problem(Msg('The Cognac runtime manifest is missing or invalid.'), path=root))
-        if not problems and (check["prefix"] not in {"COGNAC", "LARP"} or not find_markers(exe, (self.BRAND,))[self.BRAND]):
+        declared = features.read_features(root)
+        branded = bool(find_markers(exe, (self.BRAND,))[self.BRAND]) if not problems else False
+        if not problems and check["prefix"] not in {"COGNAC", "LARP"}:
             problems.append(_problem(Msg('The executable is not a Cognac runtime build.'), path=exe))
+        elif not problems and not branded:
+            # A package that names itself in cognac-features.json (a label) is taken by that word and its command
+            # line: an experimental runtime built on another code base need not carry the build's mark.
+            if declared["state"] == "ok" and declared["label"]:
+                notes.append(tr('The executable does not carry the Cognac build mark: the package is taken by its cognac-features.json ("{0}").', declared["label"]))
+            else:
+                problems.append(_problem(Msg('The executable is not a Cognac runtime build.'), path=exe))
+        if declared["state"] == "broken":
+            notes.append(Msg('cognac-features.json does not read: no optional feature of this runtime is offered.'))
         for rel in (self.SCRIPT, self.PRESET):
             path = os.path.join(root, rel)
             if not os.path.isfile(path):
@@ -1524,31 +1952,68 @@ class CognacRuntime:
         identity.update(starter=self.SCRIPT, starters=[self.SCRIPT], settings_file=self.PRESET, exe_rel=self.EXE)
         record.update(exe=exe, prefix=check["prefix"], family=self.family, roles=check["roles"],
                       identity=identity, problems=problems, notes=notes,
-                      version=identity.get("version"), build="RTX 3060", sha256=identity.get("sha256"),
+                      version=identity.get("version"), build=self.build_name(root), sha256=identity.get("sha256"),
+                      runtime_features=declared["features"], runtime_label=declared["label"],
+                      experimental=declared["experimental"],
                       consoles={mode: {"file": self.SCRIPT} for mode in CONSOLES},
                       mapped=[Msg('Uses the Cognac profile and the package’s own cache, saves and logs.'),
                               Msg('Known pipelines are warmed automatically at startup. Prepare builds cached pipelines and exits.')],
                       limits=[])
         return record
 
-    def command(self, ctx, record, prepare):
+    def build_name(self, root):
+        """What the package is a build of, in its own words: BUILD.txt's first line ("Cognac v1.4.0.0 - City ..."),
+        else "City". Never a graphics card's name: the package is the same on every card."""
+        try:
+            with open(os.path.join(root, "BUILD.txt"), encoding="utf-8", errors="replace") as f:
+                line = f.readline().strip()
+        except OSError:
+            line = ""
+        found = re.search(r"-\s*(.+)$", line)
+        return (found.group(1).strip() if found else "City")[:60]
+
+    def command(self, ctx, record, prepare, safe=False, label=None):
+        """The start through the package's own bin\\launch.ps1, always in its profile mode (-CognacMode: the script
+        then reads cognac-settings.json itself and those settings win over user.env; without it a start would take
+        user.env as it is). `-Set` is added only for what that script would not do (backend/features.py set_words):
+        the optional variables an older script does not know, and a safe start (`safe`: COGNAC_SAFE_MODE=1 and the
+        experimental features off for this start; nothing is written). `label`: the session's name in logs\\runs
+        (letters, digits, _ . -)."""
         root = record["path"]
         script = os.path.join(root, self.SCRIPT)
         shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell",
                              "v1.0", "powershell.exe")
+        if label is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(label)):
+            raise ApiError("Метка сеанса: латинские буквы, цифры, _ . - (не больше 40).", status=400)
         args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                 "-GameDirectory", ctx.game_dir(), "-CognacMode", "clear", "-Launcher",
-                "-Label", "cognac-prewarm" if prepare else "cognac-play"]
-        cfg = _ve_read(root)
+                "-Label", label or ("cognac-prewarm" if prepare else "cognac-safe" if safe else "cognac-play")]
+        file = _ve_file(root)
+        raw = dict(file["raw"])                 # the file's own content: what the script will read
+        declared = _ve_declared(root)
+        cfg = _ve_values(raw, declared)
         if cfg["console"] == "series-s":
             args.append("-SeriesS")
         if prepare:
             args.append("-WarmCache")
+        script_text = _ve_script(root)
+        if safe and features.script_safe(script_text):
+            args.append("-SafeMode")            # the script leaves the experimental rows out itself, lines too
+        words, notes = features.set_words(raw, declared, script_text, safe=bool(safe), root=root)
+        if words:
+            args += ["-Set", ",".join(words)]
+        expected = features.predict(raw, declared, bool(safe), root)
+        passed = expected["env"]
+        experimental = features.experimental_on(expected)
+        multiplier = passed.get("COGNAC_FRAME_GENERATION", "off")
         describe = {"profile_id": "cognac-" + cfg["profile"], "profile_name": "Cognac " + cfg["profile"].title(),
                     "console": cfg["console"], "upscaler": cfg["upscaler"], "output": cfg["output"],
-                    "render_scale": float(cfg["scale"]), "anisotropy": cfg["af"], "frame_gen": int(cfg["fg"] != "off")}
-        return {"argv": args, "cwd": root, "env": {}, "dropped": [], "notes": [], "starter": self.SCRIPT,
-                "describe": describe}
+                    "render_scale": float(cfg["scale"]), "anisotropy": cfg["af"],
+                    "frame_gen": int(multiplier[:-1]) if multiplier != "off" else 0,
+                    "frame_generator": passed.get("COGNAC_FRAME_GENERATOR"),
+                    "fps_cap": int(cfg["cap"]), "experimental": experimental, "safe": bool(safe)}
+        return {"argv": args, "cwd": root, "env": {}, "dropped": [], "notes": notes,
+                "starter": self.SCRIPT, "describe": describe, "set": words, "expected": expected}
 
 
 def _package_runtime(root: str):
@@ -1961,18 +2426,27 @@ def apply(ctx) -> None:
 
 
 def own_places(ctx) -> list[tuple[str, str]]:
-    """The launcher's own places a runtime may be in: (path, source)."""
+    """The launcher's own places a runtime may be in: (path, source). `runtime` beside the launcher is the stable
+    package and comes first; `runtime-next` beside it is the experimental one (Cognac Next), listed with it and
+    never chosen by itself while the first can start the game."""
     app_root = getattr(ctx, "app_root", None) or ctx.repo
-    places = [(os.path.join(app_root, "runtime"), "bundled")]
+    places = [(os.path.join(app_root, "runtime"), "bundled"), (os.path.join(app_root, "runtime-next"), "bundled")]
     if os.path.isfile(os.path.join(app_root, LeonidaScript.SCRIPT)):
         places.append((app_root, "checkout"))
     return places
 
 
 def discover_own(ctx) -> None:
-    """At start: the runtimes in the launcher's own places, remembered (nothing else is looked at)."""
+    """At start: the runtimes in the launcher's own places, remembered (nothing else is looked at). Both packages
+    beside the launcher are listed side by side. Which one is active is the player's: while none is chosen yet the
+    first place's (`runtime`) becomes it, and a choice made (kept in the settings folder's runtimes.json) is never
+    changed here, whichever folder appears or is updated later. `runtime-next` counts only as a Cognac package
+    (its cognac-runtime.json): in a source checkout that name is Cognac Next's source tree, whose build output is
+    not a runtime to list."""
     for path, source in own_places(ctx):
         if not os.path.exists(path):
+            continue
+        if os.path.basename(path) == "runtime-next" and not CognacRuntime().detect(path):
             continue
         records = identify_folder_or_below(path)
         if records:
@@ -2002,7 +2476,14 @@ def view(record: dict, active_id: str | None) -> dict:
             "mapped": record.get("mapped") or [], "notes": record.get("notes") or [],
             "problems": record.get("problems") or [],
             "limits": record.get("limits") or [], "source": record.get("source"), "checked": record.get("checked"),
-            "active": record["id"] == active_id, "features": list(adapter.features) if adapter else []}
+            "active": record["id"] == active_id, "features": list(adapter.features) if adapter else [],
+            # What a Cognac package says of itself in cognac-features.json: its optional features, and whether it
+            # is an experimental runtime (the chooser marks it «экспериментальный»). Its data and caches are its own.
+            "runtime_features": record.get("runtime_features") or [], "experimental": bool(record.get("experimental")),
+            "own_data": (os.path.join(record["path"], "data") if record.get("adapter") == "cognac-package"
+                         and record.get("path") else None),
+            "own_cache": (os.path.join(record["path"], "cache") if record.get("adapter") == "cognac-package"
+                          and record.get("path") else None)}
 
 
 def _checked_as() -> str:
@@ -2103,6 +2584,22 @@ def preflight(ctx, prepare: bool = False) -> list[dict]:
         elif prepare and "prepare" not in adapter_of(fresh["adapter"]).features:
             out.append({"stage": "runtime", "path": None, "fix": Msg('Choose a Leonida runtime with its launch script for shader preparation.'),
                         "text": Msg('This runtime cannot prepare shaders ahead: it builds them while the game runs.')})
+        elif fresh.get("adapter") == "cognac-package":
+            # The package's script stops at a settings file it cannot read, and at a value it does not list: said
+            # here, before the start, with the key. The launcher replaces neither by itself.
+            file = _ve_file(fresh["path"])
+            if file["state"] == "unreadable":
+                out.append({"stage": "runtime", "path": file["path"],
+                            "text": f"{SETTINGS_FILE} не читается ({file['why']}).",
+                            "fix": "Исправьте файл или сбросьте его на странице «Графика» (кнопка «Сбросить файл настроек»)."})
+            elif file["refused"]:
+                out.append({"stage": "runtime", "path": file["path"],
+                            "text": f"{SETTINGS_FILE}: значения не из списка: "
+                                    + ", ".join(f"{k}={v}" for k, v in file["refused"].items()) + "."
+                                    + (" Эта сборка рантайма не принимает: " + ", ".join(file["newer"])
+                                       + " (значения более новой сборки): её скрипт запуска остановится на них."
+                                       if file["newer"] else ""),
+                            "fix": "Выберите значение этих настроек на странице «Графика»: лаунчер не меняет их сам."})
     game = ctx.game_dir()
     if not game:
         out.append({"stage": "game", "text": Msg('The game folder is not selected.'),
@@ -2139,10 +2636,13 @@ def preflight_notes(ctx) -> list[dict]:
     return out
 
 
-def launch_plan(ctx, prepare: bool = False) -> dict:
+def launch_plan(ctx, prepare: bool = False, safe: bool = False, label: str | None = None) -> dict:
     """The command of a start through the active runtime: {argv, cwd, env, adapter, runtime, dropped, notes}; in
     `env` a None value is a variable taken out of the inherited environment (as the package's starter clears it).
-    ApiError (409) naming the stage when something stops it."""
+    `safe`: "Безопасный запуск", the experimental features off for this one start (the Cognac package's adapter
+    takes it; for any other runtime it changes nothing, and a note says so). `label`: the name of the session in
+    the runtime's logs\\runs (a Cognac package; «Сравнить A/B» gives each of its two starts one). ApiError (409)
+    naming the stage when something stops it."""
     problems = preflight(ctx, prepare)
     if problems:
         first = problems[0]
@@ -2152,7 +2652,13 @@ def launch_plan(ctx, prepare: bool = False) -> dict:
         raise ApiError(text, status=409, stage=first["stage"], problems=problems)
     record = active(ctx)
     adapter = adapter_of(record["adapter"])
-    plan = adapter.command(ctx, record, prepare)
+    if getattr(adapter, "safe_start", False):
+        plan = adapter.command(ctx, record, prepare, safe=bool(safe), label=label)
+    else:
+        plan = adapter.command(ctx, record, prepare)
+        if safe:
+            plan["notes"] = list(plan.get("notes") or []) + [
+                "Безопасный запуск: у этого рантайма нет экспериментальных функций лаунчера, запуск обычный."]
     notes = [str(common.localize(n["text"])) for n in preflight_notes(ctx)] + list(plan.get("notes") or [])
     plan.update(adapter=adapter.id, runtime=view(record, record["id"]), notes=notes)
     if not os.path.isdir(plan["cwd"]):
@@ -2289,7 +2795,9 @@ def routes(ctx) -> dict:
     return {
         ("GET", "/api/runtimes/cognac"): lambda q: _ve_settings(ctx),
         ("POST", "/api/runtimes/cognac"): lambda body: _ve_settings(ctx, body),
+        ("POST", "/api/runtimes/cognac/reset"): lambda body: _ve_reset(ctx, body),
         ("GET", "/api/runtimes/pc"): lambda q: _ve_check(ctx, q.get("refresh") == "1"),
+        ("GET", "/api/runtimes/notices"): lambda _query: notices(ctx),
         ("GET", "/api/runtimes/list"): lambda _query: listing(ctx),
         ("GET", "/api/runtimes/preflight"): lambda query: {"problems": preflight(ctx, query.get("prepare") == "1"),
                                                           "notes": preflight_notes(ctx)},

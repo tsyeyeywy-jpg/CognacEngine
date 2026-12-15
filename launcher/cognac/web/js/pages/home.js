@@ -610,7 +610,7 @@ export default {
       const toSettings = () => ui.button({ label: t("Settings"), icon: "settings", size: "s", onClick: () => ctx.go("settings") });
       if (runtimes && !runtime) {
         items.push(ui.banner({ kind: "warn", title: t("No runtime is selected"),
-          text: t("Settings → Runtime: add the folder or executable of a Leonida or VIctory runtime, or scan for one."),
+          text: t("Settings → Runtime: add the folder of a Cognac package (or its Cognac.exe), or scan for one."),
           actions: toSettings() }));
       } else if (runtime && runtime.status === "unsupported") {
         items.push(ui.banner({ kind: "bad", title: t`The runtime cannot start the game: ${runtime.label}`,

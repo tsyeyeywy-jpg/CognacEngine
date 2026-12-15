@@ -22,6 +22,11 @@ not held, and a lock held open names no pid unless that pid lives (nor one past 
 lists the book, the lists, static-samplers.txt, the ledgers or the lock; host-pipelines.bin, .meta.json, .names and
 .bak move together, in a clean-up and in the quarantine, stay together when one of them cannot be moved, and a
 library that could not be put back whole is reported split, with where its files are.
+
+With a Cognac package active (a made-up one in the temp folder): the folders, logs, cache, libraries and sizes are the
+package's own, its cache is counted and never judged or cleaned, the build card names the package and the sources, a
+build is runtime-src\\build-city.ps1 (previewed, or a stand-in), and the other project's commands are refused with the
+page to go to.
 """
 from __future__ import annotations
 
@@ -618,6 +623,8 @@ class GuardTests(Base):
                 return getattr(real_subprocess, name)
 
         write(m.build_script(self.ctx), b"# the build script of a Leonida checkout\n")
+        write(os.path.join(self.repo, "runtime-src", "build-city.ps1"), b"# Cognac's build script\n")
+        write(os.path.join(self.repo, "runtime-src", "Cargo.toml"), b"[workspace]\n")
         m.subprocess = NoProcesses()
         try:
             for action in m.SPAWNING:
@@ -645,7 +652,7 @@ class GuardTests(Base):
         self.assertEqual(answer["delegated"], "runner")
 
     def test_unconfirmed_commands_are_refused(self):
-        for action in ("build", "build-play", "get-dlss"):
+        for action in (*m.BUILDS, "get-dlss"):
             with self.assertRaises(ApiError):
                 m.run_action(self.ctx, {"action": action})
 
@@ -1114,6 +1121,208 @@ class LibraryTogetherTests(ShaderCenterBase):
             self.assertTrue(os.path.isfile(os.path.join(result["target"], "pipelines", os.path.basename(path))), path)
         for path in previous:           # another library, whole and not broken: it stays
             self.assertTrue(os.path.isfile(path), path)
+
+
+class PackageTests(Base):
+    """A Cognac package as the active runtime: its own folders, logs, cache, libraries and sizes, its build card, and the
+    other project's commands refused."""
+
+    VERSION = "1.5.0.0"
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "Cognac package")
+        now = time.time()
+        for name, data in (("bin/Cognac.exe", b"E" * 100), ("bin/launch.ps1", b"#" * 10),
+                           ("bin/dlss/nvngx_dlss.dll", b"N" * 50), ("bin/fsr/amd_fidelityfx_loader_dx12.dll", b"A" * 5),
+                           ("data/7952987A/saves/0009/c/Player~1/v1/manifest", b"M" * 7), ("data/stalls.log", b"s" * 3),
+                           ("data/save-backups/20261215.zip", b"Z" * 11), ("mods/Trainer.asi", b"T" * 13),
+                           ("mods/readme.txt", b"r"), ("backup/runtime-1.4.0.0-x/bin/Cognac.exe", b"O" * 17)):
+            write(os.path.join(self.root, *name.split("/")), data)
+        write(self.place("cache", "shaders", "a.dxil"), b"c" * 20, now - 99999)
+        write(self.place("cache", "pipelines", "left.tmp"), b"", now - 99999)      # (no verdict on Cognac's cache)
+        write(self.place("cache", "dstorage", "d"), b"d" * 4, now - 99999)
+        write(self.place("logs", "play.log"), b"2026-12-15T00:00:01Z ERROR larp: something\n", now)
+        write(self.place("logs", "prewarm.log"), b"warm\n", now - 50)
+        write(self.place("logs", "frames.csv"), b"x")
+        for name, code, age in (("2026-12-14_10-00-00_city", "0", 200), ("2026-12-15_10-00-00_city-2", "-1073741819", 100)):
+            write(self.place("logs", "runs", name, "play.log"), name.encode("ascii") + b"\n", now - age)
+            write(self.place("logs", "runs", name, "run.txt"), f"label    city\nexit     {code}\n".encode("ascii"))
+        write(self.place("logs", "runs", "2026-12-13_10-00-00_cut", "play.log"), b"cut off\n", now - 300)
+        self.record = {"id": "p1", "adapter": "cognac-package", "path": self.root, "version": "v" + self.VERSION,
+                       "exe": self.place("bin", "Cognac.exe"), "build": "City", "status": "supported"}
+        self.runtimes = types.SimpleNamespace(
+            active=lambda ctx: self.record, notices=lambda ctx: {"alerts": [{"id": "x", "text": "Upscaler not found."}]},
+            _ve_read=lambda root: {"profile": "metro", "output": "2560x1440"},
+            launch_plan=lambda ctx: {"argv": ["powershell", "-File", self.place("bin", "launch.ps1"), "-CognacMode", "clear"]})
+        self.ctx.modules["runtimes"] = self.runtimes
+
+    def place(self, *parts: str) -> str:
+        return os.path.join(self.root, *parts)
+
+    def sources(self) -> str:
+        folder = os.path.join(self.repo, "runtime-src")
+        write(os.path.join(folder, "Cargo.toml"), b"[workspace]\n")
+        return write(os.path.join(folder, "build-city.ps1"), b"$env:COGNAC_BUILD = 'v1.6.0.0-city'\nexit 0\n")
+
+    def test_the_folders_are_the_packages(self):
+        known = m.folders(self.ctx)
+        self.assertEqual(known["runtime"]["path"], self.root)
+        self.assertEqual(known["saves"]["path"], self.place("data", "7952987A", "saves"))
+        self.assertEqual(known["save_backups"]["path"], self.place("data", "save-backups"))
+        self.assertEqual(known["cache"]["path"], self.place("cache"))
+        self.assertEqual(known["logs"]["path"], self.place("logs"))
+        self.assertNotIn("Leonida", "".join(entry["path"] for entry in known.values()))
+        self.assertEqual(m.open_thing(self.ctx, {"what": "logs"})["would_open"], self.place("logs"))
+        # What another runtime left on the PC is named only where it is.
+        self.assertFalse({"other_data", "other_logs", "captures"} & set(known))
+        os.makedirs(self.core.logs_dir())
+        self.assertEqual(m.folders(self.ctx)["other_logs"]["path"], self.core.logs_dir())
+
+    def test_the_logs_are_the_packages(self):
+        self.ctx.write_json("runs", [{"when": 1, "verdict": "ok", "tone": "ok", "log_path": self.place("logs", "play.log")}])
+        listed = m.logs_list(self.ctx, {})
+        self.assertTrue(listed["package"])
+        self.assertEqual(listed["folder"], self.place("logs"))
+        self.assertEqual([row["id"] for row in listed["logs"]],
+                         ["play.log", "prewarm.log", "runs/2026-12-15_10-00-00_city-2", "runs/2026-12-14_10-00-00_city",
+                          "runs/2026-12-13_10-00-00_cut"])
+        by_id = {row["id"]: row for row in listed["logs"]}
+        self.assertEqual(by_id["play.log"]["run"]["verdict"], "ok")
+        self.assertEqual(by_id["runs/2026-12-14_10-00-00_city"]["run"]["tone"], "ok")
+        self.assertEqual(by_id["runs/2026-12-15_10-00-00_city-2"]["run"]["tone"], "bad")
+        self.assertIsNone(by_id["runs/2026-12-13_10-00-00_cut"]["run"], "no run.txt: how it ended is not known")
+        self.assertTrue(by_id["runs/2026-12-14_10-00-00_city"]["kept"])
+        tail = m.logs_tail(self.ctx, {"id": "runs/2026-12-14_10-00-00_city"})
+        self.assertEqual(tail["lines"], ["2026-12-14_10-00-00_city"])
+        self.assertIn("ERROR", m.logs_tail(self.ctx, {"id": "play.log"})["error_line"])
+        for wrong in ("frames.csv", "runs/../play.log", "runs/nothing", "..\\cognac-settings.json"):
+            with self.subTest(id=wrong), self.assertRaises(ApiError) as caught:
+                m.logs_tail(self.ctx, {"id": wrong})
+            self.assertEqual(caught.exception.status, 404)
+
+    def test_its_cache_is_counted_and_never_judged_or_cleaned(self):
+        answer = m.start_cache_scan(self.ctx, {})
+        done = self.ctx.jobs.wait(answer["job"], 10)
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual((done["result"]["bytes"], done["result"]["damaged_count"]), (24, 0))
+        self.assertFalse(done["result"]["judged"])
+        shown = m.overview(self.ctx, {})
+        self.assertEqual(shown["cache_folder"], self.place("cache"))
+        self.assertEqual(shown["cache"]["bytes"], 24)
+        self.assertEqual(shown["logs_folder"], self.place("logs"))
+        # The clean-ups work in the other project's folders only, and are offered only where those are.
+        self.assertEqual(m.storage_info(self.ctx, {})["cleanups"], [])
+        for kind in m.CLEANUPS:
+            plan = m.cleanup_plan(self.ctx, {"kind": kind})
+            self.assertEqual(plan["count"], 0, kind)
+            self.assertFalse(plan["folder"].startswith(self.root), kind)
+        for i in range(7):
+            write(os.path.join(self.core.logs_dir(), f"play-1201-0000{i}.log"), b"x", time.time() - i)
+        self.assertEqual(m.storage_info(self.ctx, {})["cleanups"], ["logs"])
+        # Another runtime chosen: the count of this cache is not shown for that one's.
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(active=lambda ctx: None)
+        self.assertIsNone(m.overview(self.ctx, {})["cache"])
+
+    def test_the_sizes_are_split_by_the_packages_parts(self):
+        self.game({"game_scarlett_master.exe": b"G" * 1000})
+        write(os.path.join(self.core.logs_dir(), "play-1201-000000.log"), b"l" * 9)
+        counted = m.storage_scan(self.ctx, False, FakeProgress())
+        kinds = {kind["id"]: kind["bytes"] for kind in counted["kinds"]}
+        files = 0
+        for base, _dirs, names in os.walk(self.root):
+            files += sum(os.path.getsize(os.path.join(base, name)) for name in names)
+        self.assertEqual(kinds["game"], 1000)
+        self.assertEqual({key: kinds[key] for key in ("cache", "saves", "save_backups", "data_other", "mods", "former", "other")},
+                         {"cache": 24, "saves": 7, "save_backups": 11, "data_other": 3, "mods": 14, "former": 17, "other": 9})
+        own = ("runtime", "cache", "saves", "save_backups", "data_other", "logs", "mods", "former")
+        self.assertEqual(sum(kinds[key] for key in own), files, "each file of the package is counted once")
+        self.assertEqual(counted["folders"]["runtime"]["bytes"], files)
+        self.assertEqual(counted["folders"]["data"]["bytes"], 21)
+        m._save(self.ctx, "storage", counted)
+        info = m.storage_info(self.ctx, {})
+        self.assertTrue(info["package"])
+        self.assertEqual({row["id"]: row.get("bytes") for row in info["folders"]}["saves"], 7)
+        # Read back from maintenance.json, a kind's name is said in the interface's language again.
+        self.assertTrue(all(isinstance(kind["label"], common.Msg) for kind in info["scan"]["kinds"]), info["scan"]["kinds"])
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(active=lambda ctx: None)
+        self.assertIsNone(m.storage_info(self.ctx, {})["scan"], "counted for the package: not another runtime's sizes")
+
+    def test_a_ready_made_package_says_so(self):
+        card = m.overview(self.ctx, {})["cognac"]
+        self.assertEqual((card["package"]["name"], card["package"]["version"], card["package"]["bytes"]),
+                         ("Cognac", self.VERSION, 100))
+        self.assertFalse(card["sources"]["present"])
+        with self.assertRaises(ApiError) as caught:
+            m.run_action(self.ctx, {"action": "build-cognac", "confirm": True})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertIn("ready-made package", caught.exception.message)
+        self.assertEqual(self.spawned, [])
+
+    def test_the_sources_are_built_by_their_own_script(self):
+        script = self.sources()
+        card = m.overview(self.ctx, {})["cognac"]
+        self.assertEqual((card["sources"]["present"], card["sources"]["version"], card["sources"]["built"]), (True, "1.6.0.0", None))
+        with self.assertRaises(ApiError) as caught:
+            m.run_action(self.ctx, {"action": "build-cognac"})
+        self.assertEqual(caught.exception.status, 400, "not confirmed")
+        if common.WINDOWS:
+            answer = m.run_action(self.ctx, {"action": "build-cognac", "confirm": True})
+            self.assertTrue(answer["preview"])
+            self.assertEqual(answer["would_run"], ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
+        write(os.path.join(self.repo, "runtime-src", "target", "release", "Cognac.exe"), b"B" * 30)
+        self.assertEqual(m.overview(self.ctx, {})["cognac"]["sources"]["bytes"], 30)
+        self.assertEqual(self.spawned, [])
+        # Another project's checkout shows its own builds instead.
+        write(m.build_script(self.ctx), b"# the build script of a Leonida checkout\n")
+        self.assertIsNotNone(m.overview(self.ctx, {})["cognac"], "the package stays the active runtime")
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(active=lambda ctx: None)
+        self.assertIsNone(m.overview(self.ctx, {})["cognac"])
+
+    @unittest.skipUnless(common.WINDOWS, "a Windows script")
+    def test_a_build_tells_its_lines_and_its_end(self):
+        script = self.sources()
+        ctx = self.make_ctx(can_run=True)
+        ctx.modules["runtimes"] = self.runtimes
+        ran = []
+        real = common.run_process
+        common.run_process = lambda ctx, command, cwd=None, on_line=None, progress=None, **_more: (
+            ran.append(command), on_line("   Compiling larp v1.6.0"), 0)[-1]
+        try:
+            done = ctx.jobs.wait(m.run_action(ctx, {"action": "build-cognac", "confirm": True})["job"], 10)
+        finally:
+            common.run_process = real
+        self.assertEqual(done["state"], "done", done)
+        self.assertEqual(ran, [["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script]])
+        self.assertIn("installed runtime was not changed", done["result"]["text"])
+        self.assertIn("   Compiling larp v1.6.0", ctx.log_tail(50)["lines"])
+
+    def test_what_only_the_other_runtime_has_is_refused_with_the_place_to_go(self):
+        for action, words in (("dry-run", "Settings selection"), ("get-dlss", "Components")):
+            with self.subTest(action=action), self.assertRaises(ApiError) as caught:
+                m.run_action(self.ctx, {"action": action, "confirm": True})
+            self.assertEqual(caught.exception.status, 409)
+            self.assertIn(words, caught.exception.message)
+        self.ctx.modules["config"] = types.SimpleNamespace(set_option=lambda *a, **k: self.fail("the other runtime's option"))
+        with self.assertRaises(ApiError) as caught:
+            m.reset_title_graphics(self.ctx, {"confirm": True})
+        self.assertIn("Graphics", caught.exception.message)
+
+    def test_the_libraries_are_the_packages(self):
+        found = m.dlss_files(self.ctx)
+        self.assertEqual((found["present"], found["bytes"], found["amd_present"], found["package"]), (True, 50, True, True))
+        os.remove(self.place("bin", "dlss", "nvngx_dlss.dll"))
+        self.assertFalse(m.dlss_files(self.ctx)["present"])
+
+    def test_the_report_tells_the_packages_settings(self):
+        text = m.diagnostics_report(self.ctx, home="C:\\Users\\Nobody", facts={})
+        self.assertIn("Cognac.exe: built", text)
+        self.assertIn("profile=metro, output=2560x1440", text)
+        self.assertIn('<runtime folder>\\bin\\launch.ps1" -CognacMode clear', text)
+        self.assertNotIn(self.root, text)
+        self.assertIn("! Upscaler not found.", text)
+        self.assertNotIn("leonida.exe", text)
+        self.assertNotIn("Get-NVIDIA-DLSS", text)
 
 
 class RouteTests(Base):

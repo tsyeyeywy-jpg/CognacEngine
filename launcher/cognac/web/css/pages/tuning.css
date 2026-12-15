@@ -1,0 +1,56 @@
+/* Cognac Launcher — page "Подбор настроек". Classes tu-*. */
+
+.page-tuning .tu-two {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr));
+  align-items: start;
+}
+
+.page-tuning .tu-sub {
+  margin: var(--s-4) 0 var(--s-2);
+  font-family: var(--font-display);
+  font-size: var(--text-m);
+}
+
+.page-tuning .tu-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: var(--s-1);
+}
+
+.page-tuning .tu-tone-ok {
+  color: var(--ok);
+}
+
+.page-tuning .tu-tone-warn {
+  color: var(--warn);
+}
+
+.page-tuning .tu-tone-bad {
+  color: var(--bad);
+}
+
+.page-tuning .tu-restart {
+  color: var(--accent-text);
+}
+
+.page-tuning .tu-effective {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-l);
+}
+
+.page-tuning .tu-command {
+  margin: 0;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--bg-raise);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-s);
+}
+
+.page-tuning .ve-panel {
+  margin-bottom: 0;
+}

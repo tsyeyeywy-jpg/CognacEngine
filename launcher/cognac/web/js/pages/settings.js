@@ -16,8 +16,8 @@ const FOLDER_TEXT = {
   },
   data_dir: {
     title: t("Data folder"),
-    hint: () => t("The shader and pipeline cache, saves and the game's own settings file. The default is the launch script's ")
-      + t("folder in %LOCALAPPDATA%\\Leonida\\d3d12."),
+    hint: () => t("The shader and pipeline cache, saves and the game's own settings file. A new install keeps them in ")
+      + t("%LOCALAPPDATA%\\CognacData; an older data folder stays in use until you copy it (Installation → Data folder)."),
     pick: t("Choose data folder"),
   },
   mods_dir: {

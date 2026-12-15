@@ -1,7 +1,9 @@
 // Cognac Launcher — page "Хранилище" (owner: TOOLS).
 // The PC's fixed drives, what takes room (counted by a job of backend/maintenance.py from the real folders), the
 // folders with "open", and the clean-ups: each one shows what goes and how much it frees before anything is deleted.
-// Saves and the game folder are never cleaned here; the shader cache only by its own red button.
+// Saves and the game folder are never cleaned here; the shader cache only by its own red button. With a Cognac package
+// as the active runtime (info.package) the folders are the package's own, and of its cache, saves and logs nothing is
+// cleaned: the clean-ups left (info.cleanups) are of what another runtime left on this PC.
 
 import { t, pl } from "../i18n.js";
 
@@ -17,6 +19,10 @@ const KINDS_NOTE = {
   screenshots: t("F4 screenshots"),
   dxcache: t("driver cache shared by all games"),
   builds: t("leonida.exe and build files"),
+  runtime: t("Cognac.exe, its libraries and profiles"),
+  mods: t("the .dll and .asi files Cognac loads"),
+  former: t("what runtime updates replaced"),
+  other: t("caches, saves and logs Cognac does not read"),
 };
 
 const CLEANUP_CARDS = [
@@ -187,7 +193,8 @@ export default {
       },
     });
     const usageCard = ui.card({ title: t("By kind of data"), icon: "chart", actions: viewPick,
-      subtitle: t("Game, caches, saves, logs and builds — by the real sizes of the folders.") }, usageBody);
+      subtitle: info.package ? t("The game, Cognac, its cache, saves and logs — by the real sizes of the folders.")
+        : t("Game, caches, saves, logs and builds — by the real sizes of the folders.") }, usageBody);
 
     function drivesOf(id) {
       const folder = info.scan && info.scan.folders ? info.scan.folders[id === "data_other" ? "data" : id] : null;
@@ -308,7 +315,8 @@ export default {
       await rescan(false);
     }
 
-    const cleanupCards = CLEANUP_CARDS.map((entry) => {
+    const offered = CLEANUP_CARDS.filter((entry) => !Array.isArray(info.cleanups) || info.cleanups.includes(entry.kind));
+    const cleanupCards = offered.map((entry) => {
       const btn = ui.button({
         label: entry.danger ? t("Clear shader cache") : t("Review and clear"),
         icon: entry.danger ? "trash" : "search", kind: entry.danger ? "danger" : "secondary",
@@ -338,13 +346,21 @@ export default {
     el.append(
       ui.section({ title: t("Drives"), description: t("All fixed drives of this PC and what the launcher keeps on them.") }, disksBody),
       ui.section({ title: t("What takes up space") }, usageCard),
-      ui.section({ title: t("Folders"), description: t("They open in Explorer. Paths are set on the \"Settings\" page."),
+      ui.section({ title: t("Folders"), description: info.package
+        ? t("They open in Explorer. Cognac keeps its cache, saves and logs in its own folder.")
+        : t("They open in Explorer. Paths are set on the \"Settings\" page."),
         actions: ui.button({ label: t("Settings"), icon: "settings", size: "s", kind: "ghost",
           onClick: () => ctx.go("settings") }) },
         ui.card({ flush: true }, foldersBody)),
-      ui.section({ title: t("Cleanup"), description: t("Each cleanup first shows what will go and how much space will be ")
-        + t("freed. This page does not touch saves or the game folder.") },
-      cleanupJob, ui.grid({ min: "17rem" }, ...cleanupCards)),
+      ui.section({ title: t("Cleanup"), description: !info.package
+        ? t("Each cleanup first shows what will go and how much space will be ")
+          + t("freed. This page does not touch saves or the game folder.")
+        : cleanupCards.length
+          ? t("What another runtime left on this PC: each cleanup first shows what will go. The cache, saves and logs of Cognac are not touched.")
+          : null },
+      cleanupJob, cleanupCards.length ? ui.grid({ min: "17rem" }, ...cleanupCards)
+        : ui.card({}, ui.emptyState({ compact: true, icon: "check-circle", title: t("Nothing to clean up"),
+          text: t("The launcher does not delete the cache, saves and logs of Cognac; another runtime left nothing on this PC.") }))),
     );
 
     function renderAll() {

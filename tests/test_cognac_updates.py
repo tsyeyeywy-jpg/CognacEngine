@@ -309,6 +309,10 @@ class Check(unittest.TestCase):
         self.seed, key = new_key()
         self.keys = [key]
         u._state.clear()
+        # The releases published here are newer than this launcher, whatever version the repository is at.
+        version = mock.patch.object(u.common, "VERSION", "1.4.0")
+        version.start()
+        self.addCleanup(version.stop)
 
     def test_a_signed_release_is_offered_and_the_etag_is_used(self):
         with network() as net, folder() as root:

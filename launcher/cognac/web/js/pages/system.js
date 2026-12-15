@@ -229,10 +229,12 @@ export default {
       }
       parts.push(requirementsCard(caps));
       parts.push(h("div", { class: "grid sy-two" }, gpuCard(caps.gpu, caps), cpuCard(caps, answer.workers)));
-      const others = (caps.gpus || []).filter((g) => !caps.gpu || g.name !== caps.gpu.name);
+      // By its id, not by its name: a second card of the same model is another card.
+      const others = (caps.gpus || []).filter((g) => !caps.gpu || (g.id ? g.id !== caps.gpu.id : g.name !== caps.gpu.name));
       if (others.length) {
         parts.push(ui.card({ title: t("Other graphics cards"), icon: "gpu" }, ui.kv(others.map((g) => [g.name,
-          Number.isFinite(g.vram_gb) ? t`${fmt.num(g.vram_gb, 1)} GB` : null, g.laptop ? t("integrated or secondary") : null]))));
+          Number.isFinite(g.vram_gb) ? t`${fmt.num(g.vram_gb, 1)} GB` : null,
+          g.kind === "integrated" ? t("integrated or secondary") : null]))));
       }
       parts.push(h("div", { class: "grid sy-two" }, drivesCard(caps), displaysCard(caps)));
       const errors = Object.entries(caps.errors || {});

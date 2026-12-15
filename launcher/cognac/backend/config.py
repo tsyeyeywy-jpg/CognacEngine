@@ -719,6 +719,30 @@ def recommendation(ctx, env: dict) -> dict | None:
     return {"profile": profile, "reason": reason}
 
 
+CARD_PROFILES = ("rtx3060", "rtx3060-next")     # measured on, and made for, the RTX 3060 12 GB
+
+
+def hidden_card_profiles(ctx, env: dict, chosen: str, recommended: str | None) -> list[str]:
+    """The profiles made for one card that this PC's card is not shown: the two RTX 3060 ones on any other card (a
+    card of another name is never offered a profile of that name). None is hidden while the card is not known, on
+    the card they were made for, when one of them is the recommendation, or when the player already chose one: a
+    choice made before is kept and stays selectable."""
+    if chosen in CARD_PROFILES or recommended in CARD_PROFILES or not env.get("facts_known") or not env.get("card"):
+        return []
+    hardware = ctx.module("hardware") if hasattr(ctx, "module") else None
+    judge = getattr(hardware, "reference_card", None) if hardware is not None else None
+    own = None
+    if callable(judge):
+        try:
+            own = judge(ctx)
+        except Exception:   # another module's mistake: the card's name and memory of the facts decide
+            traceback.print_exc()
+    if own is None:
+        machine = common.load_by_path("cognac_machine", os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.py"))
+        own = machine.is_reference(machine.default_adapter(machine.adapters_of(None, _facts(ctx))))
+    return [] if own else list(CARD_PROFILES)
+
+
 def dlss_frame_generation_card(ctx) -> bool | None:
     """Whether this PC's card can make DLSS frame generation (an RTX 40 or 50), the one thing NVIDIA's Streamline
     files serve here; None while the card is not known. The Tools page fetches Streamline only when it can."""
@@ -1678,6 +1702,7 @@ def full_state(ctx, data: dict | None = None, env: dict | None = None, adjusted:
         "measured": measured(ctx),
         "recommended": (recommended or {}).get("profile"),
         "recommended_reason": (recommended or {}).get("reason"),
+        "hidden_profiles": hidden_card_profiles(ctx, env, profile["id"], (recommended or {}).get("profile")),
         "env": {"card": env["card"], "facts_known": env["facts_known"],
                 "ram_gb": round(env["ram_gb"], 1) if env["ram_gb"] is not None else None,
                 "dlss_files": env["dlss_dll"], "dlss_reason": _dlss_reason(options, env),

@@ -111,3 +111,120 @@
 .page-tools-dialog .log {
   height: min(60vh, 40rem);
 }
+
+/* ---- "Сравнить A/B" (compare-section.js) */
+
+/* One side: its letter, what it is, its start button; the one whose turn it is stands out. */
+.page-tools .tl-cmp__side {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-4);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--tile);
+}
+
+.page-tools .tl-cmp__side[data-next] {
+  border-color: rgb(var(--accent-rgb) / 0.45);
+}
+
+.page-tools .tl-cmp__letter {
+  display: grid;
+  place-items: center;
+  width: var(--h-m);
+  height: var(--h-m);
+  border-radius: var(--r-s);
+  background: var(--well);
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: var(--text-l);
+}
+
+.page-tools .tl-cmp__side[data-next] .tl-cmp__letter {
+  color: var(--accent-text);
+}
+
+.page-tools .tl-cmp__who {
+  overflow-wrap: anywhere;
+}
+
+.page-tools .tl-cmp__name {
+  font-family: var(--font-display);
+  font-size: var(--text-m);
+}
+
+.page-tools .tl-cmp__who p {
+  font-size: var(--text-s);
+}
+
+.page-tools .tl-cmp__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* A part that opens on a click. */
+.page-tools .tl-cmp__more > summary {
+  width: fit-content;
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: var(--text-s);
+  cursor: pointer;
+}
+
+.page-tools .tl-cmp__more > summary:hover {
+  color: var(--text);
+}
+
+.page-tools .tl-cmp__more[open] > summary {
+  margin-bottom: var(--s-3);
+}
+
+.page-tools .tl-cmp__steps,
+.page-tools .tl-cmp__lines {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding-left: 1.3rem;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.page-tools .tl-cmp__steps {
+  list-style: decimal;
+}
+
+/* A figure with, under it, the sessions it comes from: never one without the other. */
+.page-tools .tl-cmp__figure {
+  display: grid;
+  gap: 0.1rem;
+}
+
+.page-tools .tl-cmp__figure strong {
+  font-family: var(--font-num);
+  font-weight: 600;
+  font-size: var(--text-l);
+}
+
+.page-tools .tl-cmp__figure span {
+  color: var(--text-3);
+  font-size: var(--text-xs);
+}
+
+.page-tools .tl-cmp__session {
+  display: grid;
+  gap: 0.1rem;
+}
+
+@media (max-width: 640px) {
+  .page-tools .tl-cmp__side {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .page-tools .tl-cmp__side > .btn {
+    grid-column: 1 / -1;
+  }
+}

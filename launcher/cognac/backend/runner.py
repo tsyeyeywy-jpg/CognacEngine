@@ -20,7 +20,11 @@ game is still there after 20 seconds is the whole tree ended (core.stop_tree: ta
 taskkill lost 281 of 472 pipelines compiled in a session.)
 
 Routes:
-    POST /api/runner/play               {prepare_only?: bool}: start (refused while a game or a job runs)
+    POST /api/runner/play               {prepare_only?: bool, safe?: bool, label?: str}: start (refused while a game
+                                        or a job runs). `safe`: the experimental features off for this one start;
+                                        `label`: the session's name in the runtime's logs\\runs (letters, digits,
+                                        _ . -, at most 40). Both are the active runtime's adapter's to take
+                                        (runtimes.launch_plan); without them the start is what it always was
     POST /api/runner/stop               the gentle stop above
     POST /api/runner/restore-last-good  the options of the last start that got going, back into the graphics options
                                         (config's own setters: choose_profile, then set_option for what differs;
@@ -94,6 +98,7 @@ STATUS_EVERY_S = 1.0        # how often the status file is read while the game r
 STATUS_FRESH_S = 10.0       # a status file not rewritten for this long is not a running game's
 STALE_FRAME_S = 2.0         # no new frame for this long: the page says so
 MENUS = Msg('cutscenes and menus (not game FPS)')
+SESSION_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,40}")      # what bin\launch.ps1 takes for -Label
 
 # Russian words for leonida.exe's own exit codes (core.EXIT_NAMES has them in English).
 EXIT_WORDS = {0xC0000409: Msg('emergency exit (fast fail)'), 0xC0000005: Msg('memory access violation'),
@@ -296,6 +301,7 @@ class RunState:
         self.dirty = False
         self.polling = False                # the status file is being read (from the stage "run" on)
         self.settled = False                # the end is written down (history, last working profile) and told
+        self.after = None                   # called once when the start has ended (Supervisor.play's `after`)
 
     # ---- the lines
 
@@ -681,9 +687,20 @@ class Supervisor:
                 return job
         return None
 
-    def play(self, body: dict) -> dict:
+    def play(self, body: dict, after=None) -> dict:
+        """Starts the game (or its shader preparation) through the active runtime. `after(run)`, for a caller in the
+        launcher itself (backend/compare.py gives the settings file back with it), is called once when that start has
+        ended, however it ended, before the pages are told; it is not called when nothing was started."""
         ctx = self.ctx
         prepare = common.arg_bool(body, "prepare_only", False)
+        extra = {}
+        if common.arg_bool(body, "safe", False):
+            extra["safe"] = True
+        label = common.arg_str(body, "label", "", max_len=40)
+        if label:
+            if not SESSION_LABEL.fullmatch(label):
+                raise ApiError(Msg('The session name may hold letters, digits, _ . - only (at most 40).'), status=400)
+            extra["label"] = label
         with self.lock:
             if self.busy():
                 raise ApiError(Msg('Shader preparation is already running: wait for it to end or stop it.')
@@ -713,7 +730,7 @@ class Supervisor:
         if runtimes is not None:
             # The active runtime's adapter builds the command (backend/runtimes.py); its preflight names the stage
             # that stops a start (runtime, game) with what to do.
-            plan = runtimes.launch_plan(ctx, prepare)
+            plan = runtimes.launch_plan(ctx, prepare, **extra)
             runtime_describe = plan.get("describe")
             command, cwd, env = plan["argv"], plan["cwd"], plan["env"]
             if plan.get("dropped"):
@@ -735,6 +752,7 @@ class Supervisor:
             if self.busy():
                 raise ApiError(Msg('A launch is already running.'), status=409)
             run = RunState(ctx.core, "prepare" if prepare else "play", command, describe, options)
+            run.after = after
             try:
                 words = [str(word) for word in command]
                 process = self.hooks.spawn(words, cwd, env) if env else self.hooks.spawn(words, cwd)
@@ -849,6 +867,11 @@ class Supervisor:
                     self.remember_good(run)
                 except Exception:
                     traceback.print_exc()
+        if callable(run.after):
+            try:
+                run.after(run)
+            except Exception:   # the caller's own follow-up: the end is told all the same
+                traceback.print_exc()
         run.settled = True
         self.publish(run)
         ctx.changed("runner")
@@ -996,7 +1019,7 @@ class Supervisor:
             raise ApiError(Msg('The remembered profile cannot be read.'), status=404)
         return {"restored": False, "last_good": good,
                 "message": tr('The "Graphics" section cannot take settings back: select the "{0}" profile by hand.', (good.get('profile_name') or Msg('from the record'))) if good["source"] == "cognac"
-                else Msg('The profile was remembered by the old Leonida launcher in its settings: select the profile by hand in this launcher.')}
+                else Msg('The profile was remembered by the previous launcher in its settings: select the profile by hand in this launcher.')}
 
     # ---- what the page reads
 
@@ -1216,6 +1239,11 @@ def stop(ctx) -> None:
     """The launcher ends: the watching threads stop. A game started from it goes on (it is never ended by that)."""
     if SUP.ctx is ctx:
         SUP.poll_stop.set()
+
+
+def play(ctx, body: dict, after=None) -> dict:
+    """POST /api/runner/play for another module of the launcher (backend/compare.py), with Supervisor.play's `after`."""
+    return _sup(ctx).play(body, after=after)
 
 
 def is_running() -> bool:

@@ -46,9 +46,9 @@ COGNAC = os.path.join(REPO, "launcher", "cognac")
 WEB = os.path.join(COGNAC, "web")
 SERVER = os.path.join(COGNAC, "server.py")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "updates")
-PAGES = ("home", "install", "components", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
-         "storage", "settings", "about")
+           "appearance", "components", "tuning", "updates")
+PAGES = ("home", "install", "components", "system", "tuning", "graphics", "shaders", "controls", "mods", "saves", "monitor",
+         "logs", "tools", "storage", "settings", "about")
 WINDOWS = os.name == "nt"
 
 
@@ -494,6 +494,17 @@ class Sweep(unittest.TestCase):
         self.assertEqual(job["state"], "done", job)
         self.assertFalse(job["result"]["ok"])
         c("POST", "/api/hardware/optimize", {"apply": False}, expect=(200, 409))
+        # this PC as one account (backend/machine.py): the same answer every page reads
+        pc = c("GET", "/api/hardware/pc")
+        for key in ("adapters", "selected", "adapter", "used", "cpu", "ram", "display", "drives", "checks", "alerts",
+                    "recommendation", "runtime", "source"):
+            self.assertIn(key, pc)
+        self.assertIn(pc["used"]["known"], (True, False))
+        self.assertEqual({row["id"] for row in pc["checks"]}, {"gpu", "d3d12", "dlss", "fsr", "xess", "reflex", "fg"})
+        self.assertTrue(pc["recommendation"]["label"])
+        c("GET", "/api/hardware/pc", {"target": "1440p"})
+        c("POST", "/api/hardware/pc/select", {"adapter": "pci-0000-0000-00000000-9"}, expect=404)
+        self.assertIn(c("POST", "/api/hardware/pc/select", {"adapter": ""})["selected_by"], ("auto", None))
 
         # ---- the installation: the stand-in game folder and the data folder of this test's settings
         overview = c("GET", "/api/install/overview")
@@ -514,6 +525,15 @@ class Sweep(unittest.TestCase):
         c("POST", "/api/install/old-cache", {"confirm": True}, expect=404)      # there is no old cache
         c("POST", "/api/install/move-data", {}, expect=400)                     # not confirmed
         c("POST", "/api/install/move-data", {"confirm": True}, expect=409)      # no dialog in preview
+        # the data folder's verified copy (CognacData): nothing is copied, switched or taken back unasked
+        self.assertEqual(overview["migration"]["sources"], [])                  # this data folder has no older name
+        c("POST", "/api/install/migrate-data", {}, expect=400)
+        c("POST", "/api/install/migrate-data", {"confirm": True}, expect=400)   # no older folder named
+        c("POST", "/api/install/migrate-data", {"confirm": True, "source": "nosuch", "target": "nosuch"}, expect=404)
+        c("POST", "/api/install/migrate-choose", {"use": "new"}, expect=400)
+        c("POST", "/api/install/migrate-choose", {"confirm": True, "use": "new"}, expect=409)
+        c("POST", "/api/install/migrate-rollback", {}, expect=400)
+        c("POST", "/api/install/migrate-rollback", {"confirm": True}, expect=409)
         self.assertTrue(c("GET", "/api/state")["install"]["ok"])
 
         runner_state = c("GET", "/api/runner/state")
@@ -614,9 +634,52 @@ class Sweep(unittest.TestCase):
         c("POST", "/api/components/open", {"id":"sdl"}, expect=400)
         c("POST", "/api/components/install", {"id":"sdl"}, expect=409)
         c("POST", "/api/components/update", {}, expect=409)
+        extra = c("GET", "/api/components/experimental")
+        self.assertEqual(extra["root"], "")                                    # no Cognac package is active here
+        self.assertFalse(extra["frame_warp"]["download"])
+        self.assertEqual({row["state_text"] for row in extra["neural"]["matrix"] if row["backend"]}, {"не проверено"})
+        self.assertEqual({item["state"] for item in extra["neural"]["files"]}, {"unknown"})
+        # the library of Frame Warp is imported like those of Neural Rendering (taken by its Authenticode signature)
+        self.assertEqual([(item["id"], item["state"]) for item in extra["frame_warp"]["files"]], [("latewarp", "unknown")])
+        c("GET", "/api/components/experimental", {"refresh": "1"})
+        c("POST", "/api/components/import", {"id": "latewarp"}, expect=409)              # nothing is installed in preview
+        c("POST", "/api/components/import", {"id": "nr"}, expect=409)                    # nothing is installed in preview
+        c("POST", "/api/components/import", {"id": "nosuch"}, expect=404)
+        c("POST", "/api/components/remove", {"id": "nr"}, expect=400)                    # not confirmed
+        c("POST", "/api/components/remove", {"id": "nr", "confirm": True}, expect=409)   # no removal in preview
         self.assertFalse(c("GET", "/api/runtimes/pc")["active"])
         self.assertFalse(c("GET", "/api/runtimes/cognac")["active"])
         c("POST", "/api/runtimes/cognac", {"scale":"0.5"}, expect=409)
+        c("POST", "/api/runtimes/cognac/reset", {}, expect=400)                          # not confirmed
+        c("POST", "/api/runtimes/cognac/reset", {"confirm": True}, expect=409)           # no Cognac package here
+        self.assertEqual(c("GET", "/api/runtimes/notices"), {"alerts": [], "safe_offer": None})
+
+        # ---- tuning ("Подбор настроек"): the hardware is shown whatever the runtime; a plan needs a Cognac package
+        tuning = c("GET", "/api/tuning/state")
+        self.assertFalse(tuning["active"])
+        self.assertIsNone(tuning["plan"])
+        self.assertEqual(tuning["pc"]["selected"], pc["selected"])
+        self.assertEqual([goal["value"] for goal in tuning["wish"]["goals"]], ["quality", "balance", "smooth"])
+        self.assertTrue(tuning["manual"]["lists"]["cards"])
+        c("GET", "/api/tuning/state", {"refresh": "1"})
+        self.assertEqual(c("POST", "/api/tuning/wish", {"goal": "balance", "target": "1440p", "fps_cap": 60})["wish"]["goal"], "balance")
+        c("POST", "/api/tuning/wish", {"goal": "fastest"}, expect=400)
+        by_hand = c("POST", "/api/tuning/manual", {"enabled": True, "card": "NVIDIA GeForce RTX 4060", "ram_gb": 16, "cpu": "6/12"})
+        self.assertEqual((by_hand["manual"]["enabled"], by_hand["manual"]["vram_gb"]), (True, 8))
+        c("POST", "/api/tuning/manual", {"enabled": True, "card": "No Such Card"}, expect=400)
+        c("POST", "/api/tuning/manual", {"enabled": False})
+        c("POST", "/api/tuning/select", {"adapter": ""})
+        c("POST", "/api/tuning/select", {"display": "\\\\.\\NOSUCH"}, expect=404)
+        c("POST", "/api/tuning/apply", {}, expect=400)                                   # not confirmed
+        c("POST", "/api/tuning/apply", {"confirm": True}, expect=409)                    # no Cognac package here
+        c("POST", "/api/tuning/undo", {"confirm": True}, expect=409)                     # nothing was applied
+        c("POST", "/api/tuning/save-profile", {"name": "Мой 2К"}, expect=409)
+        c("POST", "/api/tuning/save-profile", {"name": "../x"}, expect=400)
+        c("POST", "/api/tuning/profile/apply", {"name": "нет такого", "confirm": True}, expect=404)
+        c("POST", "/api/tuning/profile/delete", {"name": "нет такого"}, expect=400)
+        c("POST", "/api/tuning/profile/delete", {"name": "нет такого", "confirm": True}, expect=404)
+        self.assertFalse(c("GET", "/api/tuning/launch-check")["active"])
+        self.assertEqual(c("GET", "/api/state")["tuning"]["goal"], "balance")
         runtime_list = c("GET", "/api/runtimes/list")
         self.assertEqual(runtime_list["runtimes"][0]["adapter"], "leonida-script")
         self.assertTrue(runtime_list["runtimes"][0]["active"])
@@ -710,6 +773,20 @@ class Sweep(unittest.TestCase):
             self.assertTrue(c("POST", "/api/maintenance/shortcut", {})["preview"])
         else:
             c("POST", "/api/maintenance/shortcut", {}, expect=400)
+        # "Compare A/B" and the last session's hitches (backend/compare.py, registered by maintenance). This launcher
+        # has no Cognac package active and no comparison prepared: every route answers, and nothing is started.
+        compared = c("GET", "/api/maintenance/compare")
+        self.assertEqual((compared["current"], compared["running"], compared["left_changed"]), (None, None, None))
+        self.assertFalse(compared["can_run"])
+        c("GET", "/api/maintenance/compare", {"id": "nosuch"}, expect=404)            # no such comparison remembered
+        c("POST", "/api/maintenance/compare/new", {}, expect=400)                       # the kind is not named
+        c("POST", "/api/maintenance/compare/new", {"kind": "profiles", "a": "metro", "b": "metro", "runtime": "x"},
+          expect=400)                                                                   # the same side twice
+        c("POST", "/api/maintenance/compare/start", {}, expect=400)                     # the side is not named
+        c("POST", "/api/maintenance/compare/start", {"side": "A"}, expect=409)          # nothing is prepared
+        c("POST", "/api/maintenance/compare/skip", {"session": "nosuch"}, expect=404)
+        self.assertIsNone(c("POST", "/api/maintenance/compare/restore", {})["text"])    # nothing was left changed
+        self.assertEqual(c("GET", "/api/maintenance/last-session"), {"active": False})
 
         # ---- shaders (the Shader Center). The stub answers ping and gate; the backend proper (written alongside)
         # adds the routes CONTRACT.md and the Shader Center's plan name: each is called here once the table has it,

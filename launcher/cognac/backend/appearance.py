@@ -432,9 +432,23 @@ def _pick_folder(ctx, body: dict) -> dict:
     return {"chosen": True, **set_folder(ctx, what, chosen)}
 
 
+def default_folder(ctx, what: str) -> str:
+    """The folder a reset gives back. The data folder: the one a new install gets, %LOCALAPPDATA%\\CognacData
+    (install.default_data_dir); in a launcher with a settings folder of its own (tests, a preview) its own
+    `<settings>\\data`, so that nothing of the user's is taken up there. "" (the core's own default) for the mods
+    folder, and for the data folder when the install module did not load."""
+    if what != "data_dir":
+        return ""
+    if ctx.isolated:
+        return os.path.join(ctx.settings_dir, "data")
+    install = ctx.module("install")
+    named = getattr(install, "default_data_dir", None)
+    return named() if callable(named) else ""
+
+
 def _reset_folder(ctx, body: dict) -> dict:
     what = common.arg_choice(body, "what", ("data_dir", "mods_dir"))
-    return set_folder(ctx, what, "")
+    return set_folder(ctx, what, default_folder(ctx, what))
 
 
 def _open_folder(ctx, body: dict) -> dict:

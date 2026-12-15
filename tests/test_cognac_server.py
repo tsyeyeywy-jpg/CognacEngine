@@ -40,10 +40,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COGNAC = os.path.join(REPO, "launcher", "cognac")
 WEB = os.path.join(COGNAC, "web")
 # The shell's pages in the order app.js lists them, and the backend modules in their load order.
-PAGES = ("home", "install", "components", "system", "graphics", "shaders", "controls", "mods", "saves", "monitor", "logs", "tools",
-         "storage", "settings", "about")
+PAGES = ("home", "install", "components", "system", "tuning", "graphics", "shaders", "controls", "mods", "saves", "monitor",
+         "logs", "tools", "storage", "settings", "about")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "updates")
+           "appearance", "components", "tuning", "updates")
 
 
 def _load(name: str, path: str):
