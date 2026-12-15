@@ -79,6 +79,12 @@ binary target, so VODKA's own tests and scripts work as before.
 | `crates/larp-gpu/src/cognac.rs` | new | two process-wide switches the entry point sets: safe mode, and the driver profile left alone |
 | `crates/larp-gpu/src/framewarp.rs` | `allowed()`, used first in `set_mode` (the one writer of the mode); a status line in safe mode; one unit test | `COGNAC_SAFE_MODE=1` keeps Reflex 2 Frame Warp off whatever settings.ini or F10 ask |
 | `crates/larp-gpu/src/dlss/nr.rs` | `allowed()`, used first in `ask` (the one place a request is taken); a status line in safe mode; one unit test | `COGNAC_SAFE_MODE=1` keeps DLSS Neural Rendering off likewise |
+| `package-next.py` | new | stages the runtime package (the shape of the stable Cognac runtime's) from a finished build; writes `BUILD.txt`, `SOURCE.md`, `tools/cognac-shaders.json`, `SHA256SUMS.txt`; reads files only |
+| `package/bin/launch.ps1` | new | the package's launch script, in the shape of the stable package's `bin\launch.ps1`: the same switches and `cognac-settings.json`, its own `cache\`, `data\`, `logs\` (another runtime's are refused), the title's options and the settings-only switches written to VODKA's `settings.ini`, `-WarmCache` as `prepare-shaders` |
+| `package/cognac-runtime.json`, `package/cognac-features.json`, `package/cognac-settings.json` | new | the manifest the Cognac launcher recognises a runtime by (byte for byte the stable package's), what this runtime can do, and the default settings (everything experimental off) |
+| `package/tools/presets/*.ini` | new | the Cognac profiles' title options in VODKA's key names (written by `package-next.py --presets`) |
+| `package/tools/import-saves.ps1` | new | takes a copy of saves from another installation, which is only read |
+| `package/README.md` | new | what the package is (a modified build of VODKA v0.7.4), how to try it and how to go back |
 | `crates/larp-gpu/src/nvprofile.rs` | an early return in `ensure()` unless `COGNAC_NVPROFILE=write` | VODKA adds bit `0x40000000` to driver setting `0x001ABC0F` of the profile matched by the program's name. For `Cognac.exe` that is the Cognac launcher's own profile, which holds the heap as a size (`0x80000000`); the sum `0xC0000000` would change the driver settings of the stable Cognac runtime too |
 
 ## Building
