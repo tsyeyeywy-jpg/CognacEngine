@@ -39,7 +39,8 @@ OLD = {
     "cache/shaders/ab/cdef": b"dxil", "cache/shaders/ab/.tmp-1-2": b"half", "cache/images/larp-image-1.dll": b"image",
     f"{BLOBS}/ab/cdef": b"blob", f"{BLOBS}/warm-manifest-v1.bin": b"manifest",
     "cache/pipelines/drawn-pipelines.txt": b"a1\n", "cache/pipelines/created-pipelines.bin": b"VICPSOS1",
-    "cache/dstorage/data.bin": b"decoded", "logs/play.log": b"log", "backup/x.exe": b"backup",
+    "cache/dstorage/data.bin": b"larp dstorage: decoded", "cache/dstorage/index.bin": b"larp dstorage: index",
+    "logs/play.log": b"log", "backup/x.exe": b"backup",
 }
 NEW = {"bin/Cognac.exe": b"MZ new", "cognac-runtime.json": b"{}", "bin/SDL3.dll": b"sdl of the new one",
        "bin/launch.ps1": b"new script", "cognac-settings.json": b'{"profile": "city"}'}
@@ -88,7 +89,7 @@ class Adopt(unittest.TestCase):
         self.assertEqual(got["bin/SDL3.dll"], b"sdl of the new one")            # what the package ships stays
         self.assertEqual(got["cognac-settings.json.shipped"], b'{"profile": "city"}')
         for name in got:
-            self.assertFalse(name.startswith(("cache/dstorage", "logs/", "backup/")) or ".tmp-" in name, name)
+            self.assertFalse(name.startswith(("logs/", "backup/")) or ".tmp-" in name, name)
         self.assertEqual(contents(self.old), self.before)
         self.assertEqual(json.loads(report.read_text(encoding="utf-8"))["problems"], [])
 
@@ -142,6 +143,78 @@ class Adopt(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertEqual([p.name for p in (self.new / slot).iterdir()], ["v9"])
         self.assertIn("never mixed", text)
+
+    def store(self, root: Path) -> dict:
+        return {name: data for name, data in contents(root).items() if name.startswith("cache/dstorage")}
+
+    def test_the_decoded_textures_are_copied_never_linked(self):
+        code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(self.new), self.store(self.old))
+        self.assertEqual(len(self.store(self.new)), 2)
+        for name in adopt.STORE:        # the runtime writes into both in place
+            self.assertFalse(os.path.samefile(self.old / "cache/dstorage" / name, self.new / "cache/dstorage" / name))
+        with open(self.new / "cache/dstorage/data.bin", "r+b") as f:
+            f.write(b"emptied")
+        self.assertEqual(contents(self.old), self.before)
+
+    def test_a_store_of_the_new_folder_stays(self):
+        lay(self.new, {"cache/dstorage/data.bin": b"its own", "cache/dstorage/index.bin": b"its own index"})
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(self.store(self.new), {"cache/dstorage/data.bin": b"its own",
+                                                "cache/dstorage/index.bin": b"its own index"})
+        # A data.bin alone is what a run cut short leaves: no store to the runtime, taken anew.
+        (self.new / "cache/dstorage/index.bin").unlink()
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(self.store(self.new), self.store(self.old))
+
+    def test_the_index_comes_last(self):
+        real = os.replace
+
+        def replace(a, b):
+            if Path(b).name == "index.bin":
+                self.assertEqual((self.new / "cache/dstorage/data.bin").read_bytes(), OLD["cache/dstorage/data.bin"])
+                raise OSError(5, "power cut")
+            return real(a, b)
+
+        with unittest.mock.patch.object(adopt.os, "replace", replace):
+            code, text = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertEqual(list(self.store(self.new)), ["cache/dstorage/data.bin"])
+        self.assertEqual((self.new / "data/7952987A/save.bin").read_bytes(), b"a save", "the saves do not wait for it")
+
+    def test_a_store_that_changes_while_it_is_copied_is_left_out(self):
+        source, target = adopt.check(self.old, self.new)
+        plan, grown = adopt.make_plan(source, target), []
+
+        def play():                     # the old game was started: it appends to both files
+            if not grown:
+                grown.append(True)
+                for name in adopt.STORE:
+                    with open(self.old / "cache/dstorage" / name, "ab") as f:
+                        f.write(b" and more")
+
+        problem = adopt.copy_store(*plan.stores[0], tick=play)
+        self.assertIn("changed while it was copied", problem)
+        self.assertEqual(self.store(self.new), {})
+
+    def test_a_game_started_meanwhile_keeps_the_saves_from_being_used(self):
+        with unittest.mock.patch.object(adopt, "game_runs", side_effect=(False, True)):
+            code, text = self.run_tool()
+        self.assertEqual(code, 1)
+        self.assertIn("its game was started while this ran", text)
+        self.assertFalse((self.new / "data").exists())
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual((self.new / "data/7952987A/save.bin").read_bytes(), b"a save")
+
+    def test_a_drive_with_little_room_gets_the_rest_without_the_store(self):
+        disk = adopt.shutil.disk_usage(self.new)._replace(free=5 << 30)
+        with unittest.mock.patch.object(adopt.shutil, "disk_usage", lambda path: disk):
+            code, text = self.run_tool()
+        self.assertEqual(code, 0, text)
+        self.assertIn("decoded textures", text)
+        self.assertEqual(self.store(self.new), {})
+        self.assertEqual((self.new / "data/7952987A/save.bin").read_bytes(), b"a save")
 
     def test_settings_changed_in_the_new_folder_stay(self):
         self.assertEqual(self.run_tool()[0], 0)

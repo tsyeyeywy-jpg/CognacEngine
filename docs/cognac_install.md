@@ -82,7 +82,8 @@ so its update button does not find the new releases. This launcher does not star
 
    The old folder is only read. Copied are the saves and the game's settings (`data`), `mods`, `user.env`, `user.ps1`,
    the libraries you installed on the Components page, and the cache (as hard links where both folders are on one NTFS
-   drive: no space taken; on another drive it is left out unless you add `--copy-cache`). Of `victoria-settings.json` the
+   drive: no space taken but for the decoded textures, 0.5 to 3.5 GB as a rule, which are copied; on another drive the
+   cache is left out unless you add `--copy-cache`). Of `victoria-settings.json` the
    new `cognac-settings.json` takes every value the new runtime knows; the others are named and keep their defaults.
    `--dry-run` shows what would be done.
 3. Open `CognacLauncher.exe`. Your game folder is set already, and the runtime of the new folder is chosen. The old one is

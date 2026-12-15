@@ -15,8 +15,10 @@ the existing installation:
     bin\\<component>  DLSS, D3D12 Agility, FSR, XeSS, Streamline, ... as installed there: copied
     cache\\          the translated shaders, the compiled pipelines' blobs and the converted images never change once
                     written (each is written under a temporary name and renamed): hard links, no space taken. The
-                    lists the runtime appends to are copied. The decoded storage cache (cache\\dstorage) is made for one
-                    build of the program and written in place: left out, the runtime makes it again.
+                    lists the runtime appends to are copied. So is the store of decoded textures (cache\\dstorage, as a
+                    rule 0.5 to 3.5 GB): the runtime writes into its two files in place, and a link would let one
+                    installation damage the other's. A new folder that has a store keeps its own; on a drive with
+                    little room it is left out, and the runtime decodes the textures again.
 
 --from may also be a runtime 1.3.1.5 of the former name, VictoriaEngine (the folder `runtime` of its launcher). Of its
 victoria-settings.json the new cognac-settings.json takes the values the new package starts with; the rest is named.
@@ -50,6 +52,10 @@ LINKED = ("shaders", "images")
 BLOB_PREFIX = "blobs-"
 # cache\pipelines: what the runtime appends to in place.
 APPENDED = ("created-pipelines.bin", "created-shaders.bin", "drawn-pipelines.txt", "quad-pipelines.txt", "warm-bad.txt")
+# cache\\dstorage (larp-hle modules\\dstorage\\store.rs), in the order they are copied. The index names places in the data:
+# a data.bin without an index is an empty store to the runtime, an index without its data would not be one.
+STORE = ("data.bin", "index.bin")
+STORE_LEAVES_FREE = 6 << 30         # bytes: under this the launcher warns of a full drive
 
 
 # A runtime of the former name (VictoriaEngine 1.3.1.5): its settings file has the keys of cognac-settings.json.
@@ -79,16 +85,21 @@ def check(source: Path, target: Path) -> tuple[Path, Path]:
         raise Refused(f"{target} holds no Cognac runtime yet (bin\\Cognac.exe, cognac-runtime.json)")
     if source == target or source in target.parents or target in source.parents:
         raise Refused("the two installations must be separate folders")
-    lock = source / "logs" / "runtime.lock"
-    if lock.is_file():
-        try:        # the running game holds this file (launch.ps1): its lists may be half written now
-            with open(lock, "r+b"):
-                pass
-        except PermissionError as err:
-            raise Refused("the game of the existing installation is running: end it first") from err
-        except OSError:
-            pass
+    if game_runs(source):
+        raise Refused("the game of the existing installation is running: end it first")
     return source, target
+
+
+def game_runs(root: Path) -> bool:
+    """Whether the game of this installation runs: it holds logs\\runtime.lock then (launch.ps1), and its saves, lists
+    and caches may be half written at this moment."""
+    try:
+        with open(root / "logs" / "runtime.lock", "r+b"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def links_possible(source: Path, target: Path) -> bool:
@@ -105,6 +116,7 @@ class Plan:
         self.shipped: list[Path] = []
         self.texts: list[tuple[bytes, Path]] = []       # files written with what is said here
         self.staged: list[tuple[Path, Path]] = []       # folders that take their name when every file of them is right
+        self.stores: list[tuple[Path, Path]] = []       # folders of decoded textures: two files that belong together
 
     def file(self, kind: str, source: Path, target: Path) -> None:
         if target.exists():
@@ -137,7 +149,21 @@ class Plan:
         for kind, source, _target in self.steps:
             result[kind][0] += 1
             result[kind][1] += source.stat().st_size
+        result["copy"][0] += len(STORE) * len(self.stores)
+        result["copy"][1] += sum(self.store_bytes())
         return {kind: {"files": count, "bytes": size} for kind, (count, size) in result.items()}
+
+
+    def store_bytes(self) -> list[int]:
+        return [sum((source / name).stat().st_size for name in STORE) for source, _target in self.stores]
+
+    def fit(self, free: int) -> None:
+        """Leaves the decoded textures out when their copy would fill the drive: they are made again, the rest is not."""
+        for store, size in list(zip(self.stores, self.store_bytes())):
+            if self.totals()["copy"]["bytes"] + STORE_LEAVES_FREE > free:
+                self.stores.remove(store)
+                self.left_out.append(f"cache\\dstorage ({size / 1073741824:.1f} GB of decoded textures, and "
+                                     f"{free / 1073741824:.1f} GB are free: the runtime makes them again)")
 
 
 def allowed_values(target: Path) -> dict[str, list[str]]:
@@ -250,9 +276,45 @@ def make_plan(source: Path, target: Path, saves=True, mods=True, components=True
                     plan.tree(kind, entry, into)
                 elif entry.is_file() and (entry.name in APPENDED or entry.suffix in (".txt", ".bin")):
                     plan.file("copy", entry, into)
-        if (source / "cache" / "dstorage").is_dir():
-            plan.left_out.append("cache\\dstorage (decoded for one build of the program, written in place)")
+        store, into = source / "cache" / "dstorage", target / "cache" / "dstorage"
+        if (into / STORE[-1]).exists():
+            plan.kept.append(str(into))
+        elif all((store / name).is_file() for name in STORE):
+            plan.stores.append((store, into))
     return plan
+
+
+def copy_store(source: Path, target: Path, tick=None) -> str | None:
+    """Copies a store of decoded textures: both files whole under other names first, then data.bin and last index.bin
+    take theirs. Returns what went wrong (then target has no store), None when all is well. `tick()` is called after
+    every few megabytes; what it raises ends the copy."""
+    parts = [target / (name + ".adopt-part") for name in STORE]
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        with open(source / STORE[0], "rb") as data, open(source / STORE[1], "rb") as index:
+            def state() -> list:
+                return [(s.st_size, s.st_mtime_ns) for s in (os.fstat(f.fileno()) for f in (data, index))]
+
+            before = state()
+            for stream, part in zip((data, index), parts):
+                with open(part, "wb") as out:
+                    while chunk := stream.read(8 << 20):
+                        out.write(chunk)
+                        if tick is not None:
+                            tick()
+            if state() != before or [part.stat().st_size for part in parts] != [size for size, _time in before]:
+                return f"{source}: changed while it was copied (the game of the existing installation ran): left out"
+        for part, name in zip(parts, STORE):
+            os.replace(part, target / name)
+    except OSError as err:
+        return f"{source}: {err.strerror or err}"
+    finally:
+        for part in parts:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return None
 
 
 def carry_out(plan: Plan, workers: int = 8, say=print, progress=None) -> dict:
@@ -315,7 +377,14 @@ def carry_out(plan: Plan, workers: int = 8, say=print, progress=None) -> dict:
             if time.monotonic() - shown > 5:
                 shown = time.monotonic()
                 say(f"  {done} of {len(plan.steps)}")
-    return {"made": done - len(failed), "failed": failed, "copied_instead_of_linked": copied_instead}
+    made = done - len(failed)
+    for source, target in plan.stores:
+        problem = copy_store(source, target, (lambda: progress(done, len(plan.steps), None)) if progress else None)
+        if problem:
+            failed.append(problem)
+        else:
+            made += len(STORE)
+    return {"made": made, "failed": failed, "copied_instead_of_linked": copied_instead}
 
 
 def verify(plan: Plan, sample: int = 400) -> list[str]:
@@ -342,9 +411,9 @@ def finish(plan: Plan, problems: list[str]) -> list[str]:
     """Gives the staged folders their names, each only when nothing in it failed. Returns what is wrong with them."""
     out, failed = [], {line.partition(": ")[0] for line in problems}
     for staged, final in plan.staged:
-        if failed and any(str(path) in failed for _kind, source, target in plan.steps if staged in target.parents
-                          for path in (source, target)):
-            out.append(f"{final}: not made, because files of it could not be copied (they are named above). The old installation is as it was: run this again")
+        if failed and any(not failed.isdisjoint(map(str, (path, *path.parents)))
+                          for _kind, source, target in plan.steps if staged in target.parents for path in (source, target)):
+            out.append(f"{final}: not made, for the reasons above. The old installation is as it was: run this again")
             continue
         try:
             if final.is_dir():          # folders without a file in them: checked when the plan was made
@@ -380,6 +449,8 @@ def main(argv=None) -> int:
     print(f"reading {source}")
     plan = make_plan(source, target, saves=not args.no_saves, mods=not args.no_mods,
                      components=not args.no_components, cache=not args.no_cache, copy_cache=args.copy_cache)
+    free = shutil.disk_usage(target).free
+    plan.fit(free)
     totals = plan.totals()
     print(f"to copy: {totals['copy']['files']} files, {totals['copy']['bytes'] / 1048576:.0f} MB; "
           f"to link: {totals['link']['files']} files, {totals['link']['bytes'] / 1048576:.0f} MB (no space taken)")
@@ -389,12 +460,13 @@ def main(argv=None) -> int:
         print("kept as .shipped: " + ", ".join(path.name for path in plan.shipped))
     if args.dry_run:
         return 0
-    free = shutil.disk_usage(target).free
     if totals["copy"]["bytes"] + (256 << 20) > free:
         print(f"refused: {free / 1048576:.0f} MB are free on the drive of {target}", file=sys.stderr)
         return 2
     result = carry_out(plan)
     problems = result["failed"] + verify(plan)
+    if game_runs(source):
+        problems.append(f"{source}: its game was started while this ran: end it and run this again")
     problems += finish(plan, problems)
     report = {"from": str(source), "to": str(target), "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "totals": totals,
               "kept": len(plan.kept), "left_out": plan.left_out, "shipped": [str(p) for p in plan.shipped],

@@ -83,7 +83,7 @@ def former_package(root: Path, settings: dict = OWN) -> Path:
         f"{SLOT}/v12/0": b"a block of the save", f"{SLOT}/v12/manifest": b"\4\0\0\0SGTA\4\0\0\0Slot",
         "data/7952987A/title.ini": b"language = ru\n", "mods/my mod/mod.asi": b"mod", "user.env": b"LARP_HITCH_MS=250\n",
         "game-dir.txt": "D:\\Игры\\Game\n".encode(), "cache/shaders/ab/cdef": b"dxil",
-        "cache/pipelines/drawn-pipelines.txt": b"a1\n", "cache/dstorage/data.bin": b"decoded",
+        "cache/pipelines/drawn-pipelines.txt": b"a1\n", "cache/dstorage/data.bin": b"decoded", "cache/dstorage/index.bin": b"where",
         "bin/D3D12/D3D12Core.dll": b"agility", "bin/dlss/nvngx_dlss.dll": b"dlss", "logs/runtime.lock": b"",
     }
     for name, data in {**package, **played}.items():
@@ -168,7 +168,9 @@ class From130(unittest.TestCase):
                      "bin/dlss/nvngx_dlss.dll"):
             self.assertEqual((new / name).read_bytes(), self.before["runtime/" + name][0], name)
         self.assertFalse((new / adopt.STAGED).exists())
-        self.assertFalse((new / "cache/dstorage").exists())
+        for name in ("cache/dstorage/data.bin", "cache/dstorage/index.bin"):       # the decoded textures: real copies
+            self.assertEqual((new / name).read_bytes(), self.before["runtime/" + name][0], name)
+            self.assertFalse(os.path.samefile(new / name, self.old / "runtime" / name), name)
         # The settings: what the new launch script takes; the rest keeps the new default and is named.
         settings = json.loads((new / "cognac-settings.json").read_text(encoding="utf-8"))
         shipped = json.loads((new / "cognac-settings.json.shipped").read_text(encoding="utf-8"))
