@@ -402,6 +402,8 @@
         "setting.imposter_quality.label": "Imposter quality",
         "setting.language.about": "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "setting.language.label": "Language",
+        "setting.layer_mips_off_thread.about": "Experimental: the layer makes a streamed texture on the card as soon as its data is read, on the thread that read it, not on the thread that sends the frame, which then has less to do while the world streams in. The same textures with the same data: the picture does not change. Off by default. Not yet confirmed in game.",
+        "setting.layer_mips_off_thread.label": "Streamed textures made early",
         "setting.lens_flares.about": "Experimental: the flares bright lights and the sun leave on the lens. Off removes them. Not yet confirmed in game. Game build 1.0.2.1 only.",
         "setting.lens_flares.label": "Lens flares",
         "setting.lens_flares_screen_res_div_exponent.about": "Resolution of lens flares, as a power-of-two division of the screen.",

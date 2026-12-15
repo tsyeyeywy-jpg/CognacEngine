@@ -405,6 +405,8 @@
         "setting.imposter_quality.label": "Qualité imposteurs",
         "setting.language.about": "Langue d'affichage du menu, de l'overlay de performance et du conseiller. Effet immédiat.",
         "setting.language.label": "Langue",
+        "setting.layer_mips_off_thread.about": "Expérimental : une texture streamée est créée sur la carte dès que ses données sont lues, par le thread qui les a lues et non par celui qui envoie l'image, qui a ainsi moins à faire pendant le chargement du monde. Mêmes textures, mêmes données : l'image ne change pas. Désactivé par défaut. Pas encore confirmé en jeu.",
+        "setting.layer_mips_off_thread.label": "Textures streamées créées tôt",
         "setting.lens_flares.about": "Expérimental : les reflets que les lumières vives et le soleil laissent sur l'objectif. Désactivé les retire. Pas encore confirmé en jeu. Version 1.0.2.1 du jeu uniquement.",
         "setting.lens_flares.label": "Reflets d'objectif",
         "setting.lens_flares_screen_res_div_exponent.about": "Résolution des reflets optiques, en division par puissance de deux.",

@@ -86,6 +86,9 @@ pub enum Target {
     /// The texture and mip copies sent when a submission's preparation
     /// starts (`larp_gpu::set_mips_early`): 0 off, 1 on.
     MipsEarly,
+    /// The host textures of streamed mips made by the workers their reads
+    /// land on (`larp_gpu::mips::set_off_thread`): 0 off, 1 on.
+    MipsOffThread,
     /// Table constants read in place on 16 bytes
     /// (`larp_gpu::set_constants_16`): 0 off, 1 on.
     Constants16,
@@ -141,7 +144,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
             Target::AnisotropyAll | Target::TexturePace => Some("off"),
-            Target::NvapiCvv => Some("off"),
+            Target::NvapiCvv | Target::MipsOffThread => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
@@ -179,6 +182,7 @@ impl Target {
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
+            | Target::MipsOffThread
             | Target::Constants16
             | Target::FirstPerson
             | Target::Vignette
@@ -712,6 +716,19 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("COGNAC_OPT_MIPS_EARLY"),
+    },
+    // Not confirmed in game. Its plan is at `larp_gpu::mips` `OFF_THREAD`:
+    // on by default after a drive with it off and on that shows shorter
+    // frames while the world streams in, else it goes.
+    Setting {
+        key: "layer_mips_off_thread",
+        page: Page::Picture,
+        label: "Streamed textures made early",
+        about: "Experimental: the layer makes a streamed texture on the card as soon as its data is read, on the thread that read it, not on the thread that sends the frame, which then has less to do while the world streams in. The same textures with the same data: the picture does not change. Off by default. Not yet confirmed in game.",
+        target: Target::MipsOffThread,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "layer_constants_16",

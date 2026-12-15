@@ -239,7 +239,7 @@ mod change_tests;
 mod pool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -1127,7 +1127,7 @@ pub fn landed(into: Destination, ok: bool) {
     };
     // SAFETY: every byte of it has landed.
     let bytes = unsafe { b.memory.bytes() };
-    let (id, d, shape, new, origin) = match work {
+    let (id, d, shape, hosted, new, origin) = match work {
         Work::Check(check, image) => {
             let image = shifted_image(image);
             let d = detile(&check.shape, &check.hosted, check.new, b.offset, bytes, false, image.as_ref(), DETILED_BYTES, true);
@@ -1138,7 +1138,7 @@ pub fn landed(into: Destination, ok: bool) {
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
-            (id, d, shape, new, origin)
+            (id, d, shape, hosted, new, origin)
         }
     };
     if d.misplaced {
@@ -1163,6 +1163,54 @@ pub fn landed(into: Destination, ok: bool) {
     // to its memory with it, which the memory outlives while a request still
     // holds it.
     drop(b);
+    let here = OFF_THREAD.load(Relaxed) && d.upload.is_some();
+    bring(handle, id, &shape, origin, d, || {
+        if here {
+            // (None: said and counted there; [`complete`] refuses the change.)
+            let _ = hosted.texture(crate::texevents::Maker::Worker);
+        }
+    });
+}
+
+/// Whether the host texture of a change that reads levels is made by the
+/// worker its first whole read lands on ([`landed`]), and not by the drain
+/// that meets its upload (`Host::mips_send`) on the submitting thread: the
+/// `layer_mips_off_thread` option of `settings.ini`. The textures, their
+/// bytes and the order of their copies are the same.
+///
+/// Off by default, as nobody has seen it in the game. The plan: the same
+/// drive with it off and on; the default goes to on if the column
+/// `tex_send_us` of frames.csv falls in the frames where the world streams
+/// in, the longest frames do not grow, and the interval line's time from
+/// the title's ask to the card ([`SENT_AFTER`]) does not either. Else the
+/// option goes, with [`bring`]'s `make`. What speaks against it: the workers
+/// run below normal priority, so one interrupted while it has a heap made
+/// holds the allocator's lock against a drain that makes a texture of its
+/// own; and the read's status reaches the title later by the making.
+static OFF_THREAD: AtomicBool = AtomicBool::new(false);
+
+/// Sets [`OFF_THREAD`] (`None`: the default, off), also while the title
+/// runs: each read goes by what it finds.
+pub fn set_off_thread(on: Option<bool>) {
+    let on = on.unwrap_or(false);
+    if OFF_THREAD.swap(on, Relaxed) != on {
+        tracing::info!(on, "mip handles: host textures made by the workers their reads land on (layer_mips_off_thread)");
+    }
+}
+
+/// What a read brought (`d`) goes to its change `id` of `handle`, of
+/// `shape`: after `make`, the upload is queued and the change goes on
+/// ([`advance`]) under the handles' lock, in one go.
+///
+/// `make` runs first and under no lock of this module. A drain meets the
+/// change's texture only in an op queued here or later, so it never waits
+/// for a making under way on a worker: the texture is made by then, or known
+/// not to be had. In the latter case the change is refused as it completes,
+/// and the handle keeps the texture it shows ([`complete`]). The handle may
+/// be released meanwhile: then nothing is queued, and the texture goes with
+/// its last owner.
+fn bring(handle: u64, id: u64, shape: &Arc<Shape>, origin: (Kind, bool), d: Detiled, make: impl FnOnce()) {
+    make();
     with_mips(|m| {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         // Queued under the handles' lock, before a completion it allows.
@@ -1173,7 +1221,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_slices.insert(slice, image);
         }
         if r.range.cpu_read && r.cpu_image.is_none() {
-            r.cpu_image = cpu_image_of(r, &shape);
+            r.cpu_image = cpu_image_of(r, shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
         c.done.extend(d.done);

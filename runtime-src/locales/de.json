@@ -405,6 +405,8 @@
         "setting.imposter_quality.label": "Imposter-Qualität",
         "setting.language.about": "Anzeigesprache für Menü, Leistungs-Overlay und Berater. Wirkt sofort.",
         "setting.language.label": "Sprache",
+        "setting.layer_mips_off_thread.about": "Experimentell: Eine gestreamte Textur wird auf der Karte angelegt, sobald ihre Daten gelesen sind, und zwar vom lesenden Thread statt von dem, der das Bild abschickt. Dieser hat dann weniger zu tun, während die Welt nachgeladen wird. Dieselben Texturen mit denselben Daten: Das Bild ändert sich nicht. Standardmäßig aus. Im Spiel noch nicht bestätigt.",
+        "setting.layer_mips_off_thread.label": "Gestreamte Texturen früh anlegen",
         "setting.lens_flares.about": "Experimentell: die Linsenreflexe heller Lichter und der Sonne. Aus entfernt sie. Im Spiel noch nicht bestätigt. Nur Spielversion 1.0.2.1.",
         "setting.lens_flares.label": "Linsenreflexe",
         "setting.lens_flares_screen_res_div_exponent.about": "Auflösung der Blendenflecke als Zweierpotenz-Teilung des Bildschirms.",

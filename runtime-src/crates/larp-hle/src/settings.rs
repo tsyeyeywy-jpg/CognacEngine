@@ -360,6 +360,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::ReactiveMask
         | Target::CopyEarly
         | Target::MipsEarly
+        | Target::MipsOffThread
         | Target::Constants16
         | Target::HdrOutput
         | Target::Vignette
@@ -444,6 +445,7 @@ fn env_values(s: &Setting) -> String {
         | Target::ReactiveMask
         | Target::CopyEarly
         | Target::MipsEarly
+        | Target::MipsOffThread
         | Target::Constants16
         | Target::HdrOutput
         | Target::Vignette
@@ -493,6 +495,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CopyEarly => larp_gpu::set_copy_early(value.map(|v| v >= 0.5)),
         Target::MipsEarly => larp_gpu::set_mips_early(value.map(|v| v >= 0.5)),
         Target::Constants16 => larp_gpu::set_constants_16(value.map(|v| v >= 0.5)),
+        Target::MipsOffThread => larp_gpu::mips::set_off_thread(value.map(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
@@ -563,6 +566,7 @@ fn ours_status(target: Target) -> String {
         Target::Language
         | Target::CopyEarly
         | Target::MipsEarly
+        | Target::MipsOffThread
         | Target::Constants16
         | Target::FirstPerson
         | Target::Vignette
@@ -1155,6 +1159,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
+            | Target::MipsOffThread
             | Target::Constants16
             | Target::FirstPerson
             | Target::Vignette
@@ -1218,6 +1223,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
+            | Target::MipsOffThread
             | Target::Constants16
             | Target::FirstPerson
             | Target::Vignette
@@ -2077,6 +2083,25 @@ mod tests {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             assert_eq!(def.env, None, "{key}");
             assert!(env(def).is_none(), "{key}");
+        }
+    }
+
+    /// Nobody has seen it in the game: it runs only where `settings.ini` or
+    /// the menu asks for it, whose texts every language has.
+    #[test]
+    fn the_textures_made_by_the_workers_are_off_until_asked_for() {
+        let def = SETTINGS.iter().find(|s| s.key == "layer_mips_off_thread").unwrap();
+        assert!(def.env.is_none() && env(def).is_none());
+        assert_eq!(def.target.layer_default(), Some("off"));
+        assert_eq!(parse(def, "off"), Some(Some(0)));
+        assert_eq!(parse(def, "on"), Some(Some(1)));
+        assert_eq!(def.choices.iter().map(|c| c.value).collect::<Vec<_>>(), [0.0, 1.0]);
+        let file = file::File::parse(&file::default_text());
+        let entry = file.entries().find(|e| e.key == def.key).expect("in the file");
+        assert_eq!(parse(def, entry.value), Some(None), "{}", entry.value);
+        // (Every language has the keys English has: `larp_core::i18n`.)
+        for text in ["label", "about"] {
+            assert!(larp_core::i18n::lookup(&format!("setting.{}.{text}", def.key)).is_some(), "{text}");
         }
     }
 

@@ -405,6 +405,8 @@
         "setting.imposter_quality.label": "远景替代体品质",
         "setting.language.about": "菜单、性能面板与诊断提示的显示语言。修改后立即生效。",
         "setting.language.label": "语言",
+        "setting.layer_mips_off_thread.about": "实验性：流式纹理的数据一读完，就由读取数据的线程在显卡上创建该纹理，而不是由提交帧的线程创建，因此加载世界时后者的工作更少。纹理与数据完全相同：画面不变。默认关闭。尚未在游戏中确认。",
+        "setting.layer_mips_off_thread.label": "提前创建流式纹理",
         "setting.lens_flares.about": "实验性：强光和太阳在镜头上留下的光晕。关闭即可去除。尚未在游戏中确认。仅限游戏版本 1.0.2.1。",
         "setting.lens_flares.label": "镜头光晕",
         "setting.lens_flares_screen_res_div_exponent.about": "镜头光晕分辨率，按屏幕的 2 的幂次缩放。",

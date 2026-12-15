@@ -401,6 +401,8 @@
         "setting.imposter_quality.label": "Qualidade de impostores",
         "setting.language.about": "Idioma de exibição do menu, da sobreposição de desempenho e do advisor. Entra em vigor imediatamente.",
         "setting.language.label": "Idioma",
+        "setting.layer_mips_off_thread.about": "Experimental: uma textura em streaming é criada na placa assim que seus dados são lidos, pela thread que os leu e não pela que envia o quadro, que assim tem menos a fazer enquanto o mundo carrega. As mesmas texturas com os mesmos dados: a imagem não muda. Desligado por padrão. Ainda não confirmado no jogo.",
+        "setting.layer_mips_off_thread.label": "Texturas em streaming criadas antes",
         "setting.lens_flares.about": "Experimental: os reflexos que luzes fortes e o sol deixam na lente. Desligado os remove. Ainda não confirmado no jogo. Apenas versão 1.0.2.1 do jogo.",
         "setting.lens_flares.label": "Reflexos de lente",
         "setting.lens_flares_screen_res_div_exponent.about": "Resolução dos reflexos de lente, reduzida em potência de dois em relação à tela.",

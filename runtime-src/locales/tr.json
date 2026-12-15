@@ -402,6 +402,8 @@
         "setting.imposter_quality.label": "Imposter kalitesi",
         "setting.language.about": "Menü, performans paneli ve danışman dili. Hemen etkili olur.",
         "setting.language.label": "Dil",
+        "setting.layer_mips_off_thread.about": "Deneysel: akış dokusu, verisi okunur okunmaz kartta oluşturulur; bunu kareyi gönderen iş parçacığı değil, veriyi okuyan iş parçacığı yapar. Böylece dünya yüklenirken kareyi gönderenin işi azalır. Aynı dokular, aynı veriler: görüntü değişmez. Varsayılan olarak kapalı. Oyunda henüz doğrulanmadı.",
+        "setting.layer_mips_off_thread.label": "Akış dokularını erken oluştur",
         "setting.lens_flares.about": "Deneysel: parlak ışıkların ve güneşin mercekte bıraktığı parlamalar. Kapalı, onları kaldırır. Oyunda henüz doğrulanmadı. Yalnızca oyun sürümü 1.0.2.1.",
         "setting.lens_flares.label": "Mercek parlamaları",
         "setting.lens_flares_screen_res_div_exponent.about": "Mercek parlaması çözünürlüğü, ekranın ikinin kuvvetine bölümü.",

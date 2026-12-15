@@ -401,3 +401,153 @@ fn the_interval_line_says_the_mean_and_the_longest_and_starts_again() {
     after.note(ms(10), ms(10), at);
     assert!(after.words().starts_with(", 1 changes read and sent to the card 0.0 ms"));
 }
+
+/// A handle that shows a complete texture from [`BASE`]'s level on, with a
+/// growth to every level under way: for what [`landed`] does after the
+/// detiling ([`bring`]), on the handles and the queue every thread has.
+struct Growing {
+    handle: u64,
+    id: u64,
+    shape: Arc<Shape>,
+    old: Arc<Hosted>,
+    new: Arc<Hosted>,
+}
+
+impl Growing {
+    /// The growth waits for `reads` reads.
+    fn with(reads: u32) -> Growing {
+        let mut r = flat(1);
+        // (Under no name: the store is every test's here.)
+        r.range.content = None;
+        let old = change(&mut r, (BASE.first, 7), pieces(BASE.first..7, 1));
+        assert_eq!(advanced(&mut Store::default(), &mut r).len(), 1);
+        let new = levels_from(&mut r, 0, Vec::new());
+        let c = &mut r.changes[0];
+        c.open = reads;
+        let (id, shape) = (c.id, c.shape.clone().expect("a layout"));
+        Growing { handle: with_mips(|m| insert(m, r)), id, shape, old, new }
+    }
+
+    /// A read that brought `level` ends on this thread, with `make` in the
+    /// place of the texture's making. (No upload: its memory is a device's.)
+    fn read(&self, level: u32, make: impl FnOnce()) {
+        let d = Detiled {
+            upload: None,
+            base: std::ptr::null(),
+            done: vec![(level, 0)],
+            misplaced: false,
+            cpu: Vec::new(),
+            hashes: Vec::new(),
+        };
+        bring(self.handle, self.id, &self.shape, (Kind::InPlace, false), d, make);
+    }
+
+    fn shows(&self, hosted: &Arc<Hosted>) -> bool {
+        with_mips(|m| {
+            let r = super::record(m, self.handle).expect("the record");
+            Arc::ptr_eq(&r.shown.as_ref().expect("a texture shown").2, hosted)
+        })
+    }
+
+    /// Takes what waits for a drain out of the queue: the copies into the
+    /// new texture, and the exchanges that show it.
+    fn queued(&self) -> [usize; 2] {
+        let mut n = [0; 2];
+        OPS.lock().unwrap_or_else(|e| e.into_inner()).retain(|op| {
+            let what = match op {
+                Op::Copy { into, .. } if Arc::ptr_eq(into, &self.new) => 0,
+                Op::Shows { handle, hosted } if *handle == self.handle && Arc::ptr_eq(hosted, &self.new) => 1,
+                _ => return true,
+            };
+            n[what] += 1;
+            false
+        });
+        n
+    }
+}
+
+/// With `layer_mips_off_thread` the worker makes the texture before anything
+/// in the queue names it and before its change goes on, and with the
+/// handles' lock free: no drain and no thread of the title's waits for it.
+#[test]
+fn a_worker_makes_the_texture_before_its_change_goes_on_and_under_no_lock() {
+    let g = Growing::with(2);
+    let mut made = 0;
+    g.read(0, || made += 1);
+    assert!(g.shows(&g.old));
+    g.read(1, || {
+        // (Asked from another thread: this one would wait for itself.)
+        let (tell, told) = std::sync::mpsc::channel();
+        let handle = g.handle;
+        std::thread::spawn(move || tell.send(with_mips(|m| super::record(m, handle).is_ok())));
+        let free = told.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(free, Ok(true), "the handles' lock is free while the texture is made");
+        assert!(g.shows(&g.old));
+        assert_eq!(g.queued(), [0, 0]);
+        made += 1;
+    });
+    assert_eq!(made, 2);
+    assert!(g.shows(&g.new));
+    assert_eq!(g.queued(), [1, 1]);
+    with_mips(|m| free(m, g.handle));
+}
+
+/// The host had no memory for it: known by the time the change completes,
+/// which is refused, and the handle shows the complete texture it showed.
+#[test]
+fn a_worker_that_got_no_texture_leaves_the_one_shown() {
+    let g = Growing::with(2);
+    g.read(0, || g.new.refuse_for_test());
+    g.read(1, || ());
+    assert!(g.shows(&g.old));
+    assert_eq!(g.queued(), [0, 0]);
+    with_mips(|m| free(m, g.handle));
+}
+
+/// The title releases the handle while a worker makes its texture: nothing
+/// is queued, and nothing of the layer's holds the texture any more.
+#[test]
+fn a_handle_released_while_its_texture_is_made_takes_it_along() {
+    let g = Growing::with(1);
+    g.read(0, || with_mips(|m| free(m, g.handle)));
+    assert_eq!(g.queued(), [0, 0]);
+    assert_eq!(Arc::strong_count(&g.new), 1);
+}
+
+/// Two reads of one change end at once on two workers: the last of them
+/// shows the texture, once.
+#[test]
+fn reads_that_end_together_show_the_texture_once() {
+    for _ in 0..100 {
+        let g = Growing::with(2);
+        let both = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for level in [0, 1] {
+                let (g, both) = (&g, &both);
+                s.spawn(move || {
+                    g.read(level, || {
+                        both.wait();
+                    })
+                });
+            }
+        });
+        assert!(g.shows(&g.new));
+        assert_eq!(g.queued(), [1, 1]);
+        with_mips(|m| free(m, g.handle));
+    }
+}
+
+/// `settings.ini`'s `layer_mips_off_thread`: off until it is asked for, and
+/// off again with no value.
+#[test]
+fn textures_are_made_by_the_workers_only_where_asked_for() {
+    let on = || OFF_THREAD.load(Relaxed);
+    assert!(!on());
+    set_off_thread(Some(true));
+    assert!(on());
+    set_off_thread(None);
+    assert!(!on());
+    set_off_thread(Some(true));
+    set_off_thread(Some(false));
+    assert!(!on());
+}

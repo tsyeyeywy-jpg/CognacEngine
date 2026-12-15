@@ -403,6 +403,8 @@
         "setting.imposter_quality.label": "Calidad de impostores",
         "setting.language.about": "Idioma del menú, del panel de rendimiento y del asesor. Se aplica al momento.",
         "setting.language.label": "Idioma",
+        "setting.layer_mips_off_thread.about": "Experimental: una textura por streaming se crea en la tarjeta en cuanto se leen sus datos, en el hilo que los leyó y no en el que envía el fotograma, que así tiene menos trabajo mientras se carga el mundo. Las mismas texturas con los mismos datos: la imagen no cambia. Desactivado por defecto. Aún sin confirmar en el juego.",
+        "setting.layer_mips_off_thread.label": "Texturas por streaming creadas antes",
         "setting.lens_flares.about": "Experimental: los destellos que las luces intensas y el sol dejan en la lente. Desactivado los quita. Aún sin confirmar en el juego. Solo versión 1.0.2.1 del juego.",
         "setting.lens_flares.label": "Destellos de lente",
         "setting.lens_flares_screen_res_div_exponent.about": "Resolución de los destellos de lente, como división en potencias de dos de la pantalla.",

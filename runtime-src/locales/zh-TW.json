@@ -404,6 +404,8 @@
         "setting.imposter_quality.label": "遠景替代體品質",
         "setting.language.about": "選單、效能面板與診斷提示的顯示語言。修改後立即生效。",
         "setting.language.label": "語言",
+        "setting.layer_mips_off_thread.about": "實驗性：串流紋理的資料一讀完，就由讀取資料的執行緒在顯示卡上建立該紋理，而不是由提交畫面的執行緒建立，因此載入世界時後者的工作較少。紋理與資料完全相同：畫面不變。預設關閉。尚未在遊戲中確認。",
+        "setting.layer_mips_off_thread.label": "提前建立串流紋理",
         "setting.lens_flares.about": "實驗性：強光與太陽在鏡頭上留下的光暈。關閉即可移除。尚未在遊戲中確認。僅限遊戲版本 1.0.2.1。",
         "setting.lens_flares.label": "鏡頭光暈",
         "setting.lens_flares_screen_res_div_exponent.about": "鏡頭光暈解析度，依螢幕的 2 的冪次縮放。",
