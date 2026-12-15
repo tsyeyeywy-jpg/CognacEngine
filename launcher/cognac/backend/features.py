@@ -427,7 +427,9 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
     if cls in ("rtx40", "rtx50"):
         refuse_row("mfg_unlocker", "На RTX 40/50 DLSS Frame Generation работает без MFG-Unlocker.")
     if cls == "rtx40":
-        # The runtime holds these cards at one generated frame (larp-gpu mfg.rs): a higher multiplier would be 2x.
+        # Without an MFG-Unlocker, which the line above refuses here, the runtime takes no more than NGX reports for
+        # these cards, one generated frame (larp-gpu mfg.rs, effective_max_generated): more would silently be 2x.
+        # With one (COGNAC_MFG_UNLOCKER=1 or the external library) that file allows up to 6x on RTX 40 as well.
         if settings.get("fg_gen", "auto") == "dlss":
             for value in HIGH_MULTIPLIERS:
                 refuse("fg", value, "DLSS Frame Generation на RTX 40 создаёт один кадр (2×): для большего множителя "
