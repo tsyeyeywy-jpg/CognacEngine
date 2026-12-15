@@ -396,6 +396,40 @@ def snapshot(started: float, stage: str, busy: bool = True, kind: str = "play", 
     return {"started_at": started, "stage": stage, "busy": busy, "kind": kind, "fine": fine}
 
 
+class FirstLanguage(Isolated):
+    """The interface's language before one was ever chosen."""
+
+    def language_after_start(self, windows: str | None, isolated: bool = False, env: dict | None = None) -> tuple:
+        import unittest.mock
+        self.ctx.isolated = isolated
+        default, now = appearance.DEFAULTS["language"], common.language()
+        with unittest.mock.patch.object(appearance, "windows_language", lambda: windows), \
+                unittest.mock.patch.dict(os.environ, env or {}):
+            if not env:
+                os.environ.pop("COGNAC_LANG", None)
+            try:
+                common.set_language((env or {}).get("COGNAC_LANG") or "en")
+                appearance.start(self.ctx)
+                return common.language(), appearance.load(self.ctx)["language"]
+            finally:
+                appearance.stop(self.ctx)
+                appearance.DEFAULTS["language"] = default
+                common.set_language(now)
+
+    def test_a_russian_windows_starts_in_russian(self):
+        self.assertEqual(self.language_after_start("ru"), ("ru", "ru"), "the texts and what the settings show")
+        self.assertEqual(self.language_after_start("en"), ("en", "en"))
+        self.assertEqual(self.language_after_start(None), ("en", "en"), "a language the interface does not have")
+
+    def test_a_choice_made_before_wins(self):
+        self.ctx.write_json(appearance.PREFS_FILE, {"language": "en"})
+        self.assertEqual(self.language_after_start("ru"), ("en", "en"))
+
+    def test_tests_and_the_preview_do_not_follow_this_pc(self):
+        self.assertEqual(self.language_after_start("ru", isolated=True), ("en", "en"))
+        self.assertEqual(self.language_after_start("ru", env={"COGNAC_LANG": "en"})[0], "en")
+
+
 class CompileWatchTest(unittest.TestCase):
     def test_a_long_compile_is_told_once(self):
         watch = appearance.CompileWatch(after_s=30)

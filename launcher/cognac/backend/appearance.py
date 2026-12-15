@@ -16,6 +16,7 @@ tells every open page when a long shader compile has ended (notify_shaders). Sta
 """
 from __future__ import annotations
 
+import ctypes
 import glob
 import importlib.util
 import os
@@ -69,7 +70,7 @@ DEFAULTS: dict = {
     "ui_scale": 1.0,
     "compact": False,           # the rail as icons only at any width (the shell: html[data-rail="compact"])
     "notify_shaders": True,     # a message in the launcher when a long shader compile of a start has ended
-    "language": "en",           # the interface's language (backend/i18n.py LANGUAGES); English by default
+    "language": "en",           # the interface's language (backend/i18n.py LANGUAGES); start() makes it Windows' own
 }
 
 # The checks of launcher/serve.py (sniff, picture_type): a picture is a PNG, JPEG or WebP by its first bytes, under
@@ -775,12 +776,28 @@ def _watch(ctx, stop: threading.Event) -> None:
             traceback.print_exc()
 
 
+def windows_language() -> str | None:
+    """The language Windows is shown in to this user, when the interface has it ("ru", "en"); None otherwise."""
+    try:
+        code = ctypes.WinDLL("kernel32").GetUserDefaultUILanguage()
+    except (AttributeError, OSError):       # not Windows
+        return None
+    return {0x19: "ru", 0x09: "en"}.get(code & 0x3FF)
+
+
 def start(ctx) -> None:
     global _watch_thread
-    # The interface's language as last chosen (English until a choice is saved; COGNAC_LANG gives the first one).
+    # The interface's language as last chosen; until a choice is saved COGNAC_LANG's, else the one Windows is shown
+    # in (the Cognac pages are Russian: on a Russian PC the rest is too, from the first start), else English. A
+    # settings folder of its own (tests, the preview) starts in English on every PC.
     saved = ctx.read_json(PREFS_FILE, {})
     if isinstance(saved, dict) and saved.get("language") in common.LANGUAGES:
         common.set_language(saved["language"])
+    elif not ctx.isolated and not os.environ.get("COGNAC_LANG"):
+        first = windows_language()
+        if first in common.LANGUAGES:
+            DEFAULTS["language"] = first        # what the settings show, and what is saved with any other choice
+            common.set_language(first)
     _watch_stop.clear()
     _watch_thread = threading.Thread(target=_watch, args=(ctx, _watch_stop), name="cognac-appearance-watch",
                                      daemon=True)
