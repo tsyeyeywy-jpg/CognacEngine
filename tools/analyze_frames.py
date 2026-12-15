@@ -196,6 +196,338 @@ def print_fault_sources(src: dict) -> None:
         print(f"     {module:32s} {name:28s} {n:7d}  {100 * n / total:5.1f}%")
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Acceptance metrics ("method tz-1"): the rules the 2K acceptance thresholds are checked with.
+#
+#   FPS         1 000 000 * N / sum(interval_us)
+#   percentiles nearest upper rank: the value at 1-based rank ceil(p * N) of the ascending frame times
+#   1% low      1000 / mean of the worst ceil(N * share) frame times in ms
+#   hitches     frames over 50, 66.7, 100, 200, 250 and 500 ms per minute; adjacent long frames form one event
+#   windows     sliding windows of 1, 5 and 30 s by time: median and worst window, time below 20 and 25 FPS
+#   scenes      every frame between a scene's bounds counts, also one with few draw calls
+#
+# The frames.csv columns (schema "frames-20": 20 columns, one row per present, written by larp-gpu frametimes.rs).
+# Times are microseconds, sizes KiB, the rest are counts of that one frame.
+METHOD_ID = "tz-1"
+SCHEMA_NAME = "frames-20"
+SCHEMA = {
+    "frame": "index of the present, from 1", "t_us": "time of the present since the first one, us",
+    "interval_us": "time since the previous present, us (empty on the first row)", "draws": "draw calls",
+    "pipeline_wait_us": "time draws waited for a pipeline, us", "pipelines_in_play": "pipelines made during play",
+    "prep_us": "CPU time of preparing draws, us", "gpu_wait_us": "time waited for the card's queue, us",
+    "dropped": "draws left out", "translated": "shaders translated", "present_us": "time inside Present, us",
+    "faults": "page faults of the process", "remapped": "remapped pages", "title_wait_us": "time the title waited, us",
+    "pc_made_kb": "private commit growth, KiB", "guard_faults": "guard-page faults", "layer_big_kb": "large layer allocations, KiB",
+    "title_commit_kb": "the title's commit, KiB", "title_heap_kb": "the title's heap, KiB",
+    "first_binds": "pipelines bound for the first time",
+}
+REQUIRED_COLUMNS = ("frame", "t_us", "interval_us", "draws")
+HITCH_THRESHOLDS_MS = (50.0, 66.7, 100.0, 200.0, 250.0, 500.0)
+WINDOWS_S = (1.0, 5.0, 30.0)
+# Fewer worst frames than this make a "low" figure a statement about a handful of frames.
+WEAK_TAIL = 10
+
+
+@dataclass
+class Row:
+    frame: int
+    t_us: int
+    interval_us: int
+    draws: int
+    values: dict
+
+
+@dataclass
+class Loaded:
+    rows: list
+    excluded: Counter
+    columns: list
+    schema: str
+
+
+def load_rows(path: Path) -> Loaded:
+    """Reads a frames.csv, keeping every usable row and counting the rest by reason.
+
+    Left out: the first row (no interval), rows cut off mid-line, rows whose numbers do not parse, zero or negative
+    intervals, a frame number seen before, and a row whose clock went back. An empty file or one without the
+    required columns gives no rows and one "reason" for the whole file.
+    """
+    excluded: Counter = Counter()
+    rows: list[Row] = []
+    try:
+        stream = path.open(newline="", encoding="utf-8-sig", errors="replace")
+    except OSError as err:
+        excluded[f"unreadable: {err.__class__.__name__}"] += 1
+        return Loaded(rows, excluded, [], "none")
+    with stream:
+        reader = csv.DictReader(stream)
+        columns = list(reader.fieldnames or [])
+        if not columns:
+            excluded["empty file"] += 1
+            return Loaded(rows, excluded, columns, "none")
+        if not set(REQUIRED_COLUMNS).issubset(columns):
+            excluded["no required columns"] += 1
+            return Loaded(rows, excluded, columns, "unknown")
+        schema = SCHEMA_NAME if columns == list(SCHEMA) else f"frames-{len(columns)}"
+        seen: set[int] = set()
+        last_t = None
+        try:
+            for raw in reader:
+                if None in raw or any(value is None for value in raw.values()):
+                    excluded["cut-off or malformed row"] += 1
+                    continue
+                if raw["interval_us"] == "":
+                    excluded["no interval (first present)"] += 1
+                    continue
+                try:
+                    frame, t_us = int(raw["frame"]), int(raw["t_us"])
+                    interval, draws = int(raw["interval_us"]), int(raw["draws"])
+                except ValueError:
+                    excluded["unparsable number"] += 1
+                    continue
+                if interval <= 0:
+                    excluded["zero or negative interval"] += 1
+                    continue
+                if frame in seen:
+                    excluded["duplicate frame"] += 1
+                    continue
+                if last_t is not None and t_us < last_t:
+                    excluded["clock went back"] += 1
+                    continue
+                seen.add(frame)
+                last_t = t_us
+                rows.append(Row(frame, t_us, interval, draws, raw))
+        except csv.Error:
+            excluded["csv error"] += 1
+    return Loaded(rows, excluded, columns, schema)
+
+
+def percentile_rank(ascending: list[float], p: float) -> float:
+    """Nearest upper rank: the value at 1-based rank ceil(p * N)."""
+    if not ascending:
+        return math.nan
+    rank = min(len(ascending), max(1, math.ceil(p * len(ascending))))
+    return ascending[rank - 1]
+
+
+def low_fps_rank(intervals_ms: list[float], share: float) -> tuple[float, int]:
+    """(FPS of the worst ceil(N * share) frames, how many frames that was)."""
+    if not intervals_ms:
+        return math.nan, 0
+    count = min(len(intervals_ms), max(1, math.ceil(len(intervals_ms) * share)))
+    worst = sorted(intervals_ms, reverse=True)[:count]
+    return 1000.0 / statistics.fmean(worst), count
+
+
+def hitch_events(rows: list[Row], threshold_ms: float) -> list[dict]:
+    """Runs of adjacent frames longer than the threshold, each run one event."""
+    events: list[dict] = []
+    run: list[Row] = []
+    for row in rows + [None]:
+        if row is not None and row.interval_us / 1000.0 > threshold_ms and (not run or row.frame == run[-1].frame + 1):
+            run.append(row)
+            continue
+        if run:
+            events.append({"first_frame": run[0].frame, "frames": len(run),
+                           "total_ms": sum(r.interval_us for r in run) / 1000.0,
+                           "longest_ms": max(r.interval_us for r in run) / 1000.0,
+                           "t_s": run[0].t_us / 1e6})
+            run = []
+        if row is not None and row.interval_us / 1000.0 > threshold_ms:
+            run = [row]
+    return events
+
+
+def rolling(rows: list[Row], window_s: float) -> dict | None:
+    """Frame rate in a sliding window of `window_s` seconds of the scene's own time.
+
+    The scene's time is the sum of its intervals, so a scene cut out of a run has no gaps. One window ends at each
+    present and holds the presents of the last `window_s` seconds: its rate is their count over the window.
+    Windows start once the scene is one window old. A frame longer than the window gives a rate of one frame per
+    its own length. Shares are by time: each window weighs the interval of the frame that ended it.
+    """
+    window_us = window_s * 1e6
+    ends: list[float] = []
+    clock = 0.0
+    for row in rows:
+        clock += row.interval_us
+        ends.append(clock)
+    if not ends or ends[-1] < window_us:
+        return None
+    rates: list[float] = []
+    weights: list[float] = []
+    first = 0
+    for index, end in enumerate(ends):
+        if end < window_us:
+            continue
+        while ends[first] <= end - window_us:
+            first += 1
+        count = index - first + 1
+        longest = rows[index].interval_us
+        rate = min(count / window_s, 1e6 / longest) if longest > window_us else count / window_s
+        rates.append(rate)
+        weights.append(rows[index].interval_us)
+    total = sum(weights)
+    below = {limit: sum(w for r, w in zip(rates, weights) if r < limit) / total for limit in (20.0, 25.0)}
+    longest_low = current = 0.0
+    for rate, weight in zip(rates, weights):
+        current = current + weight if rate < 20.0 else 0.0
+        longest_low = max(longest_low, current)
+    return {"median_fps": statistics.median(rates), "worst_fps": min(rates), "below20": below[20.0],
+            "below25": below[25.0], "longest_below20_s": longest_low / 1e6, "windows": len(rates)}
+
+
+def scene_metrics(rows: list[Row]) -> dict:
+    """The acceptance figures of one scene: every row given counts."""
+    if not rows:
+        return {"frames": 0}
+    ms = [row.interval_us / 1000.0 for row in rows]
+    ascending = sorted(ms)
+    total_us = sum(row.interval_us for row in rows)
+    minutes = total_us / 6e7
+    low1, tail1 = low_fps_rank(ms, 0.01)
+    low01, tail01 = low_fps_rank(ms, 0.001)
+    # Time by the log's own clock against the sum of the intervals: the difference is time the rows do not cover.
+    clock_us = rows[-1].t_us - rows[0].t_us + rows[0].interval_us
+    result = {
+        "frames": len(rows), "seconds": total_us / 1e6, "fps": 1e6 * len(rows) / total_us,
+        "clock_seconds": clock_us / 1e6, "uncovered_seconds": (clock_us - total_us) / 1e6,
+        "p50": percentile_rank(ascending, 0.50), "p90": percentile_rank(ascending, 0.90),
+        "p95": percentile_rank(ascending, 0.95), "p99": percentile_rank(ascending, 0.99),
+        "p999": percentile_rank(ascending, 0.999), "max": ascending[-1],
+        "low1": low1, "low1_tail": tail1, "low01": low01, "low01_tail": tail01,
+        "weak_tail": tail1 < WEAK_TAIL,
+        "over": {limit: sum(1 for x in ms if x > limit) for limit in HITCH_THRESHOLDS_MS},
+        "over_per_minute": {limit: sum(1 for x in ms if x > limit) / minutes for limit in HITCH_THRESHOLDS_MS},
+        "events": {limit: len(hitch_events(rows, limit)) for limit in (100.0, 250.0)},
+        "windows": {window: rolling(rows, window) for window in WINDOWS_S},
+        "draws_median": statistics.median(row.draws for row in rows),
+    }
+    return result
+
+
+def world_span(rows: list[Row], min_draws: int) -> tuple[int, int] | None:
+    """Indexes of the first and the last row with at least `min_draws` draws: the in-world part of a run."""
+    hits = [index for index, row in enumerate(rows) if row.draws >= min_draws]
+    return (hits[0], hits[-1]) if hits else None
+
+
+def auto_scenes(rows: list[Row], min_draws: int, entry_s: float = 5.0) -> dict[str, list[Row]]:
+    """The scenes a log can mark by itself.
+
+    `filter`  only the rows with at least `min_draws` draws over the whole run: the rule of the earlier reports,
+              kept to reproduce them (it drops the menu, the map and any frame with few draws, also mid-scene).
+    `load`    everything before the first in-world frame.
+    `entry`   the first `entry_s` seconds in the world (the first bindings of the world's pipelines).
+    `world`   every frame from `entry_s` seconds after the first in-world frame to the last in-world frame.
+    What a log cannot tell — the city centre, fast driving, an interior — needs bounds from the recording: --scenes.
+    """
+    scenes: dict[str, list[Row]] = {"filter": [row for row in rows if row.draws >= min_draws]}
+    span = world_span(rows, min_draws)
+    if span is None:
+        return scenes
+    first, last = span
+    scenes["load"] = rows[:first]
+    entry_end = rows[first].t_us + entry_s * 1e6
+    cut = first
+    while cut <= last and rows[cut].t_us < entry_end:
+        cut += 1
+    scenes["entry"] = rows[first:cut]
+    scenes["world"] = rows[cut:last + 1]
+    return scenes
+
+
+def named_scenes(rows: list[Row], bounds: dict) -> dict[str, list[Row]]:
+    """Scenes by bounds in seconds of the log's clock: {"centre": [210.0, 300.0], ...}."""
+    return {name: [row for row in rows if start * 1e6 <= row.t_us < end * 1e6]
+            for name, (start, end) in bounds.items()}
+
+
+BASELINE_FIELDS = ["run", "scene", "method", "schema", "frames", "seconds", "fps", "p50_ms", "p90_ms", "p95_ms",
+                   "p99_ms", "p999_ms", "max_ms", "low1_fps", "low1_tail", "low01_fps", "low01_tail",
+                   "over50_per_min", "over66_7_per_min", "over100_per_min", "over200_per_min", "over250_per_min",
+                   "over500_per_min", "events100", "events250", "w1_median_fps", "w1_worst_fps", "w5_median_fps",
+                   "w5_worst_fps", "w30_median_fps", "w30_worst_fps", "below20_share_w1", "below25_share_w1",
+                   "longest_below20_s_w1", "uncovered_seconds", "draws_median", "excluded_rows", "source"]
+
+
+def baseline_row(run: str, scene: str, metrics: dict, loaded: Loaded, source: Path) -> dict:
+    def window(seconds: float, key: str):
+        data = metrics["windows"].get(seconds)
+        return "" if data is None else round(data[key], 4)
+
+    per_minute = metrics["over_per_minute"]
+    return {
+        "run": run, "scene": scene, "method": METHOD_ID, "schema": loaded.schema, "frames": metrics["frames"],
+        "seconds": round(metrics["seconds"], 3), "fps": round(metrics["fps"], 3),
+        "p50_ms": round(metrics["p50"], 3), "p90_ms": round(metrics["p90"], 3), "p95_ms": round(metrics["p95"], 3),
+        "p99_ms": round(metrics["p99"], 3), "p999_ms": round(metrics["p999"], 3), "max_ms": round(metrics["max"], 3),
+        "low1_fps": round(metrics["low1"], 3), "low1_tail": metrics["low1_tail"],
+        "low01_fps": round(metrics["low01"], 3), "low01_tail": metrics["low01_tail"],
+        "over50_per_min": round(per_minute[50.0], 3), "over66_7_per_min": round(per_minute[66.7], 3),
+        "over100_per_min": round(per_minute[100.0], 3), "over200_per_min": round(per_minute[200.0], 3),
+        "over250_per_min": round(per_minute[250.0], 3), "over500_per_min": round(per_minute[500.0], 3),
+        "events100": metrics["events"][100.0], "events250": metrics["events"][250.0],
+        "w1_median_fps": window(1.0, "median_fps"), "w1_worst_fps": window(1.0, "worst_fps"),
+        "w5_median_fps": window(5.0, "median_fps"), "w5_worst_fps": window(5.0, "worst_fps"),
+        "w30_median_fps": window(30.0, "median_fps"), "w30_worst_fps": window(30.0, "worst_fps"),
+        "below20_share_w1": window(1.0, "below20"), "below25_share_w1": window(1.0, "below25"),
+        "longest_below20_s_w1": window(1.0, "longest_below20_s"),
+        "uncovered_seconds": round(metrics["uncovered_seconds"], 3), "draws_median": metrics["draws_median"],
+        "excluded_rows": sum(loaded.excluded.values()), "source": str(source),
+    }
+
+
+def write_baseline(files: list[Path], out_dir: Path, min_draws: int, scene_bounds: dict) -> int:
+    """Writes baseline.csv and baseline.md for the given frames.csv files. Returns how many rows it wrote."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table: list[dict] = []
+    notes: list[str] = []
+    for path in files:
+        run = path.parent.name if path.name == "frames.csv" else path.stem
+        loaded = load_rows(path)
+        reasons = ", ".join(f"{reason}: {count}" for reason, count in sorted(loaded.excluded.items())) or "none"
+        notes.append(f"- `{run}`: schema {loaded.schema}, rows kept {len(loaded.rows)}, left out — {reasons}")
+        if not loaded.rows:
+            continue
+        scenes = auto_scenes(loaded.rows, min_draws)
+        scenes.update(named_scenes(loaded.rows, scene_bounds.get(run, {})))
+        for scene, rows in scenes.items():
+            if rows:
+                table.append(baseline_row(run, scene, scene_metrics(rows), loaded, path))
+    with (out_dir / "baseline.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=BASELINE_FIELDS)
+        writer.writeheader()
+        writer.writerows(table)
+    lines = [
+        "# Baseline frame metrics", "",
+        f"Method `{METHOD_ID}`: FPS = 1 000 000 × N / Σ interval_us; percentiles by nearest upper rank ceil(p × N);",
+        "1% / 0.1% low = 1000 / mean of the worst ceil(N × share) frame times; sliding windows by the scene's time.",
+        f"Scenes: `filter` = rows with draws ≥ {min_draws} over the whole run (the earlier reports' rule),",
+        "`load` = before the first in-world frame, `entry` = the first 5 s in the world, `world` = every frame after",
+        "that up to the last in-world frame. Other scenes need bounds from a recording (`--scenes`).", "",
+        "| Run | Scene | Frames | s | FPS | p50 | p95 | p99 | max | 1% low (n) | 0.1% low (n) | >100/min | >250/min |"
+        " worst 1 s | worst 5 s | <20 FPS time |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for row in table:
+        def cell(key: str, digits: int = 2) -> str:
+            value = row[key]
+            return "—" if value == "" else f"{value:.{digits}f}"
+
+        below = "—" if row["below20_share_w1"] == "" else f"{100 * row['below20_share_w1']:.1f}%"
+        lines.append(
+            f"| {row['run']} | {row['scene']} | {row['frames']} | {row['seconds']:.1f} | {row['fps']:.2f} |"
+            f" {row['p50_ms']:.2f} | {row['p95_ms']:.2f} | {row['p99_ms']:.2f} | {row['max_ms']:.2f} |"
+            f" {row['low1_fps']:.2f} ({row['low1_tail']}) | {row['low01_fps']:.2f} ({row['low01_tail']}) |"
+            f" {row['over100_per_min']:.2f} | {row['over250_per_min']:.2f} | {cell('w1_worst_fps')} |"
+            f" {cell('w5_worst_fps')} | {below} |")
+    lines += ["", f"A low figure from fewer than {WEAK_TAIL} frames (n) describes those few frames, not the scene.", "",
+              "## Sources and rows left out", ""] + notes
+    (out_dir / "baseline.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(table)
+
+
 def csv_files(target: Path) -> list[Path]:
     if target.is_file():
         return [target]
@@ -229,12 +561,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", action="store_true", help="print a Markdown table")
     parser.add_argument("--faults", action="store_true",
                         help="also read play.log: page-fault bursts and, with COGNAC_FAULT_SITES=1, the code behind them")
+    parser.add_argument("--baseline-out", type=Path,
+                        help="write baseline.csv and baseline.md by the acceptance method into this folder")
+    parser.add_argument("--scenes", type=Path,
+                        help='JSON with scene bounds in seconds of the log clock: {"<run>": {"centre": [210, 300]}}')
+    parser.add_argument("--last", type=int, default=0, help="with a runs folder: only the N newest runs")
     args = parser.parse_args(argv)
 
     files = csv_files(args.target)
+    if args.last > 0:
+        runs = [path for path in files if path.name == "frames.csv"]
+        files = runs[-args.last:] if runs else files
     if not files:
         print(f"no frames.csv under {args.target}", file=sys.stderr)
         return 1
+    if args.baseline_out:
+        bounds = {}
+        if args.scenes:
+            import json
+            bounds = json.loads(args.scenes.read_text(encoding="utf-8"))
+        written = write_baseline(files, args.baseline_out, args.min_draws, bounds)
+        print(f"{written} scene rows -> {args.baseline_out / 'baseline.csv'} and baseline.md")
+        return 0
     rows = []
     for path in files:
         try:
