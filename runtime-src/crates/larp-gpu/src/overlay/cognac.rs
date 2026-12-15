@@ -4,6 +4,8 @@
 
 mod layout;
 mod metrics;
+#[cfg(test)]
+mod recorded;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -20,10 +22,15 @@ const MAX_HISTORY: usize = 16_384;
 const REFRESH: Duration = Duration::from_millis(250);
 /// Frames a window holds before hitches are counted against its median.
 const WARM_FRAMES: usize = 24;
-/// The span of the latest frames whose median the hitches are judged
-/// against ([`recent_median`]), and the fewest frames it takes.
+/// The span of the frames before a frame whose median it is judged against
+/// ([`median_before`]), and the fewest frames it takes.
 const BASELINE_US: u64 = 1_000_000;
 const BASELINE_FRAMES: usize = 16;
+/// The frames that have to follow a frame before it is judged
+/// ([`Window::judge`]): 0.7 s of a 17 FPS city, a tenth of one at 120 FPS.
+/// Enough that a few long frames among them do not move their median (the
+/// counts of six recorded sessions are the same within 3 for 8 to 20).
+const AFTER_FRAMES: usize = 12;
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 static HEAD: AtomicU64 = AtomicU64::new(0);
 static START: AtomicU64 = AtomicU64::new(0);
@@ -298,28 +305,63 @@ struct Timings {
     bottlenecks: [u64; 6],
 }
 
-/// The median of the latest frames, [`BASELINE_US`] of them and at least
-/// [`BASELINE_FRAMES`] (all there are when fewer): the frame a hitch is
-/// judged against. The minute the window keeps is too long for it: after a
-/// menu of 8 ms frames, its median stays the menu's for most of a minute of
-/// a world drawn at 65 ms, and every frame of those counted as a stutter.
-/// One long frame among the latest does not move it.
-fn recent_median(frames: &VecDeque<u32>, out: &mut Vec<u32>) -> Option<u32> {
+fn median(of: &mut [u32]) -> Option<u32> {
+    let n = of.len();
+    (n > 0).then(|| *of.select_nth_unstable(n / 2).1)
+}
+
+/// The median of the frames before the one at `end`, [`BASELINE_US`] of them
+/// and at least [`BASELINE_FRAMES`] (all there are when fewer). The minute
+/// the window keeps is too long for it: after a menu of 8 ms frames, its
+/// median stays the menu's for most of a minute of a world drawn at 65 ms,
+/// and every frame of those counted as a stutter. One long frame among the
+/// latest does not move it.
+fn median_before(frames: &VecDeque<u32>, end: usize, out: &mut Vec<u32>) -> Option<u32> {
     out.clear();
     let mut span = 0u64;
-    for &us in frames.iter().rev() {
+    for &us in frames.range(..end).rev() {
         out.push(us);
         span += u64::from(us);
         if span >= BASELINE_US && out.len() >= BASELINE_FRAMES {
             break;
         }
     }
-    let n = out.len();
-    (n > 0).then(|| *out.select_nth_unstable(n / 2).1)
+    median(out)
+}
+
+/// The median of the frames from `first` on.
+fn median_from(frames: &VecDeque<u32>, first: usize, out: &mut Vec<u32>) -> Option<u32> {
+    out.clear();
+    out.extend(frames.range(first..));
+    median(out)
+}
+
+/// The median of the latest frames ([`median_before`] the next one).
+fn recent_median(frames: &VecDeque<u32>, out: &mut Vec<u32>) -> Option<u32> {
+    median_before(frames, frames.len(), out)
+}
+
+/// The typical frame of the scene a frame stands in, from the typical frame
+/// before it and the one after it: the one before, unless the frames after
+/// are a slower scene's, a quarter longer or more. A loading screen's or a
+/// menu's 8 ms frames stay most of the latest second for the first 15 or so
+/// frames of the world behind them, and each of those frames passed for a
+/// hitch of the menu's: 30 of the 78 stutters of the session of 2026-12-14
+/// 21:43, 21 of its 37 of cause "Unknown".
+///
+/// The quarter is past what one scene does: for 7,897 of 7,907 frames of the
+/// world in four sessions the typical frame after was at most 21% longer
+/// than the one before. Within it the one before stands, as it did, so the
+/// noise of a steady scene takes no hitch away. Frames after that are faster
+/// change nothing: the last frames of the slower scene are its own.
+fn scene(before: u32, after: u32) -> u32 {
+    if u64::from(after) * 4 >= u64::from(before) * 5 { after } else { before }
 }
 
 struct Window {
     frames: VecDeque<u32>,
+    /// What stood in each of `frames`.
+    causes: VecDeque<Cause>,
     scratch: Vec<u32>,
     total_us: u64,
     used: u64,
@@ -330,6 +372,7 @@ impl Window {
     fn new(sequence: u64) -> Self {
         Self {
             frames: VecDeque::with_capacity(MAX_HISTORY),
+            causes: VecDeque::with_capacity(MAX_HISTORY),
             scratch: Vec::with_capacity(MAX_HISTORY),
             total_us: 0,
             used: sequence,
@@ -340,24 +383,52 @@ impl Window {
     fn add(&mut self, us: u32, cause: Cause) {
         self.total_us += u64::from(us);
         if self.frames.len() == MAX_HISTORY {
-            self.total_us -= u64::from(self.frames.pop_front().unwrap_or(0));
+            self.drop_oldest();
         }
         self.frames.push_back(us);
+        self.causes.push_back(cause);
         while self.frames.len() > 1 && self.total_us - u64::from(self.frames[0]) >= 60_000_000 {
-            self.total_us -= u64::from(self.frames.pop_front().unwrap_or(0));
+            self.drop_oldest();
         }
         self.times.last_ms = Some(us as f32 / 1000.0);
-        let base = BASE_US.load(Relaxed);
-        // The baseline is the median of the frames read so far: until a
-        // second or so is in, it is the 60 FPS placeholder, and every
-        // ordinary frame of a slow scene would pass for a hitch.
-        if self.frames.len() > WARM_FRAMES && us >= hitch_us(base) {
-            self.times.stutters += 1;
-            self.times.severe += u64::from(us >= severe_us(base));
-            self.times.longest_stall = self.times.longest_stall.max(us);
-            self.times.last_stall = Some((us, cause));
-            self.times.bottlenecks[cause as usize] += 1;
+        self.judge();
+    }
+
+    fn drop_oldest(&mut self) {
+        self.total_us -= u64::from(self.frames.pop_front().unwrap_or(0));
+        self.causes.pop_front();
+    }
+
+    /// Judges the frame that [`AFTER_FRAMES`] frames follow now: a hitch if
+    /// it stands out of its scene ([`scene`], [`hitch_us`]). Judged as it
+    /// came, against the frames before it alone, the first frames of a slow
+    /// scene behind a fast one were all hitches. None is judged until
+    /// [`WARM_FRAMES`] are before it.
+    fn judge(&mut self) {
+        let Some(at) = self.frames.len().checked_sub(AFTER_FRAMES + 1).filter(|&at| at >= WARM_FRAMES) else {
+            return;
+        };
+        let us = self.frames[at];
+        // Under the least hitch of any scene: most frames, with no median taken.
+        if us < hitch_us(0) {
+            return;
         }
+        let (Some(before), Some(after)) = (
+            median_before(&self.frames, at, &mut self.scratch),
+            median_from(&self.frames, at + 1, &mut self.scratch),
+        ) else {
+            return;
+        };
+        let base = scene(before, after);
+        if us < hitch_us(base) {
+            return;
+        }
+        let cause = self.causes[at];
+        self.times.stutters += 1;
+        self.times.severe += u64::from(us >= severe_us(base));
+        self.times.longest_stall = self.times.longest_stall.max(us);
+        self.times.last_stall = Some((us, cause));
+        self.times.bottlenecks[cause as usize] += 1;
     }
 
     fn read(&mut self) -> Timings {
@@ -384,8 +455,12 @@ impl Window {
         let rate = |n, us: u64| n as f32 * 1_000_000.0 / us.max(1) as f32;
         self.times.current = Some(rate(count, recent));
         self.times.average = Some(rate(self.frames.len(), self.total_us));
-        if let Some(median) = recent_median(&self.frames, &mut self.scratch) {
-            BASE_US.store(median, Relaxed);
+        if let Some(before) = recent_median(&self.frames, &mut self.scratch) {
+            // The graph's colours: a slower scene's frames are its typical
+            // ones as soon as most of the latest few are its.
+            let first = self.frames.len().saturating_sub(AFTER_FRAMES);
+            let after = median_from(&self.frames, first, &mut self.scratch).unwrap_or(before);
+            BASE_US.store(scene(before, after), Relaxed);
         }
         self.scratch.clear();
         self.scratch.extend(self.frames.iter());
@@ -628,6 +703,121 @@ mod tests {
             window.add(70_000, Cause::Unknown);
         }
         assert_eq!(window.times.stutters, 0);
+    }
+
+    /// The frames counted as stutters among `frames`, in order, with the
+    /// frames that judge the last ones behind them (as long as the last).
+    fn counted(frames: &[u32]) -> Vec<u32> {
+        let mut window = Window::new(0);
+        let mut hits = Vec::new();
+        let last = frames.last().copied().unwrap_or(0);
+        for us in frames.iter().copied().chain(std::iter::repeat_n(last, AFTER_FRAMES)) {
+            let before = window.times.stutters;
+            window.add(us, Cause::Unknown);
+            if window.times.stutters != before {
+                hits.push(window.times.last_stall.expect("a stutter was counted").0);
+            }
+        }
+        hits
+    }
+
+    /// `n` frames of a scene around `typical`, 12% to either side.
+    fn steady(typical: u32, n: u32) -> impl Iterator<Item = u32> {
+        (0..n).map(move |i| typical - typical * 12 / 100 + (i * 7919) % (typical * 24 / 100))
+    }
+
+    #[test]
+    fn the_world_behind_a_menu_has_only_its_own_hitches() {
+        // A minute of a menu at its cap, then the world: no ordinary frame
+        // of it is a hitch, from its first on; its pauses are, the one its
+        // first frame is too.
+        let menu = || std::iter::repeat_n(8_333, 7_200);
+        assert_eq!(counted(&menu().chain(steady(58_000, 400)).collect::<Vec<_>>()), []);
+        let mut entry: Vec<u32> = menu().chain(steady(58_000, 400)).collect();
+        entry[7_200] = 1_380_000;
+        entry[7_205] = 278_000;
+        entry[7_500] = 100_000;
+        assert_eq!(counted(&entry), [1_380_000, 278_000, 100_000]);
+    }
+
+    #[test]
+    fn a_menu_between_two_stretches_of_the_world_adds_no_stutter() {
+        let mut frames: Vec<u32> = steady(58_000, 300).collect();
+        frames.extend(std::iter::repeat_n(8_333, 600));
+        frames.extend(steady(62_000, 300));
+        assert_eq!(counted(&frames), []);
+        // The world's map is drawn at 15 ms, not at the cap: the same.
+        let mut map: Vec<u32> = steady(58_000, 300).collect();
+        map.extend(steady(15_000, 300));
+        map.extend(steady(58_000, 300));
+        assert_eq!(counted(&map), []);
+        // A pause while the menu shows, and one as the world comes back.
+        frames[500] = 60_000;
+        frames[900] = 244_000;
+        assert_eq!(counted(&frames), [60_000, 244_000]);
+    }
+
+    #[test]
+    fn a_slowly_falling_frame_rate_is_no_run_of_stutters() {
+        // 60 to 12 FPS, each frame a half percent longer than the one before.
+        let mut frames = vec![16_667u32; 300];
+        while let Some(&last) = frames.last().filter(|&&us| us < 83_000) {
+            frames.push(last + last / 200);
+        }
+        assert!(frames.len() > 600);
+        frames.extend(steady(83_000, 300));
+        assert_eq!(counted(&frames), []);
+        // And back up.
+        let up: Vec<u32> = frames.iter().rev().copied().collect();
+        assert_eq!(counted(&up), []);
+    }
+
+    #[test]
+    fn a_single_frame_of_half_again_the_typical_one_counts() {
+        for (typical, at_least) in [(58_000u32, 87_000u32), (33_333, 49_999), (16_667, 40_000), (8_333, 40_000)] {
+            let mut frames = vec![typical; 400];
+            frames[250] = at_least - 1;
+            assert_eq!(counted(&frames), [], "{typical}");
+            frames[250] = at_least;
+            assert_eq!(counted(&frames), [at_least], "{typical}");
+        }
+        // Judged once the frames after it are in, with the cause it had.
+        let mut window = Window::new(0);
+        for us in std::iter::repeat_n(58_000, 200) {
+            window.add(us, Cause::Unknown);
+        }
+        window.add(300_000, Cause::Pipeline);
+        for _ in 1..AFTER_FRAMES {
+            window.add(58_000, Cause::Unknown);
+            assert_eq!(window.times.stutters, 0);
+        }
+        window.add(58_000, Cause::GpuWait);
+        assert_eq!((window.times.stutters, window.times.severe), (1, 1));
+        assert_eq!(window.times.last_stall, Some((300_000, Cause::Pipeline)));
+        assert_eq!(window.times.bottlenecks[Cause::Pipeline as usize], 1);
+    }
+
+    #[test]
+    fn a_slower_scene_is_a_quarter_longer_or_more() {
+        assert_eq!(scene(58_000, 60_000), 58_000);
+        assert_eq!(scene(58_000, 72_499), 58_000);
+        assert_eq!(scene(58_000, 72_500), 72_500);
+        assert_eq!(scene(8_333, 58_000), 58_000);
+        // A faster one: the frame before it is the slower scene's own.
+        assert_eq!(scene(58_000, 8_333), 58_000);
+    }
+
+    #[test]
+    fn the_causes_stay_beside_their_frames_as_old_ones_go() {
+        let mut window = Window::new(0);
+        // Two minutes: the window keeps the last.
+        for i in 0..2_400u32 {
+            window.add(50_000, if i % 2 == 0 { Cause::Memory } else { Cause::GpuWait });
+        }
+        assert_eq!(window.frames.len(), window.causes.len());
+        assert!(window.frames.len() <= 1_201);
+        assert_eq!(window.causes.back(), Some(&Cause::GpuWait));
+        assert_eq!(window.causes[window.causes.len() - 2], Cause::Memory);
     }
 }
 
