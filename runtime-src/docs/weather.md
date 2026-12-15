@@ -116,11 +116,17 @@ waited for. `default`, chosen in a cutscene, gives the weather back after it.
 A weather that a script has left on for good is a script's too, as far as can be told: both choices wait behind it. If
 yours never come and `play.log` says so (below), turn on `weather_fix` as well, which lets go of such a weather.
 
-What cannot be told: a mission that asks for the very weather you chose, within three seconds or while the change to
-it is still under way. And where the season does not have your weather, the title takes 45 seconds to go back when a
-mission begins; a scene with a weather of its own in that time can leave yours on, which by then could be the
-mission's, so it is let alone. `weather_fix` lets go of it in time, and so does a new start. There are no online
-sessions to spoil: the layer answers the title as a console that is offline.
+What cannot be told:
+
+- An activity whose script neither sets the mission flag nor asks for a weather of its own looks like free roam, and has
+  your weather and your clock. Which activities set the flag is not in the program.
+- A mission that asks for the very weather you chose, within three seconds or while the change to it is still under way:
+  it is taken for yours.
+- Where the season does not have your weather, the title takes 45 seconds to go back when a mission begins. A scene with
+  a weather of its own in that time can leave yours on. By then it could be the mission's, so it is let alone;
+  `weather_fix` lets go of it in time, and so does a new start.
+
+There are no online sessions to spoil: the layer answers the title as a console that is offline.
 
 ### What follows from it
 

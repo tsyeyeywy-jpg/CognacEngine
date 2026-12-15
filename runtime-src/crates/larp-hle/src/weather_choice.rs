@@ -62,8 +62,10 @@
 //! weather chosen (a blend of its own, a freeze, a change that passes) takes
 //! nothing of it away, and is waited for: the type stays the forced one, and
 //! nobody else would take it back. What cannot be told: a mission that asks
-//! for the very type chosen, within one look or while it is still coming. An
-//! online session cannot be: the layer answers as a console that is offline
+//! for the very type chosen, within one look or while it is still coming, and
+//! an activity whose script neither sets the flag nor asks for a weather,
+//! which looks like free roam (the options' texts say so). An online session
+//! cannot be: the layer answers as a console that is offline
 //! (`modules::xnetworking`).
 //!
 //! **Saves** (+0x2880cb0) have the clock, the date, the season and the

@@ -724,7 +724,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "weather",
         page: Page::Picture,
         label: "Weather",
-        about: "Experimental: the weather chosen here instead of the title's own schedule. It comes over 15 seconds and stays. Missions, cutscenes and scripts that set a weather keep theirs; the chosen one returns half a minute later. Saves do not keep it. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        about: "Experimental: this weather, over 15 seconds, instead of the title's schedule. Missions, cutscenes and scripts with a weather of their own keep it. What the game does not mark as a mission gets yours too. Saves do not keep it. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::Weather,
         // `larp_hle::weather_choice` `Weather::ALL`, from 1.
         choices: &[c("clear", 1.0), c("rain", 2.0), c("thunder", 3.0), c("fog", 4.0), c("overcast", 5.0)],
@@ -735,7 +735,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "time_of_day",
         page: Page::Picture,
         label: "Time of day",
-        about: "Experimental: the clock runs on to this hour within a minute, then a game minute takes a real one. Cycle: a day in 24 minutes. Time never goes back: the date moves on instead, and saves keep it. Missions have the title's own clock; scripts that wait for an hour wait longer. Not yet confirmed in game. Game build 1.0.2.1 only.",
+        about: "Experimental: the clock runs on to this hour, then a game minute takes a real one. Cycle: a day in 24 minutes. Missions have the title's clock; what the game does not mark as a mission has this one. Saves keep the hour and date reached. Not yet confirmed in game. Game build 1.0.2.1 only.",
         target: Target::TimeOfDay,
         // `larp_hle::weather_choice` `Time::ALL`, from 1.
         choices: &[c("morning", 1.0), c("day", 2.0), c("evening", 3.0), c("night", 4.0), c("cycle", 5.0)],
