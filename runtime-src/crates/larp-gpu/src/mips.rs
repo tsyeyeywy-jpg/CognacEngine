@@ -466,9 +466,9 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        // SAFETY: the block `zeroed` took with this size, given back only
-        // here, with the last reference to it.
-        unsafe { pool::give(self.at, self.size) };
+        // SAFETY: the block `zeroed` took with this size for this length,
+        // given back only here, with the last reference to it.
+        unsafe { pool::give(self.at, self.size, self.len) };
     }
 }
 
@@ -2780,10 +2780,20 @@ pub(crate) fn remade(n: u64) {
     add(SLOTS_REMADE, n);
 }
 
-/// The periodic line, beside the allocator's (`crate::host`): in a
-/// diagnostics build the handles' counts per frame; in every build the
-/// premises found wrong since the start, when one of the counts moved since
-/// the line last said them.
+/// The reads' pool of buffers ([`pool`]), for the overlay: bytes it holds
+/// and may hold now, then since the start the buffers handed out from the
+/// kept ones and those made new (each a miss). One short lock, and no system
+/// call but the pool's own look at the PC's memory once a second.
+#[allow(dead_code)]
+pub(crate) fn read_pool() -> [u64; 4] {
+    pool::figures()
+}
+
+/// The periodic line, beside the allocator's (`crate::host`), once a
+/// second: the reads' pool tended ([`pool::line`]); in a diagnostics build
+/// the handles' counts per frame; in every build the premises found wrong
+/// since the start, when one of the counts moved since the line last said
+/// them.
 pub(crate) fn line(frames: f64) {
     pool::line();
     #[cfg(feature = "diagnostics")]
