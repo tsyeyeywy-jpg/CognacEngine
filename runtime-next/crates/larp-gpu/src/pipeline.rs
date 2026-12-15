@@ -990,6 +990,12 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines that title threads made themselves since the start, from
+/// their blob or compiled (the frame-times file, `crate::frametimes`).
+pub(crate) fn made_by_title_threads() -> u64 {
+    make::made_here()
+}
+
 /// Host pipelines, for the performance panel: made (compiled by the
 /// driver) and loaded from the library since the start; being made now (our
 /// translation and the driver's compile), and queued and not made yet.

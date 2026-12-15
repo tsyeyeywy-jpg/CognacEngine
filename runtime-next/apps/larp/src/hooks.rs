@@ -49,7 +49,10 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
             &FENCE_WAIT_ORIG,
         )
     } {
-        Ok(()) => tracing::info!("hook: installed title fence wait (WaitOnAddress)"),
+        Ok(()) => {
+            larp_gpu::title_fence_tells();
+            tracing::info!("hook: installed title fence wait (WaitOnAddress)");
+        }
         Err(error) => tracing::warn!(%error, "hook: could not install title fence wait"),
     }
 }
@@ -289,6 +292,9 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
+    // The frame-times file's `title_wait_us`, and the F9 panel's (`None`, so
+    // no clock, without either).
+    let _slept = larp_gpu::title_sleeps();
     // One sample across wakes and retries, excluding spins and the original call.
     #[cfg(feature = "diagnostics")]
     let finish_wait = larp_gpu::fence::waits::start_title();

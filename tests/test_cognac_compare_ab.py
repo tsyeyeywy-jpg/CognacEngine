@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -134,6 +135,135 @@ class Compare(unittest.TestCase):
         self.assertEqual([r.name.rsplit("_", 1)[1] for r in done["A"]], ["t-1A", "t-4A"])
         self.assertEqual([r.name.rsplit("_", 1)[1] for r in done["B"]], ["t-2B", "t-3B"])
         self.assertEqual((done["A"][0] / "mode.txt").read_text(encoding="utf-8-sig").strip(), "clear")
+
+
+class TwoRuntimes(unittest.TestCase):
+    """A session of the Cognac runtime (a) beside one of Cognac Next (b), with the files their own packages hold and
+    the sharpness each ships: NIS 0.4 and RCAS 1."""
+    PRESETS = {"a": REPO / "runtime-src" / "package" / "tools" / "presets", "b": REPO / "runtime-next" / "package" / "tools" / "presets"}
+    # What runtime-next's launch.ps1 adds to every settings.ini.
+    NEXT_ROWS = {"frame_warp": "off", "neural_rendering": "off", "neural_rendering_scale": "100%", "ray_reconstruction": "off"}
+    # The sharpness of either side: the number differs, the picture does not.
+    NUMBERS = "SHARPENING: a = 0.4, b = 1"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="cognac-ab-")
+        self.base, self.made = Path(self._tmp.name), 0
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def next_session(self, root, name, *, switches="", preset="settings-metro.ini", rows=None, unread="COGNAC_TRAINER"):
+        run = session(root, name, 45.0, seconds=20, settings=f"{SETTINGS} COGNAC_SHARPENING=1 {switches}")
+        added = "".join(f"{key} = {value}\n" for key, value in {**self.NEXT_ROWS, **(rows or {})}.items())
+        (run / "settings.ini").write_bytes((self.PRESETS["b"] / preset).read_bytes() + f"\n[picture]\n{added}".encode())
+        with open(run / "run.txt", "a", encoding="utf-8") as stream:
+            stream.write("runtime  Cognac Next - experimental build of VODKA v0.7.4 (18b1fcf)\n")
+        (run / "play.log").write_text(
+            "2026-12-16T10:00:01.000000Z  INFO Cognac::cognac: Cognac Next: COGNAC_* switches of the launch contract "
+            f"read_as_larp=LARP_ANISOTROPY LARP_UPSCALER not_read_by_this_runtime={unread}\n", encoding="utf-8")
+        return run
+
+    def sides(self, preset="settings-metro.ini", *, set_a="", set_b="", rows_a="", rows_b=None, unread="COGNAC_TRAINER"):
+        self.made += 1
+        root = self.base / str(self.made)
+        a = session(root, "a", 50.0, seconds=20, settings=f"{SETTINGS} {set_a}")
+        (a / "options.ini").write_bytes((self.PRESETS["a"] / preset).read_bytes() + f"\n[picture]\n{rows_a}\n".encode())
+        return [ab.measure(a), ab.measure(self.next_session(root, "b", switches=set_b, preset=preset, rows=rows_b, unread=unread))]
+
+    def differences(self, *args, **more):
+        return ab.differences(self.sides(*args, **more))
+
+    def test_one_profile_on_both_runtimes_is_the_same_picture(self):
+        presets = sorted(p.name for p in self.PRESETS["b"].glob("*.ini"))
+        self.assertEqual(presets, ["settings-city-clear.ini", "settings-city-v2.ini", "settings-metro.ini"])
+        for preset in presets:
+            with self.subTest(preset=preset):
+                sessions = self.sides(preset)
+                self.assertEqual(ab.differences(sessions), ([], [self.NUMBERS]))
+                # The launcher asks for the switches' differences alone as well.
+                self.assertEqual(ab.differences([dict(s, options=None) for s in sessions]), ([], [self.NUMBERS]))
+                text = ab.report(sessions[:1], sessions[1:])
+                self.assertIn("- рантаймы разные: Cognac и Cognac Next\n- фильтры резкости разные: Cognac — NIS 0.4, "
+                              "Cognac Next — RCAS 1; по замеру это примерно одна сила", text)
+
+    def test_an_option_of_the_title_that_differs_is_refused_under_one_name(self):
+        picture, _other = self.differences(rows_b={"vehicle_max_texture_quality": "low", "max_tex_upgrades_per_frame": "20"})
+        self.assertEqual(picture, ["options.ini, vehicle_texture_limit: a = ultra, b = low"])
+
+    def test_a_switch_cognac_next_does_not_read_counts_as_not_set(self):
+        both = "COGNAC_CITY_DETAIL=1 COGNAC_KEPT_MIPS_MB=2560 COGNAC_RR= "
+        found = self.differences(set_a=both, set_b=both, unread="COGNAC_CITY_DETAIL COGNAC_CITY_FPS")
+        self.assertEqual(found, ([], ["CITY_DETAIL: a = 1, b = не задано", self.NUMBERS]))
+
+    def test_what_the_script_wrote_from_a_switch_is_said_once(self):
+        warp = "COGNAC_FRAME_WARP=1 COGNAC_NEURAL_RENDERING=1 COGNAC_NEURAL_RENDERING_SCALE=50"
+        rows = {"frame_warp": "on", "neural_rendering": "on", "neural_rendering_scale": "50%"}
+        self.assertEqual(self.differences(set_a=warp, set_b=warp, rows_b=rows)[0], [])
+        # Turned on in the game's own menu (F10 writes the file): no switch says it.
+        self.assertEqual(self.differences(rows_b=rows)[0],
+                         ["options.ini, frame_warp: a = не задано, b = on", "options.ini, neural_rendering: a = не задано, b = on",
+                          "options.ini, neural_rendering_scale: a = не задано, b = 50%"])
+
+    def test_the_same_sharpness_by_two_filters_is_accepted_and_another_is_refused(self):
+        def told(sessions):
+            return (*ab.differences(sessions), [line for line in ab.between_runtimes(sessions) if "фильтры" in line])
+        # One number on both sides, as before the two packages had numbers of their own: accepted, and said.
+        picture, other, notes = told(self.sides(set_b="COGNAC_SHARPENING=0.4"))
+        self.assertEqual((picture, other), ([], []))
+        self.assertEqual(notes, ["фильтры резкости разные: Cognac — NIS 0.4, Cognac Next — RCAS 0.4; шкалы у них разные, "
+                                 "NIS 0.4 примерно равно RCAS 1: на одной из сторон картинка мягче"])
+        # Neither the same number nor the pair that was measured.
+        self.assertEqual(told(self.sides(set_b="COGNAC_SHARPENING=0.6"))[0], ["SHARPENING: a = 0.4, b = 0.6"])
+        # RCAS on both sides: its 0.4 is not its 1, and 1 on both is the same.
+        rcas = "upscaler_sharpener = rcas"
+        self.assertEqual(told(self.sides(rows_a=rcas)), (["SHARPENING: a = 0.4, b = 1"], [], told(self.sides(rows_a=rcas))[2]))
+        self.assertEqual(told(self.sides(rows_a=rcas, set_a="COGNAC_SHARPENING=1")), ([], [], []))
+        # CAS was not measured against anything.
+        self.assertEqual(told(self.sides(set_b="COGNAC_SHARPENER=cas"))[0], ["SHARPENING: a = 0.4, b = 1"])
+        # FSR brings its own filter, the same in both runtimes, and nothing is sharpened at 0.
+        fsr = "COGNAC_UPSCALER=fsr"
+        self.assertEqual(told(self.sides(set_a=fsr, set_b=fsr)), (["SHARPENING: a = 0.4, b = 1"], [], []))
+        none = "COGNAC_SHARPENING=0"
+        self.assertEqual(told(self.sides(set_a=none, set_b=none)), ([], [], []))
+        off = "COGNAC_UPSCALER=off"
+        self.assertEqual(told(self.sides(set_a=off, set_b=off)), ([], [self.NUMBERS], []))
+        # The Cognac runtime has no switch of the filter: one set there makes its session nobody else's.
+        stray = self.sides(set_a="COGNAC_SHARPENER=cas")
+        self.assertEqual((told(stray)[:2], len(ab.between_runtimes(stray))), (([], [self.NUMBERS]), 2))
+
+    def test_the_filter_is_a_picture_setting_within_one_runtime(self):
+        a, b = session(self.base, "x", 50.0, seconds=20), session(self.base, "y", 50.0, seconds=20)
+        for run, value in ((a, "nis"), (b, "rcas")):
+            (run / "options.ini").write_text(f"upscaler_sharpener = {value}\n", encoding="utf-8")
+        self.assertEqual(ab.differences([ab.measure(a), ab.measure(b)]), (["options.ini, upscaler_sharpener: x = nis, y = rcas"], []))
+        (a / "options.ini").write_text("", encoding="utf-8")         # no row: the runtime's own filter
+        self.assertEqual(len(ab.differences([ab.measure(a), ab.measure(b)])[0]), 1)
+        (b / "options.ini").write_text("upscaler_sharpener = default\n", encoding="utf-8")
+        self.assertEqual(ab.differences([ab.measure(a), ab.measure(b)]), ([], []))
+        c, d = (ab.measure(self.next_session(self.base, name, **more)) for name, more in
+                (("c", {}), ("d", {"rows": {"upscaler_sharpener": "cas"}})))
+        self.assertEqual(ab.differences([c, d]), (["SHARPENER: c = rcas, d = cas"], []))
+        self.assertEqual(ab.between_runtimes([c, d]), [])
+
+    def test_a_row_at_the_layers_own_default_is_no_row(self):
+        quiet = {"anisotropy_all": "off", "texture_pace": "off"}
+        self.assertEqual(self.differences(rows_b=quiet), ([], [self.NUMBERS]))
+        picture, other = self.differences(rows_b={"anisotropy_all": "on", "texture_pace": "on", "async_compute_enabled": "on"})
+        self.assertEqual(picture, ["options.ini, anisotropy_all: a = не задано, b = on"])
+        self.assertEqual(other, [self.NUMBERS, "options.ini, async_compute_enabled: a = off, b = on",
+                                 "options.ini, texture_pace: a = не задано, b = on"])
+
+    def test_the_names_of_the_rows_are_the_packages_own_table(self):
+        spec = importlib.util.spec_from_file_location("cognac_package_next", REPO / "runtime-next" / "package-next.py")
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        self.assertEqual(ab.VODKA_ROWS, {vodka: cognac for cognac, vodka in package.COGNAC_TO_VODKA.items()})
+
+    def test_the_sharpness_the_packages_ship_is_the_pair_that_was_measured(self):
+        shipped = [json.loads((REPO / runtime / "package" / "cognac-settings.json").read_text(encoding="utf-8"))["sharp"]
+                   for runtime in ("runtime-src", "runtime-next")]
+        self.assertEqual({("nis", shipped[0]), ("rcas", shipped[1])}, ab.ALIKE)
 
 
 if __name__ == "__main__":

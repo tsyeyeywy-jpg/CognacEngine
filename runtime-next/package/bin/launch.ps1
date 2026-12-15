@@ -4,7 +4,7 @@
 # Same switches, same cognac-settings.json, same "@leonida" lines as the stable package's bin\launch.ps1, with what
 # differs for this runtime said where it is done:
 #   - bin\Cognac.exe here reads LARP_* names; it takes the COGNAC_* names set below itself (apps/larp/src/cognac.rs)
-#     and says in its log which ones it has no reader for (COGNAC_ANISOTROPY, COGNAC_CITY_FPS, ...).
+#     and says in its log which ones it has no reader for (COGNAC_CITY_FPS, COGNAC_CITY_NATIVE_MATH, ...).
 #   - The title's options go to data\<title id>\settings.ini (VODKA has one settings file, no settings-ab.ini), from
 #     tools\presets\<profile>.ini in VODKA's key names, with the lines of user-settings.ini (yours, optional) last.
 #   - Frame Warp, Neural Rendering, Ray Reconstruction and the rain fix are keys of that file in VODKA, not
@@ -15,8 +15,9 @@
 #     Cognac.exe that the stable runtime's launcher made applies to this program too.
 #   - cache\, data\ and logs\ are this package's own: a cache or data folder made by another runtime is refused.
 # -Set NAME=VALUE[,NAME=VALUE...]: switches for this start only, set after user.env and user.ps1 (so they win), never
-# written anywhere. -Label NAME: when the game ends, logs\play.log is copied to logs\runs\<start time>_<NAME>\ with
-# run.txt (the exe's SHA-256, the switches set here, start and end).
+# written anywhere. -Label NAME: when the game ends, logs\play.log, logs\frames.csv (one line per frame), the settings
+# and the title's options are copied to logs\runs\<start time>_<NAME>\ with run.txt (the exe's SHA-256, the switches
+# set here, start and end).
 # -SafeMode (or COGNAC_SAFE_MODE=1 from -Set): the experimental features (Frame Warp, Neural Rendering) are off for
 # this start only, whatever cognac-settings.json, user.env, user.ps1 or -Set say; the program refuses them as well.
 param(
@@ -126,6 +127,10 @@ $nextRows = @(
     @{ key = 'sharpener'; env = 'COGNAC_SHARPENER'; kind = 'choice'; values = 'rcas|cas'; default = 'rcas'; emit = 'on'; needs = ''; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
     # The title's own asynchronous compute (see "Asynchronous compute" below). Left out by a safe start.
     @{ key = 'async_compute'; env = 'COGNAC_ASYNC_COMPUTE'; kind = 'flag'; values = '0|1'; default = '0'; emit = 'on'; needs = 'async-compute'; valueNeeds = ''; with = ''; files = ''; experimental = '1' }
+    # kind line, under the launcher's names as in the stable package: `key = value` in settings.ini, written when
+    # cognac-settings.json holds the key (also at its default) and this runtime declares the feature.
+    @{ key = 'anisotropy_all'; env = ''; kind = 'line'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'anisotropy-all'; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
+    @{ key = 'texture_pace'; env = ''; kind = 'line'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'texture-pace'; valueNeeds = ''; with = ''; files = ''; experimental = '0' }
 )
 $allRows = @($featureRows) + @($nextRows)
 # What this runtime can do: cognac-features.json ({"format":1,"label":...,"experimental":true,"features":[...]}).
@@ -153,6 +158,9 @@ try {
     throw "Cannot lock this Cognac Next installation. Close its running game or preparation ($lockPath)."
 }
 $log = Join-Path $logs $(if ($WarmCache) { 'prewarm.log' } else { 'play.log' })
+# One line per presented frame, as the stable package asks for it (user.env with COGNAC_FRAME_TIMES= takes it away).
+$framesFile = Join-Path $logs 'frames.csv'
+$env:COGNAC_FRAME_TIMES = $framesFile
 Set-Location -LiteralPath $here
 
 try {
@@ -211,6 +219,7 @@ try {
     }
     $presetText = $null
     $presetName = ''
+    $optionLines = [ordered]@{}
     if ($CognacMode) {
         $env:RUST_LOG = 'info'
         $env:COGNAC_CACHE_DIR = Join-Path $here 'cache'
@@ -221,7 +230,9 @@ try {
             profile='metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
-            sharp='0|0.2|0.3|0.4|0.5|0.6'; af='8x|16x'
+            # The package ships sharp = 1: RCAS here, NIS in the stable package, and by measurement RCAS 1 (its
+            # full lobe) sharpens about as NIS 0.4 does; RCAS 0.4 is visibly softer.
+            sharp='0|0.2|0.3|0.4|0.5|0.6|0.8|1'; af='8x|16x'
             controls='auto|mnk|pad'; prompts='auto|keys|xbox|playstation'; triggers='0|1'; mods='0|1'; intro='0|1'
             mips='512|1024|1536|2048|2560'; warm='0|1'
         }
@@ -256,6 +267,7 @@ try {
                 }
             }
             $feature[$row.key] = $value
+            if ($row.kind -ceq 'line' -and $null -ne $cfg.($row.key) -and $row.needs -cin $declared) { $optionLines[$row.key] = $value }
         }
         # The generator of this start. This runtime has DLSS frame generation (2x to 4x where Streamline or the
         # MFG Unlocker allows it) and FSR's (2x); "auto" leaves the choice to the runtime (DLSS where it can
@@ -290,7 +302,7 @@ try {
         $skipRows = @()
         if ($SafeMode) { $skipRows = @($allRows | Where-Object { $_.experimental -eq '1' } | ForEach-Object { $_.key }) }
         foreach ($row in $allRows) {
-            if ($row.key -cin $skipRows) { continue }
+            if ($row.key -cin $skipRows -or $row.kind -ceq 'line') { continue }
             if ($row.with) {
                 $parent = $allRows | Where-Object { $_.key -ceq $row.with }
                 if ($row.with -cin $skipRows -or $feature[$row.with] -ceq $parent.default) { continue }
@@ -366,6 +378,7 @@ try {
     $fileKeys['neural_rendering_scale'] = if ($nrScale) { "$nrScale%" } else { '100%' }
     $fileKeys['ray_reconstruction'] = if (Test-On $env:COGNAC_RR) { 'on' } else { 'off' }
     if ($null -ne $env:COGNAC_RAIN_FIX) { $fileKeys['rain_fix'] = if (Test-On $env:COGNAC_RAIN_FIX) { 'on' } else { 'off' } }
+    foreach ($key in $optionLines.Keys) { $fileKeys[$key] = $optionLines[$key] }
 
     # Asynchronous compute (cognac-settings.json `async_compute`, or COGNAC_ASYNC_COMPUTE=1; off by default). The
     # runtime runs the title's four compute queues on a D3D12 compute queue of their own, but with more than the
@@ -433,6 +446,8 @@ try {
         if ($prepareMode -notin 'fast', 'balanced', 'full') { $prepareMode = 'full' }
         if (Test-Path -LiteralPath 'env:COGNAC_PREPARE_MODE') { Remove-Item -LiteralPath 'env:COGNAC_PREPARE_MODE' }
         $env:RUST_LOG = 'info'
+        # No frame is shown: the last session's frames.csv stays as it is.
+        Remove-Item -LiteralPath 'env:COGNAC_FRAME_TIMES' -ErrorAction SilentlyContinue
         $args_ = @('prepare-shaders', "`"$gameDir`"", '--prepare-mode', $prepareMode)
     } else {
         $args_ = @('run', "`"$title`"", '--execute')
@@ -496,6 +511,10 @@ try {
         New-Item -ItemType Directory -Force $runDir | Out-Null
         Copy-Item -LiteralPath $log -Destination $runDir
         if (-not $WarmCache -and (Test-Path -LiteralPath $settingsFile)) { Copy-Item -LiteralPath $settingsFile -Destination $runDir }
+        if ($CognacMode) { Copy-Item -LiteralPath $configFile -Destination $runDir }
+        if (-not $WarmCache -and (Test-Path -LiteralPath $framesFile) -and (Get-Item -LiteralPath $framesFile).LastWriteTime -ge $started) {
+            Copy-Item -LiteralPath $framesFile -Destination $runDir
+        }
         $digest = [Security.Cryptography.SHA256]::Create()
         try {
             $stream = [IO.File]::OpenRead($cognacExe)

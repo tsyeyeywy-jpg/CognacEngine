@@ -2885,6 +2885,9 @@ pub fn title_memory_view_call(map: bool, pages: usize, alive: usize) {
     VIEW_CALLS[i].fetch_add(1, Relaxed);
     VIEW_CALLS[i + 1].fetch_add(pages as u64, Relaxed);
     VIEWS_ALIVE.store(alive as u64, Relaxed);
+    if map {
+        crate::frametimes::PAGES_MAPPED.fetch_add(pages as u64, Relaxed);
+    }
 }
 
 /// The runtime took a view away for a part of it only and maps `again`
@@ -3259,6 +3262,9 @@ fn install() {
         let at = r.ExceptionInformation[1];
         let _noted = crate::stall::doing(crate::stall::Doing::Handler, at as u64);
         let (handled, guard_fault, observed_fault) = try_open_guarded_inner(at);
+        if guard_fault {
+            crate::frametimes::GUARD_FAULTS.fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(feature = "diagnostics")]
         {
             if guard_fault {
@@ -3271,7 +3277,7 @@ fn install() {
             }
         }
         #[cfg(not(feature = "diagnostics"))]
-        let _ = (guard_fault, observed_fault);
+        let _ = observed_fault;
         if handled {
             EXCEPTION_CONTINUE_EXECUTION
         } else {

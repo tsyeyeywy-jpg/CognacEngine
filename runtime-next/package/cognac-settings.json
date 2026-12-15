@@ -11,7 +11,7 @@
   "pacing": "0",
   "upscaler": "dlss",
   "preset": "K",
-  "sharp": "0.4",
+  "sharp": "1",
   "fg": "off",
   "af": "16x",
   "controls": "mnk",

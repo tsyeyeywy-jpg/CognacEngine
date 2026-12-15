@@ -44,20 +44,18 @@ const OWN: &str = "LARP_";
 /// the launcher's feature table and the archived runs) that VODKA v0.7.4 has
 /// no reader for, checked name by name against this tree: they are not made
 /// into `LARP_*` variables.
-const UNREAD: [&str; 29] = [
+const UNREAD: [&str; 27] = [
     "AGILITY",
-    "ANISOTROPY",
     "BARRIER_DEDUP",
     "CITY_DETAIL",
     "CITY_FPS",
     "CITY_NATIVE_MATH",
     "EVEN_PACING",
+    "FAST_SHADERS",
     "FAULT_SITES",
     "FG_BACKEND",
-    "FRAME_TIMES",
     "GAME_CLOCK",
     "HOST_NAME",
-    "INPUT_LIVE",
     "KEEP_DRAWN_PIPELINES",
     "KEEP_DRAWN_SIBLINGS",
     "KEEP_WORLD_LOAD",
@@ -177,6 +175,10 @@ fn reading(name: &str, value: &str, mfg_unlocker: Option<&Path>) -> Reading {
             ),
             _ => Reading::Same,
         },
+        // Cognac: switches. VODKA (`larp-gpu` `capture.rs`) takes an off word
+        // as on, and has pictures at full size under a name of its own.
+        "CAPTURE_WORLD" | "CAPTURE_FULL" if switch(value) == Some(false) => Reading::Nothing,
+        "CAPTURE_FULL" => Reading::As("CAPTURE_FULLRES", value.to_owned()),
         // Cognac: `preset` leaves the profile's value.
         "REFLEX" => match word.as_str() {
             "" | "preset" => Reading::Nothing,
@@ -451,12 +453,12 @@ mod tests {
                 ("COGNAC_PROMPTS", "auto"),
                 ("COGNAC_CONTROLS", "mnk"),
                 ("COGNAC_MFG_UNLOCKER", "0"),
-                // No reader in VODKA v0.7.4.
+                ("COGNAC_FRAME_TIMES", r"D:\next\logs\frames.csv"),
                 ("COGNAC_ANISOTROPY", "16x"),
+                // No reader in VODKA v0.7.4.
                 ("COGNAC_CITY_DETAIL", "1"),
                 ("COGNAC_CITY_FPS", "ab"),
                 ("COGNAC_CITY_NATIVE_MATH", "1"),
-                ("COGNAC_FRAME_TIMES", r"D:\next\logs\frames.csv"),
                 ("COGNAC_KEEP_DRAWN_PIPELINES", "1"),
                 ("COGNAC_KEEP_DRAWN_SIBLINGS", "1"),
                 ("COGNAC_KEEP_WORLD_LOAD", "1"),
@@ -471,6 +473,7 @@ mod tests {
         assert_eq!(
             set(&plan),
             [
+                ("LARP_ANISOTROPY", "16x".to_owned()),
                 ("LARP_CACHE_DIR", r"D:\next\cache".to_owned()),
                 ("LARP_DATA_DIR", r"D:\next\data".to_owned()),
                 ("LARP_DISPLAY_MODE", "borderless".to_owned()),
@@ -479,6 +482,7 @@ mod tests {
                 ("LARP_DS_TRIGGERS", "1".to_owned()),
                 ("LARP_FRAME_GENERATION", "off".to_owned()),
                 ("LARP_FRAME_RATE", "120".to_owned()),
+                ("LARP_FRAME_TIMES", r"D:\next\logs\frames.csv".to_owned()),
                 ("LARP_FSR_PATH", r"D:\next\bin\fsr".to_owned()),
                 ("LARP_KEPT_MIPS_MB", "2560".to_owned()),
                 ("LARP_PROMPTS", "auto".to_owned()),
@@ -493,11 +497,9 @@ mod tests {
         assert_eq!(
             plan.unread,
             [
-                "COGNAC_ANISOTROPY",
                 "COGNAC_CITY_DETAIL",
                 "COGNAC_CITY_FPS",
                 "COGNAC_CITY_NATIVE_MATH",
-                "COGNAC_FRAME_TIMES",
                 "COGNAC_KEEP_DRAWN_PIPELINES",
                 "COGNAC_KEEP_DRAWN_SIBLINGS",
                 "COGNAC_KEEP_WORLD_LOAD",
@@ -564,6 +566,14 @@ mod tests {
         assert_eq!(one("COGNAC_RAIN_FIX", "1", None), (to("LARP_RAIN_FIX", "1"), 0));
         assert_eq!(one("COGNAC_RR", "1", None), (to("LARP_RR", "1"), 0));
         assert_eq!(one("cognac_frame_rate", "60", None), (to("LARP_FRAME_RATE", "60"), 0), "names without regard to case");
+        // The gate's pictures and its camera (tools\release_gate.py).
+        assert_eq!(one("COGNAC_CAPTURE_FULL", "1", None), (to("LARP_CAPTURE_FULLRES", "1"), 0));
+        assert_eq!(one("COGNAC_CAPTURE_WORLD", "1", None), (to("LARP_CAPTURE_WORLD", "1"), 0));
+        for name in ["COGNAC_CAPTURE_FULL", "COGNAC_CAPTURE_WORLD"] {
+            assert_eq!(one(name, "off", None), (vec![], 0), "{name}");
+        }
+        assert_eq!(one("COGNAC_CAPTURE_WORLD_EVERY", "60", None), (to("LARP_CAPTURE_WORLD_EVERY", "60"), 0));
+        assert_eq!(one("COGNAC_INPUT_LIVE", r"D:\next\logs\a.steps", None), (to("LARP_INPUT_LIVE", r"D:\next\logs\a.steps"), 0));
         // A translated name gives way to VODKA's own as well.
         let both = plan(vars(&[("COGNAC_CONTROLS", "pad"), ("LARP_MNK", "1")]), None);
         assert!(both.set.is_empty(), "{:?}", both.set);

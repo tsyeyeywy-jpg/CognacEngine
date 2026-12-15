@@ -948,6 +948,62 @@ mod tests {
         ]
     }
 
+    /// What a strength is here, for the Cognac package, which ships 1: a
+    /// factor on RCAS's lobe limit, 1 being all of it. The texture (a wall's,
+    /// a fifth up and down, a little soft) and the measure (the spread of the
+    /// brightness' logarithm, sharpened against not) are those of the Cognac
+    /// runtime's test of its own filters, its commit 1fc2d54, where NIS at
+    /// 0.4 gives 1.000, 1.132 and 1.568 at a brightness of 0.02, 0.1 and 0.5.
+    #[test]
+    fn rcas_at_1_is_about_nis_at_0_4_and_rcas_at_0_4_is_softer() {
+        const WIDE: i64 = 96;
+        const HIGH: i64 = 64;
+        let chance = |x: i64, y: i64| {
+            let mut s = (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B) ^ 0xC2B2_AE35 ^ 0x27D4_EB2F;
+            for _ in 0..3 {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+            }
+            (s >> 8) as f32 / (1 << 24) as f32
+        };
+        let places = || (0..HIGH).flat_map(|y| (0..WIDE).map(move |x| (x, y)));
+        let texture: Vec<f32> = places()
+            .map(|(x, y)| {
+                let around = (-1..=1i64).flat_map(|dy| (-1..=1i64).map(move |dx| (dx, dy)));
+                let soft: f32 = around
+                    .map(|(dx, dy)| chance(x + dx + 8, y + dy + 8) * [0.25f32, 0.125, 0.0625][(dx.abs() + dy.abs()) as usize])
+                    .sum();
+                1.0 + 0.8 * (soft - 0.5)
+            })
+            .collect();
+        let contrast = |p: &[f32]| {
+            let logs: Vec<f64> = p.iter().map(|v| f64::from(*v).ln()).collect();
+            let mean = logs.iter().sum::<f64>() / logs.len() as f64;
+            (logs.iter().map(|l| (l - mean).powi(2)).sum::<f64>() / logs.len() as f64).sqrt()
+        };
+        let gain = |strength: f32, light: f32| {
+            let scene: Vec<f32> = texture.iter().map(|v| v * light).collect();
+            let tap = |x: i64, y: i64| {
+                hlsl_to_work_hdr_and_max([scene[(y.clamp(0, HIGH - 1) * WIDE + x.clamp(0, WIDE - 1)) as usize]; 3])
+            };
+            let sharpened: Vec<f32> = places()
+                .map(|(x, y)| {
+                    let taps = [tap(x, y - 1), tap(x - 1, y), tap(x, y), tap(x + 1, y), tap(x, y + 1)];
+                    let [b, d, e, f, h] = taps.map(|t| [t[0], t[1], t[2]]);
+                    let brightest = taps.iter().fold(0.0f32, |m, t| m.max(t[3]));
+                    hlsl_from_work_hdr(hlsl_rcas(b, d, e, f, h, strength), brightest)[1]
+                })
+                .collect();
+            contrast(&sharpened) / contrast(&scene)
+        };
+        for light in [0.02, 0.1, 0.5] {
+            let [at_1, at_04] = [1.0, 0.4].map(|strength| gain(strength, light));
+            assert!((1.57..1.61).contains(&at_1), "RCAS 1 at {light}: {at_1}");
+            assert!((1.09..1.13).contains(&at_04), "RCAS 0.4 at {light}: {at_04}");
+        }
+    }
+
     fn make_hdr_pattern(tex_w: usize, tex_h: usize, seed: u32) -> Vec<[f32; 4]> {
         let mut s = seed.wrapping_mul(0x9E37_79B9) ^ 0xA5A5_5A5A;
         let mut next = || {

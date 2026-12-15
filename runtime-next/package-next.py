@@ -74,6 +74,9 @@ COGNAC_TO_VODKA = {
     "people_props_texture_limit": "ped_prop_max_texture_quality", "vehicle_texture_limit": "vehicle_max_texture_quality",
     "weapon_texture_limit": "weapon_max_texture_quality",
 }
+# Values that mean another thing here: the sharpening strength is NIS's in the Cognac runtime and RCAS's in VODKA,
+# and by measurement RCAS 1 (its full lobe) sharpens about as NIS 0.4 does; RCAS 0.4 is visibly softer.
+OTHER_SCALE = {("upscaler_sharpening", "0.4"): "1"}
 PRESETS = ("settings-city-v2.ini", "settings-city-clear.ini", "settings-metro.ini")
 
 
@@ -127,7 +130,9 @@ def translate_preset(text: str, keys: dict) -> tuple[str, list, list]:
         else:
             if name != key:
                 renamed.append((key, name))
-            out.append(f"{name} = {value}")
+            if (name, value) in OTHER_SCALE:
+                out.append(f"; RCAS here: {OTHER_SCALE[name, value]} is about the Cognac runtime's {value} (NIS), {value} would be softer.")
+            out.append(f"{name} = {OTHER_SCALE.get((name, value), value)}")
     return "\n".join(out) + "\n", renamed, dropped
 
 

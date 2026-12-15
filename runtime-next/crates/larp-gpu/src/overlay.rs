@@ -16,6 +16,7 @@
 //! uploaded by its own worker, so a present only records the copy.
 
 mod font;
+mod limit;
 pub mod perf;
 
 use std::sync::{Mutex, OnceLock};

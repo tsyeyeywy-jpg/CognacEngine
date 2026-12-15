@@ -1456,6 +1456,7 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
     let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
         return;
     };
+    CARD_CLOCK_WATCHED[queue].store(true, Ordering::Relaxed);
     let other = crate::queues::other(queue);
     let mut seen = 0;
     loop {
@@ -1562,11 +1563,22 @@ fn presents_ahead_line() {
     (p.presents, p.air, p.call, p.land) = (0, (0, 0), (0, 0), (0, 0, 0));
 }
 
+/// Whether each of the clock's threads watches its queue
+/// ([`card_clock_watch`]), which is what counts the idle time in
+/// [`CARD_CLOCK_US`]: until both do (for the whole run where one could not
+/// start), that time stays 0, which is not a card that was never idle.
+static CARD_CLOCK_WATCHED: [std::sync::atomic::AtomicBool; 2] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
-/// frame's time. Returns the card's busy share by this count, in percent.
+/// frame's time. Returns the card's busy share by this count, in percent;
+/// NaN, with no line, while nothing counts it ([`CARD_CLOCK_WATCHED`]).
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+    if !CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed)) {
+        return f64::NAN;
+    }
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
@@ -1782,9 +1794,11 @@ pub(crate) const HITCH_PSO_WAIT: usize = 9;
 static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Kept for the hitch line, for the frame-times file (`crate::frametimes`)
+/// and for the F9 panel (`crate::overlay`), which read the same counters.
 #[inline]
 pub(crate) fn note_hitch_us(slot: usize, us: u64) {
-    if us > 0 && hitch_threshold_us() != 0 {
+    if us > 0 && (hitch_threshold_us() != 0 || crate::frametimes::on() || crate::overlay::perf::shown()) {
         HITCH_US[slot].fetch_add(us, Ordering::Relaxed);
     }
 }
@@ -11725,7 +11739,11 @@ impl Host {
         // a newly created tiled alias-pool member.
         crate::poolheap::send(self);
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
+        // Its share of this submission's preparing, for the frame-times
+        // file alone (`tex_send_us`).
+        let sending = crate::frametimes::on().then(std::time::Instant::now);
         self.texture_send(this_submission, prelude_sends.as_mut());
+        let texture_send_us = sending.map_or(0, |at| at.elapsed().as_micros() as u64);
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -11942,6 +11960,7 @@ impl Host {
             let prep_us = (prepared - started).saturating_sub(settled).as_micros() as u64;
             SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
             note_hitch_us(HITCH_PREP, prep_us);
+            crate::frametimes::texture_sent(texture_send_us);
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
@@ -12076,6 +12095,7 @@ impl Host {
         SUBMISSION_US[0].fetch_add(prep_us, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
         note_hitch_us(HITCH_PREP, prep_us);
+        crate::frametimes::texture_sent(texture_send_us);
         note_hitch_us(HITCH_GPU_WAIT, gpu_us);
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
@@ -15718,8 +15738,10 @@ impl Meter {
         } else {
             [[0; 2]; 2]
         };
+        let mut interval_us = None;
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            interval_us = Some(dt_us);
             self.intervals.push(dt_us);
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
                 // Samples overlap across workers and nested waits. They
@@ -15758,6 +15780,17 @@ impl Meter {
                 }
             }
         }
+        crate::frametimes::frame(
+            now,
+            interval_us,
+            crate::frametimes::Frame {
+                drawn: frame_draws,
+                waited: h_us[HITCH_PSO_WAIT],
+                prep: h_us[HITCH_PREP],
+                gpu: h_us[HITCH_GPU_WAIT],
+                present: h_us[HITCH_PRESENT],
+            },
+        );
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "larp_gpu::frame", token = crate::frame::current(), "present: counted");
         #[cfg(feature = "diagnostics")]
@@ -15769,7 +15802,7 @@ impl Meter {
         }
         self.plots.frame();
         crate::list::thin_frame(now);
-        crate::overlay::perf::frame();
+        crate::overlay::perf::frame(&h_us);
         crate::cardzones::frame();
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {

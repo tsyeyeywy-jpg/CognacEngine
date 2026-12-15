@@ -101,6 +101,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_WARM_SIBLINGS",
     "LARP_IN_WORLD_PIPELINE_WORKERS",
     "LARP_HITCH_MS",
+    "LARP_FRAME_TIMES",
+    // A patch of the title's camera (`larp` hooks, `turn_limit`).
+    "LARP_TURN_LIMIT",
+    // Reaches heap samplers only, never the static ones of root signatures.
+    "LARP_ANISOTROPY",
     "LARP_RR_PREWARM_SR",
     "LARP_RR_FRESH_FRAMES",
     "LARP_PRELOAD",
@@ -152,6 +157,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PANEL_SCALE",
     "LARP_OVERLAY_THEME",
     "LARP_DLSS_PRESET",
+    // The strength and the filter of the layer's own pass on DLSS's picture.
+    "LARP_SHARPENING", "LARP_SHARPENER",
     "LARP_XESS_FG",
     // Frame pacing and memory reporting do not change pipeline descriptions.
     "LARP_FRAME_RATE",
@@ -160,6 +167,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // still participates in the identity by default.
     "LARP_MOUSE_RAW_THREAD",
     "LARP_INPUT_SCRIPT",
+    "LARP_INPUT_LIVE",
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     "LARP_MNK_BINDINGS",
@@ -954,7 +962,8 @@ mod tests {
             "LARP_CAPTURE_FRAMES",
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
-            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND",
+            "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_FRAME_TIMES", "LARP_TURN_LIMIT",
+            "LARP_ANISOTROPY", "LARP_INPUT_LIVE", "LARP_SHARPENING", "LARP_SHARPENER",
             "LARP_FRAME_RATE", "LARP_MEM_LOG", "LARP_LOG_FILE",
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",

@@ -206,6 +206,16 @@ pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
 /// [`heap_of_pieces_gone`] when it is released.
 pub(crate) fn heap_of_pieces(place: Place, bytes: u64) {
     HEAPS[place as usize].fetch_add(bytes, Ordering::Relaxed);
+    made(place, bytes);
+}
+
+/// `bytes` of memory for the card were made at `place`. The driver takes the
+/// PC's memory in at its making, a page fault for each 4 KiB on the thread
+/// that makes it, which the frame times' `pc_made_kb` then names.
+fn made(place: Place, bytes: u64) {
+    if place == Place::Pc {
+        crate::frametimes::PC_MADE.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 /// A heap [`heap_of_pieces`] counted was released.
@@ -234,6 +244,7 @@ fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
     let unknown = unsafe { IUnknown::from_raw(tag.cast()) };
     // Counted first: the host may release the tag at once on a refusal.
     add(pool, place, bytes);
+    made(place, bytes);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own and releases it when it destroys the object.
     if let Err(e) = unsafe { object.SetPrivateDataInterface(&KEY, &unknown) } {

@@ -1424,7 +1424,9 @@ impl Scheduler {
                 continue;
             }
             lanes.finished_waiters += 1;
+            let began = Instant::now();
             lanes = self.finished.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            larp_gpu::overlay::perf::streaming_waited(began.elapsed().as_micros() as u64);
             lanes.finished_waiters -= 1;
         }
         drop(lanes);

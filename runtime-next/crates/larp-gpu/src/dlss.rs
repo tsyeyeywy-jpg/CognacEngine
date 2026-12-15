@@ -1767,9 +1767,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         *j = [j[0].min(jitter[0]), j[1].max(jitter[0]), j[2].min(jitter[1]), j[3].max(jitter[1])];
     }
     {
+        // INFO, once, as in the Cognac runtime: the render and the output
+        // size that the Cognac project's tools compare two sessions by.
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::debug!(
+            tracing::info!(
                 render = format_args!("{}x{}", render[0], render[1]),
                 upscale = format_args!("{}x{}", upscale[0], upscale[1]),
                 jitter = format_args!("{} {}", jitter[0], jitter[1]),

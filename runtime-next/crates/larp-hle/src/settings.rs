@@ -24,6 +24,7 @@
 
 mod file;
 mod menu;
+mod pace;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -206,6 +207,15 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     (v.is_finite() && (min..=max).contains(&v)).then_some(v)
 }
 
+/// LARP_ANISOTROPY: the choice by its text (`16x`), or a number: 0 the
+/// title's own, else 2 to 16.
+fn parse_anisotropy_env(text: &str) -> Option<f64> {
+    match text.trim().trim_end_matches(['x', 'X']) {
+        t if t.eq_ignore_ascii_case("game") || t.eq_ignore_ascii_case("off") => Some(0.0),
+        t => t.parse::<f64>().ok().filter(|v| *v == 0.0 || (2.0..=16.0).contains(v)),
+    }
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -268,13 +278,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
-            match text.trim().to_ascii_lowercase().as_str() {
-                "0" | "off" | "false" | "no" => Some(0.0),
-                "1" | "on" | "true" | "yes" => Some(1.0),
-                _ => None,
-            }
-        }
+        Target::Anisotropy => parse_anisotropy_env(&text),
+        Target::RayReconstruction
+        | Target::ScreenEffect(_)
+        | Target::Hdr
+        | Target::AnisotropyAll
+        | Target::TexturePace => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Some(0.0),
+            "1" | "on" | "true" | "yes" => Some(1.0),
+            _ => None,
+        },
         Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
             "windowed" | "window" | "0" => Some(0.0),
             "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen" | "exclusive" | "1" => {
@@ -322,6 +335,9 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::Anisotropy => larp_gpu::sampler::ask_anisotropy(value.unwrap_or(0.0) as u32),
+        Target::AnisotropyAll => larp_gpu::sampler::ask_anisotropy_all(value == Some(1.0)),
+        Target::TexturePace => pace::set(value == Some(1.0)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
@@ -364,6 +380,9 @@ fn ours_status(target: Target) -> String {
         Target::NeuralRendering | Target::NeuralRenderingScale => larp_gpu::dlss::nr::status(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
+        Target::Anisotropy => larp_gpu::sampler::anisotropy_status(),
+        Target::AnisotropyAll => larp_gpu::sampler::anisotropy_all_status(),
+        Target::TexturePace => pace::status(),
         Target::DisplayMode => larp_gpu::display_mode_status(),
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
@@ -634,6 +653,7 @@ pub fn written_of(key: &str) -> Option<f64> {
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    pace::hooked(live);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -789,6 +809,9 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::Anisotropy
+            | Target::AnisotropyAll
+            | Target::TexturePace
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -831,6 +854,9 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::Anisotropy
+            | Target::AnisotropyAll
+            | Target::TexturePace
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -930,7 +956,10 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        let paced = o.def.key == pace::KEY;
         match o.written() {
+            // Copied from a block the pace raised it in: not the title's own.
+            None if paced && pace::raised(was) => {}
             None => {
                 if first
                     || o.title.is_none()
@@ -958,6 +987,13 @@ pub unsafe fn applying(block: *mut u8) {
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
                     );
                 }
+            }
+        }
+        if paced && let Some(base) = o.written().or(o.title) {
+            let v = pace::over(base);
+            if v != o.written().unwrap_or(was) {
+                // SAFETY: as above, and writable (the caller).
+                unsafe { put(block, o.def.target, v) };
             }
         }
     }
@@ -1160,10 +1196,18 @@ pub unsafe fn updating(manager: usize) {
 /// the update commits the change in the same frame. A change of the
 /// restart list needs no update (`larp_game::settings::When::Reset`).
 ///
+/// The census of the title's samplers (`larp_gpu::sampler::frame_passed`)
+/// counts the frames here too, for its one line; and so does the texture pace
+/// ([`pace`]), which hands its number over as such a change.
+///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    larp_gpu::sampler::frame_passed();
+    if pace::ask() {
+        QUEUED.store(true, Ordering::Release);
+    }
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1196,7 +1240,10 @@ pub unsafe fn asking(manager: usize) {
     let mut live_frame_rate = None;
     let mut recalc_draw_scale = false;
     for o in &mut s.opts {
-        let Some(pick) = o.queued.take() else {
+        // The pace's number changed: the option itself stays as it is.
+        let paced = o.def.key == pace::KEY;
+        let again = (paced && pace::due()).then_some(o.running);
+        let Some(pick) = o.queued.take().or(again) else {
             continue;
         };
         o.running = pick;
@@ -1210,11 +1257,16 @@ pub unsafe fn asking(manager: usize) {
                 pick.map_or("default", |i| o.def.choices[i].text)
             ));
         } else if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(base) = pick.map(|i| o.def.choices[i].value).or(o.title)
         {
+            let v = if paced { pace::over(base) } else { base };
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
-            given.push(format!("{}={}", o.def.key, o.number(v)));
+            let mut text = format!("{}={}", o.def.key, o.number(v));
+            if v != base || again.is_some() {
+                text = format!("{text} ({})", pace::why());
+            }
+            given.push(text);
             if is_draw_scale_controlled(o.def.key) && pick.is_none() {
                 recalc_draw_scale = true;
             }
@@ -1416,6 +1468,215 @@ mod tests {
         press(TOGGLE);
         assert_eq!(first_person_fov(), Some(91.0));
         fs::remove_file(path).unwrap();
+    }
+
+    /// Every strength the Cognac package's script lets through (its own list,
+    /// `bin\launch.ps1`) is a row this file takes, and the filter gets it as
+    /// it is; 1, which the package ships, is the most there is.
+    #[test]
+    fn the_packages_sharpness_reaches_the_filter_as_it_is() {
+        let script = include_str!("../../../package/bin/launch.ps1");
+        let list = script.split_once("sharp='").and_then(|(_, rest)| rest.split_once('\'')).expect("the script's list").0;
+        let texts: Vec<&str> = list.split('|').collect();
+        assert_eq!((texts.first(), texts.last()), (Some(&"0"), Some(&"1")));
+        for text in texts {
+            let file = file::File::parse(&format!("[picture]\nupscaler_sharpening = {text}\n"));
+            let mut opts = options(Path::new("settings.ini"), &file);
+            let row = opts.iter_mut().find(|o| o.def.target == Target::Sharpening).unwrap();
+            assert_eq!(row.def.env, Some("LARP_SHARPENING"));
+            row.env = None;
+            let asked = row.written().unwrap_or_else(|| panic!("{text} is not a row's value"));
+            assert_eq!(asked, text.parse::<f64>().unwrap());
+            ours(Target::Sharpening, Some(asked));
+            assert_eq!(larp_gpu::sharpen::strength(), asked as f32, "{text}");
+        }
+        ours(Target::Sharpening, Some(1.5));
+        assert_eq!(larp_gpu::sharpen::strength(), 1.0);
+    }
+
+    #[test]
+    fn anisotropy_takes_a_choice_or_a_number_and_a_new_file_leaves_the_titles() {
+        for (text, value) in [
+            ("16x", 16.0), ("8X", 8.0), (" 16 ", 16.0), ("4", 4.0), ("2x", 2.0), ("0", 0.0), ("game", 0.0), ("off", 0.0),
+        ] {
+            assert_eq!(parse_anisotropy_env(text), Some(value), "{text}");
+        }
+        for text in ["", "x", "1", "1x", "17", "32x", "-8", "high", "NaN", "inf"] {
+            assert_eq!(parse_anisotropy_env(text), None, "{text}");
+        }
+        let strength = SETTINGS.iter().find(|s| s.key == "anisotropy").unwrap();
+        for (text, pick) in [("default", None), ("game", Some(0)), ("8x", Some(1)), ("16x", Some(2)), ("16", Some(2))] {
+            assert_eq!(parse(strength, text), Some(pick), "{text}");
+        }
+        assert_eq!(parse(strength, "4x"), None);
+        // A settings file made new: the title's own samplers.
+        let file = file::File::parse(&file::default_text());
+        for key in ["anisotropy", "anisotropy_all", "texture_pace"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
+            assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
+        }
+        // The environment wins over the file.
+        let file = file::File::parse("[picture]\nanisotropy = 8x\nanisotropy_all = on\n");
+        let mut opts = options(Path::new("settings.ini"), &file);
+        let strength = opts.iter_mut().find(|o| o.def.target == Target::Anisotropy).unwrap();
+        strength.env = None;
+        assert_eq!(strength.written(), Some(8.0));
+        strength.env = Some(("16x".to_owned(), 16.0));
+        assert_eq!(strength.written(), Some(16.0));
+        let all = opts.iter().find(|o| o.def.target == Target::AnisotropyAll).unwrap();
+        assert_eq!((all.written(), all.def.env), (Some(1.0), None));
+    }
+
+    /// Where the title keeps its texture upgrades a frame in a block.
+    const UPGRADES_AT: usize = 0x560;
+    /// The blocks the paced manager's set ([`paced_set`]) was given, by that
+    /// field.
+    static PACED_SETS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+    /// The title's set and what follows it: the copy becomes the current
+    /// block (from +16) through the title's apply ([`applying`]).
+    extern "system" fn paced_set(manager: usize, block: usize) -> u8 {
+        let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let pending = copy.as_mut_ptr().cast::<u8>();
+        // SAFETY: the block given, our copy and our manager's current block,
+        // BLOCK_SIZE bytes each, on this thread only.
+        unsafe {
+            std::ptr::copy_nonoverlapping(block as *const u8, pending, BLOCK_SIZE);
+            PACED_SETS.lock().unwrap().push(pending.add(UPGRADES_AT).cast::<i32>().read());
+            applying(pending);
+            std::ptr::copy_nonoverlapping(pending, (manager + 16) as *mut u8, BLOCK_SIZE);
+        }
+        1
+    }
+
+    /// The texture pace: the raised number goes to the title through its
+    /// settings manager's set, once; it is never taken for the title's own
+    /// where the title applies a copy of that block; another base starts
+    /// anew; and off gives the base back.
+    #[test]
+    fn the_texture_pace_goes_through_the_managers_set_and_off_gives_the_base_back() {
+        use larp_game::hooks::Function;
+        // The settings are the process's: alone in one of its own.
+        const CHILD: &str = "LARP_TEST_TEXTURE_PACE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed;"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        const NONE: Function = Function { rva: 0, entry: &[], rip_relative: &[] };
+        let m: &'static SettingsManager = Box::leak(Box::new(SettingsManager {
+            apply: NONE,
+            update: NONE,
+            needs_update: NONE,
+            current_at: 16,
+            pending_flag_at: 8,
+            restart_flag_at: 9,
+            set_slot: 0,
+        }));
+        type Set = extern "system" fn(usize, usize) -> u8;
+        let vtable: &'static [usize; 1] = Box::leak(Box::new([paced_set as Set as usize]));
+        let at = Box::leak(vec![0u128; 1 + BLOCK_SIZE.div_ceil(16)].into_boxed_slice()).as_mut_ptr() as usize;
+        // SAFETY: the first word of our manager, aligned (u128s).
+        unsafe { (at as *mut usize).write(vtable.as_ptr() as usize) };
+        let current = (at + 16) as *mut u8;
+        // SAFETY: the field in our manager's current block, aligned.
+        let field = || unsafe { current.add(UPGRADES_AT).cast::<i32>().read() };
+        // SAFETY: as above.
+        let own = |v: i32| unsafe { current.add(UPGRADES_AT).cast::<i32>().write(v) };
+        // The title applies its current block again (its own reasons).
+        // SAFETY: our manager's block, on this thread only.
+        let applied = || unsafe { applying(current) };
+        // SAFETY: our manager, laid out as `m` says.
+        let frame = || unsafe { asking(at) };
+        let sets = || PACED_SETS.lock().unwrap().clone();
+        let option = SETTINGS.iter().find(|s| s.key == pace::KEY).expect("the paced option exists");
+        assert_eq!(option.target, Target::Field { at: UPGRADES_AT, kind: Kind::I32 });
+        let choose = |text: Option<&str>| {
+            let pick = text.map(|t| option.choices.iter().position(|c| c.text == t).expect("a choice of it"));
+            state().as_mut().unwrap().opts[0].queued = Some(pick);
+            QUEUED.store(true, Ordering::Release);
+        };
+        let title = || state().as_ref().unwrap().opts[0].title;
+        let switch = |on: bool| ours(Target::TexturePace, Some(f64::from(u8::from(on))));
+        install(
+            PathBuf::from("settings.ini"),
+            file::File::parse(""),
+            vec![Opt { def: option, wanted: None, running: None, queued: None, title: None, env: None }],
+        );
+        switch(true);
+        assert!(ours_status(Target::TexturePace).contains("not hooked"), "{}", ours_status(Target::TexturePace));
+        hooked(m, true);
+
+        // Nothing before the title's first apply, and nothing while off.
+        assert!(!pace::looked(62.5) && !pace::looked(62.5));
+        frame();
+        switch(false);
+        assert_eq!(ours_status(Target::TexturePace), "");
+        own(5);
+        applied();
+        assert!(!pace::looked(62.5) && !pace::looked(62.5));
+        frame();
+        assert_eq!((field(), title(), sets()), (5, Some(5.0), vec![]));
+
+        // On, at 16 frames a second: after the second look, once.
+        switch(true);
+        assert!(!pace::looked(62.5));
+        frame();
+        assert_eq!(sets(), []);
+        assert!(pace::looked(62.5));
+        // The manager holds a block of its own: the number waits for it.
+        // SAFETY: the pending flag's byte of our manager.
+        unsafe { ((at + 8) as *mut u8).write(1) };
+        frame();
+        assert_eq!((field(), sets()), (5, vec![]));
+        // SAFETY: as above.
+        unsafe { ((at + 8) as *mut u8).write(0) };
+        for _ in 0..4 {
+            frame();
+            assert!(!pace::looked(62.5));
+        }
+        assert_eq!((field(), sets()), (9, vec![9]));
+        assert!(ours_status(Target::TexturePace).starts_with("9 a frame now (5 at 30 frames a second)"));
+        // The title applies a copy of the block it has: the 9 is ours.
+        applied();
+        frame();
+        assert_eq!((field(), title(), sets()), (9, Some(5.0), vec![9]));
+
+        // The player's own 10 counts at once, and is raised in its turn;
+        // the title's own again is the 5 read at the start.
+        choose(Some("10"));
+        frame();
+        assert_eq!((field(), sets()), (10, vec![9, 10]));
+        assert!(!pace::looked(62.5) && pace::looked(62.5));
+        frame();
+        assert_eq!(field(), 19);
+        choose(None);
+        frame();
+        assert_eq!((field(), title()), (5, Some(5.0)));
+        assert!(!pace::looked(62.5) && pace::looked(62.5));
+        frame();
+        assert_eq!((field(), sets()), (9, vec![9, 10, 19, 5, 9]));
+
+        // Off: the base at the next frame, and no more after it.
+        switch(false);
+        frame();
+        frame();
+        assert_eq!((field(), title(), sets()), (5, Some(5.0), vec![9, 10, 19, 5, 9, 5]));
+        // A block of the title's own making says what its number is.
+        own(3);
+        applied();
+        frame();
+        assert_eq!((field(), title(), sets().len()), (3, Some(3.0), 6));
     }
 
     #[test]
