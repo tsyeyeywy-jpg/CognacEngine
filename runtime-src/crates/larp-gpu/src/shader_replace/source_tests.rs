@@ -82,6 +82,112 @@ fn every_ray_query_skips_procedural_primitives() {
     assert!(queries >= 380, "only {queries} ray queries found: the search misses them");
 }
 
+/// The start distance (`TMin`) of every `RayDesc x = { origin, start, direction, end }`, with the place of each.
+/// A `RayDesc` parameter of a function is passed over: what it is given was made so.
+fn ray_starts<'a>(name: &str, text: &'a str) -> Vec<(usize, &'a str)> {
+    let mut starts = Vec::new();
+    for (at, word) in text.match_indices("RayDesc") {
+        let tail = &text[at + word.len()..];
+        let named = tail.trim_start().trim_start_matches(|c: char| c == '_' || c.is_ascii_alphanumeric()).trim_start();
+        if named.starts_with([')', ',']) {
+            continue;
+        }
+        let made = named.strip_prefix('=').map(str::trim_start).filter(|made| made.starts_with('{'));
+        let made = made.unwrap_or_else(|| panic!("{name}:{}: a RayDesc this test does not read", line(text, at)));
+        let open = tail.len() - made.len();
+        let (mut depth, mut values, mut from) = (0, Vec::new(), open + 1);
+        for (i, c) in tail[open..].char_indices() {
+            match c {
+                '(' | '{' => depth += 1,
+                ')' | '}' => depth -= 1,
+                ',' if depth == 1 => {
+                    values.push(tail[from..open + i].trim());
+                    from = open + i + 1;
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                values.push(tail[from..open + i].trim());
+                break;
+            }
+        }
+        assert_eq!(values.len(), 4, "{name}:{}: a RayDesc of {values:?}", line(text, at));
+        starts.push((at, values[1]));
+    }
+    starts
+}
+
+/// The last `float <var> = <value>;` before `at`: the value.
+fn definition<'a>(text: &'a str, at: usize, var: &str) -> Option<&'a str> {
+    let head = format!("float {var} = ");
+    let from = text[..at].rfind(&head)? + head.len();
+    Some(text[from..].split(';').next()?.trim())
+}
+
+/// Whether `value` is never negative by its form: `max(x, 0.0f)`, or `(x > 0.0f || isnan(x)) ? x : 0.0f`.
+fn clamped_at_zero(value: &str) -> bool {
+    let maximum = value.strip_prefix("max(").is_some_and(|rest| rest.ends_with(", 0.0f)"));
+    let selected = value
+        .strip_prefix('(')
+        .and_then(|rest| rest.split(" > 0.0f").next())
+        .is_some_and(|x| value == format!("({x} > 0.0f || isnan({x})) ? {x} : 0.0f"));
+    maximum || selected
+}
+
+/// D3D12 leaves a ray whose `TMin` is below 0 undefined, and a start distance that comes from the title's data can
+/// be: the translator clamps it (larp-shader `emit/rayquery.rs`, `emit_ray_valid`), and so must a replacement.
+/// The clamps of the seven files that lacked one are adapted from VODKA v0.7.4 (skuza-oss/vodka,
+/// GPL-3.0-or-later), shaders/replace.
+#[test]
+fn no_ray_query_starts_below_zero() {
+    // Starts no clamp is needed for, read in the source: `a1b20bc4`'s two are a quarter of max(1e-4, x);
+    // `17829ac7`'s two are traced under the test `0.0f <= start`.
+    const READ: [(&str, &str); 4] = [
+        ("replace/a1b20bc47e3c9597.compute.hlsl", "_1065"),
+        ("replace/a1b20bc47e3c9597.compute.hlsl", "_8262"),
+        ("replace/17829ac71aab4e8d.compute.hlsl", "_1082"),
+        ("replace/17829ac71aab4e8d.compute.hlsl", "_1153"),
+    ];
+    let (mut rays, mut read) = (0, Vec::new());
+    for (name, text) in sources() {
+        for (at, start) in ray_starts(&name, &text) {
+            rays += 1;
+            if start == "0.0f" {
+                continue;
+            }
+            let value = definition(&text, at, start).unwrap_or(start);
+            if clamped_at_zero(value) {
+                continue;
+            }
+            // By its own name, or by the one its definition gives it.
+            let known = READ.iter().find(|(file, var)| *file == name && (*var == start || *var == value));
+            match known {
+                Some(entry) => read.push(*entry),
+                None => panic!("{name}:{}: a ray starts at {start} = {value}, not clamped at 0", line(&text, at)),
+            }
+        }
+    }
+    assert!(rays >= 380, "only {rays} rays found: the search misses them");
+    read.sort_unstable();
+    let mut expected = READ;
+    expected.sort_unstable();
+    assert_eq!(read, expected, "the starts read by hand are no longer the ones in the sources");
+}
+
+#[test]
+fn only_the_two_clamps_count_as_one() {
+    assert!(clamped_at_zero("max(_1, 0.0f)"));
+    assert!(clamped_at_zero("(_1 > 0.0f || isnan(_1)) ? _1 : 0.0f"));
+    for other in ["_1", "max(_1, _2)", "(_1 == 0.0f) ? 0.0f : _2", "(_1 > 0.0f || isnan(_1)) ? _2 : 0.0f", "0.25f * _1"] {
+        assert!(!clamped_at_zero(other), "{other}");
+    }
+    let text = "float t = max(_1, 0.0f);\nRayDesc r = { float3(_2, _3, _4), t, float3(0.0f, 1.0f, 0.0f), _5 };\nfloat t = _1;";
+    let starts = ray_starts("text", text);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].1, "t");
+    assert_eq!(definition(text, starts[0].0, "t"), Some("max(_1, 0.0f)"));
+}
+
 #[test]
 fn comments_are_blanked_and_lines_kept() {
     let text = "a / b; // RayQuery<X>\n/* RayQuery<Y>\n */ RayQuery < A | B > q;";

@@ -189,6 +189,9 @@ RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q; q.TraceRayInline(scene, flags, 
 - Every query names `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` among its template flags, as the translation's do:
   the layer builds triangle geometry only (`rt.rs`, `describe`, refuses a structure with anything else), and
   the flag tells the driver so. A test checks the sources (`shader_replace/source_tests.rs`).
+- A ray's start is never below 0, which D3D12 leaves undefined: one that comes from the title's data is clamped
+  as the translation clamps it, `(t > 0.0f || isnan(t)) ? t : 0.0f`, and a NaN, which that keeps, fails the test
+  before the trace (the same tests file checks it).
 - A declaration of a view the translation already declares must name the same place; a different one is refused.
 - A declaration that does not parse, or with no container beside it, is refused; the container beside a refused
   declaration is not used.
