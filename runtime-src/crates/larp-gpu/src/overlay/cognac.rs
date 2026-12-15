@@ -3,9 +3,11 @@
 //! The graph is sent as fixed-size root constants to the existing blend pass.
 
 mod layout;
+mod limit;
 mod metrics;
 #[cfg(test)]
 mod recorded;
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -365,6 +367,9 @@ struct Window {
     scratch: Vec<u32>,
     total_us: u64,
     used: u64,
+    /// The frames added since the panel was opened, and the time they took.
+    seen: u64,
+    seen_us: u64,
     times: Timings,
 }
 
@@ -376,12 +381,16 @@ impl Window {
             scratch: Vec::with_capacity(MAX_HISTORY),
             total_us: 0,
             used: sequence,
+            seen: 0,
+            seen_us: 0,
             times: Timings::default(),
         }
     }
 
     fn add(&mut self, us: u32, cause: Cause) {
         self.total_us += u64::from(us);
+        self.seen += 1;
+        self.seen_us += u64::from(us);
         if self.frames.len() == MAX_HISTORY {
             self.drop_oldest();
         }
@@ -429,6 +438,19 @@ impl Window {
         self.times.longest_stall = self.times.longest_stall.max(us);
         self.times.last_stall = Some((us, cause));
         self.times.bottlenecks[cause as usize] += 1;
+    }
+
+    /// Of the latest `n` frames: the typical one, and what the ones with a
+    /// burst of page faults ([`Cause::Memory`]) took beyond it, together.
+    fn latest(&mut self, n: usize) -> (u32, u64) {
+        let first = self.frames.len().saturating_sub(n);
+        let typical = median_from(&self.frames, first, &mut self.scratch).unwrap_or(0);
+        let bursts = self.frames.range(first..).zip(self.causes.range(first..));
+        let burst_us = bursts
+            .filter(|&(_, &cause)| cause == Cause::Memory)
+            .map(|(&us, _)| u64::from(us.saturating_sub(typical)))
+            .sum();
+        (typical, burst_us)
     }
 
     fn read(&mut self) -> Timings {
@@ -480,6 +502,45 @@ impl Window {
     }
 }
 
+/// What the running totals stand at beside the frames `window` has seen.
+fn look(window: &Window) -> limit::Look {
+    let [_, card] = crate::host::submission_totals();
+    let busy = f32::from_bits(GPU_BUSY.load(Relaxed));
+    limit::Look {
+        frames: window.seen,
+        span_us: window.seen_us,
+        waits: limit::Waits {
+            fence: crate::frametimes::title_wait_us(),
+            card,
+            pipelines: crate::pipeline::in_play_totals().0,
+            streaming: STREAM_WAIT.load(Relaxed),
+            presents: crate::host::present_total_us(),
+            clock: crate::frame::held_us(),
+        },
+        busy: busy.is_finite().then_some(busy),
+    }
+}
+
+/// What limits the frame rate over the last seconds ([`limit::judge`]).
+fn verdict(window: &mut Window, looks: &mut limit::Looks) -> limit::Verdict {
+    looks.add(look(window));
+    let w = looks.window();
+    let (typical_us, burst_us) = window.latest(w.frames as usize);
+    limit::judge(&limit::Signals {
+        frames: w.frames,
+        span_us: w.span_us,
+        typical_us,
+        waits: w.waits,
+        burst_us,
+        busy: w.busy,
+        pace_us: crate::frame::clock_interval().as_micros() as u32,
+        // Every run waits at the fence in its menus: none so far is a hook
+        // that is not there (`crate::frametimes`).
+        fence_counted: crate::perf_flags::opt_fence_wait() && crate::frametimes::title_wait_us() != 0,
+        over_budget: crate::cardmem::last_figures().is_some_and(|f| f.used > f.system),
+    })
+}
+
 pub(super) struct Surface {
     pub(super) resource: ID3D12Resource,
     pub(super) size: (u32, u32),
@@ -519,6 +580,8 @@ fn worker() -> Option<&'static std::thread::Thread> {
 fn work() {
     let mut session = u32::MAX;
     let mut window = Window::new(0);
+    let mut looks = limit::Looks::default();
+    let mut limited = None;
     let mut system = metrics::System::default();
     let mut canvas = None;
     let mut pool: Vec<Arc<Surface>> = Vec::with_capacity(3);
@@ -533,6 +596,8 @@ fn work() {
         let token = super::perf::session();
         if session != token {
             window = Window::new(START.load(Acquire));
+            looks = limit::Looks::default();
+            limited = None;
             system = metrics::System::default();
             session = token;
         }
@@ -552,6 +617,8 @@ fn work() {
             continue;
         }
         let timing = window.read();
+        let said = limit::next(limited, verdict(&mut window, &mut looks), Instant::now());
+        limited = Some(said);
         let layout = layout::Layout::for_output(output);
         if pool.first().is_some_and(|p| p.output != output) {
             pool.clear();
@@ -566,7 +633,7 @@ fn work() {
             }
         }
         if let Some(surface) = free {
-            let snapshot = system.read(host, timing);
+            let snapshot = system.read(host, timing, said.verdict);
             let pixels = layout.paint(&mut canvas, &snapshot);
             // SAFETY: this upload buffer is not published or used by a list;
             // only this worker can bring it out of the pool.
@@ -805,6 +872,24 @@ mod tests {
         assert_eq!(scene(8_333, 58_000), 58_000);
         // A faster one: the frame before it is the slower scene's own.
         assert_eq!(scene(58_000, 8_333), 58_000);
+    }
+
+    #[test]
+    fn the_time_lost_to_fault_bursts_is_what_they_took_beyond_the_typical_frame() {
+        let mut window = Window::new(0);
+        assert_eq!(window.latest(30), (0, 0));
+        for us in std::iter::repeat_n(60_000, 40) {
+            window.add(us, Cause::Unknown);
+        }
+        window.add(400_000, Cause::Memory);
+        window.add(200_000, Cause::Pipeline);
+        // A burst in a frame no longer than the others cost nothing.
+        window.add(55_000, Cause::Memory);
+        assert_eq!(window.latest(30), (60_000, 340_000));
+        assert_eq!((window.seen, window.seen_us), (43, 40 * 60_000 + 655_000));
+        // Of the latest alone.
+        window.add(60_000, Cause::Unknown);
+        assert_eq!(window.latest(2), (60_000, 0));
     }
 
     #[test]

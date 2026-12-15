@@ -130,8 +130,27 @@ pub(crate) extern "system" fn set_interval(
 }
 
 /// The clock's interval now (a sixtieth before the title set one).
-fn clock_interval() -> Duration {
+pub(crate) fn clock_interval() -> Duration {
     clock().as_ref().map_or(SIXTIETH, |c| c.interval)
+}
+
+/// Microseconds the title's blocking waits for a frame event have slept
+/// since the start: what the clock, that is the frame-rate cap, holds the
+/// title back by. Always counted (a relaxed add for each such wait that
+/// sleeps, one or two a frame), for the F9 panel's line on what limits the
+/// frame rate (`crate::overlay`).
+static HELD_US: AtomicU64 = AtomicU64::new(0);
+
+/// [`HELD_US`] so far.
+pub(crate) fn held_us() -> u64 {
+    HELD_US.load(Ordering::Relaxed)
+}
+
+/// What of a wait for a frame event counts in [`HELD_US`], in microseconds:
+/// its sleep, and nothing of a poll, whose time is up before the clock's
+/// next tick can come: the title goes on at once behind one.
+fn held(wait: Duration, limit: Duration, interval: Duration) -> u64 {
+    if limit < interval { 0 } else { wait.min(limit).as_micros() as u64 }
 }
 
 /// Device method: events are scheduled at every tick.
@@ -224,6 +243,10 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    let us = held(wait, limit, interval);
+    if us > 0 {
+        HELD_US.fetch_add(us, Ordering::Relaxed);
+    }
     let hr = if wait > limit {
         std::thread::sleep(limit);
         TIMEOUT
@@ -306,6 +329,20 @@ mod tests {
         // A 30 Hz sequence under a cap above 60 is kept.
         let thirtieth = Duration::from_micros(33_333);
         assert_eq!(paced(thirtieth, 240), thirtieth);
+    }
+
+    #[test]
+    fn the_caps_sleep_is_counted_and_a_polls_is_not() {
+        let ms = Duration::from_millis;
+        // The flip wait before a present, with a long time-out: its sleep.
+        assert_eq!(held(ms(5), ms(1000), ms(16)), 5_000);
+        // Late (the tick has passed): it ends at once.
+        assert_eq!(held(Duration::ZERO, ms(1000), ms(16)), 0);
+        // Its own time-out ends it first.
+        assert_eq!(held(ms(40), ms(20), ms(16)), 20_000);
+        // A poll of the origin event is up before a tick can come.
+        assert_eq!(held(ms(5), ms(2), ms(16)), 0);
+        assert_eq!(held(ms(1), ms(2), ms(16)), 0);
     }
 
     #[test]

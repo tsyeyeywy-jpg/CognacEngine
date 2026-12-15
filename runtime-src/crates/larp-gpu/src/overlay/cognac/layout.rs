@@ -1,12 +1,17 @@
 
+use super::limit::Limit;
 use super::metrics::{Snapshot, Vram};
-use super::Cause;
+use super::{Cause, words};
 use crate::overlay::painted::canvas::{Align, Canvas, Face};
+use larp_core::i18n::text;
 
 const WIDTH: u32 = 394;
-const HEIGHT: u32 = 713;
+const HEIGHT: u32 = 713 + LIMIT as u32;
 const PAD: f32 = 14.0;
 const ROW: f32 = 17.0;
+/// The height of the section on what limits the frame rate: its heading and
+/// its rows. The sections under it stand this much lower.
+const LIMIT: f32 = 23.0 + 2.0 * ROW;
 const BACKDROP: [u8; 3] = [18, 21, 27];
 const TEXT: [u8; 3] = [229, 237, 244];
 const MUTED: [u8; 3] = [156, 172, 188];
@@ -145,45 +150,49 @@ impl Paint<'_> {
         self.split(183.0, ("1% low", &number(t.low, 1, " FPS"), TEXT),
                    ("0.1% low", &number(t.low_tenth, 1, " FPS"), TEXT));
 
-        self.heading(204.0, "SYSTEM / RENDER");
-        self.split(223.0, ("CPU process", &number(s.cpu.usage.map(|v| v as f32), 1, "%"), TEXT),
+        self.heading(204.0, text("f9.limit.title"));
+        self.row(223.0, text("f9.limit.row"), words::state(s.limit.limit), limit_color(s.limit.limit));
+        self.row(240.0, text("f9.why.row"), &words::why(&s.limit), TEXT);
+
+        self.heading(204.0 + LIMIT, "SYSTEM / RENDER");
+        self.split(223.0 + LIMIT, ("CPU process", &number(s.cpu.usage.map(|v| v as f32), 1, "%"), TEXT),
                    ("GPU queues", &number(s.gpu_busy, 0, "%"), utilization(s.gpu_busy)));
-        self.split(240.0, ("CPU submit", &number(s.cpu_prep, 1, " ms"), TEXT),
+        self.split(240.0 + LIMIT, ("CPU submit", &number(s.cpu_prep, 1, " ms"), TEXT),
                    ("GPU queue time", &number(s.gpu_ms, 1, " ms"), TEXT));
         let threads = s.cpu.threads.map_or_else(|| "N/A".to_owned(), |(running, total)| format!("{running}/{total}"));
-        self.split(257.0, ("Draw calls", &s.draw_calls.to_string(), TEXT),
+        self.split(257.0 + LIMIT, ("Draw calls", &s.draw_calls.to_string(), TEXT),
                    ("Active threads", &threads, TEXT));
         let hottest = s.cpu.hottest.as_ref().map_or_else(|| "N/A".into(), |(id, name, usage)| {
             if name.is_empty() { format!("#{id}  {usage:.0}%") } else { format!("{}  {usage:.0}%", name.chars().take(25).collect::<String>()) }
         });
-        self.row(274.0, "Busiest thread", &hottest, TEXT);
+        self.row(274.0 + LIMIT, "Busiest thread", &hottest, TEXT);
         let [ram, commit] = s.memory.map_or(["N/A".to_owned(), "N/A".to_owned()], |(ram, commit)| [bytes(ram), bytes(commit)]);
-        self.split(291.0, ("RAM resident", &ram, TEXT), ("Private commit", &commit, TEXT));
+        self.split(291.0 + LIMIT, ("RAM resident", &ram, TEXT), ("Private commit", &commit, TEXT));
 
-        self.heading(312.0, "GRAPHICS MEMORY");
-        self.memory(331.0, s.vram.as_ref());
+        self.heading(312.0 + LIMIT, "GRAPHICS MEMORY");
+        self.memory(331.0 + LIMIT, s.vram.as_ref());
 
-        self.heading(474.0, "SHADERS / PIPELINES");
+        self.heading(474.0 + LIMIT, "SHADERS / PIPELINES");
         let p = &s.pipeline;
-        self.split(493.0, ("Resident PSO", &p.resident.to_string(), TEXT),
+        self.split(493.0 + LIMIT, ("Resident PSO", &p.resident.to_string(), TEXT),
                    ("Indexed cache", &p.cached.map_or("N/A".to_owned(), |n| n.to_string()), TEXT));
-        self.split(510.0, ("Pending PSO", &p.pending.to_string(), count_color(p.pending)),
+        self.split(510.0 + LIMIT, ("Pending PSO", &p.pending.to_string(), count_color(p.pending)),
                    ("PSO blob hits", &number(p.hit_rate.map(|v| v as f32), 1, "%"), TEXT));
-        self.split(527.0, ("Shader jobs", &p.compiling.to_string(), count_color(u64::from(p.compiling))),
+        self.split(527.0 + LIMIT, ("Shader jobs", &p.compiling.to_string(), count_color(u64::from(p.compiling))),
                    ("Shader queue", "N/A", DIM));
-        self.split(544.0, ("Shader errors", &p.errors.to_string(), if p.errors > 0 { HOT } else { TEXT }),
+        self.split(544.0 + LIMIT, ("Shader errors", &p.errors.to_string(), if p.errors > 0 { HOT } else { TEXT }),
                    ("PSO waiters", &p.blocked.to_string(), if p.blocked > 0 { HOT } else { TEXT }));
-        self.split(561.0, ("Shader build time", &work_time(p.translation_ms), TEXT),
+        self.split(561.0 + LIMIT, ("Shader build time", &work_time(p.translation_ms), TEXT),
                    ("In-play PSO build", &work_time(p.psos_ms), TEXT));
 
-        self.heading(583.0, "STUTTER DIAGNOSTICS");
-        self.split(602.0, ("Stutters", &t.stutters.to_string(), count_color(t.stutters)),
+        self.heading(583.0 + LIMIT, "STUTTER DIAGNOSTICS");
+        self.split(602.0 + LIMIT, ("Stutters", &t.stutters.to_string(), count_color(t.stutters)),
                    ("Severe", &t.severe.to_string(), if t.severe > 0 { HOT } else { TEXT }));
         let last = t.last_stall.map(|(us, _)| us as f32 / 1000.0);
         let longest = (t.longest_stall > 0).then_some(t.longest_stall as f32 / 1000.0);
-        self.split(619.0, ("Longest stall", &number(longest, 0, " ms"), frame_color(longest)),
+        self.split(619.0 + LIMIT, ("Longest stall", &number(longest, 0, " ms"), frame_color(longest)),
                    ("Last stall", &number(last, 0, " ms"), frame_color(last)));
-        self.row(636.0, "Last stall cause", t.last_stall.map_or("N/A", |(_, cause)| match cause {
+        self.row(636.0 + LIMIT, "Last stall cause", t.last_stall.map_or("N/A", |(_, cause)| match cause {
             Cause::Unknown => "Unknown",
             Cause::Pipeline => "Pipeline wait",
             Cause::GpuWait => "GPU fence wait",
@@ -191,12 +200,12 @@ impl Paint<'_> {
             Cause::CpuPrep => "CPU submission",
             Cause::Memory => "Memory (page faults)",
         }), if t.last_stall.is_some_and(|(_, cause)| cause == Cause::Pipeline) { HOT } else { TEXT });
-        self.split(653.0, ("CPU prep stalls", &t.bottlenecks[Cause::CpuPrep as usize].to_string(), TEXT),
+        self.split(653.0 + LIMIT, ("CPU prep stalls", &t.bottlenecks[Cause::CpuPrep as usize].to_string(), TEXT),
                    ("GPU wait stalls", &t.bottlenecks[Cause::GpuWait as usize].to_string(), TEXT));
-        self.split(670.0, ("Streaming stalls", &t.bottlenecks[Cause::Streaming as usize].to_string(), TEXT),
+        self.split(670.0 + LIMIT, ("Streaming stalls", &t.bottlenecks[Cause::Streaming as usize].to_string(), TEXT),
                    ("Pipeline stalls", &t.bottlenecks[Cause::Pipeline as usize].to_string(),
                     if t.bottlenecks[Cause::Pipeline as usize] > 0 { HOT } else { TEXT }));
-        self.split(687.0, ("Memory stalls", &t.bottlenecks[Cause::Memory as usize].to_string(), TEXT),
+        self.split(687.0 + LIMIT, ("Memory stalls", &t.bottlenecks[Cause::Memory as usize].to_string(), TEXT),
                    ("Unknown stalls", &t.bottlenecks[Cause::Unknown as usize].to_string(), TEXT));
     }
 
@@ -215,6 +224,17 @@ impl Paint<'_> {
         self.row(y + ROW * 6.0, "Unassigned local memory", &value(|m| m.unnamed), DIM);
         self.split(y + ROW * 7.0, ("Memory copies", &value(|m| m.copies), [135, 207, 175]),
                    ("Binding tables", &value(|m| m.bind), [156, 170, 230]));
+    }
+}
+
+/// A state is no fault by itself: marked are the waits that stall, and dim
+/// is what is not known yet.
+fn limit_color(limit: Limit) -> [u8; 3] {
+    match limit {
+        Limit::Gpu | Limit::Cpu | Limit::Mixed => TEXT,
+        Limit::Cap => GOOD,
+        Limit::Pipelines | Limit::Streaming | Limit::Memory => HOT,
+        Limit::NotEnough(_) => DIM,
     }
 }
 
@@ -258,11 +278,13 @@ mod tests {
 
     #[test]
     fn panel_rasterizes_at_each_output_size() {
+        use crate::overlay::cognac::limit::Verdict;
         use crate::overlay::cognac::metrics::{Cpu, Pipeline};
         let snapshot = Snapshot {
             timing: super::super::Timings { current: Some(60.0), average: Some(57.0), last_ms: Some(16.7),
                 low: Some(54.0), low_tenth: Some(48.0), longest: Some(82.0), stutters: 4, severe: 1,
                 longest_stall: 82_000, last_stall: Some((82_000, Cause::Pipeline)), bottlenecks: [1, 3, 0, 0, 0, 2] },
+            limit: Verdict { limit: Limit::Mixed, share: 9.6, ms: 5.7, busy: Some(99.0), pace_us: 8_333 },
             cpu: Cpu { usage: Some(18.4), threads: Some((17, 64)), hottest: Some((1634, "game-render".to_owned(), 72.5)) },
             memory: Some((7 << 30, 9 << 30)),
             vram: Some(Vram { used: 7 << 30, budget: 11 << 30, available: 4 << 30, shared: 640 << 20,
@@ -276,6 +298,10 @@ mod tests {
                 errors: 0, blocked: 1 },
         };
         let out = std::env::var_os("COGNAC_PANEL_PICTURES");
+        if out.is_some() {
+            // The pictures in COGNAC_LANGUAGE's language, as the panel's.
+            larp_core::i18n::initialize(None);
+        }
         let mut canvas = None;
         for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
             let layout = Layout::for_output((w, h));

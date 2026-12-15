@@ -12,6 +12,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
 };
 
+use super::limit::Verdict;
 use super::{CPU_PREP, DRAW_CALLS, GPU_BUSY, GPU_MS, Relaxed, Timings};
 
 #[derive(Clone, Default)]
@@ -54,6 +55,8 @@ pub(super) struct Pipeline {
 
 pub(super) struct Snapshot {
     pub(super) timing: Timings,
+    /// What limits the frame rate.
+    pub(super) limit: Verdict,
     pub(super) cpu: Cpu,
     pub(super) memory: Option<(u64, u64)>,
     pub(super) vram: Option<Vram>,
@@ -75,7 +78,7 @@ pub(super) struct System {
 }
 
 impl System {
-    pub(super) fn read(&mut self, host: &Host, timing: Timings) -> Snapshot {
+    pub(super) fn read(&mut self, host: &Host, timing: Timings, limit: Verdict) -> Snapshot {
         let now = Instant::now();
         if self.last.is_none_or(|(before, _)| now.duration_since(before) >= Duration::from_secs(1)) {
             let cpu = process_times();
@@ -102,6 +105,7 @@ impl System {
         };
         Snapshot {
             timing,
+            limit,
             cpu: self.state.clone(),
             memory: self.memory,
             vram: self.vram,
