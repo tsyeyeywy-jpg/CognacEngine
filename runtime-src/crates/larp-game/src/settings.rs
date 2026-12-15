@@ -64,6 +64,9 @@ pub enum Target {
     /// The least anisotropy of the title's anisotropic heap samplers
     /// (`larp_gpu::sampler::ask_anisotropy`): 0 the title's own, else 2 to 16.
     Anisotropy,
+    /// The title's texture detail upgrades a frame raised with the frame
+    /// time (`larp_hle::settings`' `pace`): 0 off, 1 on.
+    TexturePace,
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
@@ -125,6 +128,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
+            Target::TexturePace => Some("off"),
             Target::NvapiCvv => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
             Target::Language => Some("auto"),
@@ -155,6 +159,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::Anisotropy
+            | Target::TexturePace
             | Target::WeatherFix
             | Target::NvapiCvv
             | Target::CopyEarly
@@ -614,6 +619,19 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("heap samplers are made as the title writes them, the most at its start"),
         env: Some("COGNAC_ANISOTROPY"),
     },
+    // Off by default: not seen in the game yet. The plan: an A/B of the same
+    // drive at the same frame rate; on by default if sharp textures come
+    // sooner and frames get no longer, else the row and `pace` go.
+    Setting {
+        key: "texture_pace",
+        page: Page::Picture,
+        label: "Texture pace",
+        about: "Experimental: raises Texture upgrades a frame with the frame time, so at 16 frames a second as many textures may sharpen each second as at the console's 30. At most 20 a frame, never below that option's own number. Not yet confirmed in game.",
+        target: Target::TexturePace,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "nvapi_cvv",
         page: Page::Picture,
@@ -962,6 +980,24 @@ mod weather_fix_tests {
         // The layer's own: nothing of it goes into the title's settings block.
         assert!(!s.target.in_block());
         assert!(s.target.layer_default().is_some());
+    }
+}
+
+#[cfg(test)]
+mod texture_row_tests {
+    use super::{Kind, SETTINGS, Target, When};
+
+    #[test]
+    fn the_texture_pace_is_a_switch_of_the_menu_and_the_file_off_by_default() {
+        let s = SETTINGS.iter().find(|s| s.key == "texture_pace").expect("texture_pace is no option");
+        assert_eq!((s.target, s.env, s.when), (Target::TexturePace, None, When::Now));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(s.target.layer_default(), Some("off"));
+        // It raises a field of the title's, but is none itself.
+        assert!(!s.target.in_block());
+        let paced = SETTINGS.iter().find(|s| s.key == "texture_upgrades_a_frame").expect("the field's option");
+        assert_eq!(paced.target, Target::Field { at: 0x560, kind: Kind::I32 });
+        assert_eq!(paced.when, When::Now);
     }
 }
 

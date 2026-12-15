@@ -471,6 +471,8 @@
         "setting.texture_distance_objects.label": "Doku mesafesi, nesne",
         "setting.texture_level_bias.about": "Elle eklenen doku seviye sapması (0 altı daha keskin, üstü daha bulanık).",
         "setting.texture_level_bias.label": "Doku mip sapması",
+        "setting.texture_pace.about": "Deneysel: “Kare başı doku yüks.” değerini kare süresiyle birlikte artırır; böylece saniyede 16 karede, konsolun 30 karesindeki kadar doku her saniye netleşebilir. Kare başına en fazla 20, o seçeneğin değerinden asla az değil. Oyunda henüz doğrulanmadı.",
+        "setting.texture_pace.label": "Doku temposu",
         "setting.texture_quality.about": "Doku kalitesi; okuyucu bulunamadı.",
         "setting.texture_quality.label": "Doku kalitesi",
         "setting.texture_streaming_quality.about": "Doku akışı kalitesi.",

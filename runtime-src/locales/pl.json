@@ -470,6 +470,8 @@
         "setting.texture_distance_objects.label": "Zasięg tekstur, obiekty",
         "setting.texture_level_bias.about": "Ręczne przesunięcie poziomu mipmap tekstur (poniżej 0 ostrzejsze, powyżej 0 bardziej rozmyte).",
         "setting.texture_level_bias.label": "Przesunięcie mipmap",
+        "setting.texture_pace.about": "Eksperymentalne: zwiększa „Ulepszenia tekstur na klatkę” wraz z czasem klatki, aby przy 16 klatkach na sekundę tyle samo tekstur mogło się wyostrzyć w ciągu sekundy co przy 30 na konsoli. Najwyżej 20 na klatkę, nigdy mniej niż wartość tamtej opcji. Jeszcze niepotwierdzone w grze.",
+        "setting.texture_pace.label": "Tempo tekstur",
         "setting.texture_quality.about": "Jakość tekstur; nie znaleziono miejsca, w którym jest odczytywana.",
         "setting.texture_quality.label": "Jakość tekstur",
         "setting.texture_streaming_quality.about": "Jakość strumieniowania tekstur.",

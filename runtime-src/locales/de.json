@@ -474,6 +474,8 @@
         "setting.texture_distance_objects.label": "Texturdistanz, Objekte",
         "setting.texture_level_bias.about": "Manueller Texturstufen-Versatz (unter 0 schärfer, über 0 weicher).",
         "setting.texture_level_bias.label": "Textur-Mip-Bias",
+        "setting.texture_pace.about": "Experimentell: erhöht „Textur-Upgrades/Frame“ mit der Framezeit, damit bei 16 Bildern pro Sekunde ebenso viele Texturen pro Sekunde schärfer werden können wie bei den 30 der Konsole. Höchstens 20 pro Frame, nie unter dem Wert jener Option. Im Spiel noch nicht bestätigt.",
+        "setting.texture_pace.label": "Textur-Tempo",
         "setting.texture_quality.about": "Texturqualität; kein Leser gefunden.",
         "setting.texture_quality.label": "Texturqualität",
         "setting.texture_streaming_quality.about": "Qualität des Textur-Streamings.",

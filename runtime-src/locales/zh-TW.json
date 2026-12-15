@@ -473,6 +473,8 @@
         "setting.texture_distance_objects.label": "紋理距離 (物件)",
         "setting.texture_level_bias.about": "手動加入的紋理層級偏移（小於 0 更銳利，大於 0 更模糊）。",
         "setting.texture_level_bias.label": "紋理層級偏移",
+        "setting.texture_pace.about": "實驗性：隨幀時間提高「每幀紋理升級數」，使每秒 16 幀時每秒可升級的紋理數量與主機 30 幀時相同。每幀最多 20 次，且不低於該選項的值。尚未在遊戲中確認。",
+        "setting.texture_pace.label": "紋理升級節奏",
         "setting.texture_quality.about": "紋理品質，未發現讀取方。",
         "setting.texture_quality.label": "紋理品質",
         "setting.texture_streaming_quality.about": "紋理串流載入品質。",

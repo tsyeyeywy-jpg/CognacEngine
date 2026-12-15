@@ -470,6 +470,8 @@
         "setting.texture_distance_objects.label": "Distância de textura, objetos",
         "setting.texture_level_bias.about": "Viés de nível de textura adicionado manualmente (abaixo de 0 mais nítido, acima de 0 mais desfocado).",
         "setting.texture_level_bias.label": "Viés de nível de textura",
+        "setting.texture_pace.about": "Experimental: aumenta “Atualiz. de textura/quadro” com a duração do quadro, para que a 16 quadros por segundo tantas texturas possam melhorar por segundo quanto aos 30 do console. No máximo 20 por quadro, nunca menos que o valor daquela opção. Ainda não confirmado no jogo.",
+        "setting.texture_pace.label": "Ritmo das texturas",
         "setting.texture_quality.about": "Qualidade de textura; não foi encontrado nenhum código que leia esse valor.",
         "setting.texture_quality.label": "Qualidade de textura",
         "setting.texture_streaming_quality.about": "Qualidade do streaming de texturas.",

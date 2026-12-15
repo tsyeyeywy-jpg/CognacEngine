@@ -474,6 +474,8 @@
         "setting.texture_distance_objects.label": "纹理距离 (物体)",
         "setting.texture_level_bias.about": "手动添加的纹理层级偏移（小于 0 更锐利，大于 0 更模糊）。",
         "setting.texture_level_bias.label": "纹理层级偏移",
+        "setting.texture_pace.about": "实验性：随帧时间提高“每帧纹理升级数”，使每秒 16 帧时每秒可升级的纹理数量与主机 30 帧时相同。每帧最多 20 次，且不低于该选项的值。尚未在游戏中确认。",
+        "setting.texture_pace.label": "纹理升级节奏",
         "setting.texture_quality.about": "纹理品质，未发现读取方。",
         "setting.texture_quality.label": "纹理品质",
         "setting.texture_streaming_quality.about": "纹理流式加载品质。",

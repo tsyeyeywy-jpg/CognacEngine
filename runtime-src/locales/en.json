@@ -471,6 +471,8 @@
         "setting.texture_distance_objects.label": "Texture distance, objects",
         "setting.texture_level_bias.about": "Texture level bias added by hand (below 0 sharper, above 0 blurrier).",
         "setting.texture_level_bias.label": "Texture level bias",
+        "setting.texture_pace.about": "Experimental: raises Texture upgrades a frame with the frame time, so at 16 frames a second as many textures may sharpen each second as at the console's 30. At most 20 a frame, never below that option's own number. Not yet confirmed in game.",
+        "setting.texture_pace.label": "Texture pace",
         "setting.texture_quality.about": "Texture quality; no reader of it was found.",
         "setting.texture_quality.label": "Texture quality",
         "setting.texture_streaming_quality.about": "Quality of texture streaming.",

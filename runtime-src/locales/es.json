@@ -472,6 +472,8 @@
         "setting.texture_distance_objects.label": "Distancia de texturas, objetos",
         "setting.texture_level_bias.about": "Sesgo de nivel de textura a mano (bajo 0 más nítido, sobre 0 más borroso).",
         "setting.texture_level_bias.label": "Sesgo de nivel de textura",
+        "setting.texture_pace.about": "Experimental: aumenta «Mejoras de textura por fotograma» con la duración del fotograma, para que a 16 fotogramas por segundo puedan mejorar tantas texturas por segundo como a los 30 de la consola. Como mucho 20 por fotograma, nunca menos que el valor de esa opción. Aún sin confirmar en el juego.",
+        "setting.texture_pace.label": "Ritmo de texturas",
         "setting.texture_quality.about": "Calidad de texturas; no se encontró quién la lee.",
         "setting.texture_quality.label": "Calidad de texturas",
         "setting.texture_streaming_quality.about": "Calidad del streaming de texturas.",

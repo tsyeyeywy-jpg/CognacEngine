@@ -473,6 +473,8 @@
         "setting.texture_distance_far_4.label": "Distanza texture, lontano 4",
         "setting.texture_detail.about": "Texture in streaming di uno o due livelli più grossolane di quelle richieste dal gioco, a ogni distanza: ogni livello in meno toglie circa tre quarti della memoria delle texture più vicine sulla scheda. Per una scheda la cui memoria si riempie (la riga VRAM del pannello, F9).",
         "setting.texture_detail.label": "Dettaglio delle texture",
+        "setting.texture_pace.about": "Sperimentale: aumenta «Aggiornamenti texture per frame» con la durata del frame, così a 16 frame al secondo possono migliorare ogni secondo tante texture quante ai 30 della console. Al massimo 20 per frame, mai meno del valore di quell'opzione. Non ancora confermato in gioco.",
+        "setting.texture_pace.label": "Ritmo delle texture",
         "setting.texture_quality.about": "Qualità delle texture; non è stato trovato nessun lettore.",
         "setting.texture_quality.label": "Qualità delle texture",
         "setting.texture_streaming_quality.about": "Qualità dello streaming delle texture.",

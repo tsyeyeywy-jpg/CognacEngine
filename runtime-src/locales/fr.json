@@ -474,6 +474,8 @@
         "setting.texture_distance_objects.label": "Dist. textures, objets",
         "setting.texture_level_bias.about": "Biais manuel de niveau de texture (négatif plus net, positif plus flou).",
         "setting.texture_level_bias.label": "Biais mip textures",
+        "setting.texture_pace.about": "Expérimental : augmente « Hausses texture/image » avec le temps d'image, pour qu'à 16 images par seconde autant de textures puissent s'affiner chaque seconde qu'aux 30 de la console. 20 par image au plus, jamais moins que la valeur de cette option. Pas encore confirmé en jeu.",
+        "setting.texture_pace.label": "Cadence des textures",
         "setting.texture_quality.about": "Qualité des textures ; aucun lecteur trouvé.",
         "setting.texture_quality.label": "Qualité textures",
         "setting.texture_streaming_quality.about": "Qualité du streaming de textures.",

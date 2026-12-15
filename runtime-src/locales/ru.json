@@ -468,6 +468,8 @@
     "setting.texture_distance_objects.label": "Дальн. текстур: объекты",
     "setting.texture_level_bias.about": "Ручной сдвиг чёткости текстур (ниже 0 — резче, выше 0 — мягче).",
     "setting.texture_level_bias.label": "Сдвиг MIP текстур",
+    "setting.texture_pace.about": "Экспериментально: повышает «Апгрейдов текстур/кадр» вместе со временем кадра, чтобы при 16 кадрах в секунду игра могла улучшать за секунду столько же текстур, сколько при 30 на консоли. Не больше 20 за кадр и не меньше значения той строки. В игре пока не проверено.",
+    "setting.texture_pace.label": "Темп подгрузки текстур",
     "setting.texture_quality.about": "Качество текстур; чтение этой опции в игре не найдено.",
     "setting.texture_quality.label": "Качество текстур",
     "setting.texture_streaming_quality.about": "Качество стриминга текстур.",
