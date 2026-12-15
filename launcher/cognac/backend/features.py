@@ -426,6 +426,15 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
                                  "сначала включите его отдельным переключателем.")
     if cls in ("rtx40", "rtx50"):
         refuse_row("mfg_unlocker", "На RTX 40/50 DLSS Frame Generation работает без MFG-Unlocker.")
+    if cls == "rtx40":
+        # The runtime holds these cards at one generated frame (larp-gpu mfg.rs): a higher multiplier would be 2x.
+        if settings.get("fg_gen", "auto") == "dlss":
+            for value in HIGH_MULTIPLIERS:
+                refuse("fg", value, "DLSS Frame Generation на RTX 40 создаёт один кадр (2×): для большего множителя "
+                                    "выберите генератор MVFG.")
+        if settings.get("fg", "off") in HIGH_MULTIPLIERS:
+            refuse("fg_gen", "dlss", "DLSS Frame Generation на RTX 40 создаёт один кадр (2×): сначала выберите "
+                                     "множитель 2×, а для большего подходит MVFG.")
     # FSR makes one picture between two frames.
     chosen = settings.get("fg_gen", "auto")
     if chosen == "fsr":

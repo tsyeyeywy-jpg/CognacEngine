@@ -540,6 +540,20 @@ class FrameWarp(unittest.TestCase):
         self.assertIn("не Reflex 2 Frame Warp", features.ROWS["reflex"]["hint"])
 
 
+class DlssGenerationOnRtx40(unittest.TestCase):
+    def test_more_than_2x_is_refused_with_the_way_named(self):
+        ada, blackwell = ({"class": name, "vendor": "nvidia"} for name in ("rtx40", "rtx50"))
+        by_dlss = features.availability(EVERY, dict(OWNER, fg="2x", fg_gen="dlss"), ada)["fg"]["values"]
+        self.assertIsNone(by_dlss["2x"])
+        for value in features.HIGH_MULTIPLIERS:
+            self.assertIn("MVFG", by_dlss[value])
+        high = features.availability(EVERY, dict(OWNER, fg="4x", fg_gen="mvfg"), ada)
+        self.assertEqual((high["fg"]["values"]["4x"], high["fg_gen"]["values"]["mvfg"]), (None, None))
+        self.assertIn("RTX 40", high["fg_gen"]["values"]["dlss"])
+        self.assertTrue(features.problems(dict(OWNER, fg="4x", fg_gen="dlss"), EVERY, ada))
+        self.assertEqual(features.problems(dict(OWNER, fg="4x", fg_gen="dlss"), EVERY, blackwell), [])
+
+
 class SafeStart(unittest.TestCase):
     def test_a_safe_start_leaves_the_experimental_features_out(self):
         asked = dict(OWNER, frame_warp="1", frame_warp_deg="3.0", neural="1", async_compute="1", reflex="on", fg="2x",
