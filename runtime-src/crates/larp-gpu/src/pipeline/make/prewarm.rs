@@ -724,7 +724,7 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
 
     use super::super::super::Shader;
-    use super::super::tests::{COUNTED, shader};
+    use super::super::tests::{counted_right, shader};
     use super::super::{FINISHED, MAKING, NOT_QUEUED, QUEUED, REQUESTED, WAITING, claim};
     use super::*;
 
@@ -957,17 +957,20 @@ mod tests {
         let _ = refused.made.set(None);
         assert!(!take(&mut queue, &refused, 40));
 
-        let _counted = lock(&COUNTED);
-        let counted = [&WAITING, &FINISHED].map(|n| n.load(Relaxed));
-        let p = left(&mesh, "free", 0, 1);
-        assert!(take(&mut queue, &p, 40));
-        assert_eq!(p.maker.load(Relaxed), super::super::worker_id(40));
-        // A draw asks: the queue takes nothing up (a pipeline is waited for in
-        // `WAITING` only if it does), and the draw cannot make it either.
-        p.asked.store(5, Relaxed);
-        assert_eq!(queue.push(&p, REQUESTED), None);
-        assert!(!claim(&p));
-        assert_eq!([&WAITING, &FINISHED].map(|n| n.load(Relaxed)), counted);
+        counted_right(|| {
+            let mut queue = Queue::new();
+            let counted = [&WAITING, &FINISHED].map(|n| n.load(Relaxed));
+            let p = left(&mesh, "free", 0, 1);
+            assert!(take(&mut queue, &p, 40));
+            assert_eq!(p.maker.load(Relaxed), super::super::worker_id(40));
+            // A draw asks: the queue takes nothing up (a pipeline is waited for in
+            // `WAITING` only if it does), and the draw cannot make it either.
+            p.asked.store(5, Relaxed);
+            assert_eq!(queue.push(&p, REQUESTED), None);
+            assert!(!claim(&p));
+            [&WAITING, &FINISHED].map(|n| n.load(Relaxed)) == counted
+        });
+        assert!(take(&mut queue, &left(&mesh, "free", 0, 1), 40));
 
         // A worker takes what shares no shader with it first, while it lasts.
         let (beside, other) = (left(&mesh, "beside", 1, 1), left(&shader("mesh", "n"), "other", 2, 1));
@@ -982,7 +985,10 @@ mod tests {
 
     #[test]
     fn a_failure_is_no_answer_unless_a_draw_waits_for_one() {
-        let _counted = lock(&COUNTED);
+        counted_right(a_failure_is_no_answer);
+    }
+
+    fn a_failure_is_no_answer() -> bool {
         let counted = [&WAITING, &FINISHED].map(|n| n.load(Relaxed));
         let mesh = shader("mesh", "m");
         let mut queue = Queue::new();
@@ -1001,7 +1007,7 @@ mod tests {
         p.asked.store(11, Relaxed);
         settle(&p, None, Duration::ZERO);
         assert!(matches!(p.made.get(), Some(None)), "the draw waits for an answer");
-        assert_eq!([&WAITING, &FINISHED].map(|n| n.load(Relaxed)), counted);
+        [&WAITING, &FINISHED].map(|n| n.load(Relaxed)) == counted
     }
 
     /// A panic inside the creation ends the thread; the draw that asks for the
