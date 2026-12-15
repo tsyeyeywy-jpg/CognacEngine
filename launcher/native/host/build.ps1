@@ -2,7 +2,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File launcher\native\host\build.ps1 -WebView2Sdk <folder> [-Out <folder>] [-Version 1.4.0]
 #
-# Needs the MSVC C++ tools (Visual Studio 2022 Build Tools or newer, "Desktop development with C++") and the native
+# Needs the MSVC C++ tools (Visual Studio 2022 Build Tools or newer, "Desktop development with C++"), the Windows SDK
+# 10.0.26100 or newer (probe.cpp asks Direct3D 12 for what older headers do not name) and the native
 # part of the WebView2 SDK: the folder that holds build\native\include\WebView2.h and
 # build\native\x64\WebView2LoaderStatic.lib. That is the contents of Microsoft's NuGet package
 # Microsoft.Web.WebView2 (a .nupkg is a zip). The build this repository was checked with used version 1.0.4370.26,
@@ -52,7 +53,8 @@ $obj = Join-Path $Out 'obj'
 New-Item -ItemType Directory -Force $obj | Out-Null
 $exe = Join-Path $Out 'CognacLauncher.exe'
 $res = Join-Path $obj 'CognacLauncher.res'
-$src = Join-Path $PSScriptRoot 'CognacLauncher.cpp'
+$sources = ('CognacLauncher.cpp', 'probe.cpp', 'probe_selftest.cpp' |
+    ForEach-Object { "`"$(Join-Path $PSScriptRoot $_)`"" }) -join ' '
 $rc = Join-Path $PSScriptRoot 'CognacLauncher.rc'
 
 $commands = @(
@@ -60,7 +62,7 @@ $commands = @(
     "call `"$vcvars`" >nul",
     "rc /nologo /dCOGNAC_VERSION_COMMA=$comma /dCOGNAC_VERSION_TEXT=\`"$text\`" /fo `"$res`" `"$rc`"",
     ("cl /nologo /std:c++20 /EHsc /O2 /MT /W4 /WX /utf-8 /permissive- /DUNICODE /D_UNICODE /DNDEBUG " +
-     "/I `"$include`" /I `"$PSScriptRoot`" /Fo`"$obj\\`" /Fe`"$exe`" `"$src`" `"$res`" " +
+     "/I `"$include`" /I `"$PSScriptRoot`" /Fo`"$obj\\`" /Fe`"$exe`" $sources `"$res`" " +
      "/link /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /guard:cf /Brepro `"$library`" " +
      "user32.lib gdi32.lib shell32.lib shlwapi.lib ole32.lib advapi32.lib version.lib")
 )

@@ -16,6 +16,7 @@
 //
 // Options, passed on to the backend: --no-run (preview: nothing is started), --settings-dir DIR, --runtime PATH.
 // Own option: --devtools (the WebView's developer tools, F12).
+// With --probe or --probe-selftest as the first argument it prints an answer and ends, without any window: probe.h.
 //
 // Without the WebView2 Runtime (a Windows 10 without Edge updates) the window offers the way the launcher was shown
 // before: launcher\cognac\server.py, which serves the page on 127.0.0.1 to a browser window. That is the only case
@@ -47,6 +48,7 @@
 #include <vector>
 
 #include "WebView2.h"
+#include "probe.h"
 #include "resource.h"
 
 using Microsoft::WRL::Callback;
@@ -123,15 +125,16 @@ std::wstring ParentOf(const std::wstring& path) {
     return cut == std::wstring::npos ? std::wstring() : path.substr(0, cut);
 }
 
-std::wstring ExeDir() {
+std::wstring ExePath() {
     std::wstring path(MAX_PATH, L'\0');
     for (;;) {
         DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (size < path.size()) { path.resize(size); break; }
+        if (size < path.size()) { path.resize(size); return path; }
         path.resize(path.size() * 2);
     }
-    return ParentOf(path);
 }
+
+std::wstring ExeDir() { return ParentOf(ExePath()); }
 
 std::wstring LocalAppData() {
     PWSTR raw = nullptr;
@@ -954,8 +957,11 @@ int App::Run(HINSTANCE instance, int show, const std::vector<std::wstring>& pass
 }  // namespace
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
+    cognac::probe::RunIfAsked();        // --probe: answers and ends here
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 1;
+    // The backend, a child of this process, asks the hardware through this program (backend\hardware.py: --probe).
+    SetEnvironmentVariableW(L"COGNAC_NATIVE_HOST", ExePath().c_str());
 
     int count = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &count);
