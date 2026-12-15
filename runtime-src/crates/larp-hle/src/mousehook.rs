@@ -61,7 +61,7 @@ const STALE_US: u64 = 1_000_000;
 /// A second look camera that asks within this time gets the same motion.
 const BLEND_US: u64 = 1_500;
 /// So does one that asks within this time while the title's clock stands
-/// where it stood: still the same tick ([`HandOut::share`]).
+/// where it stood: still the same tick ([`same_tick`]).
 const TICK_US: u64 = 50_000;
 /// Counts in one ask from which the hand turns the view fast enough for the
 /// asks before and after to find some too ([`Evenness`]): slower motion leaves
@@ -70,6 +70,13 @@ const TURNS: u32 = 8;
 /// Asks further apart than this are no motion going on: a menu, a loading
 /// screen.
 const BREAK_US: u64 = 250_000;
+/// Degrees a second from which the log calls a turn fast; it ends below half.
+const FAST: f32 = 120.0;
+/// The time the speed of a turn is evened out over (µs), so that motion which
+/// comes in steps makes no fast turn of a slow one.
+const FAST_OVER_US: f32 = 50_000.0;
+/// The least time between two marks of a fast turn in the log.
+const MARK_US: u64 = 5_000_000;
 /// How often the log says how evenly the motion came ([`log_motion`]).
 const MINUTE_US: u64 = 60_000_000;
 /// Maximum age of the cached radial-wheel hint before falling back to a live HUD check.
@@ -92,6 +99,9 @@ static LAST_LOOK_FRAME: AtomicU64 = AtomicU64::new(0);
 static REPORTED: Reported = Reported::new();
 /// What the look cameras' asks leave behind.
 static LOOK: Mutex<Look> = Mutex::new(Look::NEW);
+/// A fast turn that began and is not in the log yet: the frame, and in the low
+/// 16 bits the degrees a second (0: none).
+static FAST_TURN: AtomicU64 = AtomicU64::new(0);
 /// When [`log_motion`] last told of a minute (µs since [`START`]).
 static TOLD_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -136,6 +146,13 @@ impl Counts {
     }
 }
 
+/// Whether two asks `apart` (µs) are of one tick: at once, or later while the
+/// title's `clock` stands where it stood at the other one (`then`).
+/// The clock's part after VODKA v0.7.4's `share_latched` (mouselook.rs).
+fn same_tick(apart: u64, clock: u32, then: u32) -> bool {
+    apart < BLEND_US || (clock != 0 && clock == then && apart < TICK_US)
+}
+
 /// A hand-out of motion to a look camera. Two of them ask in one tick while
 /// the title blends from one to the other, and both must turn by the same
 /// motion, or the blend turns by less than the hand.
@@ -152,15 +169,12 @@ impl HandOut {
     const NONE: Self = Self { at: 0, clock: 0, motion: (0, 0), cameras: [0; 4] };
 
     /// The motion again for `camera`, if it is another one's and the ask at
-    /// `now` is of the same tick: within [`BLEND_US`], or later while the
-    /// title's `clock` has not moved. (The mouse's reports come at any
-    /// moment now, also between the two asks: before, they came with the
+    /// `now` is of the same tick ([`same_tick`]). (The mouse's reports come at
+    /// any moment now, also between the two asks: before, they came with the
     /// window's messages, seldom there.) Once a camera: one that has it and asks
     /// again gets what came since, so that nothing turns it twice.
-    /// The clock's part after VODKA v0.7.4's `share_latched` (mouselook.rs).
     fn share(&mut self, camera: usize, now: u64, clock: u32) -> Option<(i32, i32)> {
-        let apart = now.saturating_sub(self.at);
-        let same_tick = apart < BLEND_US || (clock != 0 && clock == self.clock && apart < TICK_US);
+        let same_tick = same_tick(now.saturating_sub(self.at), clock, self.clock);
         if self.cameras[0] == 0 || !same_tick || self.cameras.contains(&camera) {
             return None;
         }
@@ -259,14 +273,59 @@ impl Evenness {
     }
 }
 
+/// How fast the player turns the view, for the mark in the log where a fast
+/// turn begins: what a hitch is looked for after.
+struct Turning {
+    /// The last ask (µs since [`START`]; 0: none), and the title's clock then.
+    at: u64,
+    clock: u32,
+    /// Degrees a second, evened out over [`FAST_OVER_US`].
+    speed: f32,
+    fast: bool,
+    /// When a turn was last marked (0: never).
+    marked: u64,
+}
+
+impl Turning {
+    const NEW: Self = Self { at: 0, clock: 0, speed: 0.0, fast: false, marked: 0 };
+
+    /// An ask at `now` that turns the view by `degrees`: the degrees a second
+    /// of it, if a fast turn begins with it and is to be marked.
+    fn ask(&mut self, now: u64, clock: u32, degrees: f32) -> Option<f32> {
+        let apart = now.saturating_sub(self.at);
+        if self.at != 0 && same_tick(apart, clock, self.clock) {
+            // The second camera of a blend turns by the same.
+            return None;
+        }
+        let goes_on = self.at != 0 && apart <= STALE_US;
+        (self.at, self.clock) = (now, clock);
+        if !goes_on {
+            (self.speed, self.fast) = (0.0, false);
+            return None;
+        }
+        let apart = apart as f32;
+        let speed = degrees * 1e6 / apart;
+        self.speed += (speed - self.speed) * apart / (apart + FAST_OVER_US);
+        let was_fast = self.fast;
+        self.fast = self.speed >= if was_fast { FAST / 2.0 } else { FAST };
+        let begins = self.fast && !was_fast;
+        if !begins || (self.marked != 0 && now.saturating_sub(self.marked) < MARK_US) {
+            return None;
+        }
+        self.marked = now;
+        Some(speed)
+    }
+}
+
 /// What the look cameras' asks leave behind: for each other, and for the log.
 struct Look {
     handed: HandOut,
     evenness: Evenness,
+    turning: Turning,
 }
 
 impl Look {
-    const NEW: Self = Self { handed: HandOut::NONE, evenness: Evenness::NEW };
+    const NEW: Self = Self { handed: HandOut::NONE, evenness: Evenness::NEW, turning: Turning::NEW };
 
     /// [`HandOut::ask`], counted.
     fn ask(
@@ -432,10 +491,17 @@ fn look() -> std::sync::MutexGuard<'static, Look> {
     LOOK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Writes what the asks left for the log: once a minute, if the mouse turned
-/// the view, how evenly its motion came. The pad's 8 ms poll calls it, so no
-/// thread of the title's waits for the log.
+/// Writes what the asks left for the log: where a fast turn began, and once a
+/// minute, if the mouse turned the view, how evenly its motion came. The 8 ms
+/// poll calls it, so no thread of the title's waits for the log; with
+/// `COGNAC_CONTROLS=auto` only once a controller in use rests, and the line of
+/// a turn made with it is late (its frame is right).
 pub fn log_motion() {
+    let mark = FAST_TURN.swap(0, Ordering::Relaxed);
+    if mark != 0 {
+        let (frame, speed) = (mark >> 16, mark & 0xffff);
+        tracing::info!("camera: fast turn begins, frame {frame}, {speed} degrees per second");
+    }
     let now = now_us();
     if now.saturating_sub(TOLD_US.load(Ordering::Relaxed)) < MINUTE_US {
         return;
@@ -469,6 +535,35 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // SAFETY: `after_code`'s return-address slot on the stack.
     unsafe { *slot = ret };
 
+    // SAFETY: the hook is in, so `BASE` is the known build's image and
+    // `ENGINE_TIME_MS` lies inside its mapped `.data`.
+    let now_ms = unsafe {
+        ((BASE.load(Ordering::Relaxed) + ENGINE_TIME_MS) as *const u32).read_unaligned()
+    };
+    turn_by_the_mouse(block, now_ms);
+    note_turn(block, now_ms);
+}
+
+/// Notes how far this ask turns the view, by the stick and by the mouse, for
+/// the mark where a fast turn begins ([`Turning`]). What the title turns by
+/// itself, behind a vehicle or in a scene, does not pass through `block`.
+fn note_turn(block: u64, now_ms: u32) {
+    // SAFETY: as in [`turn_by_the_mouse`].
+    let (heading, pitch) = unsafe {
+        let deltas = block as *const f32;
+        (deltas.read_unaligned(), deltas.add(1).read_unaligned())
+    };
+    let degrees = heading.hypot(pitch).to_degrees();
+    let degrees = if degrees.is_finite() { degrees } else { 0.0 };
+    if let Some(speed) = look().turning.ask(now_us(), now_ms, degrees) {
+        let mark = larp_gpu::frame::current() << 16 | u64::from(speed as u16);
+        FAST_TURN.store(mark, Ordering::Relaxed);
+    }
+}
+
+/// Adds the mouse's motion since the last ask to the turn in the look camera's
+/// `block`.
+fn turn_by_the_mouse(block: u64, now_ms: u32) {
     if !mouse::mouse_captured() {
         clear_motion();
         asked(now_us());
@@ -482,10 +577,6 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         asked(now_us());
         return;
     }
-    let base = BASE.load(Ordering::Relaxed);
-    // SAFETY: the hook is in, so `base` is the known build's image and
-    // `base + ENGINE_TIME_MS` lies inside its mapped `.data`.
-    let now_ms = unsafe { ((base + ENGINE_TIME_MS) as *const u32).read_unaligned() };
     let (dx, dy) = take_motion(block as usize, now_ms);
     if dx == 0 && dy == 0 {
         return;
@@ -650,7 +741,7 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Counts, Evenness, HandOut, Look, Reported, parse_direct_camera};
+    use super::{Counts, Evenness, HandOut, Look, Reported, Turning, parse_direct_camera};
 
     #[test]
     fn both_counts_keep_their_signs_in_one_word() {
@@ -796,6 +887,76 @@ mod tests {
         assert_eq!(evenness.take().turns, 1);
         evenness.ask((40, 0), ASK, 17_000);
         assert_eq!((evenness.turns, evenness.empty), (1, 1));
+    }
+
+    /// The marks a camera's asks make: `(asks, µs between them, degrees each)`,
+    /// one after the other, as `(ask, degrees a second)`.
+    fn marks(parts: &[(u32, u64, f32)]) -> Vec<(u32, u32)> {
+        let (mut turning, mut now, mut n, mut found) = (Turning::NEW, 1, 0, Vec::new());
+        for &(asks, apart, degrees) in parts {
+            for _ in 0..asks {
+                now += apart;
+                n += 1;
+                if let Some(speed) = turning.ask(now, (now / 1_000) as u32, degrees) {
+                    found.push((n, speed.round() as u32));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_fast_turn_is_marked_where_it_begins() {
+        const FRAME: u64 = 50_000; // 20 a second
+        // A second of rest, half a second at 400 degrees a second, rest.
+        let flick = [(20, FRAME, 0.0), (10, FRAME, 20.0), (20, FRAME, 0.0)];
+        assert_eq!(marks(&flick), [(21, 400)]);
+        // At 120 frames a second the few that go by before it is one are 25 ms.
+        let flick = [(120, 8_333, 0.0), (60, 8_333, 3.333), (120, 8_333, 0.0)];
+        assert_eq!(marks(&flick), [(123, 400)]);
+        // One mark for a long turn, whatever a slow frame in it does, and though
+        // it slows down to 80 for a while.
+        let long = [(20, FRAME, 0.0), (40, FRAME, 10.0), (1, 300_000, 60.0), (40, FRAME, 4.0), (40, FRAME, 10.0)];
+        assert_eq!(marks(&long), [(22, 200)]);
+    }
+
+    #[test]
+    fn slow_turns_rests_and_menus_make_no_mark() {
+        const FRAME: u64 = 16_667;
+        assert_eq!(marks(&[(6_000, FRAME, 0.0)]), []);
+        // 70 degrees a second, and the same in steps of two frames' motion.
+        assert_eq!(marks(&[(600, FRAME, 1.167)]), []);
+        let steps = [(1, FRAME, 2.333), (1, FRAME, 0.0)];
+        let steps: Vec<_> = std::iter::repeat_n(steps, 300).flatten().collect();
+        assert_eq!(marks(&steps), []);
+        // The first ask after a menu has the motion of no known time.
+        let menu = [(60, FRAME, 0.0), (1, 4_000_000, 90.0), (60, FRAME, 0.0)];
+        assert_eq!(marks(&menu), []);
+        // The very first one too.
+        assert_eq!(marks(&[(1, 900_000, 90.0)]), []);
+    }
+
+    #[test]
+    fn marks_are_five_seconds_apart() {
+        const FRAME: u64 = 50_000;
+        // A flick every second for 20 seconds.
+        let second = [(4, FRAME, 20.0), (16, FRAME, 0.0)];
+        let many: Vec<_> = std::iter::repeat_n(second, 20).flatten().collect();
+        let found = marks(&many);
+        // (The very first ask has no speed yet.)
+        assert_eq!(found, [(2, 400), (121, 400), (221, 400), (321, 400)]);
+    }
+
+    /// Both cameras of a blend turn by the same: 70 degrees a second are not 140.
+    #[test]
+    fn the_second_camera_of_a_tick_does_not_make_a_turn_faster() {
+        let mut turning = Turning::NEW;
+        for tick in 1..=200u64 {
+            let (now, clock) = (tick * 50_000, tick as u32 * 50);
+            assert_eq!(turning.ask(now, clock, 3.5), None, "tick {tick}");
+            assert_eq!(turning.ask(now + 9_000, clock, 3.5), None, "tick {tick}");
+        }
+        assert!((69.0..71.0).contains(&turning.speed), "{}", turning.speed);
     }
 
     #[test]
