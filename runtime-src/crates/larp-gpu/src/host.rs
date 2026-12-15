@@ -11549,8 +11549,15 @@ impl Host {
         // made after them (`COGNAC_OPT_MIPS_EARLY`, [`Host::texture_send`]):
         // the card runs them while the lists are made ready. What is queued
         // from here on goes where it did, after the lists' steps.
+        // Timed on its own (the frame-times file's `tex_send_us`; its place
+        // for the stage clock is the later send's): it makes the mip
+        // handles' host textures, records their copies and makes their slots
+        // again on this thread, and "preparing" is counted from behind it.
         if crate::perf_flags::MIPS_EARLY.on() {
+            crate::submitzones::to(crate::submitzones::Place::TextureSend);
+            let sending = std::time::Instant::now();
             self.texture_send(this_submission, true);
+            crate::frametimes::early_texture_send_took(sending.elapsed().as_micros() as u64);
         }
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]

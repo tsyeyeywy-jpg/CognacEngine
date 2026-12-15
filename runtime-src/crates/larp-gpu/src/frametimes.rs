@@ -4,7 +4,7 @@
 //! Nothing without the switch.
 //!
 //! ```text
-//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds
+//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds,tex_send_us
 //! ```
 //!
 //! - `frame`: the title's frame the present ended ([`crate::frame::current`]);
@@ -19,7 +19,11 @@
 //!   before, from their blob or compiled;
 //! - `prep_us`: what the submitting side spent preparing submissions since
 //!   the present before (title memory copies, texture reads and detiling:
-//!   the frame line's "preparing");
+//!   the frame line's "preparing"). Counted in each submission from behind
+//!   the sends at its start to the lists' send, less the settles inside it.
+//!   Of those first sends the textures' are `tex_send_us`; the copy queue's
+//!   (`COGNAC_OPT_COPY_EARLY`) and the little before them are in no column
+//!   (`COGNAC_SUBMIT_STAGES=1` times them, its "begin");
 //! - `gpu_wait_us`: what it stood waiting for the card in them (the frame
 //!   line's "on the GPU");
 //! - `dropped`: draws and dispatches recorded and not run on the host since
@@ -66,6 +70,17 @@
 //! The three before it are what was asked for, fresh memory or not: beside
 //! `faults` they name who made the memory a frame faulted in.
 //!
+//! - `tex_send_us`: what the submitting side spent in the texture send at
+//!   the start of submissions' preparation since the present before
+//!   (`Host::texture_send` called early, `COGNAC_OPT_MIPS_EARLY`): the mip
+//!   handles' queued uploads and card copies recorded and sent, the host
+//!   textures of theirs made there, the slots showing them made again, and
+//!   the texture events' uploads whose bytes were read already. 0 with the
+//!   early send off (its work is then in `prep_us`, in the send after the
+//!   lists' steps). Not in `prep_us`, nor in any column of a build before
+//!   this one: a long frame with little there and much here was held by
+//!   streamed textures arriving.
+//!
 //! So a long frame names what stood in it: a pipeline wait, the layer's own
 //! preparing, the card, a translation, the present, memory paged in; with
 //! none of them large, the title's own threads. A long frame whose title
@@ -83,7 +98,26 @@ use std::time::{Duration, Instant};
 /// The file's first line.
 const HEADER: &str = "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,\
                       translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,\
-                      title_commit_kb,title_heap_kb,first_binds";
+                      title_commit_kb,title_heap_kb,first_binds,tex_send_us";
+
+/// Microseconds the submitting side spent in the early texture send
+/// ([`early_texture_send_took`]).
+static TEX_SEND_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A submission's early texture send (`Host::texture_send` at the start of
+/// its preparation) took `us` microseconds on the submitting thread: the
+/// file's `tex_send_us`. A relaxed add, once a submission, whether or not
+/// the file is written.
+pub(crate) fn early_texture_send_took(us: u64) {
+    TEX_SEND_US.fetch_add(us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Microseconds since the start in early texture sends (`tex_send_us`'s
+/// running total): for a line or a panel that wants it beside
+/// `crate::host::submission_totals`.
+pub(crate) fn tex_send_total_us() -> u64 {
+    TEX_SEND_US.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Microseconds title threads slept in fence waits ([`title_fence_waited`]).
 static TITLE_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -131,6 +165,8 @@ struct Totals {
     blocks: crate::memsrc::Totals,
     /// Title pipelines bound for the first time ([`first_bound`]).
     first_binds: u64,
+    /// Microseconds in early texture sends ([`early_texture_send_took`]).
+    tex_send: u64,
 }
 
 impl Totals {
@@ -154,6 +190,7 @@ impl Totals {
             guarded: crate::watch::GUARD_FAULTS.load(std::sync::atomic::Ordering::Relaxed),
             blocks: crate::memsrc::Totals::now(),
             first_binds: FIRST_BINDS.load(std::sync::atomic::Ordering::Relaxed),
+            tex_send: tex_send_total_us(),
         };
         (totals, Memory::now(working_set, commit))
     }
@@ -177,6 +214,7 @@ impl Totals {
             guarded: self.guarded.saturating_sub(before.guarded),
             blocks: self.blocks.since(before.blocks),
             first_binds: self.first_binds.saturating_sub(before.first_binds),
+            tex_send: self.tex_send.saturating_sub(before.tex_send),
         }
     }
 }
@@ -394,7 +432,7 @@ impl std::fmt::Display for Line {
         use crate::memsrc::Source;
         write!(
             f,
-            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            ",{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             o.drawn,
             o.waited,
             o.made,
@@ -412,6 +450,7 @@ impl std::fmt::Display for Line {
             (o.blocks.of(Source::TitleVirtual) + o.blocks.of(Source::TitleXmem)) >> 10,
             o.blocks.of(Source::TitleHeap) >> 10,
             o.first_binds,
+            o.tex_send,
         )
     }
 }
@@ -423,10 +462,19 @@ mod tests {
     #[test]
     fn a_line_has_the_headers_columns_and_an_empty_first_interval() {
         let columns = HEADER.split(',').count();
-        assert_eq!(columns, 20);
-        assert!(HEADER.ends_with(",first_binds"), "new columns go last: tools read the older ones by name and place");
+        assert_eq!(columns, 21);
+        assert!(HEADER.ends_with(",first_binds,tex_send_us"), "new columns go last: tools read the older ones by name and place");
+        // The twenty columns before `tex_send_us`, as they were and where they were.
+        assert_eq!(
+            HEADER.rsplit_once(',').map(|(before, _)| before),
+            Some(
+                "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,\
+                 present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,\
+                 title_heap_kb,first_binds"
+            )
+        );
         let first = Line { frame: 7, t_us: 0, interval_us: None, of: Totals { drawn: 12, ..Totals::default() } };
-        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
+        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
         let later = Line {
             frame: 8,
             t_us: 41_250,
@@ -452,13 +500,23 @@ mod tests {
                     ring: 6,
                 },
                 first_binds: 14,
+                tex_send: 6_400,
             },
         };
         assert_eq!(
             later.to_string(),
-            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14"
+            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14,6400"
         );
         assert_eq!(later.to_string().split(',').count(), columns);
+    }
+
+    #[test]
+    fn the_early_texture_sends_add_up_to_the_column() {
+        let before = super::tex_send_total_us();
+        super::early_texture_send_took(1_200);
+        super::early_texture_send_took(300);
+        // (Other tests of the process may add too: no less than these.)
+        assert!(super::tex_send_total_us() - before >= 1_500);
     }
 
     #[test]
@@ -479,6 +537,7 @@ mod tests {
             guarded: 5,
             blocks: crate::memsrc::Totals::default(),
             first_binds: 40,
+            tex_send: 2_000,
         };
         let after = Totals {
             drawn: 160,
@@ -496,9 +555,10 @@ mod tests {
             guarded: 45,
             blocks: crate::memsrc::Totals { made: [4 << 20, 0, 0, 0], blocks: [2, 0, 0, 0], layer_freed: 0, ring: 2 },
             first_binds: 47,
+            tex_send: 9_400,
         };
         let d = after.since(before);
-        assert_eq!(d.first_binds, 7);
+        assert_eq!((d.first_binds, d.tex_send), (7, 7_400));
         assert_eq!((d.drawn, d.waited, d.made, d.prep, d.gpu, d.dropped, d.translated), (60, 0, 2, 8, 20, 0, 1));
         assert_eq!(
             (d.present, d.faults, d.remapped, d.title_wait, d.pc_made, d.guarded),
