@@ -20,8 +20,10 @@ and Microsoft's WebView2 SDK package given on the command line (launcher\\native
 
 --bridge also writes VictoriaEngine-<version>-win64-portable.zip: the same launcher in the layout that launcher 1.3.0
 and its own updater expect (their release rule: that file name, the top folder VictoriaEngine, the program
-VictoriaEngine.exe, launcher\\victora\\server.py and the VERSION line in launcher\\victora\\backend\\common.py). Published
-beside the Cognac archive it lets the users of the former name update with the button they have.
+VictoriaEngine.exe, launcher\\victora\\server.py and the VERSION line in launcher\\victora\\backend\\common.py). It is not
+part of our releases: 1.3.0 takes it only from a release of a repository really named tsyeyeywy-jpg/VictoriaEngine, and
+GitHub gives the addresses of the renamed one with CognacEngine (tests/test_cognac_bridge.py). The users of 1.3.0 move
+by hand, as README.md says.
 """
 from __future__ import annotations
 
@@ -251,7 +253,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Build the portable Cognac Launcher release.")
     ap.add_argument("--out", default=os.path.join(REPO, "dist"))
     ap.add_argument("--no-zip", action="store_true")
-    ap.add_argument("--bridge", action="store_true", help="also the archive launcher 1.3.0 updates itself from")
+    ap.add_argument("--bridge", action="store_true", help="also the archive launcher 1.3.0 updates itself from; it takes it only from a release of a "
+                         "repository named VictoriaEngine, so it is not part of CognacEngine's releases")
     ap.add_argument("--host", help="a built CognacLauncher.exe of this version")
     ap.add_argument("--webview2-nupkg", help="Microsoft.Web.WebView2 package (.nupkg) to build the window with")
     ap.add_argument("--webview2-sdk", help="the same package unpacked")

@@ -498,7 +498,8 @@ class RuntimeArchive(unittest.TestCase):
 
 
 def old_runtime(root: Path) -> dict:
-    """A runtime 1.3.1.5 installed by a release (with its SHA256SUMS.txt) and used: user files, saves, caches."""
+    """An older runtime under today's names, installed by a release (with its SHA256SUMS.txt) and used: user files,
+    saves, caches. The published 1.3.1.5 has the former names, which no update replaces: test_cognac_from_130.py."""
     managed = {
         "bin/Cognac.exe": b"MZ old runtime",
         "bin/launch.ps1": b"# launch 1.3.1.5",

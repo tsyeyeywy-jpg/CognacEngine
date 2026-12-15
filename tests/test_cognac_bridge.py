@@ -3,10 +3,12 @@
 
     python -I tests/test_cognac_bridge.py
 
-Launcher 1.3.0 offers an update only when the latest release carries VictoriaEngine-<version>-win64-portable.zip, and
-installs it with its own updater. tools/build_release.py --bridge writes that archive from the finished Cognac
-package. These tests run the code of 1.3.0 itself on it: tests/fixtures/launcher-1.3.0 holds update_worker.py and
-components.py byte for byte as commit a83ad2c published them.
+Launcher 1.3.0 offers an update only when the latest release carries VictoriaEngine-<version>-win64-portable.zip under
+the address of a repository named VictoriaEngine, and installs it with its own updater. tools/build_release.py --bridge
+writes that archive from the finished Cognac package. GitHub gives the addresses of a renamed repository with its new
+name: a release of tsyeyeywy-jpg/CognacEngine is refused whatever it carries, so no bridge is part of our releases and
+the users of 1.3.0 move by hand (README.md, tests/test_cognac_from_130.py). These tests run the code of 1.3.0 itself:
+tests/fixtures/launcher-1.3.0 holds update_worker.py and components.py byte for byte as commit a83ad2c published them.
 
 Everything happens in the temp folder with small made-up files: nothing is downloaded, no launcher is started.
 """
@@ -40,15 +42,17 @@ new_worker = load("cognac_update_worker_now", REPO / "launcher" / "cognac" / "ba
 
 
 def former_release_rule():
-    """release(data) of launcher 1.3.0's components.py, alone (the module itself needs the whole old launcher)."""
-    source = (FORMER / "components.py").read_text(encoding="utf-8")
-    function = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == "release")
+    """release(data) of launcher 1.3.0's components.py with its own REPO, alone (the module itself needs the whole old
+    launcher)."""
+    body = ast.parse((FORMER / "components.py").read_text(encoding="utf-8")).body
+    parts = [node for node in body if isinstance(node, ast.FunctionDef) and node.name == "release"
+             or isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "REPO"]
 
     class Common:
         VERSION = "1.3.0"
 
-    names = {"re": re, "common": Common, "REPO": "tsyeyeywy-jpg/CognacEngine", "Error": ValueError}
-    exec(compile(ast.Module([function], []), "components.py", "exec"), names)
+    names = {"re": re, "common": Common, "Error": ValueError}
+    exec(compile(ast.Module(parts, []), "components.py", "exec"), names)
     return names["release"]
 
 
@@ -97,18 +101,30 @@ class Bridge(unittest.TestCase):
             path.write_bytes(data)
         return root.resolve()
 
-    def test_launcher_130_offers_the_release(self):
-        rule = former_release_rule()
+    def published(self, repository: str, bridge: bool = True) -> dict:
+        """The release as GitHub's API describes it for a repository of that name, with or without the bridge."""
         tag = f"v{self.VERSION}"
-        url = f"https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/{tag}/{self.archive.name}"
-        asset = {"name": self.archive.name, "browser_download_url": url, "digest": "sha256:" + sha(self.archive),
-                 "size": self.archive.stat().st_size}
-        other = {"name": f"Cognac-{self.VERSION}-win64-portable.zip", "browser_download_url": "x", "digest": "", "size": 1}
-        offered = rule({"tag_name": tag, "assets": [other, asset]})
+        where = f"https://github.com/{repository}/releases/download/{tag}/"
+        names = [f"Cognac-{self.VERSION}-win64-portable.zip"] + ([self.archive.name] if bridge else [])
+        return {"tag_name": tag, "assets": [
+            {"name": name, "browser_download_url": where + name, "digest": "sha256:" + sha(self.archive),
+             "size": self.archive.stat().st_size} for name in names]}
+
+    def test_launcher_130_refuses_every_archive_of_the_renamed_repository(self):
+        # Its request to .../repos/tsyeyeywy-jpg/VictoriaEngine/releases/latest is answered by way of GitHub's redirect,
+        # with the addresses of CognacEngine; it compares them with its own name of the repository.
+        rule = former_release_rule()
+        for bridge in (True, False):
+            with self.assertRaises(ValueError):
+                rule(self.published("tsyeyeywy-jpg/CognacEngine", bridge))
+
+    def test_launcher_130_offers_it_from_a_repository_of_the_former_name_only(self):
+        rule = former_release_rule()
+        offered = rule(self.published("tsyeyeywy-jpg/VictoriaEngine"))
         self.assertTrue(offered["available"])
-        self.assertEqual((offered["latest"], offered["sha"], offered["url"]), (self.VERSION, sha(self.archive), url))
+        self.assertEqual((offered["latest"], offered["sha"]), (self.VERSION, sha(self.archive)))
         with self.assertRaises(ValueError):                         # without the bridge it finds nothing to install
-            rule({"tag_name": tag, "assets": [other]})
+            rule(self.published("tsyeyeywy-jpg/VictoriaEngine", bridge=False))
 
     def test_the_updater_of_130_installs_it_and_keeps_the_users_files(self):
         root = self.old_installation()
