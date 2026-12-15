@@ -49,10 +49,31 @@
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
 //! submission may use it.
 //!
+//! **The next upload heap is made ahead.** A heap of the PC's memory costs
+//! the thread that makes it a page fault for each 4 KiB of it, 10 to 154 ms
+//! in recorded sessions, and that thread is one a frame waits for: the one
+//! that submits, or a storage worker whose texture the frame shows next.
+//! Spares cover what fits them; a burst that needs one heap more made it
+//! where it stood (a city run, frame 7877: 108 ms in `CreateHeap`, 46,289
+//! faults, a frame of 128 ms, with 7.8 GB of the PC's memory free). So a
+//! piece of upload memory taken that leaves the pool room for fewer than
+//! [`AHEAD_ROOM`] of the largest pieces asks for the next heap, and a thread
+//! of its own makes it ([`Ahead`], [`make_ahead`]) while the pieces left are
+//! taken. What it makes is a new heap and nothing else: no list, buffer or
+//! submission has ever named it, so no fence has a say in it, and it enters
+//! the pool once, under the lock, with every piece free. Pieces of the heaps
+//! there are come back only as they always did, when the host destroys the
+//! buffer in them. One heap at most is under way; one that turns out not to
+//! be needed is a spare like the others and goes by their rules. Adapted
+//! from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), `heaps.rs`
+//! `needs_room` and `request_growth`, whose comments credit iPixzl/larp's
+//! upload burst handling and otormund's vodka #677.
+//!
 //! **The lock.** `POOLS` protects the table of heaps and their free pieces.
 //! The driver call that makes a heap is made with no lock held; the heap is
 //! installed under the lock afterwards, its number looked for again there
-//! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
+//! ([`Pool::install`]). A heap is released after the lock is let go
+//! ([`put_back`]).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -111,15 +132,16 @@ impl Kind {
     }
 }
 
-struct Heap {
-    heap: ID3D12Heap,
+/// A heap of the pool's (the tests make their own of `H`).
+struct Heap<H = ID3D12Heap> {
+    heap: H,
     free: Free,
     /// While it is empty: the moment it emptied (`crate::host::moment`);
     /// `None` while a piece of it is taken.
     empty_since: Option<u64>,
 }
 
-impl Heap {
+impl<H> Heap<H> {
     fn empty(&self) -> bool {
         self.free.empty(HEAP)
     }
@@ -198,22 +220,62 @@ impl Free {
     }
 }
 
-#[derive(Default)]
-struct Pool {
+struct Pool<H = ID3D12Heap> {
     /// By number; `None`: released, the number free for the next heap made.
-    heaps: Vec<Option<Heap>>,
+    heaps: Vec<Option<Heap<H>>>,
     /// Said once: no more heaps of this kind can be made.
     refused: bool,
+    /// Where its next heap stands (upload memory's alone, the others'
+    /// stays [`Ahead::Idle`]).
+    ahead: Ahead,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-]);
+impl<H> Pool<H> {
+    const fn new() -> Pool<H> {
+        Pool { heaps: Vec::new(), refused: false, ahead: Ahead::Idle }
+    }
+}
+
+/// Where the upload memory's next heap stands (module comment, "The next
+/// upload heap is made ahead"), under the pools' lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ahead {
+    /// Nothing is under way.
+    Idle,
+    /// Asked for: on its way to the thread that makes it, or made there now.
+    Asked,
+    /// It was not to be had (the PC's memory short, the driver's refusal):
+    /// not asked for again before this time ([`crate::host::now_ms`]).
+    Rests(u64),
+}
+
+impl Ahead {
+    /// The pool's room is low: whether the next heap is to be asked for now,
+    /// which it then is. `now` is asked only where the answer hangs on it.
+    fn ask(&mut self, now: impl FnOnce() -> u64) -> bool {
+        let may = match *self {
+            Ahead::Idle => true,
+            Ahead::Asked => false,
+            Ahead::Rests(until) => now() >= until,
+        };
+        if may {
+            *self = Ahead::Asked;
+        }
+        may
+    }
+}
+
+/// The upload heaps' free space below which the next heap is asked for, in
+/// pieces of the largest size ([`MOST`]): the recorded peak of a drive
+/// streamed some 160 MB a second, so two pieces last longer than a heap
+/// takes to make.
+const AHEAD_ROOM: u64 = 2;
+/// How long a heap that was not to be had is not asked for again.
+const AHEAD_REST_MS: u64 = 5_000;
+
+static POOLS: Mutex<[Pool; 4]> = Mutex::new([const { Pool::new() }; 4]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released, of them spares released idle.
@@ -223,10 +285,11 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-type HeldPiece = (ID3D12Heap, usize, u64);
+/// A piece taken: its heap, the heap's number and the offset.
+type HeldPiece<H = ID3D12Heap> = (H, usize, u64);
 
-impl Pool {
-    fn take_piece(&mut self, len: u64) -> Option<HeldPiece> {
+impl<H: Clone> Pool<H> {
+    fn take_piece(&mut self, len: u64) -> Option<HeldPiece<H>> {
         let (_, i, at, n) = self
             .heaps
             .iter()
@@ -244,6 +307,43 @@ impl Pool {
     }
 }
 
+impl<H> Pool<H> {
+    /// A heap just made is the pool's from now on: its number.
+    fn install(&mut self, made: Heap<H>) -> usize {
+        match self.heaps.iter().position(Option::is_none) {
+            Some(i) => {
+                self.heaps[i] = Some(made);
+                i
+            }
+            None => {
+                self.heaps.push(Some(made));
+                self.heaps.len() - 1
+            }
+        }
+    }
+
+    /// How many pieces of the largest size ([`MOST`]) the heaps' free space
+    /// has room for, counted up to `enough`.
+    fn room(&self, enough: u64) -> u64 {
+        let mut room = 0;
+        for h in self.heaps.iter().flatten().filter(|h| h.free.bytes >= MOST) {
+            for &n in h.free.pieces.values() {
+                room += n / MOST;
+                if room >= enough {
+                    return room;
+                }
+            }
+        }
+        room
+    }
+
+    /// After a piece was taken: whether the next heap is to be asked for
+    /// ([`Ahead::ask`]).
+    fn asks_ahead(&mut self, now: impl FnOnce() -> u64) -> bool {
+        !self.refused && self.ahead != Ahead::Asked && self.room(AHEAD_ROOM) < AHEAD_ROOM && self.ahead.ask(now)
+    }
+}
+
 // At most one thread grows a given PC-memory pool at a time. The others
 // check again after the driver returns: its 128 MiB heap may fit all their
 // requests, each of which takes no more than 32 MiB. Threads that find
@@ -255,27 +355,104 @@ static PC_GROW: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     let index = kind as usize;
-    {
-        let pool = &mut pools()[index];
-        let piece = pool.take_piece(len);
-        if piece.is_some() || pool.refused {
-            return piece;
+    // The piece, or none where no more heaps can be made; none at all where
+    // the heaps there are have no room. One of upload memory that leaves
+    // little room asks for the next heap, with the lock let go.
+    let of_the_heaps_there_are = || {
+        let (piece, ahead) = {
+            let pool = &mut pools()[index];
+            let piece = pool.take_piece(len);
+            if piece.is_none() && !pool.refused {
+                return None;
+            }
+            let ahead = kind == Kind::Upload && piece.is_some() && pool.asks_ahead(crate::host::now_ms);
+            (piece, ahead)
+        };
+        if ahead {
+            ask_ahead();
         }
+        Some(piece)
+    };
+    if let Some(piece) = of_the_heaps_there_are() {
+        return piece;
     }
     let _pc_growth = if kind == Kind::Card {
         None
     } else {
+        // (Where the next heap is being made ahead, this waits for it.)
         let growth = PC_GROW[index].lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let pool = &mut pools()[index];
-            let piece = pool.take_piece(len);
-            if piece.is_some() || pool.refused {
-                return piece;
-            }
+        if let Some(piece) = of_the_heaps_there_are() {
+            return piece;
         }
         Some(growth)
     };
     grow(device, kind, len)
+}
+
+/// Asks the thread that makes the next upload heap for it ([`make_ahead`]),
+/// started at the first ask. Called with no lock held, once for each
+/// [`Ahead::Asked`].
+fn ask_ahead() {
+    use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+    static MAKER: OnceLock<Option<SyncSender<()>>> = OnceLock::new();
+    let maker = MAKER.get_or_init(|| {
+        let (ask, asked) = sync_channel(1);
+        let work = move || {
+            while asked.recv().is_ok() {
+                make_ahead();
+            }
+        };
+        match std::thread::Builder::new().name("larp-upload-heaps".into()).spawn(work) {
+            Ok(_) => Some(ask),
+            Err(error) => {
+                tracing::warn!(%error, "placed buffers: no thread to make upload heaps ahead, the threads that need them make them");
+                None
+            }
+        }
+    });
+    if maker.as_ref().is_none_or(|ask| matches!(ask.try_send(()), Err(TrySendError::Disconnected(())))) {
+        pools()[Kind::Upload as usize].ahead = Ahead::Rests(u64::MAX);
+    }
+}
+
+/// Makes the next upload heap, on the thread of its own ([`ask_ahead`]): a
+/// whole empty one, if the pool still wants it once no other thread makes
+/// one ([`PC_GROW`]: a thread that needs a heap meanwhile waits there, and
+/// finds this one) and the PC has the memory ([`room_ahead`]). As
+/// [`warm_upload`], on NVIDIA's driver on Windows, where a heap's making was
+/// measured; `COGNAC_PC_HEAP_SPARES=1`, the one spare of before, turns it
+/// off.
+fn make_ahead() {
+    let index = Kind::Upload as usize;
+    let settle = |ahead: Ahead| pools()[index].ahead = ahead;
+    let rest = |ms: u64| settle(Ahead::Rests(crate::host::now_ms().saturating_add(ms)));
+    let Some(host) = crate::host::host_if_initialized() else { return rest(AHEAD_REST_MS) };
+    if crate::host::on_wine() || host.nvidia_device_id().is_none() {
+        return rest(u64::MAX);
+    }
+    let ram = crate::host::physical_ram();
+    if spares_most(index, || ram.map(|(available, _)| available)) < 2 || !room_ahead(ram, crate::host::system_commit()) {
+        return rest(AHEAD_REST_MS);
+    }
+    let _growth = PC_GROW[index].lock().unwrap_or_else(|e| e.into_inner());
+    let wanted = {
+        let pool = &pools()[index];
+        !pool.refused && pool.room(AHEAD_ROOM) < AHEAD_ROOM
+    };
+    if wanted && grow(&host.device, Kind::Upload, 0).is_none() {
+        return rest(AHEAD_REST_MS);
+    }
+    settle(Ahead::Idle);
+}
+
+/// Whether the PC has the memory for a heap made ahead (`ram`: physical
+/// memory available and in all; `commit`: in use and the limit): what is
+/// left of each after it is no less than the free memory the spares ask for
+/// ([`SPARES_FREE`]). Not known: no.
+fn room_ahead(ram: Option<(u64, u64)>, commit: Option<(u64, u64)>) -> bool {
+    const LEAST: u64 = SPARES_FREE + HEAP;
+    matches!(ram, Some((available, _)) if available >= LEAST)
+        && matches!(commit, Some((used, limit)) if limit.saturating_sub(used) >= LEAST)
 }
 
 fn room_for_upload_spare(ram: Option<(u64, u64)>, commit: Option<(u64, u64)>) -> bool {
@@ -339,6 +516,46 @@ fn prepared_upload_heap_reuses_the_same_memory() {
     eprintln!("128 MiB D3D12 upload heap: create {cold:?}, reuse {warm:?}");
 }
 
+/// The whole way of a heap made ahead, on the real driver: the piece that
+/// leaves little room asks for it, the thread makes it, and the pieces that
+/// need it take it as it is.
+#[test]
+#[ignore = "requires an isolated D3D12 adapter test process: NVIDIA's on Windows, with over 4 GiB of memory and commit free"]
+fn the_next_upload_heap_is_there_before_it_is_needed() {
+    let host = crate::host::host().expect("D3D12");
+    let index = Kind::Upload as usize;
+    let heaps = || pools()[index].heaps.iter().flatten().count();
+    let timed = |len: u64| {
+        let start = std::time::Instant::now();
+        let piece = take(&host.device, Kind::Upload, len).expect("a piece");
+        (piece, start.elapsed())
+    };
+    let (first, cold) = timed(MOST);
+    let (second, _) = timed(MOST);
+    assert_eq!((heaps(), pools()[index].ahead), (1, Ahead::Idle));
+    // Room for one more of the largest pieces: the next heap is asked for.
+    let (third, asked) = timed(MOST);
+    assert_ne!(pools()[index].ahead, Ahead::Rests(u64::MAX), "no thread, or no NVIDIA card");
+    let start = std::time::Instant::now();
+    while pools()[index].ahead == Ahead::Asked {
+        assert!(start.elapsed().as_secs() < 30, "the heap was never made");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let making = start.elapsed();
+    assert_eq!((heaps(), pools()[index].ahead), (2, Ahead::Idle));
+    let (fourth, _) = timed(MOST);
+    let (fifth, warm) = timed(MOST);
+    assert_eq!(heaps(), 2, "the piece that needed a new heap made none");
+    assert_eq!([first.1, second.1, third.1, fourth.1], [0; 4]);
+    assert_eq!((fifth.1, fifth.2), (1, 0));
+    assert_ne!(first.0, fifth.0);
+    for (_, number, at) in [&first, &second, &third, &fourth, &fifth] {
+        put_back(index, *number, *at, MOST);
+    }
+    assert!(pools()[index].heaps.iter().flatten().all(Heap::empty));
+    eprintln!("the first heap where it was needed {cold:?}; the next asked for in {asked:?}, made in {making:?}, taken in {warm:?}");
+}
+
 /// A zero length requests an empty spare. Failure to speculate must
 /// never disable subsequent allocations for this pool.
 #[track_caller]
@@ -377,8 +594,8 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
     };
     let elapsed = start.elapsed();
     if elapsed.as_millis() >= 8 {
-        tracing::info!("placed heap 128 MiB kind {} (0 GPU, 1 upload, 2 readback, 3 shared), warm {}, create {} us",
-            kind as usize, len == 0, elapsed.as_micros());
+        tracing::info!("placed heap 128 MiB kind {} (0 GPU, 1 upload, 2 readback, 3 shared), warm {}, create {} us, on thread {}",
+            kind as usize, len == 0, elapsed.as_micros(), std::thread::current().name().unwrap_or("of the title's"));
     }
     crate::made::at("heap of placed buffers", HEAP);
     crate::hostmem::heap_of_pieces(kind.place(), HEAP);
@@ -393,18 +610,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<HeldPiece> {
         free: Free::first_taken(HEAP, len),
         empty_since: (len == 0).then(crate::host::moment),
     };
-    let mut pools = pools();
-    let pool = &mut pools[kind as usize];
-    let number = match pool.heaps.iter().position(Option::is_none) {
-        Some(i) => {
-            pool.heaps[i] = Some(made);
-            i
-        }
-        None => {
-            pool.heaps.push(Some(made));
-            pool.heaps.len() - 1
-        }
-    };
+    let number = pools()[kind as usize].install(made);
     Some((heap, number, 0))
 }
 
@@ -959,6 +1165,188 @@ mod tests {
         // Three spares kept with 4 GiB free, then less free: one stays.
         assert_eq!(heaps_going(3, 1), 3);
         assert_eq!(heaps_going(8, 3), 6);
+    }
+
+    /// A heap of the tests' pools, named by a number no other has; `len`
+    /// bytes of it taken from its start.
+    fn numbered(id: u32, len: u64) -> Heap<u32> {
+        Heap { heap: id, free: Free::first_taken(HEAP, len), empty_since: None }
+    }
+
+    fn never() -> u64 {
+        panic!("the clock is read only while the next heap rests")
+    }
+
+    #[test]
+    fn the_next_upload_heap_is_asked_for_once_as_the_room_runs_low() {
+        let mut pool = Pool::<u32>::new();
+        // No room at all: the take that finds it so makes its heap itself,
+        // and leaves room for three more of the largest pieces.
+        assert_eq!(pool.take_piece(MOST), None);
+        assert_eq!(pool.install(numbered(1, MOST)), 0);
+        assert_eq!(pool.room(8), 3);
+        assert!(!pool.asks_ahead(never));
+        assert_eq!(pool.take_piece(MOST), Some((1, 0, MOST)));
+        assert_eq!(pool.room(8), AHEAD_ROOM);
+        assert!(!pool.asks_ahead(never), "two of the largest still fit");
+        assert_eq!(pool.take_piece(STEP), Some((1, 0, 2 * MOST)));
+        assert!(pool.asks_ahead(never), "one of the largest fits now");
+        assert_eq!(pool.ahead, Ahead::Asked);
+        // Asked for once, however many pieces are taken until it is there.
+        assert_eq!(pool.take_piece(MOST), Some((1, 0, 2 * MOST + STEP)));
+        assert!(!pool.asks_ahead(never));
+        // It is there: the next pieces come from what is left of the first
+        // heap while that has room, then from it.
+        assert_eq!(pool.install(numbered(2, 0)), 1);
+        pool.ahead = Ahead::Idle;
+        assert_eq!(pool.take_piece(STEP), Some((1, 0, 3 * MOST + STEP)));
+        assert!(!pool.asks_ahead(never));
+        assert_eq!(pool.take_piece(MOST), Some((2, 1, 0)));
+        // A kind no more heaps can be made of asks for none.
+        pool.refused = true;
+        while pool.take_piece(MOST).is_some() {}
+        assert_eq!(pool.room(1), 0);
+        assert!(!pool.asks_ahead(never));
+    }
+
+    /// Free space in pieces smaller than the largest is no room for one.
+    #[test]
+    fn the_room_is_counted_in_whole_large_pieces() {
+        let mut pool = Pool::<u32>::new();
+        pool.install(numbered(1, 0));
+        // Every other half of a largest piece taken: half the heap is free,
+        // and no largest piece fits.
+        for i in 0..HEAP / MOST {
+            let h = pool.heaps[0].as_mut().expect("the heap");
+            let (at, n) = h.free.pieces.iter().next_back().map(|(&a, &n)| (a, n)).expect("room");
+            let (want, half) = (i * MOST, MOST / 2);
+            assert_eq!(at, want);
+            h.free.take(at, n, half);
+            // (The half behind it stays free, apart from the next.)
+            let rest = h.free.pieces.remove(&(want + half)).expect("the rest");
+            h.free.pieces.insert(want + half, half);
+            if rest > half {
+                h.free.pieces.insert(want + MOST, rest - half);
+            }
+        }
+        assert_eq!(pool.heaps[0].as_ref().map(|h| h.free.bytes), Some(HEAP / 2));
+        assert_eq!(pool.room(1), 0);
+        assert!(pool.asks_ahead(never));
+    }
+
+    #[test]
+    fn a_heap_that_was_not_to_be_had_rests_before_it_is_asked_for_again() {
+        let mut ahead = Ahead::Rests(5_000);
+        assert!(!ahead.ask(|| 4_999));
+        assert_eq!(ahead, Ahead::Rests(5_000));
+        assert!(ahead.ask(|| 5_000));
+        assert_eq!(ahead, Ahead::Asked);
+        assert!(!ahead.ask(never));
+        // Never again where none can be made ahead at all.
+        assert!(!Ahead::Rests(u64::MAX).ask(|| u64::MAX - 1));
+    }
+
+    #[test]
+    fn a_heap_is_made_ahead_only_with_memory_and_commit_to_spare() {
+        const LEAST: u64 = SPARES_FREE + HEAP;
+        let total = 32 << 30;
+        // The city session whose heap took 108 ms: 7.8 GB free, 19 GB of
+        // commit left.
+        assert!(room_ahead(Some((7800 << 20, total)), Some((37_800 << 20, 56_700 << 20))));
+        assert!(room_ahead(Some((LEAST, total)), Some((total - LEAST, total))));
+        assert!(!room_ahead(Some((LEAST - 1, total)), Some((0, total))));
+        assert!(!room_ahead(Some((total, total)), Some((total - LEAST + 1, total))));
+        // Past the limit (it shrank), or not known: none.
+        assert!(!room_ahead(Some((total, total)), Some((total + 1, total))));
+        assert!(!room_ahead(None, Some((0, total))));
+        assert!(!room_ahead(Some((total, total)), None));
+    }
+
+    /// Takes, returns, releases and heaps made ahead in any order: a piece
+    /// handed out never meets one still held, whichever heap it is of; a
+    /// heap made ahead is a new one; one at most is under way, and none is
+    /// made while the room is not low.
+    #[test]
+    fn no_piece_of_a_heap_made_ahead_or_before_is_handed_out_twice() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let mut pool = Pool::<u32>::new();
+        let mut ids = 0u32;
+        let mut held: Vec<(HeldPiece<u32>, u64)> = Vec::new();
+        let (mut ahead, mut demanded, mut asks, mut released) = (0, 0, 0, 0);
+        for step in 0..8_000u64 {
+            // What is held swings between a few pieces and some sixty: the
+            // pool grows by several heaps and gives them back.
+            let many = if step / 500 % 2 == 0 { 60 } else { 4 };
+            let mut touched = None;
+            match next(8) {
+                // The host destroys a buffer.
+                0..4 if held.len() > many || (next(2) == 0 && !held.is_empty()) => {
+                    let ((id, number, at), len) = held.swap_remove(next(held.len() as u64) as usize);
+                    let spares = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
+                    let h = pool.heaps[number].as_mut().expect("a heap with a piece held stays");
+                    assert_eq!(h.heap, id);
+                    h.free.give_back(at, len);
+                    // Beyond the spares it goes, its number free again.
+                    if h.empty() && heaps_going(spares, PC_SPARES) > 0 {
+                        pool.heaps[number] = None;
+                        released += 1;
+                    }
+                    touched = Some(number);
+                }
+                // One is placed.
+                0..7 => {
+                    let len = match next(4) {
+                        0 => MOST,
+                        1 => STEP,
+                        _ => STEP * (1 + next(MOST / STEP)),
+                    };
+                    let piece = pool.take_piece(len).unwrap_or_else(|| {
+                        ids += 1;
+                        demanded += 1;
+                        (ids, pool.install(numbered(ids, len)), 0)
+                    });
+                    let (id, number, at) = piece;
+                    assert!(at + len <= HEAP);
+                    for &((other, n, from), size) in &held {
+                        assert!(other != id || at + len <= from || from + size <= at, "step {step}: a held piece was handed out");
+                        assert!((other == id) == (n == number), "step {step}: a number names one heap at a time");
+                    }
+                    held.push((piece, len));
+                    let under_way = pool.ahead == Ahead::Asked;
+                    if pool.asks_ahead(|| step) {
+                        asks += 1;
+                        assert!(!under_way && pool.room(AHEAD_ROOM) < AHEAD_ROOM);
+                        assert_eq!(pool.ahead, Ahead::Asked);
+                    }
+                    touched = Some(number);
+                }
+                // The thread that makes heaps ahead has its turn.
+                _ if pool.ahead == Ahead::Asked => {
+                    if pool.room(AHEAD_ROOM) < AHEAD_ROOM {
+                        ids += 1;
+                        ahead += 1;
+                        let number = pool.install(numbered(ids, 0));
+                        assert!(held.iter().all(|((id, n, _), _)| *id != ids && *n != number), "a heap made ahead has no piece held");
+                        touched = Some(number);
+                    }
+                    pool.ahead = Ahead::Idle;
+                }
+                _ => {}
+            }
+            // Every byte of a heap is free or held, once.
+            if let Some(number) = touched {
+                let out: u64 = held.iter().filter(|((_, n, _), _)| *n == number).map(|(_, len)| len).sum();
+                assert_eq!(pool.heaps[number].as_ref().map_or(HEAP, |h| h.free.bytes) + out, HEAP);
+            }
+        }
+        assert!(ahead > 10 && ahead <= asks, "{ahead} heaps made ahead, {asks} asked for");
+        assert!(demanded > 0 && released > 10, "{demanded} made where they were needed, {released} released");
     }
 
     /// A spare goes only once it is empty and emptied long enough ago; a
