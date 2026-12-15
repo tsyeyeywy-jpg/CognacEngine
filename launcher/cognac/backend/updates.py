@@ -735,15 +735,31 @@ def runtime_version(root: Path) -> str | None:
     return found.group(1) if found else None
 
 
+def runtime_line(root: Path) -> str | None:
+    """The name of a package of another line ("Cognac Next"): the "label" of its cognac-features.json. None for the
+    stable runtime, whose file names no label (or "Cognac"), and for a package without the file."""
+    try:
+        data = json.loads((root / "cognac-features.json").read_bytes().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    label = data.get("label") if isinstance(data, dict) else None
+    label = label.strip()[:60] if isinstance(label, str) else ""
+    return label if label and label.casefold() != "cognac" else None
+
+
 def runtime_info(root: Path | None, manifest: dict | None = None) -> dict:
     """What the folder holds: kind "official" (a published Cognac build), "local" (a Cognac build
-    from source or changed), "foreign" (another runtime: never replaced), "missing"."""
+    from source or changed), "foreign" (another runtime, or a Cognac package of another line such as Cognac Next: never
+    replaced by the stable one the releases carry), "missing"."""
     if root is None or not root.is_dir():
         return {"kind": "missing", "path": str(root) if root else "", "version": None}
     data = common.read_json_file(str(root / "cognac-runtime.json"), None)
     if not isinstance(data, dict) or data.get("runtime") != "Cognac":
         return {"kind": "foreign", "path": str(root), "version": None}
     version = runtime_version(root)
+    line = runtime_line(root)
+    if line:
+        return {"kind": "foreign", "path": str(root), "version": version, "line": line}
     exe = root / "bin" / "Cognac.exe"
     digest = None
     with contextlib.suppress(OSError):
@@ -959,15 +975,16 @@ def merge_settings(old_text: bytes | None, new_text: bytes, shipped_sha: str | N
 
     A file still exactly as the old release shipped it (its SHA-256 is the old SHA256SUMS.txt entry, `shipped_sha`)
     holds no choice of the user's: it becomes the new release's defaults. Any change the user made, through the
-    launcher or by hand, keeps every value of theirs."""
+    launcher or by hand, keeps every value of theirs: also in a file saved with a byte order mark (Notepad, PowerShell
+    5.1), which plain "utf-8" refuses, so that a 1440p choice used to become the package's 1080p."""
     if old_text is not None and shipped_sha and hashlib.sha256(old_text).hexdigest() == shipped_sha.lower():
         return new_text
     try:
-        new = json.loads(new_text.decode("utf-8"))
+        new = json.loads(new_text.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError):
         new = {}
     try:
-        old = json.loads(old_text.decode("utf-8")) if old_text else {}
+        old = json.loads(old_text.decode("utf-8-sig")) if old_text else {}
     except (UnicodeDecodeError, ValueError):
         old = {}
     merged = dict(new) if isinstance(new, dict) else {}

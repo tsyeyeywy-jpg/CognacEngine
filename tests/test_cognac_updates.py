@@ -591,6 +591,14 @@ class RuntimeInstall(unittest.TestCase):
             foreign.mkdir()
             (foreign / "cognac-runtime.json").write_text('{"format": 1, "runtime": "VIctory"}')
             self.assertEqual(u.runtime_info(foreign)["kind"], "foreign")
+            # Cognac Next is a Cognac package, but of its own line: the stable release must never land on it.
+            (official / "cognac-features.json").write_bytes(
+                b'\xef\xbb\xbf{"format": 1, "features": ["frame-warp"], "label": "Cognac Next", "experimental": true}')
+            info = u.runtime_info(official)
+            self.assertEqual((info["kind"], info["line"]), ("foreign", "Cognac Next"))
+            for text in (b'{"format": 1, "features": [], "label": "Cognac"}', b'{"format": 1, "features": []}', b"{broken", b"[]"):
+                (official / "cognac-features.json").write_bytes(text)
+                self.assertNotEqual(u.runtime_info(official)["kind"], "foreign", text)
             self.assertEqual(u.runtime_info(base / "absent")["kind"], "missing")
 
     def test_merge_settings(self):
@@ -601,6 +609,14 @@ class RuntimeInstall(unittest.TestCase):
         self.assertEqual(u.merge_settings(shipped, b'{"profile": "clear"}', sha(shipped)), b'{"profile": "clear"}')
         self.assertEqual(json.loads(u.merge_settings(shipped, b'{"profile": "clear"}', sha(b"other"))),
                          {"profile": "city", "scale": "0.45"})
+
+    def test_settings_saved_with_a_byte_order_mark_keep_the_users_values(self):
+        bom = b"\xef\xbb\xbf"
+        merged = json.loads(u.merge_settings(bom + b'{"out": "2560x1440"}', bom + b'{"out": "1920x1080", "new": 1}'))
+        self.assertEqual(merged, {"out": "2560x1440", "new": 1})
+        self.assertFalse(u.merge_settings(bom + b'{"a": 1}', b'{"b": 2}').startswith(bom))       # written without one
+        shipped = bom + b'{"profile": "city"}'
+        self.assertEqual(u.merge_settings(shipped, b'{"profile": "clear"}', sha(shipped)), b'{"profile": "clear"}')
 
     def test_untouched_settings_take_the_new_defaults(self):
         with folder() as base:
