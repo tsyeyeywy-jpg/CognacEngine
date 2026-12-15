@@ -73,8 +73,9 @@ so its update button does not find the new releases. This launcher does not star
 
 1. Extract `Cognac-<version>-with-runtime-<version>-win64.zip` to a new folder, beside the old one. Do not delete the old
    folder: your saves are in its `runtime\data`.
-2. Close the game and the old launcher. In PowerShell, in the new folder (the one with `CognacLauncher.exe`), with the
-   path of your old one:
+2. Close the game and the old launcher and open `CognacLauncher.exe` in the new folder. A card at the top offers to take
+   the former VictoriaEngine over: click **Take over** before the first game. Without the card, the same by hand, in
+   PowerShell, in the new folder, with the path of your old one:
 
    ```powershell
    .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime

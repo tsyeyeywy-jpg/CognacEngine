@@ -26,16 +26,17 @@ A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same
 
 1. Распакуйте `Cognac-<версия>-with-runtime-<версия>-win64.zip` в новую папку. **Старую папку не удаляйте: ваши
    сохранения лежат в ней, в `runtime\data`.**
-2. Закройте игру и старый лаунчер. Откройте PowerShell в новой папке (там, где `CognacLauncher.exe`) и выполните,
-   подставив путь к старой:
+2. Закройте игру и старый лаунчер и откройте `CognacLauncher.exe` из новой папки: папка игры уже указана, новый рантайм
+   выбран. Вверху страницы будет карточка «Найден прежний VictoriaEngine». Нажмите «Перенести» **до первой игры**.
+
+   Если карточки нет, то же делает команда. Откройте PowerShell в новой папке и подставьте путь к старой:
 
    ```powershell
    .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
    ```
 
-   Команда копирует сохранения, настройки, моды, компоненты и кэш. Старая папка только читается. Значения настроек,
-   которых новый рантайм не знает, команда назовёт и оставит по умолчанию.
-3. Откройте `CognacLauncher.exe`: папка игры уже указана, рантайм из новой папки выбран.
+   Копируются сохранения, настройки, моды, компоненты и кэш. Старая папка только читается. Значения настроек, которых
+   новый рантайм не знает, будут названы и останутся по умолчанию.
 
 Когда убедитесь, что сохранения на месте, старую папку можно удалить.
 
@@ -58,16 +59,18 @@ does not start runtime 1.3.1.5, so take the archive with the runtime.
 
 1. Extract `Cognac-<version>-with-runtime-<version>-win64.zip` to a new folder. **Do not delete the old folder: your
    saves are in it, in `runtime\data`.**
-2. Close the game and the old launcher. Open PowerShell in the new folder (the one with `CognacLauncher.exe`) and run,
-   with the path of your old folder:
+2. Close the game and the old launcher and open `CognacLauncher.exe` in the new folder: your game folder is set already,
+   and the new runtime is chosen. A card at the top says "A former VictoriaEngine was found". Click "Take over" **before
+   the first game**.
+
+   Without the card, a command does the same. Open PowerShell in the new folder and give the path of your old one:
 
    ```powershell
    .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
    ```
 
-   It copies saves, settings, mods, components and the cache. The old folder is only read. Values of settings the new
+   Saves, settings, mods, components and the cache are copied. The old folder is only read. Values of settings the new
    runtime does not know are named and keep their defaults.
-3. Open `CognacLauncher.exe`: your game folder is set already, and the runtime of the new folder is chosen.
 
 Once you have seen that your saves are there, the old folder can be deleted.
 
