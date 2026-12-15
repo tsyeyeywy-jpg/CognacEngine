@@ -34,6 +34,7 @@ use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
 
 mod destinations;
+mod slow;
 mod stats;
 mod store;
 
@@ -705,14 +706,15 @@ fn work(scheduler: &'static Scheduler) {
             larp_gpu::mips::landed(into, result.is_ok());
         }
         let landed_at = std::time::Instant::now();
-        if landed_at.duration_since(started).as_millis() >= 16 {
-            static SLOW: AtomicU32 = AtomicU32::new(0);
-            if report_slow(&SLOW) {
-                tracing::info!("storage worker slow request: {} -> {} B, service {} us, staging release + landing {} us",
-                    job.request.source_size, job.request.destination_size, served_at.duration_since(started).as_micros(),
-                    landed_at.duration_since(served_at).as_micros());
-            }
-        }
+        slow::REQUESTS.ended(landed_at, landed_at.duration_since(started), || {
+            format!(
+                "{} -> {} B, service {} us, staging release + landing {} us",
+                job.request.source_size,
+                job.request.destination_size,
+                served_at.duration_since(started).as_micros(),
+                landed_at.duration_since(served_at).as_micros()
+            )
+        });
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         // Release the file handle before taking the scheduler lock and before
         // `Lanes::finish` publishes status completion.
@@ -1564,25 +1566,15 @@ fn read_source(request: &Request) -> Result<StreamInput, HRESULT> {
     Ok(StreamInput::Owned(bytes))
 }
 
-/// A burst during loading must not exhaust all observations of later play.
-/// One line per second per category, with no locks on normal requests.
-fn report_slow(last: &AtomicU32) -> bool {
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let second = START.get_or_init(std::time::Instant::now).elapsed().as_secs() as u32 + 1;
-    last.fetch_max(second, Ordering::Relaxed) < second
-}
-
 /// Fills `out` (the source size) from the request's file or memory.
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let _zone = larp_tracy::zone!("dstorage: read");
     let start = std::time::Instant::now();
     let result = stats::timed(Phase::Read, || read_from(request, out));
-    let elapsed = start.elapsed();
-    if request.options & MEMORY_SOURCE == 0 && elapsed.as_millis() >= 8 {
-        static SLOW: AtomicU32 = AtomicU32::new(0);
-        if report_slow(&SLOW) {
-            tracing::info!("storage worker slow file read: {} B in {} us", out.len(), elapsed.as_micros());
-        }
+    if request.options & MEMORY_SOURCE == 0 {
+        let now = std::time::Instant::now();
+        let took = now.duration_since(start);
+        slow::FILE_READS.ended(now, took, || format!("{} B in {} us", out.len(), took.as_micros()));
     }
     result
 }
