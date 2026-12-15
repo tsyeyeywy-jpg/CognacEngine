@@ -2715,6 +2715,10 @@ pub fn first_person(blake3_hex: &str, base: usize) {
 /// for. `COGNAC_TURN_LIMIT=1` keeps the limit, for a comparison. Call
 /// before the title runs.
 ///
+/// The title's own motion blur, where the player has it on (the F10 menu's
+/// row), should follow the same vectors and so grow in a quick turn, up to its
+/// own limit (`motion_blur_limit`). Nobody has looked at that.
+///
 /// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
 /// `apps/larp/src/hooks.rs`, which credits SASKOMANDO (SAS CNF LARP
 /// LAUNCHER 1.4.2, GPL-3.0, 3c3ed03; larpcity/larp #3362).
