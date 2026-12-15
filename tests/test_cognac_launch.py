@@ -156,7 +156,7 @@ class AnExistingSettingsFile(Case):
                 self.assertEqual(found["appended"], [], "nothing is added to the profile's options file")
                 self.assertTrue(found["options"].startswith("; Cognac Metro."))
                 for variable in features.EXPERIMENTAL_ENV + (features.SAFE_ENV, "COGNAC_CITY_DETAIL"):
-                    self.assertNotIn(variable, found["env"])
+                    self.assertEqual(found["env"].get(variable), "0" if variable == "COGNAC_MFG_UNLOCKER" else None, variable)
         for root, _extra in cases.values():
             with open(os.path.join(root, "cognac-settings.json"), encoding="utf-8") as f:
                 self.assertEqual(f.read(), OWNER_FILE, "a start writes nothing into the settings file")
@@ -234,7 +234,8 @@ class TheTableAndTheScriptAgree(Case):
         self.assertLess(on["options"].index("async_compute_enabled = off"), on["options"].index("async_compute_enabled = on"),
                         "the appended line is the last one: it wins over the profile's")
         bare = found["everything on, nothing declared"]
-        self.assertEqual({key for key in bare["env"] if key in features.EXPERIMENTAL_ENV}, set())
+        self.assertEqual({key: bare["env"][key] for key in bare["env"] if key in features.EXPERIMENTAL_ENV},
+                         {"COGNAC_MFG_UNLOCKER": "0"}, "every start says the unlocker's word")
         self.assertEqual(bare["env"]["COGNAC_FRAME_GENERATION"], "off")
         self.assertIn("shadow_soft_shadows = low", bare["appended"], "an existing option of the title needs no feature")
         no_library = found["everything on, declared, no library"]
@@ -263,8 +264,8 @@ class TheTableAndTheScriptAgree(Case):
             with self.subTest(case=name):
                 self.assertEqual((found["code"], found["started"]), (0, True), found["err"] or found["out"])
                 self.assertEqual(found["env"].get("COGNAC_SAFE_MODE"), "1")
-                for variable in features.EXPERIMENTAL_ENV:
-                    self.assertNotIn(variable, found["env"])
+                self.assertEqual({variable: found["env"].get(variable, "") for variable in features.EXPERIMENTAL_ENV},
+                                 features.SAFE_VALUES, "nothing of them, and the unlocker told 0")
                 for option in ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "pipeline_prewarm", "layer_mips_off_thread"):
                     if name != "the launcher's":        # the variables alone cannot keep a line of the file out
                         self.assertNotIn(option, " ".join(found["appended"]))
@@ -461,8 +462,8 @@ class ThroughTheLauncher(Case):
         found = fixtures.run_start(safe["argv"], root, self.game)
         self.assertEqual((found["code"], found["started"]), (0, True), found["err"] or found["out"])
         self.assertEqual(found["env"]["COGNAC_SAFE_MODE"], "1")
-        for variable in features.EXPERIMENTAL_ENV:
-            self.assertNotIn(variable, found["env"])
+        self.assertEqual({variable: found["env"].get(variable, "") for variable in features.EXPERIMENTAL_ENV},
+                         features.SAFE_VALUES)
         self.assertEqual(found["env"]["COGNAC_REFLEX"], "on")
         # The experimental rows that are lines of the title's options file are left out too (the title's async
         # compute, the streamed textures made early, the console's pace of textures); what is not experimental is

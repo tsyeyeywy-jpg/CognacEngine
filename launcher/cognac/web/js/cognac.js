@@ -124,7 +124,7 @@ export async function notices(el,api,ui,go) {
 
 /** «Безопасный запуск»: one start with the experimental features off (COGNAC_SAFE_MODE=1); nothing is written. */
 export async function safeStart(api,ui) {
-  if(!await ui.confirm({title:"Безопасный запуск?",text:"Игра запустится один раз без экспериментальных функций (Frame Warp, Neural Rendering, асинхронный compute, новые строки картинки), а вместо профиля Metro+ — с Metro. Сохранённые настройки, кэши и сохранения не изменятся.",confirmLabel:"Запустить"}))return;
+  if(!await ui.confirm({title:"Безопасный запуск?",text:"Игра запустится один раз без экспериментальных функций (Frame Warp, Neural Rendering, MFG-Unlocker, асинхронный compute, новые строки картинки), а вместо профиля Metro+ — с Metro. Сохранённые настройки, кэши и сохранения не изменятся.",confirmLabel:"Запустить"}))return;
   const answer=await api.post("/api/runner/play",{safe:true});
   if(answer&&answer.preview)await ui.modal({title:"Режим просмотра: команда безопасного запуска",
     body:ui.h("pre",{class:"mono selectable"},(answer.would_run||[]).join(" ")),actions:[{label:"Закрыть",kind:"primary",value:true}]}).open();

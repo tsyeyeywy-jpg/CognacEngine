@@ -285,8 +285,9 @@ class WhatARuntimeDeclares(Case):
             self.assertEqual(found["values"][key], row["default"], f"{key} is off by default")
             self.assertTrue(row["restart"])
         self.assertEqual([row["key"] for row in found["optional"] if row["experimental"]],
-                         ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm",
-                          "frame_warp", "frame_warp_deg", "neural", "async_compute", "layer_mips_off_thread"])
+                         ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "mfg_unlocker",
+                          "pipeline_prewarm", "frame_warp", "frame_warp_deg", "neural", "async_compute",
+                          "layer_mips_off_thread"])
         self.assertEqual(found["experimental_on"], [])
         for patch in ({"frame_warp": "1"}, {"neural": "1"}, {"reflex": "on"}, {"fg": "4x"}, {"weather": "rain"},
                       {"upscaler_sharpener": "rcas"}, {"async_compute": "1"}, {"layer_mips_off_thread": "on"}):
@@ -477,6 +478,23 @@ class BeforeAndAfterAStart(Case):
         self.assertIsNone(runtimes.safe_offer(ctx))
 
 
+    def test_a_failed_start_with_only_the_unlocker_on_offers_the_safe_one(self):
+        # MFG-Unlocker is third-party code in the game's process: the first thing to turn off when a start fails.
+        root = self.package(settings=dict(OWNER, fg="2x", fg_gen="dlss", mfg_unlocker="1"), declared=EVERY,
+                            files=LIBRARIES + ("mfg\\MFGUnlocker.dll",))
+        ctx = self.ctx_for(root, pc="rtx3060")
+        plan = runtimes.launch_plan(ctx)
+        self.assertEqual((plan["describe"]["experimental"], plan["expected"]["env"]["COGNAC_MFG_UNLOCKER"]),
+                         (["mfg_unlocker"], "1"))
+        snap = {"busy": False, "kind": "play", "settled": True, "tone": "bad", "verdict": "crashed", "stop": None,
+                "ended_at": 100.0, "verdict_text": "Игра завершилась с ошибкой", "describe": plan["describe"]}
+        ctx.modules["runner"] = type("Runner", (), {"SUP": type("Sup", (), {"snapshot": staticmethod(lambda: dict(snap))})})
+        self.assertIn("MFG-Unlocker", runtimes.safe_offer(ctx)["features"][0])
+        safe = runtimes.launch_plan(ctx, safe=True)
+        self.assertEqual((safe["describe"]["experimental"], safe["expected"]["env"]["COGNAC_MFG_UNLOCKER"]), ([], "0"))
+        self.assertEqual(self.on_disk(root)["mfg_unlocker"], "1", "the settings stay")
+
+
 class TheStartsCommand(Case):
     def test_always_the_profile_mode_with_a_label_and_a_safe_start(self):
         root = self.package(settings=dict(OWNER, frame_warp="1", reflex="on"), declared=EVERY,
@@ -534,7 +552,8 @@ class TheStartsCommand(Case):
         self.assertNotIn("-SafeMode", safe["argv"])
         words = safe["argv"][safe["argv"].index("-Set") + 1].split(",")
         self.assertEqual(words[0], "COGNAC_SAFE_MODE=1")
-        self.assertEqual(set(words[1:1 + len(features.EXPERIMENTAL_ENV)]), {name + "=" for name in features.EXPERIMENTAL_ENV})
+        self.assertEqual(set(words[1:1 + len(features.EXPERIMENTAL_ENV)]),
+                         {f"{name}={value}" for name, value in features.SAFE_VALUES.items()})
         self.assertNotIn("COGNAC_FRAME_WARP=1", words)
         self.assertIn("COGNAC_TEXTURE_DETAIL=1", words)
 

@@ -132,7 +132,8 @@ OPTIONAL = (
     _row("mfg_unlocker", "flag", ("0", "1"), "0", "MFG-Unlocker для DLSS Frame Generation на RTX 20/30",
          "Сторонний компонент (bin\\mfg). Он представляет видеокарту как RTX 4090, поэтому появляется вторая "
          "папка кэша пайплайнов и шейдеры собираются заново. Включайте только осознанно.",
-         "frames", env="COGNAC_MFG_UNLOCKER", needs=("mfg-unlocker",), files=("mfg\\MFGUnlocker.dll",)),
+         "frames", env="COGNAC_MFG_UNLOCKER", needs=("mfg-unlocker",), files=("mfg\\MFGUnlocker.dll",),
+         experimental=True),
     _row("pipeline_prewarm", "line", ("off", "512", "1024", "2048"), "off", "Прогрев пайплайнов в простое",
          "Пока игра не ждёт пайплайнов, рантайм заранее собирает те, что ещё не рисовались (число — сколько "
          "держать готовыми): меньше пауз при первом появлении объектов. Переключается в F10.",
@@ -168,7 +169,7 @@ OPTIONAL = (
          "experimental", option="layer_mips_off_thread", needs=("mips-off-thread",), experimental=True),
     # ---------------------------------------------------------------- the game's world
     _row("weather_fix", "flag", ("0", "1"), "0", "Исправление застрявшей погоды",
-         "Экспериментальная правка рантайма: снимает истёкшие удержания погоды и ставит сезон пройденной "
+         "Правка рантайма: снимает истёкшие удержания погоды и ставит сезон пройденной "
          "главы. Погода меняется по расписанию игры. Только для сборки игры 1.0.2.1.",
          "world", env="COGNAC_WEATHER_FIX", needs=("weather-fix", "rain-fix")),
     _row("game_clock", "line", ("off", "on"), "off", "Часы игрового времени",
@@ -186,6 +187,9 @@ REQUIRED = tuple(row["key"] for row in OPTIONAL if row["required"])
 NEW_KEYS = tuple(key for key in KEYS if key not in REQUIRED)
 EXPERIMENTAL = tuple(row["key"] for row in OPTIONAL if row["experimental"])
 EXPERIMENTAL_ENV = tuple(ROWS[key]["env"] for key in EXPERIMENTAL if ROWS[key]["env"])
+# What a safe start leaves of each of those variables: nothing (""), but for the unlocker the word 0. Without the
+# variable the runtime takes an unlocker it finds under bin\mfg by itself, or the one its F10 menu's file names.
+SAFE_VALUES = {name: {"COGNAC_MFG_UNLOCKER": "0"}.get(name, "") for name in EXPERIMENTAL_ENV}
 # The experimental features themselves (not their own settings, as Frame Warp's reach): what a safe start turns off
 # and what a failed start is asked about.
 EXPERIMENTAL_MAIN = tuple(row["key"] for row in OPTIONAL if row["experimental"] and not row["with_key"])
@@ -689,8 +693,10 @@ def predict(settings: dict, declared, safe: bool = False, root: str | None = Non
     decided.update(pairs)
     env.update(decided)
     if safe:
-        for name in EXPERIMENTAL_ENV:                   # taken away after everything else
+        for name, value in SAFE_VALUES.items():         # after everything else
             env.pop(name, None)
+            if value:
+                env[name] = value
     upscaled = settings.get("upscaler", "off") != "off"
     return {"env": env, "options": lines, "preset": preset_file(settings), "profile": settings.get("profile"),
             "arguments": arguments(settings),
@@ -725,6 +731,11 @@ def script_same(text: str | None) -> bool:
 def script_safe(text: str | None) -> bool:
     """Whether a package's bin\\launch.ps1 has the -SafeMode switch (a safe start done by the script itself)."""
     return bool(text) and re.search(r"\[switch\]\s*\$SafeMode\b", text) is not None
+
+
+def script_experimental(text: str | None) -> set:
+    """The settings keys a package's bin\\launch.ps1 counts as experimental: what its -SafeMode leaves out."""
+    return set(re.findall(r"@\{\s*key\s*=\s*'([a-z_]+)'[^\n]*\bexperimental\s*=\s*'1'", text or ""))
 
 
 def script_allowed(text: str | None) -> dict:
@@ -781,7 +792,7 @@ def experimental_on(predicted: dict) -> list[str]:
         if row["kind"] == "line":
             passed = lines.get(row["option"], preset.get(key, row["default"])) != row["default"]
         else:
-            passed = bool(row["env"]) and row["env"] in env
+            passed = bool(row["env"]) and env.get(row["env"], "0") != "0"      # (every start says COGNAC_MFG_UNLOCKER)
         if passed:
             out.append(key)
     return out
@@ -798,7 +809,7 @@ def set_words(settings: dict, declared, script_text: str | None = None, safe: bo
     """(["NAME=VALUE", ...], notes) the launcher hands to bin\\launch.ps1 as -Set for one start (never written
     anywhere; an empty value takes the variable away; -Set is applied after the settings file, user.env and
     user.ps1, so it wins). Normally nothing: the script reads the settings file itself. It carries
-    - a safe start: COGNAC_SAFE_MODE=1 and every experimental variable taken away;
+    - a safe start: COGNAC_SAFE_MODE=1 and every experimental variable taken away (the unlocker told 0);
     - the OPTIONAL variables a script of before the table does not handle, so that a newer launcher's settings still
       reach an older package's runtime (option lines cannot travel this way: such a script is said not to take them);
     - COGNAC_CITY_DETAIL taken away where an older script forces it for the metro profile while `detail` is off."""
@@ -808,9 +819,13 @@ def set_words(settings: dict, declared, script_text: str | None = None, safe: bo
     words = []
     if safe:
         # A script with -SafeMode leaves the experimental rows out itself (their option lines too) and is given
-        # that switch (script_safe); an older one is handed the variables: it writes no option line anyway.
+        # that switch (script_safe), and the variable of a row its own table does not count among them (Cognac
+        # Next's); an older one is handed them all: it writes no option line anyway.
+        itself = script_experimental(script_text) if script_safe(script_text) else set()
+        words = [f"{row['env']}={SAFE_VALUES[row['env']]}" for row in OPTIONAL
+                 if row["env"] in SAFE_VALUES and row["key"] not in itself]
         if not script_safe(script_text):
-            words = [f"{SAFE_ENV}=1"] + [f"{env}=" for env in EXPERIMENTAL_ENV]
+            words.insert(0, f"{SAFE_ENV}=1")
         notes = notes + ["Безопасный запуск: экспериментальные функции выключены на этот запуск, настройки не изменены."]
     for env, value in pairs:
         row = by_env.get(env)

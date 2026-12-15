@@ -167,11 +167,15 @@ class TheTable(unittest.TestCase):
         self.assertEqual(features.defaults()["fg"], "off")
         self.assertEqual(features.REQUIRED, ("fg",))
         self.assertEqual(features.EXPERIMENTAL_MAIN,
-                         ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "pipeline_prewarm",
-                          "frame_warp", "neural", "async_compute", "layer_mips_off_thread"))
-        self.assertEqual(features.EXPERIMENTAL_ENV, ("COGNAC_FAST_SHADERS", "COGNAC_FRAME_WARP", "COGNAC_FRAME_WARP_MAX_DEG",
-                                                     "COGNAC_NEURAL_RENDERING", "COGNAC_ASYNC_COMPUTE"),
+                         ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "mfg_unlocker",
+                          "pipeline_prewarm", "frame_warp", "neural", "async_compute", "layer_mips_off_thread"))
+        self.assertEqual(features.EXPERIMENTAL_ENV, ("COGNAC_FAST_SHADERS", "COGNAC_MFG_UNLOCKER", "COGNAC_FRAME_WARP",
+                                                     "COGNAC_FRAME_WARP_MAX_DEG", "COGNAC_NEURAL_RENDERING",
+                                                     "COGNAC_ASYNC_COMPUTE"),
                          "a row that is a line of the options file has no variable to take away")
+        self.assertEqual({name for name, value in features.SAFE_VALUES.items() if value}, {"COGNAC_MFG_UNLOCKER"},
+                         "the runtime takes an unlocker by itself while its variable is not there: it is told 0")
+        self.assertNotIn("спериментальн", features.ROWS["weather_fix"]["hint"], "its row is not marked so")
         # Every new row of Metro+ is experimental but its filter: RCAS is a sharpening filter like the other one.
         self.assertEqual(set(features.PROFILE_EXTRAS["metro-plus"]) - set(features.EXPERIMENTAL), {"upscaler_sharpener"})
         self.assertNotIn("layer_mips_off_thread", features.PROFILE_EXTRAS["metro-plus"], "not part of Metro+")
@@ -198,8 +202,9 @@ class TheTable(unittest.TestCase):
         self.assertNotIn("COGNAC_CITY_DETAIL", found["env"], "no profile turns the City Detail filter on any more")
         self.assertEqual((found["preset"], found["output"], found["render"]), ("settings-metro.ini", "2560x1440", "1712x960"))
         self.assertEqual(found["arguments"], ["--console", "series-s", "--", "-skipToIIS"])
+        self.assertEqual(features.experimental_on(found), [])
         for name in features.EXPERIMENTAL_ENV + (features.SAFE_ENV,):
-            self.assertNotIn(name, found["env"])
+            self.assertIn(found["env"].get(name), (None, "0"), name)
 
     def test_the_render_size(self):
         self.assertEqual(features.render_size("2560x1440", "0.667"), "1712x960")
@@ -544,8 +549,7 @@ class SafeStart(unittest.TestCase):
         self.assertIn(("picture", "layer_mips_off_thread = on"), usual["options"])
         safe = features.predict(asked, EVERY, safe=True)
         env = safe["env"]
-        for name in features.EXPERIMENTAL_ENV:
-            self.assertNotIn(name, env)
+        self.assertEqual({name: env.get(name, "") for name in features.EXPERIMENTAL_ENV}, features.SAFE_VALUES)
         self.assertEqual(env[features.SAFE_ENV], "1")
         self.assertEqual((env["COGNAC_REFLEX"], env["COGNAC_FRAME_GENERATION"]), ("on", "2x"), "the rest is as chosen")
         self.assertEqual(safe["options"], [], "the experimental rows' own option lines are left out too")
@@ -564,9 +568,32 @@ class SafeStart(unittest.TestCase):
         self.assertFalse(features.script_safe("param([switch]$SeriesS)"))
         old_script = features.set_words(asked, EVERY, None, safe=True)[0]
         self.assertEqual(old_script[0], "COGNAC_SAFE_MODE=1")
-        self.assertEqual(set(old_script[1:1 + len(features.EXPERIMENTAL_ENV)]), {name + "=" for name in features.EXPERIMENTAL_ENV})
+        self.assertEqual(set(old_script[1:1 + len(features.EXPERIMENTAL_ENV)]),
+                         {f"{name}={value}" for name, value in features.SAFE_VALUES.items()})
         self.assertIn("COGNAC_REFLEX=on", old_script)
         self.assertEqual(asked["frame_warp"], "1", "the settings given are not changed")
+
+    def test_the_third_party_unlocker_is_off_in_a_safe_start_in_words(self):
+        # It is third-party code in the game's process. The runtime loads one it finds under bin\\mfg by itself while
+        # COGNAC_MFG_UNLOCKER is not set, and its F10 menu's file may hold it on: a safe start says 0.
+        asked = dict(OWNER, fg="2x", fg_gen="dlss", mfg_unlocker="1")
+        usual = features.predict(asked, EVERY)
+        self.assertEqual((usual["env"]["COGNAC_MFG_UNLOCKER"], features.experimental_on(usual)), ("1", ["mfg_unlocker"]))
+        safe = features.predict(asked, EVERY, safe=True)
+        self.assertEqual((safe["env"]["COGNAC_MFG_UNLOCKER"], features.experimental_on(safe)), ("0", []))
+        off = features.predict(dict(asked, mfg_unlocker="0"), EVERY)
+        self.assertEqual((off["env"]["COGNAC_MFG_UNLOCKER"], features.experimental_on(off)), ("0", []),
+                         "every start says it, and 0 is not an experiment")
+        with open(os.path.join(PACKAGE, "bin", "launch.ps1"), encoding="utf-8") as f:
+            script = f.read()
+        self.assertIn("mfg_unlocker", features.script_experimental(script))
+        # A script that has -SafeMode and does not count the unlocker among its experimental rows (Cognac Next's, or a
+        # package of before): the word comes from the launcher.
+        own = script.replace("files = 'mfg\\MFGUnlocker.dll'; profiles = ''; soft = ''; experimental = '1'",
+                             "files = 'mfg\\MFGUnlocker.dll'; profiles = ''; soft = ''; experimental = '0'")
+        self.assertNotEqual(own, script)
+        self.assertEqual(features.set_words(asked, EVERY, own, safe=True)[0], ["COGNAC_MFG_UNLOCKER=0"])
+        self.assertEqual(features.set_words(asked, EVERY, script, safe=True)[0], [])
 
     def test_a_safe_start_takes_metro_for_metro_plus(self):
         # The options file of Metro+ turns the experimental rows on by itself: leaving the appended lines out is not enough.

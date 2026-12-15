@@ -8,7 +8,8 @@
 # logs\play.log and logs\frames.csv are copied to logs\runs\<start time>_<NAME>\ with run.txt (the exe's SHA-256,
 # the switches set here, start and end), so the next start does not overwrite them. Without one the name is "play".
 # -SafeMode: a safe start. The experimental features (the rows marked experimental in the table below: Frame Warp,
-# Neural Rendering, the title's async compute, streamed textures made early, the new picture rows) are off for this
+# Neural Rendering, the title's async compute, streamed textures made early, the new picture rows, the third-party
+# MFG-Unlocker, which is told 0 in words: the runtime takes one it finds under bin\mfg by itself) are off for this
 # start only, whatever cognac-settings.json, user.env, user.ps1 or -Set say, the profile metro-plus is metro, and
 # COGNAC_SAFE_MODE=1 is set; nothing is written.
 # -ProfileOnce NAME: with -CognacMode, another profile of cognac-settings.json for this start only; the file stays.
@@ -118,7 +119,7 @@ $featureRows = @(
     @{ key = 'reflex'; kind = 'choice'; env = 'COGNAC_REFLEX'; option = ''; lines = ''; section = 'picture'; values = 'preset|off|on|boost'; default = 'preset'; emit = 'on'; needs = 'reflex'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'fg'; kind = 'choice'; env = 'COGNAC_FRAME_GENERATION'; option = ''; lines = ''; section = 'picture'; values = 'off|2x|3x|4x|5x|6x'; default = 'off'; emit = 'always'; needs = ''; valueNeeds = '3x=fg-3x|4x=fg-4x|5x=fg-5x|6x=fg-6x'; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'fg_gen'; kind = 'choice'; env = 'COGNAC_FRAME_GENERATOR'; option = ''; lines = ''; section = 'picture'; values = 'auto|fsr|dlss|mvfg'; default = 'auto'; emit = 'always'; needs = ''; valueNeeds = 'dlss=fg-dlss|mvfg=fg-mvfg'; with = 'fg'; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'mfg_unlocker'; kind = 'flag'; env = 'COGNAC_MFG_UNLOCKER'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'mfg-unlocker'; valueNeeds = ''; with = ''; files = 'mfg\MFGUnlocker.dll'; profiles = ''; soft = ''; experimental = '0' }
+    @{ key = 'mfg_unlocker'; kind = 'flag'; env = 'COGNAC_MFG_UNLOCKER'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'mfg-unlocker'; valueNeeds = ''; with = ''; files = 'mfg\MFGUnlocker.dll'; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'pipeline_prewarm'; kind = 'line'; env = ''; option = 'pipeline_prewarm'; lines = ''; section = 'picture'; values = 'off|512|1024|2048'; default = 'off'; emit = 'on'; needs = 'pipeline-prewarm'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'frame_warp'; kind = 'flag'; env = 'COGNAC_FRAME_WARP'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'frame-warp'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'frame_warp_deg'; kind = 'choice'; env = 'COGNAC_FRAME_WARP_MAX_DEG'; option = ''; lines = ''; section = 'picture'; values = '1.0|1.1|1.2|1.3|1.4|1.5|1.6|1.7|1.8|1.9|2.0|2.1|2.2|2.3|2.4|2.5|2.6|2.7|2.8|2.9|3.0|3.1|3.2|3.3|3.4|3.5|3.6|3.7|3.8|3.9|4.0'; default = '1.9'; emit = 'always'; needs = 'frame-warp'; valueNeeds = ''; with = 'frame_warp'; files = ''; profiles = ''; soft = ''; experimental = '1' }
@@ -221,7 +222,9 @@ try {
     if ($SafeMode) {
         # After everything else, so that nothing turns an experimental feature back on for this start.
         # (An experimental row that is a line of the options file has no variable: it is left out below.)
-        $safeSwitches = @($featureRows | Where-Object { $_.experimental -eq '1' -and $_.env } | ForEach-Object { "$($_.env)=" })
+        # (MFG-Unlocker is told 0: without the variable the runtime takes one it finds under bin\mfg by itself.)
+        $safeSwitches = @($featureRows | Where-Object { $_.experimental -eq '1' -and $_.env } | ForEach-Object {
+            "$($_.env)=$(if ($_.env -ceq 'COGNAC_MFG_UNLOCKER') { '0' })" })
         $safeSwitches += 'COGNAC_SAFE_MODE=1'
     }
     if ($CognacMode) {

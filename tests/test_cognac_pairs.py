@@ -231,8 +231,7 @@ class TheReleasedPackage(Case):
         self.assertNotIn("-SafeMode", plan["argv"])
         safe = self.started(plan, root)
         self.assertEqual(safe["env"]["COGNAC_SAFE_MODE"], "1")
-        for name in features.EXPERIMENTAL_ENV:
-            self.assertNotIn(name, safe["env"])
+        self.assertEqual({name: safe["env"].get(name, "") for name in features.EXPERIMENTAL_ENV}, features.SAFE_VALUES)
         self.assertEqual(safe["env"]["COGNAC_RESOLUTION"], "2560x1440")
         self.assertIn(b"label    cognac-safe", safe["session"]["run.txt"])
         self.assertEqual(self.on_disk(root), before, "a safe start writes nothing")
@@ -294,7 +293,8 @@ class CognacNext(Case):
         self.assertEqual(plan["describe"]["experimental"], ["async_compute"])
         found = self.started(plan, root)
         env = found["env"]
-        self.assertEqual({key: env.get(key) for key in REFERENCE}, REFERENCE, "its settings file is the owner's 2K mode")
+        self.assertEqual({key: env.get(key) for key in REFERENCE}, dict(REFERENCE, COGNAC_SHARPENING="1"),
+                         "its settings file is the owner's 2K mode, with RCAS at 1 for NIS at 0.4")
         self.assertEqual((env["COGNAC_ASYNC_COMPUTE"], env["COGNAC_REFLEX"]), ("1", "on"))
         self.assertTrue(features.script_safe(runtimes._ve_script(root)))
         safe = runtimes.launch_plan(ctx, safe=True)
@@ -302,6 +302,7 @@ class CognacNext(Case):
         quiet = self.started(safe, root)
         self.assertEqual(quiet["env"]["COGNAC_SAFE_MODE"], "1")
         self.assertNotIn("COGNAC_ASYNC_COMPUTE", quiet["env"])
+        self.assertEqual(quiet["env"]["COGNAC_MFG_UNLOCKER"], "0", "its own table does not count it: the launcher says it")
         self.assertEqual(quiet["env"]["COGNAC_REFLEX"], "on")
         check = tuning.launch_check(ctx)
         self.assertEqual(check["problems"], [])
