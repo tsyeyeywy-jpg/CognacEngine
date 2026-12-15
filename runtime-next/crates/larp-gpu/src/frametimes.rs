@@ -5,13 +5,13 @@
 //! the switch.
 //!
 //! Ported from the Cognac runtime (`runtime-src/crates/larp-gpu/src/frametimes.rs`
-//! with the column its commit 4cb042f added, GPL-3.0-or-later): the same
-//! file, the same columns in the same order with the same meaning, so that
+//! with the columns its commits 4cb042f and 3c9ce2e added, GPL-3.0-or-later):
+//! the same file, the same columns in the same order with the same meaning, so that
 //! `tools/analyze_frames.py`, `compare_ab.py` and `release_gate.py` read the
 //! sessions of either runtime and lay them beside each other.
 //!
 //! ```text
-//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds,tex_send_us
+//! frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,title_commit_kb,title_heap_kb,first_binds,tex_send_us,heap_pass_us
 //! ```
 //!
 //! - `frame`: the title's frame the present ended ([`crate::frame::current`]);
@@ -73,7 +73,13 @@
 //!   sends at the start of a submission, ahead of its clock of "preparing";
 //!   here the send is inside that clock, so it is taken out of `prep_us`:
 //!   the two columns mean the same in both files, and their sum is the frame
-//!   line's "preparing".
+//!   line's "preparing";
+//! - `heap_pass_us`: what a recording thread spent since the present before
+//!   bringing the buffer views that shaders pick from the heap by an index up
+//!   to date (`crate::draw` `heap_buffers`, once a frame): the other recording
+//!   threads that need them wait for it. Nearly nothing as a rule; large where
+//!   the title replaced very many views or buffers at once (a quick turn, a
+//!   zoom, the entry into the world).
 //!
 //! So a long frame names what stood in it: a pipeline wait, the layer's own
 //! preparing, the card, a translation, the present, memory paged in; with
@@ -120,6 +126,14 @@ static FIRST_BINDS: AtomicU64 = AtomicU64::new(0);
 static TEXTURE_SEND_US: AtomicU64 = AtomicU64::new(0);
 /// Microseconds title threads slept in fence waits ([`title_sleeps`]).
 static TITLE_WAIT_US: AtomicU64 = AtomicU64::new(0);
+/// Microseconds in passes over the heap's buffer views ([`heap_pass_took`]).
+static HEAP_PASS_US: AtomicU64 = AtomicU64::new(0);
+
+/// A frame's pass over the buffer views shaders pick by index (`crate::draw`
+/// `heap_buffers`) took `us`.
+pub(crate) fn heap_pass_took(us: u64) {
+    HEAP_PASS_US.fetch_add(us, Relaxed);
+}
 
 /// The texture send of a submission (`Host::texture_send`) took `us`: told
 /// beside the submission's "preparing", which it is part of, so both come
@@ -218,6 +232,7 @@ struct Totals {
     guarded: u64,
     first_binds: u64,
     tex_send: u64,
+    heap_pass: u64,
 }
 
 impl Totals {
@@ -233,6 +248,7 @@ impl Totals {
             guarded: GUARD_FAULTS.load(Relaxed),
             first_binds: FIRST_BINDS.load(Relaxed),
             tex_send: TEXTURE_SEND_US.load(Relaxed),
+            heap_pass: HEAP_PASS_US.load(Relaxed),
         }
     }
 
@@ -249,6 +265,7 @@ impl Totals {
             guarded: self.guarded.saturating_sub(before.guarded),
             first_binds: self.first_binds.saturating_sub(before.first_binds),
             tex_send: self.tex_send.saturating_sub(before.tex_send),
+            heap_pass: self.heap_pass.saturating_sub(before.heap_pass),
         }
     }
 }
@@ -388,7 +405,7 @@ struct Line {
 /// its figure cannot part. The names and their order are the Cognac
 /// runtime's, which adds new ones at the end.
 type Column = (&'static str, fn(&Line) -> Option<u64>);
-const COLUMNS: [Column; 21] = [
+const COLUMNS: [Column; 22] = [
     ("frame", |l| Some(l.frame)),
     ("t_us", |l| Some(l.t_us)),
     ("interval_us", |l| l.interval_us.map(u64::from)),
@@ -410,6 +427,7 @@ const COLUMNS: [Column; 21] = [
     ("title_heap_kb", |_| None),
     ("first_binds", |l| Some(l.since.first_binds)),
     ("tex_send_us", |l| Some(l.since.tex_send)),
+    ("heap_pass_us", |l| Some(l.since.heap_pass)),
 ];
 
 /// The file's first line.
@@ -435,10 +453,10 @@ impl std::fmt::Display for Line {
 mod tests {
     use super::*;
 
-    /// The Cognac runtime's first line, its `HEADER` as of 4cb042f.
+    /// The Cognac runtime's first line, its `HEADER` as of 3c9ce2e.
     const COGNAC: &str = "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,\
                           translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,\
-                          title_commit_kb,title_heap_kb,first_binds,tex_send_us";
+                          title_commit_kb,title_heap_kb,first_binds,tex_send_us,heap_pass_us";
 
     fn totals() -> Totals {
         Totals {
@@ -452,6 +470,7 @@ mod tests {
             guarded: 37,
             first_binds: 14,
             tex_send: 6_400,
+            heap_pass: 310,
         }
     }
 
@@ -495,9 +514,10 @@ mod tests {
                 ("title_heap_kb", ""),
                 ("first_binds", "14"),
                 ("tex_send_us", "6400"),
+                ("heap_pass_us", "310"),
             ]
         );
-        assert_eq!(text.split(',').count(), 21);
+        assert_eq!(text.split(',').count(), 22);
     }
 
     #[test]
@@ -526,7 +546,7 @@ mod tests {
         log.header().unwrap();
         let first = Sample { frame: 7, at: start, interval_us: None, of: of(), totals: totals() };
         log.sample(&first).unwrap();
-        let later = Totals { dropped: 5, faults: 1_300, title_wait: 30_000, tex_send: 7_000, ..totals() };
+        let later = Totals { dropped: 5, faults: 1_300, title_wait: 30_000, tex_send: 7_000, heap_pass: 104_310, ..totals() };
         let at = start + Duration::from_micros(41_250);
         log.sample(&Sample { frame: 8, at, interval_us: Some(41_250), of: of(), totals: later }).unwrap();
         // A window made again counts from nothing: no interval, the clock goes on.
@@ -537,9 +557,9 @@ mod tests {
             text.lines().collect::<Vec<_>>(),
             [
                 COGNAC,
-                "7,0,,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,0,0",
-                "8,41250,41250,6012,390000,0,15300,12000,2,0,850,96,0,3000,0,0,,,,0,600",
-                "9,90000,,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,0,0",
+                "7,0,,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,0,0,0",
+                "8,41250,41250,6012,390000,0,15300,12000,2,0,850,96,0,3000,0,0,,,,0,600,104000",
+                "9,90000,,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,0,0,0",
             ]
         );
     }
