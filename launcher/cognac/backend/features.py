@@ -175,10 +175,15 @@ OPTIONAL = (
     _row("game_clock", "line", ("off", "on"), "off", "Часы игрового времени",
          "Показывает игровое время в панели F9. Только для сборки игры 1.0.2.1; на другой сборке — «нет данных».",
          "world", option="game_clock", needs=("game-clock",)),
-    _row("weather", "choice", ("default", "clear", "rain", "thunder", "fog", "overcast"), "default", "Погода",
-         "По умолчанию погоду выбирает игра.", "world", env="COGNAC_WEATHER", needs=("weather",)),
-    _row("time", "choice", ("default", "morning", "day", "evening", "night", "cycle"), "default", "Время суток",
-         "По умолчанию время идёт, как в игре.", "world", env="COGNAC_TIME_OF_DAY", needs=("time-of-day",)),
+    _row("weather", "line", ("default", "clear", "rain", "thunder", "fog", "overcast"), "default", "Погода",
+         "По умолчанию погоду выбирает игра. Выбранная наступает плавно, за 15 секунд, и держится, пока вы не в "
+         "миссии. Только для сборки игры 1.0.2.1; в игре пока не проверено. Переключается в F10.",
+         "world", option="weather", needs=("weather",), experimental=True),
+    _row("time", "line", ("default", "morning", "day", "evening", "night", "cycle"), "default", "Время суток",
+         "По умолчанию время идёт, как в игре. Иначе часы быстро и без скачков доходят до нужного часа и дальше "
+         "почти стоят; «Плавная смена» — сутки за 24 минуты. На время миссии игра получает своё время обратно. "
+         "Только для сборки игры 1.0.2.1; в игре пока не проверено. Переключается в F10.",
+         "world", option="time_of_day", needs=("time-of-day",), experimental=True),
 )
 ROWS = {row["key"]: row for row in OPTIONAL}
 KEYS = tuple(ROWS)

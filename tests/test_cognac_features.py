@@ -97,8 +97,8 @@ TABLE = {
     "layer_mips_off_thread": (("mips-off-thread",), "layer_mips_off_thread = …"),
     "weather_fix": (("weather-fix", "rain-fix"), "COGNAC_WEATHER_FIX"),
     "game_clock": (("game-clock",), "game_clock = …"),
-    "weather": (("weather",), "COGNAC_WEATHER"),
-    "time": (("time-of-day",), "COGNAC_TIME_OF_DAY"),
+    "weather": (("weather",), "weather = …"),
+    "time": (("time-of-day",), "time_of_day = …"),
 }
 # Where the runtime's source shows a feature (a file under runtime-src\crates, a pattern in it): the shipped
 # cognac-features.json may name only what is found.
@@ -168,7 +168,8 @@ class TheTable(unittest.TestCase):
         self.assertEqual(features.REQUIRED, ("fg",))
         self.assertEqual(features.EXPERIMENTAL_MAIN,
                          ("dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "mfg_unlocker",
-                          "pipeline_prewarm", "frame_warp", "neural", "async_compute", "layer_mips_off_thread"))
+                          "pipeline_prewarm", "frame_warp", "neural", "async_compute", "layer_mips_off_thread", "weather",
+                          "time"))
         self.assertEqual(features.EXPERIMENTAL_ENV, ("COGNAC_FAST_SHADERS", "COGNAC_MFG_UNLOCKER", "COGNAC_FRAME_WARP",
                                                      "COGNAC_FRAME_WARP_MAX_DEG", "COGNAC_NEURAL_RENDERING",
                                                      "COGNAC_ASYNC_COMPUTE"),

@@ -1,0 +1,3 @@
+# Text whose tests and readers want one line ending in every checkout.
+launcher/cognac/web/**/*.svg text eol=lf
+tests/fixtures/**/*.json text eol=lf

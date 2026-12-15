@@ -287,7 +287,7 @@ class WhatARuntimeDeclares(Case):
         self.assertEqual([row["key"] for row in found["optional"] if row["experimental"]],
                          ["dlss_reactive_mask", "anisotropy_all", "texture_pace", "fast_shaders", "mfg_unlocker",
                           "pipeline_prewarm", "frame_warp", "frame_warp_deg", "neural", "async_compute",
-                          "layer_mips_off_thread"])
+                          "layer_mips_off_thread", "weather", "time"])
         self.assertEqual(found["experimental_on"], [])
         for patch in ({"frame_warp": "1"}, {"neural": "1"}, {"reflex": "on"}, {"fg": "4x"}, {"weather": "rain"},
                       {"upscaler_sharpener": "rcas"}, {"async_compute": "1"}, {"layer_mips_off_thread": "on"}):

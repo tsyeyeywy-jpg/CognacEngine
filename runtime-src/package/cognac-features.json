@@ -17,6 +17,8 @@
     "reflex",
     "sharpener-rcas",
     "texture-pace",
+    "time-of-day",
+    "weather",
     "weather-fix"
   ]
 }

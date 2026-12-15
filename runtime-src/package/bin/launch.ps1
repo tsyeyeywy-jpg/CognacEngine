@@ -128,8 +128,8 @@ $featureRows = @(
     @{ key = 'layer_mips_off_thread'; kind = 'line'; env = ''; option = 'layer_mips_off_thread'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'mips-off-thread'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
     @{ key = 'weather_fix'; kind = 'flag'; env = 'COGNAC_WEATHER_FIX'; option = ''; lines = ''; section = 'picture'; values = '0|1'; default = '0'; emit = 'on'; needs = 'weather-fix|rain-fix'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
     @{ key = 'game_clock'; kind = 'line'; env = ''; option = 'game_clock'; lines = ''; section = 'picture'; values = 'off|on'; default = 'off'; emit = 'on'; needs = 'game-clock'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'weather'; kind = 'choice'; env = 'COGNAC_WEATHER'; option = ''; lines = ''; section = 'picture'; values = 'default|clear|rain|thunder|fog|overcast'; default = 'default'; emit = 'on'; needs = 'weather'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
-    @{ key = 'time'; kind = 'choice'; env = 'COGNAC_TIME_OF_DAY'; option = ''; lines = ''; section = 'picture'; values = 'default|morning|day|evening|night|cycle'; default = 'default'; emit = 'on'; needs = 'time-of-day'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '0' }
+    @{ key = 'weather'; kind = 'line'; env = ''; option = 'weather'; lines = ''; section = 'picture'; values = 'default|clear|rain|thunder|fog|overcast'; default = 'default'; emit = 'on'; needs = 'weather'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
+    @{ key = 'time'; kind = 'line'; env = ''; option = 'time_of_day'; lines = ''; section = 'picture'; values = 'default|morning|day|evening|night|cycle'; default = 'default'; emit = 'on'; needs = 'time-of-day'; valueNeeds = ''; with = ''; files = ''; profiles = ''; soft = ''; experimental = '1' }
 )
 # <<< cognac-features
 $declared = @()
