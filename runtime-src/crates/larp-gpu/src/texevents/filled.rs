@@ -360,6 +360,7 @@ mod tests {
             sent: AtomicU64::new(0),
             queued: Default::default(),
             left: AtomicBool::new(false),
+            lacking: AtomicBool::new(false),
             entries: Default::default(),
             rest: SHADER_READ,
             refilled: AtomicU64::new(0),
