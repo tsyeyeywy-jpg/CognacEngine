@@ -89,7 +89,19 @@ const PRESSED_SHIFT: u32 = 16;
 /// The held half of [`MOUSE_BUTTONS`].
 const HELD: u32 = (1 << PRESSED_SHIFT) - 1;
 static CAPTURED: AtomicBool = AtomicBool::new(false);
+/// The window the mouse's raw input belongs to: registered for it, or, while
+/// its reports come to a thread of their own ([`reports`]), only recorded.
 static RAW_INPUT_HWND: Mutex<usize> = Mutex::new(0);
+/// The mouse's raw input is registered for the window of [`reports`]' thread.
+/// Written only with [`RAW_INPUT_HWND`] locked, so that a game window never
+/// registers while the thread does.
+#[cfg(windows)]
+static REPORTS_ON_THREAD: AtomicBool = AtomicBool::new(false);
+/// Mouse buttons let go in the game's windows: [`reports`] tells from them that
+/// its thread should have heard the mouse by now. (Not the presses: the one
+/// that brings the game to the front is made before it is there.)
+#[cfg(windows)]
+static CLICKS: AtomicU32 = AtomicU32::new(0);
 static CAPTURE_HWND: AtomicUsize = AtomicUsize::new(0);
 #[cfg(windows)]
 static CAPTURE_STATE_LOCK: Mutex<()> = Mutex::new(());
@@ -182,6 +194,14 @@ static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MAP_OPEN_HINT: AtomicBool = AtomicBool::new(false);
 static LAST_MAP_POLL_US: AtomicU64 = AtomicU64::new(0);
 const MAP_HINT_MAX_AGE_US: u64 = 50_000;
+
+/// Whether the last poll found the world map open, while that is fresh.
+#[cfg(windows)]
+fn map_hint() -> Option<bool> {
+    let last = LAST_MAP_POLL_US.load(Ordering::Acquire);
+    let fresh = last != 0 && super::now().saturating_sub(last) <= MAP_HINT_MAX_AGE_US;
+    fresh.then(|| MAP_OPEN_HINT.load(Ordering::Relaxed))
+}
 
 pub fn right_stick_mouse_active() -> bool {
     RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed)
@@ -2254,6 +2274,7 @@ enum MockOsOp {
     ShowCursor,
     Unclip,
     PostCursorSync(usize),
+    Nudge(usize),
 }
 
 #[cfg(all(windows, test))]
@@ -2430,6 +2451,7 @@ fn register_raw_mouse_inner(hwnd: usize, force_retarget: bool) -> bool {
     }
     let _ = load_config();
     let raw_hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    let on_thread;
     let outcome = {
         let mut guard = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
         let current = *guard;
@@ -2439,7 +2461,10 @@ fn register_raw_mouse_inner(hwnd: usize, force_retarget: bool) -> bool {
         if !needs_raw_input_registration(current, hwnd, force_retarget) {
             return false;
         }
-        if os_register_raw_mouse(raw_hwnd) {
+        // The reports come to a thread of their own: the window is only
+        // recorded. Registering it would take them from that thread.
+        on_thread = REPORTS_ON_THREAD.load(Ordering::Acquire);
+        if on_thread || os_register_raw_mouse(raw_hwnd) {
             *guard = hwnd;
             Ok(current)
         } else {
@@ -2447,6 +2472,14 @@ fn register_raw_mouse_inner(hwnd: usize, force_retarget: bool) -> bool {
         }
     };
     match outcome {
+        Ok(prev) if on_thread => {
+            tracing::info!(
+                from = format_args!("{prev:#x}"),
+                hwnd = format_args!("{raw_hwnd:p}"),
+                "mouse: this window has the mouse for KB+M camera control (its reports come to a thread of their own)"
+            );
+            true
+        }
         Ok(0) => {
             tracing::info!(
                 hwnd = format_args!("{raw_hwnd:p}"),
@@ -2483,6 +2516,831 @@ fn clear_raw_input_hwnd(hwnd: usize) -> bool {
         true
     } else {
         false
+    }
+}
+
+/// One relative report of the mouse while it is captured: for the stick
+/// (`mnk_pad`), the vehicle camera's auto-centre, the prompts and the direct
+/// camera. The window's thread calls it for a `WM_INPUT` of its own, the thread
+/// of [`reports`] for one of its: Windows gives each report to one of them.
+#[cfg(windows)]
+fn count_motion(dx: i32, dy: i32) {
+    RAW_DX.fetch_add(dx, Ordering::Relaxed);
+    RAW_DY.fetch_add(dy, Ordering::Relaxed);
+    if dx != 0 || dy != 0 {
+        crate::vehicle::note_mouse_motion();
+    }
+    if deliberate_motion(dx, dy) {
+        super::note_input(super::LastInput::KeyboardMouse);
+    }
+    // The direct camera's share (COGNAC_MOUSE_CAMERA=direct; nothing otherwise).
+    if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
+        crate::mousehook::add_motion(dx, dy);
+    }
+}
+
+/// The mouse's reports on a thread of their own (`COGNAC_MOUSE_RAW_THREAD`: on
+/// unless `0`, `off`, `false` or `no`; under Wine, where nobody has looked at
+/// it, only with `1`, `on`, `true` or `yes`).
+///
+/// Windows posts every report of the mouse (125 to 8000 a second) to the one
+/// window the process registered. For the title's window they wait for its
+/// message loop, which runs once a pass of the title's main loop: at 20 frames
+/// a second the motion of 50 ms comes at once. The camera asks for it on
+/// another thread of the title's (`crate::mousehook`), and nothing holds the
+/// two moments in order: when they change places, one ask finds no motion and
+/// the next twice as much, and a steady turn steps with every frame on time.
+/// Here a window nobody sees, on a thread that does nothing else, takes each
+/// report as it is made, and an ask finds the motion up to its own moment. It
+/// also takes the reports, a message each, off the title's frame thread.
+///
+/// Nothing else changes. The window is registered as the game's is without the
+/// thread, so it hears the mouse while the game is in front and not otherwise
+/// (SDL's own raw input thread registers its hidden window the same way). A
+/// report counts while the mouse is captured, and a count turns the view as
+/// far as before. The game's window keeps the buttons, the wheel, the focus
+/// and the capture. What a report did there besides its motion, letting the
+/// mouse go on the world map and in the F10 menu and taking it back
+/// afterwards, a message of this thread's asks it for ([`NUDGE`]).
+///
+/// The mouse goes back to the messages of the game's window by itself
+/// ([`Back`]): when another component registers it, when buttons are used in
+/// that window and the thread hears nothing, and when the thread ends. A mod
+/// that reads the mouse's `WM_INPUT` from the game's window finds none while
+/// the thread has it, and wants `COGNAC_MOUSE_RAW_THREAD=0` (TrueKeys does, by
+/// VODKA's notes). One whose menu holds that window's messages back while it
+/// is open no longer holds the camera with them; F6 lets the mouse go.
+///
+/// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-hle/src/mouselook.rs: the thread, its window and the watch over
+/// the registration's owner.
+#[cfg(windows)]
+pub(crate) mod reports {
+    use std::ffi::OsStr;
+
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Input::RAWINPUTDEVICE;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+    use super::*;
+
+    const SWITCH: &str = "COGNAC_MOUSE_RAW_THREAD";
+    /// How often the thread looks whether it still has the mouse.
+    const CHECK_MS: u32 = 1_000;
+    /// The `wParam` of the thread's `WM_NULL` to the game's window, a message
+    /// every window ignores: the mouse moved.
+    const NUDGE: usize = 0x434f_474e;
+    /// The least time between two of them.
+    const NUDGE_US: u64 = 16_000;
+
+    /// Whether the switch asks for the thread.
+    fn wanted(value: Option<&OsStr>, wine: bool) -> bool {
+        match larp_core::switch::word_in(SWITCH, value, &["1", "on", "true", "yes", "0", "off", "false", "no"]) {
+            Some("1" | "on" | "true" | "yes") => true,
+            Some(_) => false,
+            None => !wine,
+        }
+    }
+
+    /// Starts the thread, if it is wanted, and does not wait for it: until it
+    /// has the mouse, and if it never gets it, the reports come with the
+    /// messages of the game's window as before.
+    pub(crate) fn start() {
+        if !wanted(std::env::var_os(SWITCH).as_deref(), larp_gpu::on_wine()) {
+            tracing::info!("mouse: its reports wait for the game window's messages ({SWITCH})");
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("gameinput: raw mouse".into()).spawn(|| {
+            larp_tracy::thread_name("gameinput: raw mouse");
+            run(CHECK_MS);
+        });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "mouse: no thread for its reports; they wait for the game window's messages");
+        }
+    }
+
+    /// The thread: takes the mouse, hears it, and gives it back once something
+    /// ends that.
+    fn run(check_ms: u32) {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        // The title keeps every core busy; a report has a few microseconds of
+        // work and is worth most on time.
+        // SAFETY: the calling thread's own pseudo handle.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+        let window = match hidden_window(check_ms) {
+            Ok(window) => window,
+            Err(error) => {
+                tracing::warn!(%error, "mouse: no window for its reports; they wait for the game window's messages");
+                return;
+            }
+        };
+        if take(window) {
+            tracing::info!(
+                "mouse: its reports come to a thread of their own as they are made, not with the game window's \
+                 messages ({SWITCH}=0 for those)"
+            );
+            // A panic too must not leave the mouse with a window nobody reads.
+            give_back(std::panic::catch_unwind(|| listen(window)).unwrap_or(Back::Ended));
+        } else {
+            tracing::warn!(
+                "mouse: its reports could not be registered for a thread of their own; they wait for the game \
+                 window's messages"
+            );
+        }
+        // SAFETY: this thread's own window; its timer goes with it.
+        unsafe { wm::DestroyWindow(window) };
+    }
+
+    /// A message-only window of this thread's, with a timer for the checks.
+    fn hidden_window(check_ms: u32) -> std::io::Result<HWND> {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a class of the system's, NUL-terminated; no size, no menu,
+        // no data; a window below the message-only root is never shown.
+        let window = unsafe {
+            wm::CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                wm::HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if window.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: the window made above; without a callback the timer's
+        // messages come to this thread's loop.
+        if unsafe { wm::SetTimer(window, 1, check_ms, None) } == 0 {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: as above.
+            unsafe { wm::DestroyWindow(window) };
+            return Err(error);
+        }
+        Ok(window)
+    }
+
+    /// Takes the mouse's registration for this thread's `window`, from the
+    /// game's window if that has it already: the reports made before stay with
+    /// that one, the later ones come here.
+    fn take(window: HWND) -> bool {
+        let _target = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
+        let taken = os_register_raw_mouse(window);
+        if taken {
+            REPORTS_ON_THREAD.store(true, Ordering::Release);
+        }
+        taken
+    }
+
+    /// Why the mouse goes back to the messages of the game's window.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Back {
+        /// Another component registered it, for this window (0: for none, and
+        /// the reports follow the focus).
+        Taken(usize),
+        /// Another component removed its registration.
+        Removed,
+        /// Buttons are used in the game's window and no report has come.
+        Unheard,
+        /// The thread's message loop ended.
+        Ended,
+    }
+
+    /// The thread's message loop, until something ends it.
+    fn listen(window: HWND) -> Back {
+        let mut hearing = Hearing::default();
+        let mut msg = wm::MSG::default();
+        loop {
+            // SAFETY: `msg` is ours; the messages of this thread.
+            if unsafe { wm::GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } <= 0 {
+                return Back::Ended;
+            }
+            match msg.message {
+                wm::WM_INPUT => hearing.report(msg.lParam),
+                // It comes only once no report waits.
+                wm::WM_TIMER => {
+                    if let Some(why) = hearing.check(registered().map(|all| owner(&all, window))) {
+                        return why;
+                    }
+                }
+                _ => {}
+            }
+            // SAFETY: the message as it came; the system frees the report in it.
+            unsafe { wm::DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam) };
+        }
+    }
+
+    /// What one report does.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Does {
+        /// Its motion counts.
+        count: bool,
+        /// The game's window is told that the mouse moved.
+        nudge: bool,
+    }
+
+    /// What a report does, as [`handle_window_message`] decides it for a
+    /// `WM_INPUT` of the window's own: the mouse `captured` or not; the F10
+    /// menu open or the keys and the mouse turned off (`off`); the world `map`
+    /// open or not, as far as the last poll knows ([`map_hint`]);
+    /// `COGNAC_MAP_MOUSE=wheel` (`wheel_only`: the map leaves the mouse
+    /// captured); and, not captured, the capture let go for the map or the menu
+    /// and `waiting` to be taken back.
+    fn decide(captured: bool, off: bool, map: Option<bool>, wheel_only: bool, waiting: bool) -> Does {
+        if !captured {
+            return Does { count: false, nudge: waiting };
+        }
+        // The window lets the mouse go at this motion, which counts no more.
+        let lets_go = off || (map == Some(true) && !wheel_only);
+        // No poll to ask: the window looks at the map itself.
+        let unknown = map.is_none() && !wheel_only;
+        Does { count: !lets_go, nudge: lets_go || unknown }
+    }
+
+    /// What the thread keeps from message to message.
+    #[derive(Default)]
+    struct Hearing {
+        /// A report came.
+        heard: bool,
+        /// [`CLICKS`] at the check before.
+        clicks: u32,
+        /// When the game's window was last told of motion (µs).
+        nudged: u64,
+    }
+
+    impl Hearing {
+        /// A report of the mouse, a `WM_INPUT` with `lparam`.
+        fn report(&mut self, lparam: isize) {
+            self.heard = true;
+            let does = decide(
+                is_captured(),
+                crate::settings::is_open() || !mnk_enabled(),
+                map_hint(),
+                crate::mapmouse::wheel_only(),
+                MAP_RELEASED.load(Ordering::Relaxed) || MENU_CAPTURE.load(Ordering::Relaxed) != MENU_CAP_IDLE,
+            );
+            if does.count
+                && let Some((dx, dy)) = os_raw_mouse_delta(lparam)
+            {
+                count_motion(dx, dy);
+                // The window's thread may have let the mouse go since the look
+                // above, and dropped the motion before this came on top: it
+                // must not turn up at the next capture.
+                std::sync::atomic::fence(Ordering::SeqCst);
+                if !is_captured() {
+                    RAW_DX.store(0, Ordering::Relaxed);
+                    RAW_DY.store(0, Ordering::Relaxed);
+                    crate::mousehook::clear_motion();
+                }
+            }
+            if does.nudge {
+                let now = super::super::now();
+                if self.nudged == 0 || now.saturating_sub(self.nudged) >= NUDGE_US {
+                    self.nudged = now;
+                    os_nudge(raw_input_hwnd());
+                }
+            }
+        }
+
+        /// The check once [`CHECK_MS`], with the `owner` of the mouse's
+        /// registration now (`None`: the system did not say).
+        fn check(&mut self, owner: Option<Owner>) -> Option<Back> {
+            // A button let go in the game's window is a report made with the
+            // game in front, and came here long before this check if it was
+            // there at the last one.
+            let used = std::mem::replace(&mut self.clicks, CLICKS.load(Ordering::Relaxed)) != 0;
+            match owner {
+                Some(Owner::Other(window)) => Some(Back::Taken(window)),
+                Some(Owner::Nobody) => Some(Back::Removed),
+                Some(Owner::Us) | None => (used && !self.heard).then_some(Back::Unheard),
+            }
+        }
+    }
+
+    /// Tells the game's window that the mouse moved ([`is_nudge`]).
+    fn os_nudge(hwnd: usize) {
+        if hwnd == 0 {
+            return;
+        }
+        #[cfg(test)]
+        if with_mock_os(|mock| mock.ops.push(MockOsOp::Nudge(hwnd))).is_some() {
+            return;
+        }
+        // SAFETY: a posted message with plain numbers; it fails for a window
+        // that is gone.
+        unsafe { wm::PostMessageW(hwnd as HWND, wm::WM_NULL, NUDGE, 0) };
+    }
+
+    /// Whether a window message is the thread's word that the mouse moved.
+    pub(super) fn is_nudge(message: u32, wparam: usize) -> bool {
+        message == wm::WM_NULL && wparam == NUDGE
+    }
+
+    /// Whose the process's registration for the mouse is.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Owner {
+        Us,
+        /// Another window's (0: none named, the reports follow the focus).
+        Other(usize),
+        Nobody,
+    }
+
+    /// The mouse's owner in the process's registrations, `ours` the thread's
+    /// window.
+    fn owner(registered: &[RAWINPUTDEVICE], ours: HWND) -> Owner {
+        // The mouse as `os_register_raw_mouse` names it.
+        match registered.iter().find(|d| d.usUsagePage == 0x01 && d.usUsage == 0x02) {
+            Some(d) if d.hwndTarget == ours => Owner::Us,
+            Some(d) => Owner::Other(d.hwndTarget as usize),
+            None => Owner::Nobody,
+        }
+    }
+
+    /// The process's raw input registrations (`None`: the system did not say).
+    fn registered() -> Option<Vec<RAWINPUTDEVICE>> {
+        // Far more than the two or three there are.
+        let mut all = vec![RAWINPUTDEVICE::default(); 64];
+        let mut room = all.len() as u32;
+        // SAFETY: `room` entries of the size given.
+        let got = unsafe {
+            windows_sys::Win32::UI::Input::GetRegisteredRawInputDevices(
+                all.as_mut_ptr(),
+                &mut room,
+                size_of::<RAWINPUTDEVICE>() as u32,
+            )
+        };
+        if got == u32::MAX {
+            return None;
+        }
+        all.truncate(got as usize);
+        Some(all)
+    }
+
+    /// The class of a window, which tells whose it is.
+    fn class(hwnd: usize) -> String {
+        let mut name = [0u16; 128];
+        // SAFETY: room for the length given; a window that is gone gives 0.
+        let n = unsafe { wm::GetClassNameW(hwnd as HWND, name.as_mut_ptr(), name.len() as i32) };
+        String::from_utf16_lossy(&name[..n.max(0) as usize])
+    }
+
+    /// Gives the mouse back to the messages of the game's window, if there is
+    /// one yet (else the first message of one registers it).
+    fn give_back(why: Back) {
+        let window = {
+            let mut target = RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner());
+            REPORTS_ON_THREAD.store(false, Ordering::Release);
+            let window = *target;
+            // Another component's registration that reaches this window too is
+            // left as it is; any other is taken over, once.
+            let reached = matches!(why, Back::Taken(to) if to == 0 || to == window);
+            if window != 0 && !reached && !os_register_raw_mouse(window as HWND) {
+                // Its next message, this one, tries again on its own thread.
+                *target = 0;
+                os_post_cursor_sync(window);
+            }
+            window
+        };
+        let why = match why {
+            Back::Taken(to) => format!("another component registered it for window {to:#x}, class {:?}", class(to)),
+            Back::Removed => "another component removed its registration".to_owned(),
+            Back::Unheard => "buttons were used in the game's window and no report came".to_owned(),
+            Back::Ended => "its message loop ended".to_owned(),
+        };
+        tracing::warn!(
+            window = format_args!("{window:#x}"),
+            why,
+            "mouse: the thread of its reports gives it back; they wait for the game window's messages again"
+        );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        use std::time::{Duration, Instant};
+
+        use super::super::tests::{CaptureStateReset, MockOsGuard};
+        use super::*;
+
+        /// Windows of the game's, for the mock system.
+        const GAME: usize = 0x5151;
+        const OTHER: usize = 0x6161;
+        /// The thread's.
+        const HIDDEN: usize = 0x7171;
+
+        fn lock() -> std::sync::MutexGuard<'static, ()> {
+            MOUSE_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// A message for `window`, as the title's message loop brings it.
+        fn message(window: usize, message: u32, wparam: usize) -> bool {
+            handle_window_message(window as HWND, message, wparam, 0)
+        }
+
+        /// The last poll found the map closed, and stays fresh.
+        fn map_closed() {
+            MAP_OPEN_HINT.store(false, Relaxed);
+            LAST_MAP_POLL_US.store(u64::MAX, Relaxed);
+        }
+
+        fn counted() -> (i32, i32) {
+            (RAW_DX.load(Relaxed), RAW_DY.load(Relaxed))
+        }
+
+        fn registrations() -> Vec<usize> {
+            let window = |op: &MockOsOp| match op {
+                MockOsOp::RegisterRaw(window) => Some(*window),
+                _ => None,
+            };
+            MockOsGuard::take_ops().iter().filter_map(window).collect()
+        }
+
+        fn wait_until(what: &str, done: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        #[test]
+        fn the_thread_is_on_unless_told_otherwise_and_off_under_wine() {
+            let on = |value: Option<&str>, wine| wanted(value.map(OsStr::new), wine);
+            assert!(on(None, false) && !on(None, true));
+            for word in ["0", "off", "false", "no", " OFF "] {
+                assert!(!on(Some(word), false) && !on(Some(word), true), "{word:?}");
+            }
+            for word in ["1", "on", "true", "yes", "On"] {
+                assert!(on(Some(word), false) && on(Some(word), true), "{word:?}");
+            }
+            // No answer at all.
+            for word in ["", "perhaps"] {
+                assert!(on(Some(word), false) && !on(Some(word), true), "{word:?}");
+            }
+        }
+
+        #[test]
+        fn a_report_counts_when_one_of_the_windows_own_would() {
+            const COUNTS: Does = Does { count: true, nudge: false };
+            const LETS_GO: Does = Does { count: false, nudge: true };
+            const NOTHING: Does = Does { count: false, nudge: false };
+            // Play.
+            assert_eq!(decide(true, false, Some(false), false, false), COUNTS);
+            // The F10 menu, or the keys and the mouse turned off.
+            for map in [Some(false), Some(true), None] {
+                for wheel_only in [false, true] {
+                    assert_eq!(decide(true, true, map, wheel_only, false), LETS_GO);
+                }
+            }
+            // The world map, which may leave the mouse captured.
+            assert_eq!(decide(true, false, Some(true), false, false), LETS_GO);
+            assert_eq!(decide(true, false, Some(true), true, false), COUNTS);
+            // Nobody asked for the map lately: the window looks.
+            assert_eq!(decide(true, false, None, false, false), Does { count: true, nudge: true });
+            assert_eq!(decide(true, false, None, true, false), COUNTS);
+            // Not captured: the window takes it back, or nobody wants it.
+            for (off, map) in [(false, Some(false)), (true, Some(true)), (false, None)] {
+                assert_eq!(decide(false, off, map, false, true), LETS_GO);
+                assert_eq!(decide(false, off, map, false, false), NOTHING);
+            }
+        }
+
+        #[test]
+        fn each_report_counts_once_whichever_way_it_comes() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            MockOsGuard::set_raw_mouse_delta(Some((18, -11)));
+            map_closed();
+            let mut hearing = Hearing::default();
+            hearing.report(0);
+            assert_eq!(counted(), (0, 0), "before the capture");
+            // Three still wait in the window's queue as the thread takes the
+            // mouse; four come to the thread.
+            assert!(set_capture(GAME as HWND, true));
+            for _ in 0..3 {
+                assert!(!message(GAME, wm::WM_INPUT, 0));
+            }
+            for _ in 0..4 {
+                hearing.report(0);
+            }
+            assert_eq!(counted(), (7 * 18, 7 * -11));
+            // Nothing for the window to do in play.
+            assert!(!MockOsGuard::take_ops().iter().any(|op| matches!(op, MockOsOp::Nudge(_))));
+            // An absolute report (a tablet, a remote desktop) is no motion.
+            MockOsGuard::set_raw_mouse_delta(None);
+            hearing.report(0);
+            assert_eq!(counted(), (7 * 18, 7 * -11));
+            // Let go: what was not read yet is dropped, and no more comes.
+            assert!(!set_capture(GAME as HWND, false));
+            MockOsGuard::set_raw_mouse_delta(Some((18, -11)));
+            hearing.report(0);
+            assert_eq!(counted(), (0, 0));
+        }
+
+        #[test]
+        fn the_window_lets_the_mouse_go_for_the_menu_and_takes_it_back_at_a_report() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            MockOsGuard::set_raw_mouse_delta(Some((18, -11)));
+            map_closed();
+            let mut hearing = Hearing::default();
+            // A report, and the thread's message to the window if it made one.
+            let mut report = || {
+                hearing.nudged = 0;
+                hearing.report(0);
+                let nudged = MockOsGuard::take_ops().contains(&MockOsOp::Nudge(GAME));
+                // The title never sees that message.
+                assert!(!nudged || message(GAME, wm::WM_NULL, NUDGE));
+                nudged
+            };
+            assert!(set_capture(GAME as HWND, true));
+            assert!(!report());
+            assert_eq!(counted(), (18, -11));
+
+            // The menu opened without a key in this window (from a controller).
+            crate::settings::set_menu_open_for_test(true);
+            assert!(report());
+            assert!(!mouse_captured());
+            assert_eq!((MENU_CAPTURE.load(Relaxed), counted()), (MENU_CAP_OPEN, (0, 0)));
+            // While it is open nothing takes the mouse back.
+            assert!(report());
+            assert!(!mouse_captured());
+            // It closed: the next motion does.
+            crate::settings::set_menu_open_for_test(false);
+            assert!(report());
+            assert!(mouse_captured());
+            assert_eq!((MENU_CAPTURE.load(Relaxed), counted()), (MENU_CAP_IDLE, (0, 0)));
+            assert!(!report());
+            assert_eq!(counted(), (18, -11));
+
+            // Let go for the world map, which has closed since.
+            assert!(!set_capture(GAME as HWND, false));
+            MAP_RELEASED.store(true, Relaxed);
+            assert!(report());
+            assert!(mouse_captured() && !MAP_RELEASED.load(Relaxed));
+
+            // Let go by the player (F6), or with the focus: it stays so.
+            assert!(!set_capture(GAME as HWND, false));
+            assert!(!report());
+            assert!(!mouse_captured());
+            // Any other WM_NULL is the title's.
+            assert!(!message(GAME, wm::WM_NULL, 0));
+        }
+
+        #[test]
+        fn the_window_is_told_of_motion_60_times_a_second_at_most() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            register_raw_mouse_if_unset(GAME);
+            MAP_RELEASED.store(true, Relaxed);
+            let mut hearing = Hearing::default();
+            let start = Instant::now();
+            for _ in 0..2_000 {
+                hearing.report(0);
+            }
+            let most = start.elapsed().as_micros() as u64 / NUDGE_US + 1;
+            let nudges = MockOsGuard::take_ops().iter().filter(|op| matches!(op, MockOsOp::Nudge(_))).count() as u64;
+            assert!((1..=most).contains(&nudges), "{nudges} of at most {most}");
+        }
+
+        /// The window's thread lets the mouse go while a report is being
+        /// counted on this one: its motion must not wait for the next capture.
+        #[test]
+        fn a_report_that_meets_the_release_leaves_no_motion_behind() {
+            struct Stop<'a>(&'a AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Relaxed);
+                }
+            }
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            MockOsGuard::set_raw_mouse_delta(Some((5, -7)));
+            map_closed();
+            let (done, reports) = (AtomicBool::new(false), AtomicU32::new(0));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut hearing = Hearing::default();
+                    while !done.load(Relaxed) {
+                        hearing.report(0);
+                        reports.fetch_add(1, Release);
+                    }
+                });
+                let _stop = Stop(&done);
+                let pass_two = || {
+                    let from = reports.load(Acquire);
+                    wait_until("the reports stopped", || reports.load(Acquire).wrapping_sub(from) >= 2);
+                };
+                for round in 0..200 {
+                    assert!(set_capture(GAME as HWND, true));
+                    pass_two();
+                    assert!(!set_capture(GAME as HWND, false));
+                    // The one under way at the release is over after these.
+                    pass_two();
+                    assert_eq!(counted(), (0, 0), "round {round}");
+                }
+            });
+        }
+
+        #[test]
+        fn no_window_is_registered_while_the_thread_has_the_mouse() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            assert!(take(HIDDEN as HWND));
+            assert_eq!(registrations(), [HIDDEN]);
+            // The title's window, then another that gets the focus and the
+            // capture: the mouse belongs to them, the reports do not.
+            assert!(!message(GAME, wm::WM_MOUSEMOVE, 0));
+            assert_eq!(raw_input_hwnd(), GAME);
+            assert!(!message(OTHER, wm::WM_SETFOCUS, 0));
+            assert!(set_capture(OTHER as HWND, true));
+            assert_eq!((raw_input_hwnd(), capture_hwnd()), (OTHER, OTHER));
+            assert_eq!(registrations(), []);
+            // Given back, the one in use is registered, and later ones are as
+            // they were without the thread.
+            give_back(Back::Ended);
+            assert_eq!(registrations(), [OTHER]);
+            assert!(set_capture(GAME as HWND, true));
+            assert_eq!(registrations(), [GAME]);
+
+            // The thread cannot have the mouse: nothing changes.
+            MockOsGuard::set_register_result(false);
+            assert!(!take(HIDDEN as HWND));
+            assert!(!REPORTS_ON_THREAD.load(Relaxed));
+        }
+
+        #[test]
+        fn the_mouse_goes_back_to_the_games_window_once() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            let back = |why, window: usize, registers: bool| {
+                *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = window;
+                REPORTS_ON_THREAD.store(true, Relaxed);
+                MockOsGuard::set_register_result(registers);
+                give_back(why);
+                assert!(!REPORTS_ON_THREAD.load(Relaxed));
+                (MockOsGuard::take_ops(), raw_input_hwnd())
+            };
+            for why in [Back::Taken(OTHER), Back::Removed, Back::Unheard, Back::Ended] {
+                assert_eq!(back(why, GAME, true), (vec![MockOsOp::RegisterRaw(GAME)], GAME), "{why:?}");
+                // No window of the game's yet: its first message registers it.
+                assert_eq!(back(why, 0, true), (vec![], 0), "{why:?}");
+                // Refused: the window is sent a message, and registers itself.
+                assert_eq!(
+                    back(why, GAME, false),
+                    (vec![MockOsOp::RegisterRaw(GAME), MockOsOp::PostCursorSync(GAME)], 0),
+                    "{why:?}"
+                );
+                MockOsGuard::set_register_result(true);
+                assert!(!message(GAME, wm::WM_NULL, 0));
+                assert_eq!((registrations(), raw_input_hwnd()), (vec![GAME], GAME), "{why:?}");
+            }
+            // Registered by another component so that this window hears it.
+            for to in [0, GAME] {
+                assert_eq!(back(Back::Taken(to), GAME, true), (vec![], GAME));
+            }
+        }
+
+        #[test]
+        fn the_thread_gives_the_mouse_up_when_it_lost_it_or_hears_nothing() {
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            // Nobody touches the mouse: nothing is wrong.
+            let mut deaf = Hearing::default();
+            for _ in 0..3 {
+                assert_eq!(deaf.check(Some(Owner::Us)), None);
+            }
+            // A press that brings the game to the front proves nothing. The
+            // button let go in its window does, a whole check later.
+            message(GAME, wm::WM_LBUTTONDOWN, 0);
+            assert_eq!(deaf.check(Some(Owner::Us)), None);
+            assert_eq!(deaf.check(Some(Owner::Us)), None);
+            message(GAME, wm::WM_LBUTTONUP, 0);
+            assert_eq!(deaf.check(Some(Owner::Us)), None);
+            assert_eq!(deaf.check(None), Some(Back::Unheard));
+            // One report, whatever was in it, and the thread hears.
+            let mut hearing = Hearing::default();
+            hearing.report(0);
+            for _ in 0..3 {
+                assert_eq!(hearing.check(Some(Owner::Us)), None);
+            }
+            // The system did not say whose the mouse is: asked again later.
+            assert_eq!(hearing.check(None), None);
+            assert_eq!(hearing.check(Some(Owner::Other(OTHER))), Some(Back::Taken(OTHER)));
+            assert_eq!(hearing.check(Some(Owner::Other(0))), Some(Back::Taken(0)));
+            assert_eq!(hearing.check(Some(Owner::Nobody)), Some(Back::Removed));
+        }
+
+        #[test]
+        fn the_registrations_tell_whose_the_mouse_is() {
+            let device = |usage, window: usize| RAWINPUTDEVICE {
+                usUsagePage: 1,
+                usUsage: usage,
+                dwFlags: 0,
+                hwndTarget: window as HWND,
+            };
+            let (keyboard, gamepad) = (device(6, OTHER), device(5, OTHER));
+            let ours = HIDDEN as HWND;
+            assert_eq!(owner(&[], ours), Owner::Nobody);
+            assert_eq!(owner(&[keyboard, gamepad], ours), Owner::Nobody);
+            assert_eq!(owner(&[keyboard, device(2, HIDDEN)], ours), Owner::Us);
+            assert_eq!(owner(&[device(2, OTHER), keyboard], ours), Owner::Other(OTHER));
+            assert_eq!(owner(&[device(2, 0)], ours), Owner::Other(0));
+        }
+
+        /// The thread itself, with messages posted to its window in place of
+        /// the mouse's reports and the mock system under it.
+        #[test]
+        fn the_thread_counts_each_message_and_gives_the_mouse_back_at_its_end() {
+            const REPORTS: i32 = 1_000;
+            let _guard = lock();
+            let _mock = MockOsGuard::install();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            MockOsGuard::set_raw_mouse_delta(Some((3, -2)));
+            map_closed();
+            assert!(set_capture(GAME as HWND, true));
+            assert_eq!(registrations(), [GAME]);
+            let thread = std::thread::spawn(|| run(60_000));
+            wait_until("the thread did not start", || REPORTS_ON_THREAD.load(Acquire));
+            let hidden = registrations();
+            assert_eq!(hidden.len(), 1);
+            let post = |message| {
+                // SAFETY: numbers posted to a window of this process; a report
+                // that is none names no memory.
+                assert_ne!(unsafe { wm::PostMessageW(hidden[0] as HWND, message, 0, 0) }, 0);
+            };
+            for _ in 0..REPORTS {
+                post(wm::WM_INPUT);
+            }
+            wait_until("reports were lost", || counted() == (3 * REPORTS, -2 * REPORTS));
+            post(wm::WM_QUIT);
+            thread.join().unwrap();
+            assert_eq!(counted(), (3 * REPORTS, -2 * REPORTS));
+            assert!(!REPORTS_ON_THREAD.load(Relaxed));
+            assert_eq!((registrations(), raw_input_hwnd()), (vec![GAME], GAME));
+        }
+
+        /// The system's own registrations of this process, with no input made:
+        /// the thread takes the mouse from the game's window, another component
+        /// takes it from the thread or removes it, and the window, which is
+        /// another thread's, has it again.
+        #[test]
+        fn another_component_takes_the_mouse_and_the_games_window_gets_it_back() {
+            let _guard = lock();
+            let _reset = CaptureStateReset::save_and_reset(false);
+            let (game, theirs) = (hidden_window(60_000).unwrap(), hidden_window(60_000).unwrap());
+            let owner_of_the_mouse = |ours| owner(&registered().unwrap(), ours);
+            let remove = || {
+                use windows_sys::Win32::UI::Input::{RIDEV_REMOVE, RegisterRawInputDevices};
+                let mouse = RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: 2,
+                    dwFlags: RIDEV_REMOVE,
+                    hwndTarget: std::ptr::null_mut(),
+                };
+                // SAFETY: one entry of the size given.
+                assert_ne!(unsafe { RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) }, 0);
+            };
+            for taken in [true, false] {
+                assert!(register_raw_mouse_for(game as usize));
+                assert_eq!(owner_of_the_mouse(game), Owner::Us);
+                let thread = std::thread::spawn(|| run(20));
+                wait_until("the thread did not take the mouse", || REPORTS_ON_THREAD.load(Acquire));
+                assert!(matches!(owner_of_the_mouse(game), Owner::Other(window) if window != 0));
+                if taken {
+                    assert!(os_register_raw_mouse(theirs));
+                } else {
+                    remove();
+                }
+                thread.join().unwrap();
+                assert!(!REPORTS_ON_THREAD.load(Relaxed));
+                assert_eq!((owner_of_the_mouse(game), raw_input_hwnd()), (Owner::Us, game as usize));
+                assert!(class(theirs as usize).eq_ignore_ascii_case("static"));
+                *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            }
+            remove();
+            assert_eq!(owner_of_the_mouse(game), Owner::Nobody);
+            // SAFETY: the windows made above, on this thread.
+            unsafe {
+                wm::DestroyWindow(game);
+                wm::DestroyWindow(theirs);
+            }
+        }
     }
 }
 
@@ -2675,17 +3533,16 @@ pub fn handle_window_message(
         let _ = register_raw_mouse_if_unset(target);
     }
 
+    // The mouse moved, by the thread its reports come to: what a `WM_INPUT`
+    // does here besides its motion.
+    let nudged = reports::is_nudge(message, wparam);
+
     // Fast path for high-rate captured `WM_INPUT` packets: skip `mapmouse::is_map_active()`
     // when the 8 ms poll recently confirmed the map is closed.
-    let hint_fresh = {
-        let last = LAST_MAP_POLL_US.load(Ordering::Acquire);
-        last != 0 && super::now().saturating_sub(last) <= MAP_HINT_MAX_AGE_US
-    };
     let on_map = if message == wm::WM_INPUT
         && owns_capture(target)
         && !MAP_RELEASED.load(Ordering::Relaxed)
-        && hint_fresh
-        && !MAP_OPEN_HINT.load(Ordering::Relaxed)
+        && map_hint() == Some(false)
     {
         false
     } else {
@@ -2714,7 +3571,7 @@ pub fn handle_window_message(
         }
     } else if (MAP_RELEASED.load(Ordering::Relaxed)
         || MENU_CAPTURE.load(Ordering::Relaxed) == MENU_CAP_OPEN)
-        && matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT)
+        && (nudged || matches!(message, wm::WM_MOUSEMOVE | wm::WM_INPUT))
         && !menu_open
         && owns_window_focus(capture_hwnd(), raw_input_hwnd(), target)
         && set_capture(hwnd, true)
@@ -2722,7 +3579,16 @@ pub fn handle_window_message(
         MAP_RELEASED.store(false, Ordering::Relaxed);
         MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
     }
+    if nudged {
+        return true;
+    }
 
+    if matches!(
+        message,
+        wm::WM_LBUTTONUP | wm::WM_RBUTTONUP | wm::WM_MBUTTONUP | wm::WM_XBUTTONUP
+    ) {
+        CLICKS.fetch_add(1, Ordering::Relaxed);
+    }
     if !menu_open
         && matches!(
             message,
@@ -2948,19 +3814,7 @@ pub fn handle_window_message(
                 return false;
             }
             if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
-                // Relative motion
-                RAW_DX.fetch_add(dx, Ordering::Relaxed);
-                RAW_DY.fetch_add(dy, Ordering::Relaxed);
-                if dx != 0 || dy != 0 {
-                    crate::vehicle::note_mouse_motion();
-                }
-                if deliberate_motion(dx, dy) {
-                    super::note_input(super::LastInput::KeyboardMouse);
-                }
-                // The direct camera's share (COGNAC_MOUSE_CAMERA=direct; nothing otherwise).
-                if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
-                    crate::mousehook::add_motion(dx, dy);
-                }
+                count_motion(dx, dy);
             }
             false
         }
@@ -4964,11 +5818,11 @@ mod tests {
     }
 
     #[cfg(windows)]
-    struct MockOsGuard;
+    pub(super) struct MockOsGuard;
 
     #[cfg(windows)]
     impl MockOsGuard {
-        fn install() -> Self {
+        pub(super) fn install() -> Self {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(MockOsState {
                 register_result: true,
@@ -4980,7 +5834,7 @@ mod tests {
             Self
         }
 
-        fn set_register_result(ok: bool) {
+        pub(super) fn set_register_result(ok: bool) {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mock) = guard.as_mut() {
                 mock.register_result = ok;
@@ -4994,14 +5848,14 @@ mod tests {
             }
         }
 
-        fn set_raw_mouse_delta(delta: Option<(i32, i32)>) {
+        pub(super) fn set_raw_mouse_delta(delta: Option<(i32, i32)>) {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mock) = guard.as_mut() {
                 mock.raw_mouse_delta = delta;
             }
         }
 
-        fn take_ops() -> Vec<MockOsOp> {
+        pub(super) fn take_ops() -> Vec<MockOsOp> {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .as_mut()
@@ -5027,11 +5881,14 @@ mod tests {
     }
 
     #[cfg(windows)]
-    struct CaptureStateReset {
+    pub(super) struct CaptureStateReset {
         prev_presenter_handler: Option<larp_gpu::WindowMessageHandler>,
         install_presenter: bool,
         captured: bool,
         raw_input_hwnd: usize,
+        reports_on_thread: bool,
+        clicks: u32,
+        map_poll: (bool, u64),
         capture_hwnd: usize,
         thread_hidden_by_hwnd: usize,
         mnk_live_enabled: bool,
@@ -5048,7 +5905,7 @@ mod tests {
 
     #[cfg(windows)]
     impl CaptureStateReset {
-        fn save_and_reset(install_presenter: bool) -> Self {
+        pub(super) fn save_and_reset(install_presenter: bool) -> Self {
             let _ = mnk_enabled();
             let prev_presenter_handler = if install_presenter {
                 larp_gpu::on_presenter_message(Some(handle_window_message))
@@ -5060,6 +5917,9 @@ mod tests {
                 install_presenter,
                 captured: CAPTURED.load(Ordering::Relaxed),
                 raw_input_hwnd: raw_input_hwnd(),
+                reports_on_thread: REPORTS_ON_THREAD.load(Ordering::Relaxed),
+                clicks: CLICKS.load(Ordering::Relaxed),
+                map_poll: (MAP_OPEN_HINT.load(Ordering::Relaxed), LAST_MAP_POLL_US.load(Ordering::Relaxed)),
                 capture_hwnd: CAPTURE_HWND.load(Ordering::Relaxed),
                 thread_hidden_by_hwnd: thread_hidden_by_hwnd(),
                 mnk_live_enabled: MNK_LIVE_ENABLED.load(Ordering::Relaxed),
@@ -5080,6 +5940,10 @@ mod tests {
             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
             CAPTURED.store(false, Ordering::Relaxed);
             *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+            REPORTS_ON_THREAD.store(false, Ordering::Relaxed);
+            CLICKS.store(0, Ordering::Relaxed);
+            MAP_OPEN_HINT.store(false, Ordering::Relaxed);
+            LAST_MAP_POLL_US.store(0, Ordering::Relaxed);
             CAPTURE_HWND.store(0, Ordering::Relaxed);
             set_thread_hidden_by_hwnd_for_test(0);
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
@@ -5100,6 +5964,10 @@ mod tests {
             }
             CAPTURED.store(self.captured, Ordering::Relaxed);
             *RAW_INPUT_HWND.lock().unwrap_or_else(|e| e.into_inner()) = self.raw_input_hwnd;
+            REPORTS_ON_THREAD.store(self.reports_on_thread, Ordering::Relaxed);
+            CLICKS.store(self.clicks, Ordering::Relaxed);
+            MAP_OPEN_HINT.store(self.map_poll.0, Ordering::Relaxed);
+            LAST_MAP_POLL_US.store(self.map_poll.1, Ordering::Relaxed);
             CAPTURE_HWND.store(self.capture_hwnd, Ordering::Relaxed);
             set_thread_hidden_by_hwnd_for_test(self.thread_hidden_by_hwnd);
             MNK_LIVE_ENABLED.store(self.mnk_live_enabled, Ordering::Relaxed);

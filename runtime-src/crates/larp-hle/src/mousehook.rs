@@ -13,13 +13,15 @@
 //! call, times the sensitivity and the title's own zoom scale (`[block +
 //! 0x30]`, `[block + 0x34]`), is added to the deltas `[block + 0x00]`
 //! (heading) and `[block + 0x04]` (pitch): no stick, no dead zone, no
-//! smoothing, no acceleration. While the weapon / radio wheel is open, or
+//! smoothing, no acceleration. The motion is gathered as the mouse reports it
+//! (`gameinput::mouse::reports`), not once a pass of the title's window
+//! messages. While the weapon / radio wheel is open, or
 //! the title has not asked for the camera lately (menus, the map), the mouse
 //! goes to the right stick as before. Nothing is hooked unless the hook's
 //! prologue matches that build's bytes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -58,6 +60,9 @@ const GAP_FRAMES: u64 = 3;
 const STALE_US: u64 = 1_000_000;
 /// A second look camera that asks within this time gets the same motion.
 const BLEND_US: u64 = 1_500;
+/// So does one that asks within this time while the title's clock stands
+/// where it stood: still the same tick ([`HandOut::share`]).
+const TICK_US: u64 = 50_000;
 /// Maximum age of the cached radial-wheel hint before falling back to a live HUD check.
 const RADIAL_HINT_MAX_AGE_US: u64 = 50_000;
 
@@ -69,15 +74,100 @@ static AFTER: AtomicUsize = AtomicUsize::new(0);
 static RADIAL_WHEEL_CACHED: AtomicBool = AtomicBool::new(false);
 static RADIAL_WHEEL_CACHED_US: AtomicU64 = AtomicU64::new(0);
 /// Mouse counts not yet given to the camera.
-static CAM_DX: AtomicI32 = AtomicI32::new(0);
-static CAM_DY: AtomicI32 = AtomicI32::new(0);
+static CAM: Counts = Counts::new();
 /// When the title last asked for the camera (µs since [`START`]; 0: never).
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
 /// Frames the title had begun ([`larp_gpu::frame::current`]) at that ask.
 static LAST_LOOK_FRAME: AtomicU64 = AtomicU64::new(0);
-/// `(block, when, dx, dy)` of the last hand-out, for the second camera.
-static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
+/// The last hand-out, for the second camera.
+static HANDED: Mutex<HandOut> = Mutex::new(HandOut::NONE);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Two signed sums in one word: a report that comes while the camera takes
+/// them goes to one ask whole, not its `dx` to this one and its `dy` to the
+/// next. (After VODKA v0.7.4's `AtomicPair`, skuza-oss/vodka,
+/// GPL-3.0-or-later, crates/larp-hle/src/mouselook.rs.)
+struct Counts(AtomicU64);
+
+impl Counts {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    const fn join(dx: i32, dy: i32) -> u64 {
+        dx as u32 as u64 | (dy as u32 as u64) << 32
+    }
+
+    const fn split(both: u64) -> (i32, i32) {
+        (both as u32 as i32, (both >> 32) as u32 as i32)
+    }
+
+    fn add(&self, dx: i32, dy: i32) {
+        let mut was = self.0.load(Ordering::Relaxed);
+        loop {
+            let (x, y) = Self::split(was);
+            let sum = Self::join(x.wrapping_add(dx), y.wrapping_add(dy));
+            match self.0.compare_exchange_weak(was, sum, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return,
+                Err(now) => was = now,
+            }
+        }
+    }
+
+    fn take(&self) -> (i32, i32) {
+        Self::split(self.0.swap(0, Ordering::AcqRel))
+    }
+
+    fn clear(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
+
+/// A hand-out of motion to a look camera. Two of them ask in one tick while
+/// the title blends from one to the other, and both must turn by the same
+/// motion, or the blend turns by less than the hand.
+struct HandOut {
+    /// When (µs since [`START`]), and the title's clock then (ms; 0: not read).
+    at: u64,
+    clock: u32,
+    motion: (i32, i32),
+    /// The cameras that have it, the one it was taken for first (0: none).
+    cameras: [usize; 4],
+}
+
+impl HandOut {
+    const NONE: Self = Self { at: 0, clock: 0, motion: (0, 0), cameras: [0; 4] };
+
+    /// The motion again for `camera`, if it is another one's and the ask at
+    /// `now` is of the same tick: within [`BLEND_US`], or later while the
+    /// title's `clock` has not moved. (The mouse's reports come at any
+    /// moment now, also between the two asks: before, they came with the
+    /// window's messages, seldom there.) Once a camera: one that has it and asks
+    /// again gets what came since, so that nothing turns it twice.
+    /// The clock's part after VODKA v0.7.4's `share_latched` (mouselook.rs).
+    fn share(&mut self, camera: usize, now: u64, clock: u32) -> Option<(i32, i32)> {
+        let apart = now.saturating_sub(self.at);
+        let same_tick = apart < BLEND_US || (clock != 0 && clock == self.clock && apart < TICK_US);
+        if self.cameras[0] == 0 || !same_tick || self.cameras.contains(&camera) {
+            return None;
+        }
+        *self.cameras.iter_mut().find(|c| **c == 0)? = camera;
+        Some(self.motion)
+    }
+
+    /// What `camera` turns by at its ask: the motion of the tick's hand-out
+    /// again ([`HandOut::share`]), else all that is `gathered` since the last
+    /// one, which is `dropped` after a menu or the map ([`motion_dropped`]).
+    fn ask(&mut self, gathered: &Counts, camera: usize, now: u64, clock: u32, dropped: bool) -> (i32, i32) {
+        if let Some(motion) = self.share(camera, now, clock) {
+            return motion;
+        }
+        let taken = gathered.take();
+        let motion = if dropped { (0, 0) } else { taken };
+        *self = Self { at: now, clock, motion, cameras: [camera, 0, 0, 0] };
+        motion
+    }
+}
 
 fn parse_direct_camera(value: Option<&str>) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()) {
@@ -157,15 +247,13 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
-        CAM_DX.fetch_add(dx, Ordering::Relaxed);
-        CAM_DY.fetch_add(dy, Ordering::Relaxed);
+        CAM.add(dx, dy);
     }
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
-    CAM_DX.store(0, Ordering::Relaxed);
-    CAM_DY.store(0, Ordering::Relaxed);
+    CAM.clear();
 }
 
 /// Whether the title has stopped asking for the camera, `elapsed_us` and
@@ -197,11 +285,11 @@ pub fn camera_live() -> bool {
 }
 
 /// The motion since the last hand-out; repeated for the second camera that
-/// asks within [`BLEND_US`]. Motion gathered while the camera was not asked
-/// for (menus, the map: [`not_asked`]) is dropped, so the view does not jump
-/// afterwards.
-fn take_motion(block: usize) -> (i32, i32) {
-    take_motion_at(block, now_us(), larp_gpu::frame::current())
+/// asks in the same tick ([`HandOut::share`]; `clock` is the title's, in ms).
+/// Motion gathered while the camera was not asked for (menus, the map:
+/// [`not_asked`]) is dropped, so the view does not jump afterwards.
+fn take_motion(block: usize, clock: u32) -> (i32, i32) {
+    take_motion_at(block, now_us(), larp_gpu::frame::current(), clock)
 }
 
 /// Whether the motion gathered since the ask at `last_us` (0: none yet),
@@ -212,19 +300,11 @@ fn motion_dropped(last_us: u64, last_frame: u64, now: u64, frame: u64) -> bool {
 }
 
 /// [`take_motion`] at `now` (µs since [`START`]) with `frame` frames begun.
-fn take_motion_at(block: usize, now: u64, frame: u64) -> (i32, i32) {
+fn take_motion_at(block: usize, now: u64, frame: u64, clock: u32) -> (i32, i32) {
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let last_frame = LAST_LOOK_FRAME.swap(frame, Ordering::Relaxed);
-    let mut latch = BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner());
-    let (last_block, last_us, last_dx, last_dy) = *latch;
-    if block != last_block && last_block != 0 && now.saturating_sub(last_us) < BLEND_US {
-        return (last_dx, last_dy);
-    }
-    let dx = CAM_DX.swap(0, Ordering::AcqRel);
-    let dy = CAM_DY.swap(0, Ordering::AcqRel);
-    let (dx, dy) = if motion_dropped(last, last_frame, now, frame) { (0, 0) } else { (dx, dy) };
-    *latch = (block, now, dx, dy);
-    (dx, dy)
+    let dropped = motion_dropped(last, last_frame, now, frame);
+    HANDED.lock().unwrap_or_else(|e| e.into_inner()).ask(&CAM, block, now, clock, dropped)
 }
 
 unsafe extern "C" fn look_entered(regs: *mut Regs) {
@@ -258,16 +338,19 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         asked(now_us());
         return;
     }
-    let (dx, dy) = take_motion(block as usize);
+    let base = BASE.load(Ordering::Relaxed);
+    // SAFETY: the hook is in, so `base` is the known build's image and
+    // `base + ENGINE_TIME_MS` lies inside its mapped `.data`.
+    let now_ms = unsafe { ((base + ENGINE_TIME_MS) as *const u32).read_unaligned() };
+    let (dx, dy) = take_motion(block as usize, now_ms);
     if dx == 0 && dy == 0 {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
-        let base = BASE.load(Ordering::Relaxed);
         let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
         let invert_y = mouse::look_invert_y();
         // SAFETY: `block` is the live `LookInputBlock` whose callee just
-        // filled `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
+        // filled `+0x00..+0x38`.
         unsafe {
             let zoom_x = (block as *const u8).add(0x30).cast::<f32>().read_unaligned();
             let zoom_y = (block as *const u8).add(0x34).cast::<f32>().read_unaligned();
@@ -284,7 +367,6 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             heading_ptr.write_unaligned(if cur_h.is_finite() { cur_h + dh } else { dh });
             pitch_ptr.write_unaligned(if cur_p.is_finite() { cur_p + dp } else { dp });
             // The block's "looked lately" fields, as a stick that moved.
-            let now_ms = ((base + ENGINE_TIME_MS) as *const u32).read_unaligned();
             (block as *mut u8).add(0x8c).cast::<f32>().write_unaligned(1.0);
             (block as *mut u8).add(0x90).cast::<u32>().write_unaligned(now_ms);
             (block as *mut u8).add(0x94).write(1);
@@ -404,11 +486,17 @@ pub unsafe fn install(base: usize) {
     BASE.store(base, Ordering::Release);
     // SAFETY: the caller's promise; `hook_entry` checks the 8-byte prologue again.
     match unsafe { callhook::hook_entry(base + LOOK_PULL, &LOOK_PULL_PROLOGUE, look_entered) } {
-        Ok(()) => tracing::info!(
-            at = format_args!("{:#x}", PREFERRED + LOOK_PULL),
-            radians_per_count = *CAMERA_SENS,
-            "mouse camera: direct 1:1 camera hook installed (COGNAC_MOUSE_CAMERA=direct)"
-        ),
+        Ok(()) => {
+            tracing::info!(
+                at = format_args!("{:#x}", PREFERRED + LOOK_PULL),
+                radians_per_count = *CAMERA_SENS,
+                "mouse camera: direct 1:1 camera hook installed (COGNAC_MOUSE_CAMERA=direct)"
+            );
+            // Only with this camera: the right stick's filter (`smooth_mouse_stick`)
+            // turns by another amount when the same motion comes evenly.
+            #[cfg(windows)]
+            mouse::reports::start();
+        }
         Err(e) => {
             BASE.store(0, Ordering::Release);
             tracing::warn!(error = %e, "mouse camera: hook not placed; the mouse stays on the right stick");
@@ -418,7 +506,110 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_direct_camera;
+    use super::{Counts, HandOut, parse_direct_camera};
+
+    #[test]
+    fn both_counts_keep_their_signs_in_one_word() {
+        let counts = Counts::new();
+        assert_eq!(counts.take(), (0, 0));
+        counts.add(-12, 7);
+        counts.add(-3, -20);
+        counts.add(5, 1);
+        assert_eq!(counts.take(), (-10, -12));
+        assert_eq!(counts.take(), (0, 0));
+        counts.add(i32::MIN, i32::MAX);
+        assert_eq!(counts.take(), (i32::MIN, i32::MAX));
+        counts.add(42, -99);
+        counts.clear();
+        assert_eq!(counts.take(), (0, 0));
+    }
+
+    /// The mouse's thread adds while the camera's takes: every count reaches
+    /// the camera once, and a report's two counts reach it together.
+    #[test]
+    fn no_count_is_lost_doubled_or_split_between_the_mouse_and_the_camera() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const REPORTS: i32 = 200_000;
+        let counts = Counts::new();
+        let done = AtomicBool::new(false);
+        let mut taken = (0i64, 0i64);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..REPORTS {
+                    counts.add(3, -5);
+                }
+                done.store(true, Ordering::Release);
+            });
+            loop {
+                let last = done.load(Ordering::Acquire);
+                let (dx, dy) = counts.take();
+                // Whole reports only.
+                assert_eq!((dx % 3, dy), (0, -5 * (dx / 3)));
+                taken = (taken.0 + i64::from(dx), taken.1 + i64::from(dy));
+                if last {
+                    break;
+                }
+            }
+        });
+        assert_eq!(taken, (3 * i64::from(REPORTS), -5 * i64::from(REPORTS)));
+    }
+
+    /// Two look cameras in a blend, A and B, ask one after the other in every
+    /// tick while the mouse reports all the time: both turn by all of it, and by
+    /// the same in each tick.
+    #[test]
+    fn the_cameras_of_one_tick_turn_by_the_same_motion_and_by_all_of_it() {
+        const A: usize = 0x1000;
+        const B: usize = 0x2000;
+        let gathered = Counts::new();
+        let mut handed = HandOut::NONE;
+        let (mut by_a, mut by_b) = (0, 0);
+        for tick in 1..=100u64 {
+            // 20 ticks a second; B asks 9 ms after A, with reports between.
+            let (us, ms) = (tick * 50_000, tick as u32 * 50);
+            gathered.add(40, 0);
+            let a = handed.ask(&gathered, A, us, ms, false);
+            gathered.add(9, 0);
+            let b = handed.ask(&gathered, B, us + 9_000, ms, false);
+            assert_eq!(a, b, "tick {tick}");
+            by_a += a.0;
+            by_b += b.0;
+        }
+        // All but what came after the last ask of A.
+        assert_eq!((by_a, by_b), (100 * 49 - 9, 100 * 49 - 9));
+    }
+
+    #[test]
+    fn a_hand_out_goes_to_each_camera_once_and_to_no_later_tick() {
+        const A: usize = 0x1000;
+        const B: usize = 0x2000;
+        const C: usize = 0x3000;
+        let handed = |at, clock| HandOut { at, clock, motion: (7, -3), cameras: [A, 0, 0, 0] };
+        // Another camera within 1.5 ms, whatever the title's clock says.
+        assert_eq!(handed(10_000, 0).share(B, 11_000, 0), Some((7, -3)));
+        assert_eq!(handed(10_000, 500).share(B, 11_000, 501), Some((7, -3)));
+        // Later, while that clock stands; not once it moved, and not without it.
+        assert_eq!(handed(10_000, 500).share(B, 18_000, 500), Some((7, -3)));
+        assert_eq!(handed(10_000, 500).share(B, 43_333, 533), None);
+        assert_eq!(handed(10_000, 0).share(B, 18_000, 0), None);
+        // A clock that stands for good (a pause) is no tick of 50 ms and more.
+        assert_eq!(handed(10_000, 500).share(B, 60_000, 500), None);
+        // The camera it was made for, and one that has it, get what is new.
+        let mut h = handed(10_000, 500);
+        assert_eq!(h.share(A, 10_500, 500), None);
+        assert_eq!(h.share(B, 12_000, 500), Some((7, -3)));
+        assert_eq!(h.share(B, 12_500, 500), None);
+        assert_eq!(h.share(C, 13_000, 500), Some((7, -3)));
+        // Before the first hand-out there is none to repeat.
+        let mut none = HandOut::NONE;
+        assert_eq!(none.share(B, 100, 0), None);
+        // What a menu gathered is dropped, once, and not left for later.
+        let gathered = Counts::new();
+        gathered.add(900, 900);
+        assert_eq!(h.ask(&gathered, A, 2_000_000, 900, true), (0, 0));
+        gathered.add(1, 2);
+        assert_eq!(h.ask(&gathered, A, 2_050_000, 950, false), (1, 2));
+    }
 
     #[test]
     fn a_long_frame_of_the_world_is_not_a_menu() {

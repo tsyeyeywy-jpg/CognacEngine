@@ -156,6 +156,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "COGNAC_DS_TRIGGERS",
     "COGNAC_MOUSE_CAMERA",
     "COGNAC_MOUSE_CAMERA_SENS",
+    "COGNAC_MOUSE_RAW_THREAD",
     // Whether the title's limit on the camera's turn between two frames, and
     // with it the short motion vectors of quick turns, stays (`larp` hooks
     // `turn_limit`): title code, never a pipeline.
@@ -1053,6 +1054,7 @@ mod tests {
             ("COGNAC_FRAME_RATE", "30"),
             ("COGNAC_REFLEX_SLEEP", "0"),
             ("COGNAC_MOUSE_CAMERA", "stick"),
+            ("COGNAC_MOUSE_RAW_THREAD", "0"),
             ("COGNAC_TURN_LIMIT", "1"),
             ("COGNAC_UPSCALER_SCALE", "0.42"),
             ("COGNAC_SHARPENING", "0.3"),
