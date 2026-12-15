@@ -795,11 +795,19 @@ pub(crate) fn parse_ini_text(text: &str) -> HashMap<String, String> {
 /// The text of the `controls.ini` at `path`, or none when it cannot be read:
 /// UTF-16 by its byte order mark (LE or BE), else UTF-8 with any byte that
 /// is not (a code page's accented letter in a comment) replaced. The keys
-/// and values are ASCII, so no binding is lost to the encoding.
+/// and values are ASCII, so no binding is lost to the encoding. None too for
+/// one that a power cut left full of zeros: it is moved aside
+/// (`crate::settings::kept::read`); an empty one is the player's.
 fn read_controls(path: &Path) -> Option<String> {
-    std::fs::read(path)
-        .ok()
-        .map(|bytes| decode_controls(&bytes))
+    match crate::settings::kept::read(path, true) {
+        Ok(bytes) => Some(decode_controls(&bytes)),
+        Err(e) => {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                tracing::warn!(path = %path.display(), "controls.ini not read: {e}");
+            }
+            None
+        }
+    }
 }
 
 /// A `controls.ini`'s bytes as text, as [`read_controls`] decodes them.
@@ -1087,9 +1095,7 @@ fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("ini.new");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    crate::settings::kept::write(path, text)
 }
 
 fn sync_atomics(s: &LiveStore) {
@@ -4666,6 +4672,11 @@ mod tests {
             assert_eq!(value("sensitivity").as_deref(), Some("2"), "{name}");
         }
         assert_eq!(read_controls(&dir.join("missing.ini")), None);
+        // Full of zeros, as a power cut can leave it: no file, and kept aside.
+        let zeros = dir.join("zeros.ini");
+        std::fs::write(&zeros, [0; 64]).expect("the file written");
+        assert_eq!(read_controls(&zeros), None);
+        assert!(!zeros.exists() && dir.join("zeros.ini.damaged").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

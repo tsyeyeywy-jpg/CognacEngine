@@ -20,6 +20,7 @@
 
 mod extra;
 mod file;
+pub(crate) mod kept;
 mod look;
 mod menu;
 mod pace;
@@ -604,9 +605,10 @@ fn menu_path(settings: &Path) -> PathBuf {
 /// with any byte that is not (a code page's accented letter in a comment)
 /// replaced, and without a leading byte order mark. Read as strict UTF-8,
 /// such a file was refused whole: none of its values was used, and the
-/// menu's next change wrote it anew from what it had, nothing.
+/// menu's next change wrote it anew from what it had, nothing. A damaged
+/// file ([`kept::read`]) is moved aside and not found.
 fn read_text(path: &Path) -> std::io::Result<String> {
-    let text = crate::modules::gameinput::mouse::decode_controls(&std::fs::read(path)?);
+    let text = crate::modules::gameinput::mouse::decode_controls(&kept::read(path, false)?);
     Ok(match text.strip_prefix('\u{FEFF}') {
         Some(rest) => rest.to_owned(),
         None => text,
@@ -718,6 +720,32 @@ mod layer_tests {
         assert_eq!(menu.as_deref(), Some("series-s"));
     }
 
+    /// What a power cut left of the two files is moved aside, whoever reads
+    /// them first, and the defaults are written anew by what writes them.
+    #[test]
+    fn a_settings_file_full_of_zeros_is_kept_aside_and_the_defaults_are_used() {
+        let dir = std::env::temp_dir().join(format!("larp-settings-zeros-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let settings = dir.join("settings.ini");
+        std::fs::write(&settings, [0; 900]).unwrap();
+        std::fs::write(dir.join("menu_style.ini"), "").unwrap();
+        assert_eq!(layer_value(&settings, "keep_graphics_pipelines"), None);
+        assert_eq!(menu_value(&settings, "console"), None);
+        assert_eq!(std::fs::read(dir.join("settings.ini.damaged")).unwrap(), [0; 900]);
+        assert!(dir.join("menu_style.ini.damaged").exists());
+        assert!(!settings.exists() && !dir.join("menu_style.ini").exists());
+        // A file without a choice left is not a damaged one at the next start.
+        super::save(&dir.join("menu_style.ini"), "").unwrap();
+        std::fs::remove_file(dir.join("menu_style.ini.damaged")).unwrap();
+        assert_eq!(menu_value(&settings, "console"), None);
+        assert!(dir.join("menu_style.ini").exists() && !dir.join("menu_style.ini.damaged").exists());
+        let written = super::recommend::apply_to_files(&settings, &[]).expect("written anew");
+        let text = std::fs::read_to_string(&settings).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((written, text), (0, file::File::parse(&file::default_text()).text()));
+    }
+
     #[test]
     fn layer_keys_are_no_menu_options_and_the_default_file_has_each() {
         let text = file::default_text();
@@ -746,11 +774,11 @@ pub fn console_from_command_line(given: bool) {
     CONSOLE_FROM_COMMAND_LINE.store(given, Ordering::Relaxed);
 }
 
-/// Writes the file's text, through a new file put in its place.
+/// Writes the file's text, through a new file put in its place
+/// ([`kept::write`]). One without a line gets an empty one: a file without a
+/// byte is a damaged one to [`kept::read`].
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
-    let new = path.with_extension("ini.new");
-    std::fs::write(&new, text)?;
-    std::fs::rename(&new, path)
+    kept::write(path, if text.is_empty() { "\n" } else { text })
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
