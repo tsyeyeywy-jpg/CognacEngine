@@ -70,6 +70,9 @@ pub enum Target {
     /// that anisotropy too (`larp_gpu::sampler::ask_anisotropy_all`): 0 off,
     /// 1 on.
     AnisotropyAll,
+    /// The title's texture detail upgrades a frame raised with the frame
+    /// time (`larp_hle::settings`' `pace`): 0 off, 1 on.
+    TexturePace,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -120,7 +123,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
-            Target::AnisotropyAll => Some("off"),
+            Target::AnisotropyAll | Target::TexturePace => Some("off"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::ScreenEffect(_) => Some("on"),
@@ -151,6 +154,7 @@ impl Target {
             | Target::TextureDetail
             | Target::Anisotropy
             | Target::AnisotropyAll
+            | Target::TexturePace
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -641,6 +645,19 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("heap samplers are made as the title writes them, the most at its start"),
         env: None,
     },
+    // Off by default: not seen in the game yet. The plan: an A/B of the same
+    // drive at the same frame rate; on by default if sharp textures come
+    // sooner and frames get no longer, else the row and `pace` go.
+    Setting {
+        key: "texture_pace",
+        page: Page::Picture,
+        label: "Texture pace",
+        about: "Experimental. Raises Texture upgrades a frame with the frame time: as many a second at 16 FPS as at the console's 30. At most 20 a frame.",
+        target: Target::TexturePace,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
     Setting {
         key: "depth_of_field",
         page: Page::Picture,
@@ -1105,6 +1122,20 @@ mod tests {
             assert!(!s.target.in_block() && !s.at_launch() && !s.ini_only(), "{}", s.key);
             assert!(s.label.len() < 32 && lines(s.about, 74) <= 2, "{}: {}", s.key, s.about);
         }
+    }
+
+    #[test]
+    fn the_texture_pace_is_a_live_switch_off_by_default() {
+        let s = SETTINGS.iter().find(|s| s.key == "texture_pace").expect("texture_pace is no option");
+        assert_eq!((s.target, s.env, s.when), (Target::TexturePace, None, When::Now));
+        assert_eq!(s.choices, SWITCH);
+        assert_eq!(s.target.layer_default(), Some("off"));
+        assert!(s.label.len() < 32 && lines(s.about, 74) <= 2, "{}", s.about);
+        // It raises a field of the title's, but is none itself.
+        assert!(!s.target.in_block() && !s.at_launch() && !s.ini_only());
+        let paced = SETTINGS.iter().find(|s| s.key == "max_tex_upgrades_per_frame").expect("the field's option");
+        assert_eq!(paced.target, Target::Field { at: 0x560, kind: Kind::I32 });
+        assert_eq!(paced.when, When::Now);
     }
 
     #[test]
