@@ -27,6 +27,11 @@
 // store and read of it here; the tiled lighting reads the byte as a plain visibility (byte / 255), which the
 // console's layout breaks into blocks. The other replacements of the same atlas and its two translated writers
 // (e6ac855a4cddb16d and eb9a057a81d18c42, crates/larp-shader/src/emit/by_hash/code.rs) take the same layout.
+// The lanes that append a tile to one of the pass's two lists are counted in one ballot, the one taken before the
+// first lane's atomic add. The decompiled text took it again after the add, of the same condition and with the same
+// lanes; dxc -O3 moved that second ballot of the second list into the two sides of the branch around the add, where the
+// first lane sees only itself and the others miss it: two tiles got one place and the last place was never written.
+// From VODKA v0.7.4 (larpcity/larp #3958, Hoernchen).
 // Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), this file.
 #include "view_heap_layout.hlsli"
 
@@ -7226,7 +7231,7 @@ void comp_main()
                     }
                     _22469 = _24222;
                 }
-                uint4 _22470 = WaveActiveBallot(_22448);
+                uint4 _22470 = _22449; // the ballot above (larp #3958, see the head)
                 uint _22471 = _22470.x;
                 uint _22473 = WaveReadLaneAt(_22469, firstbitlow(_22471));
                 uint _22482 = _22473 + countbits(_22471 & ((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)));
@@ -7273,7 +7278,7 @@ void comp_main()
                             }
                             _22535 = _24221;
                         }
-                        uint4 _22536 = WaveActiveBallot(_22516);
+                        uint4 _22536 = _22517; // the ballot above (larp #3958, see the head)
                         if (!_22487)
                         {
                             uint _22547 = min(asuint(asfloat(_54.Load<uint>((min((((_118 + 416u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT);
