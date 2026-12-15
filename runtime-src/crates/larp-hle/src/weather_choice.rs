@@ -58,11 +58,13 @@
 //! map, or a script has the weather or the clock, nor for half a minute
 //! after. When a mission begins, the weather is given back and the clock
 //! has its own pace. A weather or a pace that is not as it was left here is
-//! somebody else's and is let alone. What a script lays over the weather
-//! chosen (a blend of its own, a freeze) takes nothing of it away, and is
-//! waited for. What cannot be told: a mission that asks for the very type
-//! chosen, within one look. An online session cannot be: the layer answers
-//! as a console that is offline (`modules::xnetworking`).
+//! somebody else's and is let alone. What a script or a scene lays over the
+//! weather chosen (a blend of its own, a freeze, a change that passes) takes
+//! nothing of it away, and is waited for: the type stays the forced one, and
+//! nobody else would take it back. What cannot be told: a mission that asks
+//! for the very type chosen, within one look or while it is still coming. An
+//! online session cannot be: the layer answers as a console that is offline
+//! (`modules::xnetworking`).
 //!
 //! **Saves** (+0x2880cb0) have the clock, the date, the season and the
 //! schedule's offsets. The forced weather, a change under way and the
@@ -691,24 +693,41 @@ impl Sky {
     }
 }
 
-/// The weather asked for here.
+/// A weather asked for here, and the title's type for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Mine {
+struct Asked {
     weather: Weather,
-    /// Its type, and the type forced when it was asked for (-1 none, or the
-    /// one asked for here before).
-    to: i32,
-    before: i32,
+    kind: i32,
+}
+
+/// What of the title's weather was asked for here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mine {
+    /// The change to this one. Until its end the one before stays the forced
+    /// type, or none is.
+    Coming(Asked, Option<Asked>),
+    /// The forced type.
+    There(Asked),
 }
 
 impl Mine {
-    /// The title still has it as it was asked for, whatever lies over it
-    /// ([`Sky::plain`]).
-    fn still(&self, sky: &Sky) -> bool {
-        if sky.over < 0 {
-            sky.forced == self.to
-        } else {
-            sky.over == self.to && sky.kept && sky.forced == self.before
+    /// What is left of it with the title's weather as `sky`. The forced type
+    /// is let go of only once it is another or asked for anew, whatever lies
+    /// over it until then: nobody else would take it back.
+    fn left(self, sky: &Sky) -> Option<Mine> {
+        let there = |asked: Asked| (sky.forced == asked.kind).then_some(Mine::There(asked));
+        // The type a change will leave as the forced one.
+        let to = if sky.kept { sky.over } else { -1 };
+        match self {
+            Mine::Coming(asked, before) if to == asked.kind => {
+                // At its end the title writes the forced type first.
+                let before = before.map_or(-1, |b| b.kind);
+                (sky.forced == before || sky.forced == asked.kind).then_some(self)
+            }
+            // At its end, or something else has taken its place.
+            Mine::Coming(asked, before) => there(asked).or_else(|| there(before?)),
+            Mine::There(asked) if to == asked.kind => None,
+            Mine::There(asked) => there(asked),
         }
     }
 }
@@ -728,9 +747,11 @@ enum Step {
 #[derive(Debug)]
 struct WeatherPlan {
     mine: Option<Mine>,
-    /// It was not as asked for at the last look.
-    doubt: bool,
-    /// It was, but a script's or a preset's lay over it.
+    /// It was given back, but the title still has its type while it changes
+    /// to its own weather.
+    back: bool,
+    /// Something of somebody else's lay over it at the last look: a script's
+    /// blend or freeze, or a change that is not the one asked for here.
     covered: bool,
     calm: Calm,
     /// The choice at the last look, the asks for it the title did not take,
@@ -742,7 +763,7 @@ struct WeatherPlan {
 
 impl WeatherPlan {
     const fn new() -> Self {
-        Self { mine: None, doubt: false, covered: false, calm: Calm(None), want: None, asks: 0, without: false }
+        Self { mine: None, back: false, covered: false, calm: Calm(None), want: None, asks: 0, without: false }
     }
 
     /// One look: what to do about the weather chosen (`want`).
@@ -751,57 +772,88 @@ impl WeatherPlan {
             (self.want, self.asks, self.without) = (want, 0, false);
         }
         let want = want.filter(|_| !self.without);
+        let had = self.mine;
+        self.mine = had.and_then(|mine| mine.left(sky));
+        if self.back && (world.mission || self.mine.is_none()) {
+            // It is gone, or a mission's from here on: what it asks for
+            // itself could be the same type.
+            self.let_go();
+        } else if had.is_some() && self.mine.is_none() {
+            self.let_go();
+            return Step::Lost;
+        }
         let Some(mine) = self.mine else {
             let calm = self.calm.look(sky.free() && world.calm(), now);
             return want.filter(|_| calm).map_or(Step::Nothing, Step::Ask);
         };
-        if !mine.still(sky) {
-            // Twice in a row: the title ends a change in several writes.
-            if !std::mem::replace(&mut self.doubt, true) {
-                return Step::Nothing;
-            }
-            self.let_go();
-            return Step::Lost;
-        }
-        self.doubt = false;
-        self.covered = !sky.plain();
+        let coming = matches!(mine, Mine::Coming(..));
+        self.covered = !sky.plain() || sky.over >= 0 && !coming;
+        let calm = self.calm.look(!self.covered && world.calm(), now);
         // A change under way is let come to its end: there is no way to stop
-        // it without a cut. A script has the sky as long as something of its
-        // lies over it, a preset as long as it is up.
-        if self.covered || sky.over >= 0 || world.preset {
+        // it without a cut. A preset has the sky as long as it is up.
+        let Mine::There(asked) = mine else { return Step::Nothing };
+        if self.covered || world.preset {
             return Step::Nothing;
         }
         match want.filter(|_| !world.mission) {
-            Some(want) if want != mine.weather && world.calm() => Step::Ask(want),
-            Some(_) => Step::Nothing,
+            Some(want) if want == asked.weather => {
+                self.back = false;
+                Step::Nothing
+            }
+            Some(want) if calm => Step::Ask(want),
             // A mission gets it back at once, in a cutscene too: the later,
             // the likelier the type is one it has asked for itself.
             None if world.mission || world.calm() => Step::Release,
-            None => Step::Nothing,
+            _ => Step::Nothing,
         }
+    }
+
+    /// The title has begun the change that was asked for.
+    fn asked(&mut self, asked: Asked) {
+        let before = match self.mine {
+            Some(Mine::There(before)) => Some(before),
+            _ => None,
+        };
+        self.mine = Some(Mine::Coming(asked, before));
+        self.back = false;
+        self.asks = 0;
+    }
+
+    /// The title was asked to go back to its schedule (in a `mission`), and
+    /// the weather is `after`; whether it does. Its type is kept in mind
+    /// until it is gone.
+    fn given_back(&mut self, after: &Sky, mission: bool) -> bool {
+        if after.forced >= 0 && after.over < 0 {
+            return false;
+        }
+        if after.forced < 0 || mission {
+            self.let_go();
+        } else {
+            self.back = true;
+        }
+        true
     }
 
     /// The weather is not the one asked for here any more.
     fn let_go(&mut self) {
         self.mine = None;
-        self.doubt = false;
+        self.back = false;
         self.covered = false;
         self.calm = Calm(None);
     }
 
     /// The weather is the one asked for here, and nothing lies over it.
     fn has_it(&self) -> bool {
-        self.mine.is_some() && !self.covered
+        self.mine.is_some() && !self.covered && !self.back
     }
 
     /// How it stands with the choice, for the menu.
-    fn stands(&self, sky: &Sky) -> u8 {
+    fn stands(&self) -> u8 {
         match self.mine {
             _ if self.without => STANDS_MISSING,
-            Some(_) if self.covered => STANDS_WAITS,
-            Some(mine) if self.want == Some(mine.weather) && sky.over < 0 => STANDS_THERE,
-            Some(_) => STANDS_MOVES,
-            None => STANDS_WAITS,
+            Some(Mine::Coming(..)) if self.has_it() => STANDS_MOVES,
+            Some(Mine::There(asked)) if self.has_it() && self.want == Some(asked.weather) => STANDS_THERE,
+            _ => STANDS_WAITS,
         }
     }
 }
@@ -1136,8 +1188,8 @@ unsafe fn look(state: &mut State, base: usize, now: Instant) {
 
     let step = state.weather.decide(now, weather, &sky, &world);
     // SAFETY: the caller's promise.
-    let sky = unsafe { take(state, base, step, sky) };
-    let weather_stands = state.weather.stands(&sky);
+    let sky = unsafe { take(state, base, step, sky, world.mission) };
+    let weather_stands = state.weather.stands();
     WEATHER_STANDS.store(weather_stands, Relaxed);
 
     let busy = if state.weather.has_it() { sky.over >= 0 } else { !sky.free() };
@@ -1211,12 +1263,12 @@ unsafe fn give(base: usize, pace: &Pace, turn: Turn) {
     }
 }
 
-/// Does `step` about the weather, which was as `before` has it; the weather
-/// after.
+/// Does `step` about the weather, which was as `before` has it (in a
+/// `mission`); the weather after.
 ///
 /// # Safety
 /// As [`look`].
-unsafe fn take(state: &mut State, base: usize, step: Step, before: Sky) -> Sky {
+unsafe fn take(state: &mut State, base: usize, step: Step, before: Sky, mission: bool) -> Sky {
     match step {
         Step::Nothing => before,
         Step::Lost => {
@@ -1241,12 +1293,13 @@ unsafe fn take(state: &mut State, base: usize, step: Step, before: Sky) -> Sky {
             if !done {
                 return before;
             }
-            state.weather.let_go();
-            if state.say() {
+            // SAFETY: the caller's promise.
+            let after = unsafe { sky(base) };
+            // If the title did not take it, again at the next look.
+            if state.weather.given_back(&after, mission) && state.say() {
                 tracing::info!("weather: given back to the title's schedule");
             }
-            // SAFETY: the caller's promise.
-            unsafe { sky(base) }
+            after
         }
         // SAFETY: the caller's promise.
         Step::Ask(weather) => unsafe { ask(state, base, weather, before) },
@@ -1288,10 +1341,8 @@ unsafe fn ask(state: &mut State, base: usize, weather: Weather, before: Sky) -> 
     }
     // SAFETY: the caller's promise.
     let after = unsafe { sky(base) };
-    let mine = Mine { weather, to: kind.index, before: before.forced };
-    if after.over == kind.index && mine.still(&after) {
-        state.weather.mine = Some(mine);
-        state.weather.asks = 0;
+    if after.over == kind.index && after.kept && after.forced == before.forced {
+        state.weather.asked(Asked { weather, kind: kind.index });
         if state.say() {
             let Kind { index, name, rain, fog } = kind;
             tracing::info!(
@@ -1312,12 +1363,14 @@ unsafe fn ask(state: &mut State, base: usize, weather: Weather, before: Sky) -> 
 /// # Safety
 /// As [`look`].
 unsafe fn sky(base: usize) -> Sky {
+    // At the end of a change the title writes the forced type, then that no
+    // change is on: read the other way round, the type is never missed.
     // SAFETY: checked globals of the image.
     unsafe {
         Sky {
-            forced: at(base, FORCED_TYPE),
             over: at(base, OVER_TYPE),
             kept: at::<u8>(base, OVER_KEPT) != 0,
+            forced: at(base, FORCED_TYPE),
             from: at(base, SCRIPT_FROM),
             laid: at(base, LAID_OVER),
             frozen: at::<u8>(base, FROZEN) != 0,

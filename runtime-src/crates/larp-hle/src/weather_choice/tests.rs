@@ -481,14 +481,100 @@ fn what_keeps_a_choice_waiting_is_told_once_after_a_minute() {
     assert!(!at(566, None) && !at(569, Some(script)) && at(629, Some(script)));
 }
 
+/// Missions, presets, cutscenes, scripts that pause, slow or set the clock, new
+/// sessions, stalls and the player at random, against the title's arithmetic:
+/// nothing is written while somebody else has the clock but its own pace, no
+/// frame is a jump, and once all is quiet the clock is at the hour chosen and
+/// almost stands, or with none chosen has the title's own pace.
+#[test]
+fn whatever_the_others_do_the_clock_is_at_the_chosen_hour_or_the_titles_in_the_end() {
+    const RUNS: u32 = 100;
+    const FRAMES: u32 = 60_000;
+    const QUIET_FROM: u32 = 54_000;
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let (mut ways, mut arrivals, mut let_go) = (0, 0, 0);
+    for run in 0..RUNS {
+        let mut title = Title::at(random.below(24), random.below(60));
+        let (mut plan, mut now, mut next) = (TimePlan::new(), Instant::now(), None);
+        let (mut want, mut world, mut busy, mut until) = (None, PLAY, false, 0);
+        for frame in 0..FRAMES {
+            let event = if frame >= QUIET_FROM || random.below(1000) != 0 { u32::MAX } else { random.below(12) };
+            if (4..=9).contains(&event) {
+                // For up to twenty seconds.
+                until = frame + 1 + random.below(500);
+            }
+            match event {
+                0..=3 => want = Time::of(random.below(6) as u8),
+                4 => world.mission = true,
+                5 => world.preset = true,
+                6 => world.away = true,
+                7 => busy = true,
+                8 => title.paused = true,
+                9 => title.minute_ms = 20_000,
+                10 | 11 => {
+                    // A script sets the time, or a session begins.
+                    (title.minutes, title.began, title.into) = (random.below(9 * DAY), title.timer, 0);
+                    if event == 11 {
+                        (title.factor, title.minute_ms, title.paused) = (1.0, 5000, false);
+                    }
+                }
+                _ => {}
+            }
+            let over = frame == until;
+            if over {
+                (world, busy, title.paused, title.minute_ms) = (PLAY, false, false, 5000);
+            }
+            // The title's day has quicker and slower hours.
+            title.scale = [1.0, 1.3, 0.7, 2.0][(title.minutes / 360 % 4) as usize];
+            title.seconds = (title.into as f32 * 60.0 / title.now() as f32) as u32;
+
+            if next.is_none_or(|next| now >= next) {
+                let (pace, before) = (title.pace(), plan.phase);
+                let turn = plan.decide(now, want, &pace, &world, busy);
+                title.take(turn);
+                let at = format!("run {run} frame {frame}: {world:?} {want:?} {pace:?} {turn:?} {plan:?}");
+                if matches!(turn, Turn::On(_)) {
+                    assert!(world.calm() && !pace.held && want.is_some(), "{at}");
+                }
+                if world.mission || world.preset || pace.held || want.is_none() {
+                    assert!(plan.phase == Phase::Own && title.factor == 1.0, "{at}");
+                }
+                let moves = matches!(plan.phase, Phase::Moving(_));
+                ways += u32::from(moves && !matches!(before, Phase::Moving(_)));
+                arrivals += u32::from(matches!((before, plan.phase), (Phase::Moving(_), Phase::There(_))));
+                let_go += u32::from(before != Phase::Own && plan.phase == Phase::Own);
+                next = Some(if moves { now } else { now + POLL });
+            }
+            let ms = if random.below(200) == 0 { 300 } else { 40 };
+            let step = title.update(ms);
+            // After a slower pace of a script's the minute that is on is more.
+            assert!(over || step as f32 * title.scale <= 150.0, "run {run} frame {frame}: {step} s, {plan:?}");
+            now += MS * ms;
+        }
+        let turn = plan.decide(now, want, &title.pace(), &PLAY, false);
+        title.take(turn);
+        match want {
+            None => assert!(plan.phase == Phase::Own && title.factor == 1.0, "run {run}: {plan:?}"),
+            Some(time) => {
+                assert_eq!((plan.phase, title.now()), (Phase::There(time), time.minute_ms()), "run {run}: {:?}", title.pace());
+                assert!(time.part().is_none_or(|part| part.has(title.minutes % DAY, 0)), "run {run}: {:?}", title.pace());
+            }
+        }
+    }
+    // All of it did happen.
+    let counts = format!("{ways} {arrivals} {let_go}");
+    assert!(ways > 3 * RUNS && arrivals > 2 * RUNS && let_go > 3 * RUNS, "{counts}");
+    println!("{counts}");
+}
+
 const FREE: Sky = Sky { forced: -1, over: -1, kept: false, from: -1, laid: -1, frozen: false, handing: false };
 const RAIN: i32 = 5;
 const FOG: i32 = 7;
 
 /// As [`ask`] leaves the plan and the title when the title took it.
-fn asked(plan: &mut WeatherPlan, sky: &mut Sky, weather: Weather, to: i32) {
-    plan.mine = Some(Mine { weather, to, before: sky.forced });
-    (sky.over, sky.kept) = (to, true);
+fn asked(plan: &mut WeatherPlan, sky: &mut Sky, weather: Weather, kind: i32) {
+    plan.asked(Asked { weather, kind });
+    (sky.over, sky.kept) = (kind, true);
 }
 
 /// As the title ends a timed change whose weather is kept.
@@ -502,11 +588,11 @@ fn raining() -> (WeatherPlan, Sky, Instant) {
     assert_eq!(plan.decide(now, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
     assert_eq!(plan.decide(now + SETTLE, Some(Weather::Rain), &sky, &PLAY), Step::Ask(Weather::Rain));
     asked(&mut plan, &mut sky, Weather::Rain, RAIN);
-    assert_eq!(plan.stands(&sky), STANDS_MOVES);
+    assert_eq!(plan.stands(), STANDS_MOVES);
     assert_eq!(plan.decide(now + SETTLE + POLL, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
     changed(&mut sky);
     assert_eq!(plan.decide(now + 2 * SETTLE, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
-    assert_eq!(plan.stands(&sky), STANDS_THERE);
+    assert!(plan.has_it() && plan.stands() == STANDS_THERE);
     (plan, sky, now + 2 * SETTLE)
 }
 
@@ -530,7 +616,7 @@ fn a_weather_is_asked_for_after_half_a_minute_of_calm_and_once() {
         let free = now + 100 * POLL;
         assert_eq!(plan.decide(free, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
         assert_eq!(plan.decide(free + SETTLE - MS, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
-        assert_eq!(plan.stands(&FREE), STANDS_WAITS);
+        assert_eq!(plan.stands(), STANDS_WAITS);
         assert_eq!(plan.decide(free + SETTLE, Some(Weather::Rain), &FREE, &PLAY), Step::Ask(Weather::Rain));
     }
 }
@@ -551,11 +637,16 @@ fn a_mission_and_the_default_give_the_weather_back_after_the_change() {
     for (want, world) in [(Some(Weather::Rain), MISSION_ON), (Some(Weather::Rain), mission_scene), (None, PLAY)] {
         let (mut plan, sky, now) = raining();
         assert_eq!(plan.decide(now, want, &sky, &world), Step::Release);
-        // The scripts' lock was taken: asked again at the next look.
+        // The scripts' lock was taken, or the title did nothing: asked again
+        // at the next look.
         assert_eq!(plan.decide(now + POLL, want, &sky, &world), Step::Release);
-        plan.let_go();
-        assert_eq!(plan.decide(now + 2 * POLL, want, &FREE, &world), Step::Nothing);
-        assert_eq!(plan.stands(&FREE), STANDS_WAITS);
+        assert!(!plan.given_back(&sky, world.mission));
+        assert_eq!(plan.decide(now + 2 * POLL, want, &sky, &world), Step::Release);
+        // The schedule has it: gone at once.
+        assert!(plan.given_back(&FREE, world.mission));
+        assert_eq!(plan.mine, None);
+        assert_eq!(plan.decide(now + 3 * POLL, want, &FREE, &world), Step::Nothing);
+        assert_eq!(plan.stands(), STANDS_WAITS);
     }
     // In a cutscene that is no mission's the default waits for its end.
     let (mut plan, sky, now) = raining();
@@ -569,89 +660,377 @@ fn a_mission_and_the_default_give_the_weather_back_after_the_change() {
     assert_eq!(plan.decide(now, Some(Weather::Rain), &sky, &MISSION_ON), Step::Release);
 }
 
+/// Where the schedule does not have the weather the title changes to another
+/// one, and the type that was asked for stays the forced one until then.
+#[test]
+fn a_weather_given_back_is_kept_in_mind_until_it_is_gone() {
+    let on_its_way = Sky { over: 2, kept: false, forced: RAIN, ..FREE };
+    let given_back = |world: &World| {
+        let (mut plan, sky, now) = raining();
+        assert_eq!(plan.decide(now, None, &sky, world), Step::Release);
+        assert!(plan.given_back(&on_its_way, world.mission) && !plan.has_it());
+        (plan, sky, now)
+    };
+    // Then it is gone, which is nobody else's doing.
+    let (mut plan, _, now) = given_back(&PLAY);
+    assert_eq!(plan.decide(now + POLL, None, &on_its_way, &PLAY), Step::Nothing);
+    assert_eq!(plan.decide(now + 2 * POLL, None, &FREE, &PLAY), Step::Nothing);
+    assert_eq!(plan.mine, None);
+    // Something has ended that change, and the rain is still there: given
+    // back again, or kept, if it was chosen again.
+    for (want, step, stands) in [(None, Step::Release, STANDS_WAITS), (Some(Weather::Rain), Step::Nothing, STANDS_THERE)] {
+        let (mut plan, sky, now) = given_back(&PLAY);
+        assert_eq!(plan.decide(now + POLL, want, &on_its_way, &PLAY), Step::Nothing);
+        assert_eq!(plan.stands(), STANDS_WAITS);
+        assert_eq!(plan.decide(now + 2 * POLL, want, &sky, &PLAY), step);
+        assert_eq!(plan.stands(), stands);
+    }
+    // A mission gets it back once: after that the rain may be its own.
+    let (mut plan, sky, now) = given_back(&MISSION_ON);
+    for at in 1..50 {
+        assert_eq!(plan.decide(now + at * POLL, None, &sky, &MISSION_ON), Step::Nothing);
+    }
+    let (mut plan, sky, now) = given_back(&PLAY);
+    for at in 1..50 {
+        assert_eq!(plan.decide(now + at * POLL, None, &sky, &MISSION_ON), Step::Nothing);
+    }
+}
+
 #[test]
 fn a_weather_somebody_else_has_changed_is_let_alone() {
     let others = [
         Sky { forced: 9, ..FREE },
         Sky { forced: -1, ..FREE },
-        Sky { forced: RAIN, over: 9, kept: true, ..FREE },
-        Sky { forced: RAIN, over: 9, kept: false, ..FREE },
+        // The same type, asked for anew.
+        Sky { forced: RAIN, over: RAIN, kept: true, ..FREE },
+        Sky { over: RAIN, kept: true, ..FREE },
         Sky { forced: 9, frozen: true, ..FREE },
     ];
     for other in others {
         for (want, world) in [(Some(Weather::Rain), PLAY), (Some(Weather::Fog), PLAY), (None, PLAY), (Some(Weather::Rain), MISSION_ON)] {
             let (mut plan, _, now) = raining();
-            assert_eq!(plan.decide(now, want, &other, &world), Step::Nothing);
-            assert_eq!(plan.decide(now + POLL, want, &other, &world), Step::Lost, "{other:?}");
+            assert_eq!(plan.decide(now, want, &other, &world), Step::Lost, "{other:?}");
             assert_eq!(plan.mine, None);
             // Never given back or asked for while it is another's.
-            for at in 2..50 {
+            for at in 1..50 {
                 let step = plan.decide(now + at * POLL, want, &other, &world);
                 assert!(step == Step::Nothing || other.free() && world.calm(), "{other:?}: {step:?}");
             }
         }
     }
-    // One look between the title's writes at the end of a change is none.
-    let (mut plan, sky, now) = raining();
-    assert_eq!(plan.decide(now, Some(Weather::Rain), &Sky { forced: -1, ..sky }, &PLAY), Step::Nothing);
+    // While ours is still coming, too.
+    for other in [FREE, Sky { over: 9, kept: true, ..FREE }, Sky { over: 9, kept: false, ..FREE }, Sky { forced: 9, ..FREE }] {
+        let (mut plan, mut sky, now) = (WeatherPlan::new(), FREE, Instant::now());
+        asked(&mut plan, &mut sky, Weather::Rain, RAIN);
+        assert_eq!(plan.decide(now, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
+        assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &other, &PLAY), Step::Lost, "{other:?}");
+    }
+    // At the end of a change the forced type is written before the rest.
+    let (mut plan, mut sky, now) = (WeatherPlan::new(), FREE, Instant::now());
+    asked(&mut plan, &mut sky, Weather::Rain, RAIN);
+    assert_eq!(plan.decide(now, Some(Weather::Rain), &Sky { forced: RAIN, ..sky }, &PLAY), Step::Nothing);
+    changed(&mut sky);
     assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &sky, &PLAY), Step::Nothing);
-    assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Rain), &Sky { forced: -1, ..sky }, &PLAY), Step::Nothing);
-    assert!(plan.mine.is_some());
+    assert_eq!(plan.stands(), STANDS_THERE);
 }
 
-/// A script's blend, freeze or a preset's way back over the weather chosen:
-/// nothing is done while it is there, and the weather is not forgotten, or
-/// nobody would ever take it back.
+/// A script's blend or freeze, a scene's passing change, another's change that
+/// is not there yet, a preset's way back over the weather chosen: nothing is
+/// done while it is there, and the weather is not forgotten, or nobody would
+/// ever take it back.
 #[test]
-fn what_a_script_lays_over_the_weather_is_waited_for() {
+fn what_is_laid_over_the_weather_is_waited_for() {
     let over_it = [
         Sky { forced: RAIN, from: 2, ..FREE },
         Sky { forced: RAIN, laid: 2, ..FREE },
         Sky { forced: RAIN, frozen: true, ..FREE },
         Sky { forced: RAIN, handing: true, ..FREE },
+        Sky { forced: RAIN, over: 9, kept: false, ..FREE },
+        Sky { forced: RAIN, over: 9, kept: true, ..FREE },
     ];
     for covered in over_it {
         for (want, world, then) in [
             (Some(Weather::Rain), PLAY, Step::Nothing),
-            (Some(Weather::Fog), PLAY, Step::Ask(Weather::Fog)),
+            // Half a minute after it.
+            (Some(Weather::Fog), PLAY, Step::Nothing),
             (None, PLAY, Step::Release),
             (Some(Weather::Rain), MISSION_ON, Step::Release),
         ] {
             let (mut plan, sky, now) = raining();
-            assert!(plan.has_it());
             for at in 0..50 {
                 assert_eq!(plan.decide(now + at * POLL, want, &covered, &world), Step::Nothing, "{covered:?}");
                 // The weather fix may end a freeze that was left behind.
                 assert!(!plan.has_it() && plan.mine.is_some());
-                assert_eq!(plan.stands(&covered), STANDS_WAITS);
+                assert_eq!(plan.stands(), STANDS_WAITS);
             }
             assert_eq!(plan.decide(now + 50 * POLL, want, &sky, &world), then, "{covered:?}");
             assert!(plan.has_it());
+            if want == Some(Weather::Fog) {
+                assert_eq!(plan.decide(now + 50 * POLL + SETTLE, want, &sky, &world), Step::Ask(Weather::Fog));
+            }
         }
-        // The script ends it through the title's way back, which takes the
-        // weather with it: half a minute later it is asked for again.
+        // It ends through the title's way back, which takes the weather with
+        // it: half a minute later it is asked for again.
         let (mut plan, _, now) = raining();
         assert_eq!(plan.decide(now, Some(Weather::Rain), &covered, &PLAY), Step::Nothing);
-        assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
-        assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Lost);
-        assert_eq!(plan.decide(now + 3 * POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
-        assert_eq!(plan.decide(now + 3 * POLL + SETTLE, Some(Weather::Rain), &FREE, &PLAY), Step::Ask(Weather::Rain));
+        assert_eq!(plan.decide(now + POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Lost);
+        assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Rain), &FREE, &PLAY), Step::Nothing);
+        assert_eq!(plan.decide(now + 2 * POLL + SETTLE, Some(Weather::Rain), &FREE, &PLAY), Step::Ask(Weather::Rain));
     }
 }
 
 #[test]
 fn another_weather_is_asked_for_from_the_one_there_is() {
     let (mut plan, mut sky, now) = raining();
-    // Not in a cutscene: the rain is kept through it.
-    assert_eq!(plan.decide(now, Some(Weather::Fog), &sky, &AWAY), Step::Nothing);
-    assert_eq!(plan.decide(now + POLL, Some(Weather::Fog), &sky, &PLAY), Step::Ask(Weather::Fog));
+    assert_eq!(plan.decide(now, Some(Weather::Fog), &sky, &PLAY), Step::Ask(Weather::Fog));
+    // Not in a cutscene, nor right after: the rain is kept through it.
+    let (then, now) = (now + POLL, now + POLL + SETTLE);
+    assert_eq!(plan.decide(then - MS, Some(Weather::Fog), &sky, &AWAY), Step::Nothing);
+    assert_eq!(plan.decide(then, Some(Weather::Fog), &sky, &PLAY), Step::Nothing);
+    assert_eq!(plan.stands(), STANDS_WAITS);
+    assert_eq!(plan.decide(now, Some(Weather::Fog), &sky, &PLAY), Step::Ask(Weather::Fog));
     asked(&mut plan, &mut sky, Weather::Fog, FOG);
     assert_eq!((sky.forced, sky.over), (RAIN, FOG));
-    assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Fog), &sky, &PLAY), Step::Nothing);
-    assert_eq!(plan.stands(&sky), STANDS_MOVES);
+    assert_eq!(plan.decide(now + POLL, Some(Weather::Fog), &sky, &PLAY), Step::Nothing);
+    assert_eq!(plan.stands(), STANDS_MOVES);
     changed(&mut sky);
-    assert_eq!(plan.decide(now + 3 * POLL, Some(Weather::Fog), &sky, &PLAY), Step::Nothing);
-    assert_eq!(plan.stands(&sky), STANDS_THERE);
+    assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Fog), &sky, &PLAY), Step::Nothing);
+    assert_eq!(plan.stands(), STANDS_THERE);
+    // From there on rain is another's, though it was chosen before.
+    assert_eq!(plan.decide(now + 3 * POLL, Some(Weather::Fog), &Sky { forced: RAIN, ..FREE }, &PLAY), Step::Lost);
+}
+
+/// A scene's passing change takes the place of the one from rain to fog: the
+/// rain is there again, and ours to change; a fog that comes now is not.
+#[test]
+fn a_change_that_something_has_ended_leaves_the_weather_before_it() {
+    let (mut plan, mut sky, now) = raining();
+    let (rain, scene) = (sky, Sky { over: 9, kept: false, ..sky });
+    assert_eq!(plan.decide(now, Some(Weather::Fog), &sky, &PLAY), Step::Ask(Weather::Fog));
+    asked(&mut plan, &mut sky, Weather::Fog, FOG);
+    assert_eq!(plan.decide(now + POLL, Some(Weather::Fog), &scene, &PLAY), Step::Nothing);
+    assert_eq!(plan.decide(now + 2 * POLL, Some(Weather::Fog), &rain, &PLAY), Step::Nothing);
+    assert_eq!(plan.mine, Some(Mine::There(Asked { weather: Weather::Rain, kind: RAIN })));
+    assert_eq!(plan.decide(now + 2 * POLL + SETTLE, Some(Weather::Fog), &rain, &PLAY), Step::Ask(Weather::Fog));
+    // A script's change to fog, and the fog then.
+    let now = now + 3 * POLL + SETTLE;
+    assert_eq!(plan.decide(now, None, &Sky { over: FOG, kept: true, ..rain }, &AWAY), Step::Nothing);
+    assert!(!plan.has_it());
+    assert_eq!(plan.decide(now + POLL, None, &Sky { forced: FOG, ..FREE }, &PLAY), Step::Lost);
+}
+
+/// The title's weather by its own rules, a look at a time, with the truth
+/// about whose the types are.
+struct TitleSky {
+    sky: Sky,
+    /// Looks until the change under way ends.
+    left: u32,
+    /// Whether the plan asked for the forced type, and for the one the change
+    /// goes to.
+    ours: bool,
+    coming: bool,
+    /// The types the season has.
+    season: Vec<i32>,
+}
+
+impl TitleSky {
+    /// +0x2370eb0.
+    fn start(&mut self, to: i32, kept: bool, looks: u32, ours: bool) {
+        (self.sky.over, self.sky.kept, self.left, self.coming) = (to, kept, looks, ours);
+    }
+
+    /// +0x2370c10: free where the season has the type `to`; else, if asked
+    /// to, over to one it has, and else nothing.
+    fn hand_off(&mut self, to: i32, else_another: bool) {
+        (self.sky.from, self.sky.handing) = (-1, false);
+        if self.season.contains(&to) {
+            (self.sky, self.ours) = (FREE, false);
+        } else if else_another {
+            self.start(self.season[0], false, 15, false);
+        }
+    }
+
+    /// +0x3eb8510.
+    fn give_back(&mut self) {
+        if self.sky.forced >= 0 {
+            self.hand_off(self.sky.forced, true);
+        }
+    }
+
+    /// +0x2371b40, for the time of one look.
+    fn go_on(&mut self) {
+        self.left = self.left.saturating_sub(1);
+        if self.sky.over < 0 || self.left > 0 {
+            return;
+        }
+        let to = self.sky.over;
+        if self.sky.kept {
+            (self.sky.from, self.sky.forced, self.ours) = (-1, to, self.coming);
+        } else {
+            self.hand_off(to, false);
+        }
+        self.sky.over = -1;
+        if std::mem::take(&mut self.sky.handing) {
+            self.start(self.season[0], false, 3, false);
+        }
+    }
+
+    /// Somebody else has the weather, or a change of somebody else's is on.
+    fn anothers(&self) -> bool {
+        let Sky { forced, over, .. } = self.sky;
+        !self.sky.plain() || forced >= 0 && !self.ours || over >= 0 && !self.coming
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 33) as u32 % n
+    }
+}
+
+/// Scripts, scenes, presets, missions and the player at random, against the
+/// title's rules: at every look nothing is asked for or given back that is not
+/// the plan's to touch, and once all is quiet the weather is the one chosen,
+/// or with none chosen the title's, with nothing left behind.
+#[test]
+fn whatever_the_others_do_the_weather_is_the_chosen_one_or_the_titles_in_the_end() {
+    const RUNS: u32 = 600;
+    const LOOKS: u32 = 700;
+    const QUIET_FROM: u32 = 500;
+    let kind = |weather| match weather {
+        Weather::Clear => 1,
+        Weather::Fog => FOG,
+        _ => RAIN,
+    };
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let (mut asks, mut releases, mut lost, mut covered, mut left_behind) = (0, 0, 0, 0, 0);
+    for run in 0..RUNS {
+        // A scene's weather the season does not have leaves the forced type.
+        // Where that takes the place of the title's way back within a mission,
+        // the type stays: whose it is cannot be told there any more. So there
+        // are such scenes in one half of the runs, missions in the other.
+        let missions = run % 2 == 0;
+        let mut season = vec![0];
+        season.extend([1, 2, RAIN, FOG, 9].into_iter().filter(|_| random.below(2) == 0));
+        let mut title = TitleSky { sky: FREE, left: 0, ours: false, coming: false, season };
+        let (mut plan, start) = (WeatherPlan::new(), Instant::now());
+        let (mut want, mut script, mut disturbed) = (None, None, 0);
+        let (mut mission, mut preset, mut away) = (0u32, 0u32, 0u32);
+        for look in 1..=LOOKS {
+            let lively = look < QUIET_FROM;
+            if lively && random.below(40) == 0 {
+                want = [None, Some(Weather::Clear), Some(Weather::Rain), Some(Weather::Fog)][random.below(4) as usize];
+            }
+            let mut on = |left: &mut u32, may: bool| {
+                let was = *left;
+                *left = left.saturating_sub(1);
+                if was == 0 && lively && may && random.below(60) == 0 {
+                    *left = 5 + random.below(40);
+                }
+                was == 1
+            };
+            on(&mut mission, missions);
+            on(&mut away, true);
+            if on(&mut preset, true) && title.sky.forced >= 0 {
+                // +0x3346330: the presets' end.
+                if look % 2 == 0 {
+                    (title.sky, title.ours) = (FREE, false);
+                } else {
+                    let (forced, ours) = (title.sky.forced, title.ours);
+                    title.start(forced, true, 1, ours);
+                    title.sky.handing = true;
+                }
+            }
+            script = match script {
+                Some((what, 0)) => {
+                    match what {
+                        0 => title.sky.frozen = false,
+                        1 if look % 2 == 0 => title.sky.from = -1,
+                        1 => title.hand_off(2, false),
+                        _ => title.give_back(),
+                    }
+                    None
+                }
+                Some((what, left)) => Some((what, left - 1)),
+                None if !lively || random.below(30) != 0 => None,
+                None => match random.below(4) {
+                    0 => {
+                        title.sky.frozen = true;
+                        Some((0, 5 + random.below(20)))
+                    }
+                    1 => {
+                        title.sky.from = 2;
+                        Some((1, 5 + random.below(20)))
+                    }
+                    2 => {
+                        // The type chosen too, but not over the change to it.
+                        let to = [9, RAIN, FOG][random.below(3) as usize];
+                        let to = if title.sky.over < 0 && title.sky.plain() { to } else { 9 };
+                        // The same type within one look cannot be told.
+                        let looks = if to == 9 { 1 } else { 2 } + random.below(6);
+                        title.start(to, true, looks, false);
+                        Some((2, 10 + random.below(20)))
+                    }
+                    _ => {
+                        let to = if missions { title.season[0] } else { [2, 9][random.below(2) as usize] };
+                        title.start(to, false, 2 + random.below(6), false);
+                        None
+                    }
+                },
+            };
+            title.go_on();
+
+            let world = World { mission: mission > 0, preset: preset > 0, away: away > 0 };
+            if !world.calm() || title.anothers() {
+                disturbed = look;
+            }
+            let at = format!("run {run} look {look}: {:?} {world:?}, {want:?}, {plan:?}", title.sky);
+            match plan.decide(start + look * POLL, want, &title.sky, &world) {
+                Step::Nothing => {}
+                Step::Lost => {
+                    lost += 1;
+                    assert!(title.anothers() || title.sky.free(), "{at}");
+                }
+                Step::Ask(weather) => {
+                    asks += 1;
+                    assert!(want == Some(weather) && title.sky.over < 0 && look - disturbed >= 10, "{at}");
+                    title.start(kind(weather), true, 5, true);
+                    plan.asked(Asked { weather, kind: kind(weather) });
+                }
+                Step::Release => {
+                    releases += 1;
+                    assert!(want.is_none() || world.mission, "{at}");
+                    assert!(title.ours && title.sky.over < 0 && title.sky.plain() && !world.preset, "{at}");
+                    title.give_back();
+                    assert!(plan.given_back(&title.sky, world.mission), "{at}");
+                }
+            }
+            covered += u32::from(plan.covered);
+        }
+        if title.sky.forced >= 0 && !title.ours {
+            // A script's, left on for good by such a scene as well, or by the
+            // script itself: not the plan's to touch (`crate::weather`).
+            assert!(plan.mine.is_none() && plan.stands() == STANDS_WAITS, "run {run}: {:?} {plan:?}", title.sky);
+            left_behind += 1;
+            continue;
+        }
+        match want {
+            None => assert!(title.sky.free(), "run {run}: {:?} {plan:?}", title.sky),
+            Some(weather) => {
+                assert!(title.ours && title.sky == Sky { forced: kind(weather), kept: title.sky.kept, ..FREE }, "run {run}: {:?}", title.sky);
+                assert_eq!(plan.stands(), STANDS_THERE, "run {run}");
+            }
+        }
+    }
+    // All of it did happen, and the last is the exception.
+    let counts = format!("{asks} {releases} {lost} {covered} {left_behind}");
+    assert!(asks > 2 * RUNS && releases > RUNS / 2 && lost > RUNS / 2 && covered > RUNS && left_behind < RUNS / 50, "{counts}");
+    println!("{counts}");
 }
 
 #[test]
@@ -668,7 +1047,7 @@ fn a_weather_the_title_does_not_have_is_not_asked_for_again() {
     let (mut plan, sky, now) = raining();
     assert_eq!(plan.decide(now, Some(Weather::Fog), &sky, &PLAY), Step::Ask(Weather::Fog));
     plan.without = true;
-    assert_eq!(plan.stands(&sky), STANDS_MISSING);
+    assert_eq!(plan.stands(), STANDS_MISSING);
     // The title's own comes back instead of the one before.
     assert_eq!(plan.decide(now + POLL, Some(Weather::Fog), &sky, &PLAY), Step::Release);
     plan.let_go();
