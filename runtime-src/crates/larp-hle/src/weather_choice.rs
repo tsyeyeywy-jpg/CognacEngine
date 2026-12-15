@@ -374,12 +374,12 @@ fn status_of(placed: u8, choice: u8, stands: u8) -> &'static str {
         return "";
     }
     i18n::text(match (placed, stands) {
-        (PLACED_OTHER_BUILD, _) => "weather_choice.other_build",
-        (PLACED_DIFFERS, _) => "weather_choice.differs",
-        (PLACED_YES, STANDS_MOVES) => "weather_choice.moves",
-        (PLACED_YES, STANDS_THERE) => "weather_choice.there",
-        (PLACED_YES, STANDS_MISSING) => "weather_choice.missing",
-        (PLACED_YES, _) => "weather_choice.waits",
+        (PLACED_OTHER_BUILD, _) => "status.weather_choice_other_build",
+        (PLACED_DIFFERS, _) => "status.weather_choice_differs",
+        (PLACED_YES, STANDS_MOVES) => "status.weather_choice_moves",
+        (PLACED_YES, STANDS_THERE) => "status.weather_choice_there",
+        (PLACED_YES, STANDS_MISSING) => "status.weather_choice_missing",
+        (PLACED_YES, _) => "status.weather_choice_waits",
         // From the next start on: the menu says so itself.
         _ => return "",
     })

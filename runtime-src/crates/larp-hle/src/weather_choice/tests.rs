@@ -708,12 +708,12 @@ fn the_menu_says_how_the_choice_stands() {
     assert_eq!(status_of(PLACED_YES, 0, STANDS_THERE), "");
     assert_eq!(status_of(PLACED_NOT_ASKED, 1, STANDS_WAITS), "");
     let said = [
-        (PLACED_OTHER_BUILD, STANDS_WAITS, "weather_choice.other_build"),
-        (PLACED_DIFFERS, STANDS_WAITS, "weather_choice.differs"),
-        (PLACED_YES, STANDS_WAITS, "weather_choice.waits"),
-        (PLACED_YES, STANDS_MOVES, "weather_choice.moves"),
-        (PLACED_YES, STANDS_THERE, "weather_choice.there"),
-        (PLACED_YES, STANDS_MISSING, "weather_choice.missing"),
+        (PLACED_OTHER_BUILD, STANDS_WAITS, "status.weather_choice_other_build"),
+        (PLACED_DIFFERS, STANDS_WAITS, "status.weather_choice_differs"),
+        (PLACED_YES, STANDS_WAITS, "status.weather_choice_waits"),
+        (PLACED_YES, STANDS_MOVES, "status.weather_choice_moves"),
+        (PLACED_YES, STANDS_THERE, "status.weather_choice_there"),
+        (PLACED_YES, STANDS_MISSING, "status.weather_choice_missing"),
     ];
     for (placed, stands, key) in said {
         assert!(i18n::lookup(key).is_some(), "no text for {key}");
