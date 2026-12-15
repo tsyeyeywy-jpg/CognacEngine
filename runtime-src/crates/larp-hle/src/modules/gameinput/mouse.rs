@@ -2541,7 +2541,8 @@ fn count_motion(dx: i32, dy: i32) {
 
 /// The mouse's reports on a thread of their own (`COGNAC_MOUSE_RAW_THREAD`: on
 /// unless `0`, `off`, `false` or `no`; under Wine, where nobody has looked at
-/// it, only with `1`, `on`, `true` or `yes`).
+/// it, only with `1`, `on`, `true` or `yes`), if the direct camera is in
+/// (`crate::mousehook::install` starts it).
 ///
 /// Windows posts every report of the mouse (125 to 8000 a second) to the one
 /// window the process registered. For the title's window they wait for its
@@ -2727,6 +2728,7 @@ pub(crate) mod reports {
                 wm::WM_INPUT => hearing.report(msg.lParam),
                 // It comes only once no report waits.
                 wm::WM_TIMER => {
+                    crate::mousehook::log_motion();
                     if let Some(why) = hearing.check(registered().map(|all| owner(&all, window))) {
                         return why;
                     }

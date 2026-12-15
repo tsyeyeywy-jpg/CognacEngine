@@ -271,6 +271,19 @@ impl Evenness {
     fn take(&mut self) -> Self {
         std::mem::replace(self, Self { before: self.before, ..Self::NEW })
     }
+
+    /// The log's line for a minute with these numbers, if the mouse turned the
+    /// view in it.
+    fn line(&self) -> Option<String> {
+        let Self { turns, empty, gap, .. } = *self;
+        (turns != 0).then(|| {
+            format!(
+                "mouse camera: the view turned in {turns} looks over the last minute, {empty} between two of them \
+                 found no motion; longest time between two reports while it turned {:.1} ms",
+                gap as f32 / 1000.0
+            )
+        })
+    }
 }
 
 /// How fast the player turns the view, for the mark in the log where a fast
@@ -315,6 +328,19 @@ impl Turning {
         self.marked = now;
         Some(speed)
     }
+}
+
+/// A fast turn that begins in `frame` with `speed` degrees a second, in one
+/// word ([`FAST_TURN`]).
+fn mark(frame: u64, speed: f32) -> u64 {
+    frame << 16 | u64::from(speed as u16)
+}
+
+/// The log's line for a [`mark`] (0: none). A tool finds a turn's frames by it:
+/// by the frame, not by the line's time, which is later.
+fn mark_line(mark: u64) -> Option<String> {
+    let (frame, speed) = (mark >> 16, mark & 0xffff);
+    (mark != 0).then(|| format!("camera: fast turn begins, frame {frame}, {speed} degrees per second"))
 }
 
 /// What the look cameras' asks leave behind: for each other, and for the log.
@@ -492,28 +518,22 @@ fn look() -> std::sync::MutexGuard<'static, Look> {
 }
 
 /// Writes what the asks left for the log: where a fast turn began, and once a
-/// minute, if the mouse turned the view, how evenly its motion came. The 8 ms
-/// poll calls it, so no thread of the title's waits for the log; with
-/// `COGNAC_CONTROLS=auto` only once a controller in use rests, and the line of
-/// a turn made with it is late (its frame is right).
+/// minute, if the mouse turned the view, how evenly its motion came. No thread
+/// of the title's waits for the log: the 8 ms poll calls it, and once a second
+/// the thread of the mouse's reports, for when the poll has no use for the mouse
+/// (a controller turns the view).
 pub fn log_motion() {
-    let mark = FAST_TURN.swap(0, Ordering::Relaxed);
-    if mark != 0 {
-        let (frame, speed) = (mark >> 16, mark & 0xffff);
-        tracing::info!("camera: fast turn begins, frame {frame}, {speed} degrees per second");
+    if let Some(line) = mark_line(FAST_TURN.swap(0, Ordering::Relaxed)) {
+        tracing::info!("{line}");
     }
     let now = now_us();
     if now.saturating_sub(TOLD_US.load(Ordering::Relaxed)) < MINUTE_US {
         return;
     }
     TOLD_US.store(now, Ordering::Relaxed);
-    let Evenness { turns, empty, gap, .. } = look().evenness.take();
-    if turns != 0 {
-        tracing::info!(
-            "mouse camera: the view turned in {turns} looks over the last minute, {empty} between two of them \
-             found no motion; longest time between two reports while it turned {:.1} ms",
-            gap as f32 / 1000.0
-        );
+    let minute = look().evenness.take();
+    if let Some(line) = minute.line() {
+        tracing::info!("{line}");
     }
 }
 
@@ -556,8 +576,7 @@ fn note_turn(block: u64, now_ms: u32) {
     let degrees = heading.hypot(pitch).to_degrees();
     let degrees = if degrees.is_finite() { degrees } else { 0.0 };
     if let Some(speed) = look().turning.ask(now_us(), now_ms, degrees) {
-        let mark = larp_gpu::frame::current() << 16 | u64::from(speed as u16);
-        FAST_TURN.store(mark, Ordering::Relaxed);
+        FAST_TURN.store(mark(larp_gpu::frame::current(), speed), Ordering::Relaxed);
     }
 }
 
@@ -945,6 +964,24 @@ mod tests {
         let found = marks(&many);
         // (The very first ask has no speed yet.)
         assert_eq!(found, [(2, 400), (121, 400), (221, 400), (321, 400)]);
+    }
+
+    /// The words a tool looks for in play.log.
+    #[test]
+    fn the_logs_lines_name_the_frame_and_the_numbers() {
+        use super::{mark, mark_line};
+        assert_eq!(
+            mark_line(mark(123_456, 400.7)).unwrap(),
+            "camera: fast turn begins, frame 123456, 400 degrees per second"
+        );
+        assert_eq!(mark_line(0), None);
+        let minute = Evenness { turns: 536, empty: 63, gap: 18_630, ..Evenness::NEW };
+        assert_eq!(
+            minute.line().unwrap(),
+            "mouse camera: the view turned in 536 looks over the last minute, 63 between two of them found no \
+             motion; longest time between two reports while it turned 18.6 ms"
+        );
+        assert_eq!(Evenness { gap: 900, ..Evenness::NEW }.line(), None);
     }
 
     /// Both cameras of a blend turn by the same: 70 degrees a second are not 140.
