@@ -1,6 +1,8 @@
 {
   "format": 1,
   "features": [
+    "anisotropy-all",
+    "dlss-reactive-mask",
     "fg-2x",
     "fg-3x",
     "fg-4x",
@@ -8,8 +10,13 @@
     "fg-6x",
     "fg-dlss",
     "fg-mvfg",
+    "game-clock",
     "mfg-unlocker",
+    "mips-off-thread",
+    "pipeline-prewarm",
     "reflex",
+    "sharpener-rcas",
+    "texture-pace",
     "weather-fix"
   ]
 }

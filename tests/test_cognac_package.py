@@ -59,6 +59,8 @@ OWNER = {"profile": "metro", "console": "series-s", "output": "2560x1440", "scal
          "sharp": "0.4", "fg": "off", "af": "16x", "controls": "mnk", "prompts": "auto", "triggers": "1", "mods": "1",
          "intro": "0", "mips": "2560", "warm": "1"}
 SHIPPED = features.read_features(fixtures.PACKAGE)["features"]
+# A runtime from before the rows of 1.5: what it declares of them is nothing.
+EARLIER = ["fg-2x", "fg-3x", "fg-4x", "fg-5x", "fg-6x", "fg-dlss", "fg-mvfg", "mfg-unlocker", "reflex", "weather-fix"]
 EVERY = sorted(features.FEATURES)
 LIBRARIES = ("dlss\\nvngx_dlss.dll", "fsr\\amd_fidelityfx_loader_dx12.dll")
 
@@ -215,7 +217,7 @@ class TheSettingsFileIsNeverReplacedSilently(Case):
         self.assertEqual(runtimes.launch_plan(ctx)["expected"]["env"]["COGNAC_FAST_SHADERS"], "1")
         self.assertEqual(found["sharp_offer"]["value"], "1", "RCAS with the sharpness made for NIS: 1 is offered")
         self.assertEqual(self.on_disk(root), dict(OWNER, profile="metro-plus"), "and nothing was written by looking")
-        partly = self.ctx_for(self.package(settings=dict(OWNER, profile="metro-plus"), declared=SHIPPED))
+        partly = self.ctx_for(self.package(settings=dict(OWNER, profile="metro-plus"), declared=EARLIER))
         values = runtimes._ve_settings(partly)["values"]
         self.assertEqual((values["upscaler_sharpener"], values["fast_shaders"]), ("nis", "0"),
                          "a runtime that does not declare a row does not have it, whatever the options file says")
@@ -236,7 +238,7 @@ class TheSettingsFileIsNeverReplacedSilently(Case):
         self.assertEqual((back["values"]["sharp"], back["sharp_offer"]["value"]), ("1", "0.4"))
         self.assertIsNone(self.save(ctx, {"sharp": "0.4"})["sharp_offer"])
         self.assertEqual(self.on_disk(root), OWNER)
-        bare = runtimes._ve_settings(self.ctx_for(self.package(declared=SHIPPED)))
+        bare = runtimes._ve_settings(self.ctx_for(self.package(declared=EARLIER)))
         self.assertIsNone(bare["sharp_note"], "a runtime without RCAS: one filter, one scale, nothing to explain")
 
     def test_a_missing_file_reads_as_the_defaults(self):
@@ -377,7 +379,7 @@ class WhatARuntimeDeclares(Case):
         self.assertEqual(self.save(ctx, {"profile": "clear"})["values"]["sharp"], "0.4")
         self.save(ctx, {"profile": "metro-plus"})
         self.assertEqual(self.save(ctx, {"profile": "clear", "sharp": "0.6"})["values"]["sharp"], "0.6", "the player's own value")
-        partly = self.ctx_for(self.package(declared=SHIPPED))
+        partly = self.ctx_for(self.package(declared=EARLIER))
         values = self.save(partly, {"profile": "metro-plus"})["values"]
         self.assertEqual(values["fast_shaders"], "0", "not declared by this runtime: not turned on")
         self.assertEqual((values["upscaler_sharpener"], values["sharp"]), ("nis", "0.4"),

@@ -100,6 +100,8 @@ BEFORE = {
 BEFORE_ARGV = ["<game>\\game_scarlett_master.exe", "--execute", "--console", "series-s", "--", "-skipToIIS"]
 EVERY = sorted(features.FEATURES)
 SHIPPED = features.read_features(fixtures.PACKAGE)["features"]
+# A runtime from before the rows of 1.5: what it declares of them is nothing.
+EARLIER = ["fg-2x", "fg-3x", "fg-4x", "fg-5x", "fg-6x", "fg-dlss", "fg-mvfg", "mfg-unlocker", "reflex", "weather-fix"]
 # Every variable a setting decides: what the script must agree with the table on.
 DECIDED = sorted(set(features.BASE_ENV.values()) | {row["env"] for row in features.OPTIONAL if row["env"]}
                  | {name for row in features.OPTIONAL for name, _value in row["soft"]}
@@ -197,6 +199,7 @@ class TheTableAndTheScriptAgree(Case):
             "everything on, declared, libraries there": (ALL_ON, EVERY, {"files": LIBRARIES}, ()),
             "everything on, nothing declared": (ALL_ON, None, {}, ()),
             "everything on, the shipped features": (ALL_ON, SHIPPED, {"files": LIBRARIES}, ()),
+            "everything on, an earlier runtime": (ALL_ON, EARLIER, {"files": LIBRARIES}, ()),
             "everything on, declared, no library": (ALL_ON, EVERY, {}, ()),
             "frame warp with fsr generation": (dict(OWNER, frame_warp="1", fg="2x"), EVERY, {}, ()),
             "frame warp with dlss generation": (dict(OWNER, frame_warp="1", fg="2x", fg_gen="dlss"), EVERY, {}, ()),
@@ -205,6 +208,7 @@ class TheTableAndTheScriptAgree(Case):
             "five times, mvfg not declared": (dict(OWNER, fg="5x"), ["fg-5x"], {}, ()),
             "metro plus, its name only": (plus, EVERY, {}, ()),
             "metro plus, its name only, shipped": (plus, SHIPPED, {}, ()),
+            "metro plus, its name only, an earlier runtime": (plus, EARLIER, {}, ()),
             "metro plus, every row switched off": (held, EVERY, {}, ()),
             "async compute": (dict(OWNER, async_compute="1"), EVERY, {}, ()),
             "async compute, own thread count": (dict(OWNER, async_compute="1"), EVERY,
@@ -221,11 +225,12 @@ class TheTableAndTheScriptAgree(Case):
         on = found["everything on, declared, libraries there"]
         self.assertEqual(on["env"]["COGNAC_FRAME_GENERATOR"], "mvfg")
         self.assertEqual(on["env"]["COGNAC_FRAME_WARP"], "1", "with MVFG only because this runtime declares the pairing")
-        self.assertNotIn("COGNAC_FRAME_WARP", found["everything on, the shipped features"]["env"])
+        earlier = found["everything on, an earlier runtime"]
+        self.assertNotIn("COGNAC_FRAME_WARP", earlier["env"])
         self.assertEqual((on["env"]["COGNAC_NEURAL_RENDERING"], on["env"]["COGNAC_MFG_UNLOCKER"]), ("1", "1"))
         self.assertIn("async_compute_enabled = on", on["appended"])
         self.assertIn("layer_mips_off_thread = on", on["appended"], "the layer's own key of the streaming row")
-        self.assertNotIn("layer_mips_off_thread = on", found["everything on, the shipped features"]["options"])
+        self.assertNotIn("layer_mips_off_thread = on", earlier["options"])
         self.assertLess(on["options"].index("async_compute_enabled = off"), on["options"].index("async_compute_enabled = on"),
                         "the appended line is the last one: it wins over the profile's")
         bare = found["everything on, nothing declared"]
@@ -238,7 +243,7 @@ class TheTableAndTheScriptAgree(Case):
         self.assertEqual(found["frame warp with dlss generation"]["env"]["COGNAC_FRAME_WARP"], "1")
         self.assertNotIn("COGNAC_FRAME_WARP", found["frame warp with fsr generation"]["env"])
         self.assertEqual(found["metro plus, its name only"]["env"].get("COGNAC_FAST_SHADERS"), "1")
-        self.assertNotIn("COGNAC_FAST_SHADERS", found["metro plus, its name only, shipped"]["env"])
+        self.assertNotIn("COGNAC_FAST_SHADERS", found["metro plus, its name only, an earlier runtime"]["env"])
         self.assertIn("upscaler_sharpener = rcas", found["metro plus, its name only"]["options"])
         self.assertEqual(found["metro plus, every row switched off"]["appended"][:2], ["[picture]", "upscaler_sharpener = nis"])
         self.assertEqual(found["async compute, own thread count"]["env"]["COGNAC_SUBRENDER_WORKERS"], "8")
