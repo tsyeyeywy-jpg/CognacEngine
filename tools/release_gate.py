@@ -20,7 +20,8 @@ are never measured. `check` starts nothing: it reads the saved sessions and says
     данных не хватает  a scenario without its repeats, no pictures looked at, no test logs: not a pass
 
 Exit codes: 0, 1 and 3 in that order; 2 for a comparison that would mean nothing (other picture settings, another
-card, driver or game build on the two sides).
+card, driver or game build on the two sides). Either side may be Cognac Next (runtime-next): what its log and its kept
+files say in other words is read too, and what the two runtimes do differently by themselves is noted.
 
 A figure counts as worse only when the ranges of the two sides do not touch AND the medians differ by more than the
 floor below: with three repeats a side two ranges part by chance once in twenty, and there are many figures.
@@ -151,11 +152,19 @@ def conditions(run: Path) -> dict:
         match = re.search(pattern, text)
         if match:
             found[key] = match.group(1).strip()
+    # The two runtimes have names of their own for one game build: it is known by the hash beside the name.
+    digest = re.search(r"\(([0-9a-f]{64})\)$", found.get("game", ""))
+    if digest:
+        found["game"] = digest.group(1)
     made = re.search(r"every queued one is made.*?created_without_blob=(\d+).*?shader_cache_hits=(\d+)", text)
-    if made:
-        without, hits = int(made.group(1)), int(made.group(2))
-        unused = re.search(r"pipeline warm manifest: .*?; not used", text)
-        found["cache"] = ("холодный" if without > 1000 or hits == 0 else
+    cold = (int(made.group(1)) > 1000 or int(made.group(2)) == 0) if made else None
+    # Cognac Next says it at one or two points of the start, the last of them with the most in it.
+    for line in re.finditer(r"pipelines: .*? cache reuse .*?shader_hits=(\d+) shader_misses=(\d+) .*?made_without=(\d+)", text):
+        hits, misses, without = (int(n) for n in line.groups())
+        cold = without > 1000 or misses > hits
+    if cold is not None:
+        unused = re.search(r"pipeline warm manifest: (.*?; not used|no entries)", text)
+        found["cache"] = ("холодный" if cold else
                           "прогрет, список прогрева составлен заново" if unused else "прогрет")
     if re.search(r"0x887a000[0-9a-f]", text, re.I) and re.search(r"device (was )?removed|Present did not plainly succeed", text, re.I):
         found["lost_card"] = True
@@ -273,6 +282,7 @@ def judge(sides: dict, repeats: int = REPEATS, scenarios=SCENARIOS) -> Result:
         picture, _other = ab.differences(every)
         if picture:
             raise Refused("настройки картинки в заездах различались:\n  " + "\n  ".join(picture))
+        notes += ab.between_runtimes(every)
         for key, title in (("gpu", "видеокарта"), ("driver", "драйвер"), ("game", "сборка игры"), ("console", "консольный режим"),
                            ("render", "внутреннее разрешение"), ("output", "выходное разрешение")):
             values = {s["conditions"].get(key) for s in every} - {None}

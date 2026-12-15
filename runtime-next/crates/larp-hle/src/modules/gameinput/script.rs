@@ -21,6 +21,14 @@
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
 //! once, at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
+//!
+//! `LARP_INPUT_LIVE=<path>`: steps taken while the run goes, from the lines
+//! appended to that file after the start (what it held before is not
+//! played): how the Cognac project's `tools/release_gate.py` turns the
+//! camera. A line there is a `<what>` alone, done at once, or
+//! `+<seconds>s <what>`, done that long after the line is read. A bad line
+//! is skipped and said. From the Cognac runtime's file of this name (its
+//! `set <key> <value>` step is not one here).
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -153,9 +161,10 @@ fn what(words: &[&str]) -> Result<What, String> {
 }
 
 /// The steps of a script, or the first bad line (from 1) and what is wrong.
+/// A UTF-8 byte order mark before the first line is skipped.
 fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
     let mut steps = Vec::new();
-    for (i, line) in text.lines().enumerate() {
+    for (i, line) in text.trim_start_matches('\u{FEFF}').lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default();
         let words: Vec<&str> = line.split_whitespace().collect();
         let Some((first, rest)) = words.split_first() else {
@@ -165,6 +174,68 @@ fn parse(text: &str) -> Result<Vec<Step>, (usize, String)> {
         steps.push(step.map_err(|e| (i + 1, e))?);
     }
     Ok(steps)
+}
+
+/// A line of the live file (`LARP_INPUT_LIVE`): how long after it is read
+/// its step happens, and the step; `None` for a blank or comment line.
+fn live_step(line: &str) -> Result<Option<(Duration, What)>, String> {
+    let line = line.trim_start_matches('\u{FEFF}').split('#').next().unwrap_or_default();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let Some((first, rest)) = words.split_first() else {
+        return Ok(None);
+    };
+    match first.strip_prefix('+') {
+        Some(after) => match when(after)? {
+            When::Seconds(after) => Ok(Some((after, what(rest)?))),
+            When::Frame(_) => Err(format!("`{first}` is no delay (`+<seconds>s`)")),
+        },
+        None => Ok(Some((Duration::ZERO, what(&words)?))),
+    }
+}
+
+/// How often the live file is looked at.
+const LIVE_LOOK: Duration = Duration::from_millis(50);
+
+/// The file steps are taken from while the run goes (`LARP_INPUT_LIVE`).
+struct Live {
+    path: std::path::PathBuf,
+    /// The bytes of the file already taken.
+    taken: u64,
+    /// When the file was last looked at.
+    looked: Instant,
+}
+
+impl Live {
+    /// The file at `path`, what it holds now being left out.
+    fn after_what_is_there(path: std::path::PathBuf, now: Instant) -> Live {
+        let taken = std::fs::metadata(&path).map_or(0, |m| m.len());
+        Live { path, taken, looked: now }
+    }
+
+    /// The whole lines appended since the last look, if it is time to look:
+    /// a line still being written is left for a later look.
+    fn appended(&mut self, now: Instant) -> Option<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        if now.saturating_duration_since(self.looked) < LIVE_LOOK {
+            return None;
+        }
+        self.looked = now;
+        let len = std::fs::metadata(&self.path).ok()?.len();
+        if len < self.taken {
+            // (written anew: from its start)
+            self.taken = 0;
+        }
+        if len == self.taken {
+            return None;
+        }
+        let mut file = std::fs::File::open(&self.path).ok()?;
+        file.seek(SeekFrom::Start(self.taken)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(len - self.taken).read_to_end(&mut bytes).ok()?;
+        let end = bytes.iter().rposition(|&b| b == b'\n')?;
+        self.taken += end as u64 + 1;
+        Some(String::from_utf8_lossy(&bytes[..=end]).into_owned())
+    }
 }
 
 /// The host's input with the script's pad on host slot 0.
@@ -178,13 +249,32 @@ struct Scripted {
     releases: Vec<(Instant, u32)>,
     sticks: [Option<(f32, f32)>; 2],
     triggers: [Option<f32>; 2],
+    /// Steps taken while the run goes, if asked for.
+    live: Option<Live>,
 }
 
 impl Scripted {
+    /// The steps appended to the live file since the last look join the
+    /// pending ones, due from now.
+    fn take_live(&mut self, now: Instant) {
+        let Some(text) = self.live.as_mut().and_then(|live| live.appended(now)) else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(self.started);
+        for line in text.lines() {
+            match live_step(line) {
+                Ok(Some((after, what))) => self.pending.push(Step { when: When::Seconds(elapsed + after), what }),
+                Ok(None) => {}
+                Err(e) => tracing::warn!(line, "input script: live line skipped: {e}"),
+            }
+        }
+    }
+
     /// Brings the script up to now: releases first, so a press made in this
     /// poll is seen down by at least one reading.
     fn advance(&mut self) {
         let now = Instant::now();
+        self.take_live(now);
         let buttons = &mut self.buttons;
         self.releases.retain(|&(at, bit)| {
             let due = at <= now;
@@ -211,13 +301,22 @@ impl Scripted {
                 elapsed.as_secs_f64(),
                 step.what
             );
+            // A button's latest step decides when it goes up: a release an
+            // earlier press left pending is dropped.
             match step.what {
                 What::Press(bit, held) => {
                     self.buttons |= bit;
+                    self.releases.retain(|&(_, b)| b != bit);
                     self.releases.push((now + held, bit));
                 }
-                What::Down(bit) => self.buttons |= bit,
-                What::Up(bit) => self.buttons &= !bit,
+                What::Down(bit) => {
+                    self.buttons |= bit;
+                    self.releases.retain(|&(_, b)| b != bit);
+                }
+                What::Up(bit) => {
+                    self.buttons &= !bit;
+                    self.releases.retain(|&(_, b)| b != bit);
+                }
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
             }
@@ -303,42 +402,174 @@ fn process_start() -> Instant {
     }
 }
 
-/// The host's input, with the script `LARP_INPUT_SCRIPT` names played on
-/// slot 0; the host's alone when it is unset, unreadable or has a bad line.
-pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
-    let Some(path) = std::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
-        return host;
-    };
+/// The steps of the script `LARP_INPUT_SCRIPT` names; none when it is
+/// unset, unreadable or has a bad line.
+fn script_steps() -> Option<Vec<Step>> {
+    let path = std::env::var_os("LARP_INPUT_SCRIPT").filter(|p| !p.is_empty())?;
     let path = std::path::PathBuf::from(path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) => {
             tracing::warn!(path = %path.display(), %e, "input script: not read, none is played");
-            return host;
+            return None;
         }
     };
     match parse(&text) {
         Ok(steps) => {
-            let started = process_start();
-            tracing::info!(
-                path = %path.display(),
-                steps = steps.len(),
-                process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
-                "input script: played on pad slot 0, which is connected from now on"
-            );
-            Box::new(Scripted {
-                host,
-                started,
-                pending: steps,
-                buttons: 0,
-                releases: Vec::new(),
-                sticks: [None; 2],
-                triggers: [None; 2],
-            })
+            tracing::info!(path = %path.display(), steps = steps.len(), "input script: read");
+            Some(steps)
         }
         Err((line, e)) => {
             tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
-            host
+            None
         }
+    }
+}
+
+/// The host's input, with the script `LARP_INPUT_SCRIPT` names played on
+/// slot 0, and the steps appended to the file `LARP_INPUT_LIVE` names while
+/// the run goes; the host's alone with neither.
+pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
+    let steps = script_steps();
+    let live = std::env::var_os("LARP_INPUT_LIVE").filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
+    if steps.is_none() && live.is_none() {
+        return host;
+    }
+    let started = process_start();
+    tracing::info!(
+        process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
+        "input script: played on pad slot 0, which is connected from now on"
+    );
+    let live = live.map(|path| {
+        tracing::info!(path = %path.display(), "input script: steps are taken as lines are appended to this file");
+        Live::after_what_is_there(path, Instant::now())
+    });
+    Box::new(Scripted {
+        host,
+        started,
+        pending: steps.unwrap_or_default(),
+        buttons: 0,
+        releases: Vec::new(),
+        sticks: [None; 2],
+        triggers: [None; 2],
+        live,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoPad;
+
+    impl Source for NoPad {
+        fn pad(&mut self, _: usize) -> Option<(PadState, u32)> {
+            None
+        }
+        fn keys(&mut self) -> Vec<super::super::KeyState> {
+            Vec::new()
+        }
+        fn rumbler(&self) -> super::super::Rumbler {
+            Box::new(|_, _| {})
+        }
+    }
+
+    fn scripted(text: &str) -> Scripted {
+        Scripted {
+            host: Box::new(NoPad),
+            started: Instant::now(),
+            pending: parse(text).unwrap(),
+            buttons: 0,
+            releases: Vec::new(),
+            sticks: [None; 2],
+            triggers: [None; 2],
+            live: None,
+        }
+    }
+
+    /// PowerShell 5's `-Encoding UTF8` and Notepad's "UTF-8 with BOM" start the file
+    /// with a byte order mark; the first step is still read.
+    #[test]
+    fn a_byte_order_mark_does_not_refuse_the_script() {
+        let steps = parse("\u{FEFF}1s press X\r\nf10 down X\r\n").expect("the script is read");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].when, When::Seconds(Duration::from_secs(1)));
+        assert_eq!(steps[0].what, What::Press(X, Duration::from_millis(150)));
+        assert_eq!(steps[1].when, When::Frame(10));
+        // A bad line is still named by its number.
+        assert_eq!(parse("\u{FEFF}1s press X\nnope\n").unwrap_err().0, 2);
+    }
+
+    #[test]
+    fn a_live_line_is_a_step_now_or_after_a_delay() {
+        assert_eq!(live_step("press A"), Ok(Some((Duration::ZERO, What::Press(A, PRESS)))));
+        assert_eq!(
+            live_step("+1.5s trigger r 1  # full throttle"),
+            Ok(Some((Duration::from_millis(1500), What::Trigger(1, 1.0))))
+        );
+        assert_eq!(live_step("   # nothing"), Ok(None));
+        assert_eq!(live_step(""), Ok(None));
+        // A script's own moments are not delays, and a bad step is refused.
+        assert!(live_step("+f10 press A").is_err());
+        assert!(live_step("2s press A").is_err());
+        assert!(live_step("press NOPE").is_err());
+    }
+
+    /// The lines `tools/release_gate.py` turns the camera with.
+    #[test]
+    fn the_camera_driver_s_lines_are_steps_for_the_right_stick() {
+        for (line, x) in [("stick r 0.35 0", 0.35), ("stick r -1 0", -1.0), ("stick r 1 0", 1.0), ("stick r 0 0", 0.0)] {
+            assert_eq!(live_step(line), Ok(Some((Duration::ZERO, What::Stick(1, x, 0.0)))), "{line}");
+        }
+    }
+
+    /// With no pad of the host's, the live file's steps reach the title from
+    /// a pad on slot 0, connected before the first of them.
+    #[test]
+    fn live_steps_are_the_lines_appended_after_the_start() {
+        use std::io::Write;
+        let path = std::env::temp_dir()
+            .join(format!("larp-live-{}-{:?}.txt", std::process::id(), std::thread::current().id()));
+        std::fs::write(&path, "down A\n").unwrap();
+        let wait = LIVE_LOOK + Duration::from_millis(5);
+        let mut s = scripted("");
+        s.live = Some(Live::after_what_is_there(path.clone(), Instant::now()));
+        // What the file held before the start is not played; the pad is there.
+        std::thread::sleep(wait);
+        let mut pad = None;
+        assert!(!s.apply_script(&mut pad));
+        assert_eq!(pad, Some(PadState::default()));
+        // A whole line appended is taken at the next look; the line still
+        // being written waits for its end.
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"down B\nnope\nstick r 0.35 0\ndown X").unwrap();
+        file.flush().unwrap();
+        std::thread::sleep(wait);
+        s.take_live(Instant::now());
+        assert_eq!(s.pending.len(), 2, "the bad line is skipped, the unfinished one waits");
+        // (due at once: at the next poll)
+        s.live = None;
+        let mut pad = None;
+        assert!(s.apply_script(&mut pad), "its B is told apart from the host's");
+        assert_eq!(pad, Some(PadState { buttons: B, right_x: 0.35, ..PadState::default() }));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_held_button_outlasts_an_earlier_press_of_it() {
+        // `down` holds the button until an `up`: the release a `press` of the
+        // same button left pending must not let it go.
+        let mut s = scripted("0s press A 1\n0s down A\n");
+        s.advance();
+        std::thread::sleep(Duration::from_millis(20));
+        s.advance();
+        assert_eq!(s.buttons & A, A);
+
+        // A second press holds the button for its own time from when it is made.
+        let mut s = scripted("0s press B 1\n0s press B 10000\n");
+        s.advance();
+        std::thread::sleep(Duration::from_millis(20));
+        s.advance();
+        assert_eq!(s.buttons & B, B);
     }
 }

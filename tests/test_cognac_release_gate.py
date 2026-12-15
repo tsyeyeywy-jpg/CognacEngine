@@ -264,6 +264,92 @@ class Verdict(Case):
         self.assertTrue(gate.test_logs([])[1])
 
 
+class TwoRuntimes(Case):
+    """The verified Cognac runtime against Cognac Next (runtime-next), each in its own words."""
+    GAME = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93"
+    COGNAC = f"""build          Xbox Series master ({GAME})
+console        Xbox Series S
+gpu            NVIDIA GeForce RTX 3060 (vendor 0x10de, device 0x2504), driver 32.0.16.1088 (NVIDIA 610.88), 12113 MB
+nvidia         shader heap: 2048 MiB, from the driver profile
+2026-12-16T10:00:05.1Z  INFO larp_gpu::pipeline::manifest: pipeline warm manifest: loaded, 79573 entries mode=On
+2026-12-16T10:00:06.1Z  INFO larp_gpu::pipeline::make: pipelines: every queued one is made, the title gets its input made=89623 created_without_blob=0 manifest_skipped=79573 shader_cache_hits=19473 shader_cache_misses=0
+2026-12-16T10:00:07.1Z  INFO larp_gpu::dlss: upscaler: the title's first upscaler dispatch render=1712x960 upscale=2560x1440 jitter=-0 -0
+"""
+    NEXT = f"""build          Series X 1.0.2.1 ({GAME})
+console        Xbox Series S
+gpu            NVIDIA GeForce RTX 3060 (vendor 0x10de, device 0x2504), driver 32.0.16.1088 (NVIDIA 610.88), 12113 MB
+2026-12-16T10:00:05.1Z  INFO larp_gpu::pipeline::manifest: pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed entries=79573 file="read" mode=On ms=16
+2026-12-16T10:00:06.1Z  INFO larp_gpu::pipeline::blobs: pipelines: startup cache reuse checkpoint="startup" shader_hits=0 shader_misses=0 shader_store_failures=0 loaded_with_blob=0 made_without=0 no_entry=0
+2026-12-16T10:00:07.1Z  INFO larp_gpu::dlss: upscaler: the title's first upscaler dispatch render=1712x960 upscale=2560x1440 jitter=-0 -0
+2026-12-16T10:00:08.1Z  INFO larp_gpu::pipeline::blobs: pipelines: render phases cache reuse checkpoint="render phases" shader_hits=9120 shader_misses=3 shader_store_failures=0 loaded_with_blob=6000 made_without=2 no_entry=2
+"""
+
+    def one(self, root: Path, log: str, *, more: str = "") -> Path:
+        run = session(root, "drive", 1 + len(gate.sessions(root, "drive")), 50.0, exe=("A" if root == self.a else "B") * 64)
+        clock = "".join(line + "\n" for line in (run / "play.log").read_text(encoding="utf-8").splitlines() if "fault activity" in line)
+        (run / "play.log").write_text(log + clock.replace("faults: fault activity frame ", "frametimes: frame times: the log's clock at "
+                                                          "a present frame=").replace(": bytes", "") + more, encoding="utf-8")
+        if root == self.a:
+            (run / "options.ini").write_text("[untested]\nvehicle_texture_limit = ultra\n", encoding="utf-8")
+        else:
+            said = (run / "run.txt").read_text(encoding="utf-8").replace("SHARPENING=0.4", "SHARPENING=1")
+            (run / "run.txt").write_text(said + "runtime  Cognac Next - experimental build of VODKA v0.7.4 (18b1fcf)\n", encoding="utf-8")
+            (run / "settings.ini").write_text("[untested]\nvehicle_max_texture_quality = ultra\n[picture]\nframe_warp = off\n", encoding="utf-8")
+        return run
+
+    def test_the_conditions_are_read_in_either_runtimes_words(self):
+        a, b = gate.conditions(self.one(self.a, self.COGNAC)), gate.conditions(self.one(self.b, self.NEXT))
+        for key in ("game", "console", "gpu", "driver", "render", "output", "cache"):
+            self.assertEqual(a[key], b[key], key)
+        self.assertEqual((a["game"], a["cache"], a["render"], a["output"]), (self.GAME, "прогрет", "1712x960", "2560x1440"))
+        self.assertEqual(b["errors"], [])
+        cold = self.NEXT.replace("shader_hits=9120 shader_misses=3", "shader_hits=40 shader_misses=9083")
+        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "холодный")
+        cold = self.NEXT.replace("made_without=2 ", "made_without=5200 ")
+        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "холодный")
+        anew = self.NEXT.replace("loaded, pipelines with a blob on disk are passed over undescribed entries=79573", "no entries")
+        self.assertEqual(gate.conditions(self.one(self.b, anew))["cache"], "прогрет, список прогрева составлен заново")
+        lost = ("2026-12-16T10:01:00.1Z ERROR larp_gpu::host: host GPU device removed after a submission of 3 lists; device removed: "
+                "The GPU device instance has been suspended. (0x887A0005)\n")
+        self.assertTrue(gate.conditions(self.one(self.b, self.NEXT, more=lost))["lost_card"])
+
+    def test_they_are_compared_as_one_picture_and_the_sharpener_is_noted(self):
+        for _number in range(3):
+            self.one(self.a, self.COGNAC)
+            self.one(self.b, self.NEXT)
+        result = self.judged()
+        self.assertEqual(result.blocks, [])
+        self.assertTrue(any(row[0] == "Быстрая поездка" for row in result.table), result.table)
+        self.assertIn("рантаймы разные: Cognac и Cognac Next", result.notes)
+        self.assertTrue(any("Cognac — NIS 0.4, Cognac Next — RCAS 1" in line for line in result.notes), result.notes)
+        self.one(self.b, self.NEXT.replace(self.GAME, "0" * 64))
+        with self.assertRaisesRegex(gate.Refused, "сборка игры"):
+            self.judged()
+
+    def test_the_clock_of_the_log_is_found_in_cognac_nexts_lines(self):
+        run = self.one(self.b, self.NEXT)
+        rows = gate.sibling("analyze_frames").load_rows(run / "frames.csv").rows
+        self.assertAlmostEqual(gate.clock_offset(run, rows), BEGAN.timestamp(), delta=0.002)
+
+    def test_the_words_are_those_of_the_sources(self):
+        """What the tools look for is still written by the runtimes, and at a level a release build logs."""
+        for rel, pattern in (
+                ("runtime-next/apps/larp/src/run.rs", r'println!\("build          \{\} \(\{hash\}\)"'),
+                ("runtime-next/apps/larp/src/run.rs", r'println!\("console        \{\}"'),
+                ("runtime-next/package/bin/launch.ps1", r'"runtime  \$buildName"'),
+                ("runtime-next/package-next.py", r'rt\["BUILD\.txt"\] = \(\n\s*f"Cognac Next - '),
+                ("runtime-next/apps/larp/src/cognac.rs", r"not_read_by_this_runtime = %.*\n\s*\"Cognac Next: COGNAC_\* switches of the launch contract\""),
+                ("runtime-next/crates/larp-gpu/src/dlss.rs", r"tracing::info!\(\n\s*render = [^;]*?upscale = [^;]*?the title's first upscaler dispatch"),
+                ("runtime-next/crates/larp-gpu/src/frametimes.rs", r"tracing::info!\(frame[^;]*?the log's clock at a present"),
+                ("runtime-next/crates/larp-gpu/src/pipeline/blobs.rs", r"tracing::info!\(\n\s*checkpoint,\n\s*shader_hits = [^;]*?made_without = [^;]*?cache reuse"),
+                ("runtime-next/crates/larp-gpu/src/pipeline/manifest.rs", r"tracing::info!\([^;]*?pipeline warm manifest: no entries"),
+                ("runtime-next/crates/larp-gpu/src/host.rs", r"; device removed: \{e\}"),
+                ("runtime-src/crates/larp-gpu/src/dlss.rs", r"tracing::info!\(\n\s*render = [^;]*?upscale = [^;]*?the title's first upscaler dispatch"),
+                ("runtime-src/crates/larp-gpu/src/pipeline/make.rs", r"created_without_blob = [^;]*?shader_cache_hits,[^;]*?every queued one is made")):
+            with self.subTest(file=rel, words=pattern):
+                self.assertRegex((REPO / rel).read_text(encoding="utf-8").replace("\r\n", "\n"), pattern)
+
+
 class Turn(Case):
     def test_the_way_of_the_camera_is_the_same_every_time_and_comes_back_to_rest(self):
         steps, phases = gate.turn_steps()

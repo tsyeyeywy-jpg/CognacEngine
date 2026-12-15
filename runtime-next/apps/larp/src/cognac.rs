@@ -51,11 +51,11 @@ const UNREAD: [&str; 27] = [
     "CITY_FPS",
     "CITY_NATIVE_MATH",
     "EVEN_PACING",
+    "FAST_SHADERS",
     "FAULT_SITES",
     "FG_BACKEND",
     "GAME_CLOCK",
     "HOST_NAME",
-    "INPUT_LIVE",
     "KEEP_DRAWN_PIPELINES",
     "KEEP_DRAWN_SIBLINGS",
     "KEEP_WORLD_LOAD",
@@ -175,6 +175,10 @@ fn reading(name: &str, value: &str, mfg_unlocker: Option<&Path>) -> Reading {
             ),
             _ => Reading::Same,
         },
+        // Cognac: switches. VODKA (`larp-gpu` `capture.rs`) takes an off word
+        // as on, and has pictures at full size under a name of its own.
+        "CAPTURE_WORLD" | "CAPTURE_FULL" if switch(value) == Some(false) => Reading::Nothing,
+        "CAPTURE_FULL" => Reading::As("CAPTURE_FULLRES", value.to_owned()),
         // Cognac: `preset` leaves the profile's value.
         "REFLEX" => match word.as_str() {
             "" | "preset" => Reading::Nothing,
@@ -562,6 +566,14 @@ mod tests {
         assert_eq!(one("COGNAC_RAIN_FIX", "1", None), (to("LARP_RAIN_FIX", "1"), 0));
         assert_eq!(one("COGNAC_RR", "1", None), (to("LARP_RR", "1"), 0));
         assert_eq!(one("cognac_frame_rate", "60", None), (to("LARP_FRAME_RATE", "60"), 0), "names without regard to case");
+        // The gate's pictures and its camera (tools\release_gate.py).
+        assert_eq!(one("COGNAC_CAPTURE_FULL", "1", None), (to("LARP_CAPTURE_FULLRES", "1"), 0));
+        assert_eq!(one("COGNAC_CAPTURE_WORLD", "1", None), (to("LARP_CAPTURE_WORLD", "1"), 0));
+        for name in ["COGNAC_CAPTURE_FULL", "COGNAC_CAPTURE_WORLD"] {
+            assert_eq!(one(name, "off", None), (vec![], 0), "{name}");
+        }
+        assert_eq!(one("COGNAC_CAPTURE_WORLD_EVERY", "60", None), (to("LARP_CAPTURE_WORLD_EVERY", "60"), 0));
+        assert_eq!(one("COGNAC_INPUT_LIVE", r"D:\next\logs\a.steps", None), (to("LARP_INPUT_LIVE", r"D:\next\logs\a.steps"), 0));
         // A translated name gives way to VODKA's own as well.
         let both = plan(vars(&[("COGNAC_CONTROLS", "pad"), ("LARP_MNK", "1")]), None);
         assert!(both.set.is_empty(), "{:?}", both.set);

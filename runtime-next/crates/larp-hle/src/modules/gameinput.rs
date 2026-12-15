@@ -12,7 +12,8 @@
 //! then nothing the title has to follow: its device never changes.
 //!
 //! A poll thread turns host state into readings (a new one per change).
-//! `LARP_INPUT_SCRIPT` plays a script of presses on host slot 0 (`script`).
+//! `LARP_INPUT_SCRIPT` plays a script of presses on host slot 0 (`script`),
+//! `LARP_INPUT_LIVE` the lines appended to a file while the run goes.
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
