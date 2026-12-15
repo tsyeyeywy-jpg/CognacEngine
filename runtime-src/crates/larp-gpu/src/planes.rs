@@ -476,7 +476,8 @@ enum Shown {
     /// Pixel for pixel.
     Whole,
     /// Stretched by DXGI (`DXGI_SCALING_STRETCH`) because the borderless
-    /// window is kept a row short of its screen (`host::switch_borderless`):
+    /// window is kept a row short of its screen, which only
+    /// `COGNAC_BORDERLESS_COMPOSED` asks for (`host::switch_borderless`):
     /// 1440 rows into 1439, so most of the screen is a mix of two rows.
     RowShort,
     /// Stretched by DXGI.
@@ -532,8 +533,8 @@ impl Way {
         let shown = match shown {
             Shown::Whole => "shown pixel for pixel".to_owned(),
             Shown::RowShort => format!(
-                "stretched by DXGI into a window one row short of its {} screen (COGNAC_BORDERLESS_EXACT=1 covers all \
-                 of it)",
+                "stretched by DXGI into a window one row short of its {} screen (COGNAC_BORDERLESS_COMPOSED asks for \
+                 that window)",
                 size(self.screen)
             ),
             Shown::Stretched => "stretched by DXGI into the window".to_owned(),
@@ -766,8 +767,8 @@ mod tests {
         assert!(wide.contains("is resampled twice") && wide.contains("(1905x1440 of it, between bars), stretched by DXGI"), "{wide}");
     }
 
-    /// The borderless window of `COGNAC_NO_TEARING` (V-Sync in the launcher)
-    /// is a row short of its screen: 1440 rows are shown in 1439.
+    /// The borderless window of `COGNAC_BORDERLESS_COMPOSED` is a row short
+    /// of its screen: 1440 rows are shown in 1439.
     #[test]
     fn a_window_a_row_short_of_its_screen_is_named() {
         let short = Way { client: [2560, 1439], ..STRAIGHT };
@@ -775,7 +776,7 @@ mod tests {
         assert_eq!(
             line(short),
             "present: the picture is resampled once on its way to the window: copied into the swap chain, stretched by \
-             DXGI into a window one row short of its 2560x1440 screen (COGNAC_BORDERLESS_EXACT=1 covers all of it) \
+             DXGI into a window one row short of its 2560x1440 screen (COGNAC_BORDERLESS_COMPOSED asks for that window) \
              (plane 2560x1440, picture 2560x1440, swap chain 2560x1440, window 2560x1439)"
         );
         // So is one whose swap chain has another size than the screen.

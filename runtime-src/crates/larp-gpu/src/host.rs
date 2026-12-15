@@ -15231,7 +15231,6 @@ fn buffers() -> u32 {
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's window (its `HWND`), 0 before the swap chain is made.
 static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -18496,7 +18495,6 @@ impl Host {
                     false
                 }
             };
-            OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             PRESENT_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
             OUTPUT_SIZE.store(
                 u64::from(width) << 32 | u64::from(height),
@@ -19690,8 +19688,14 @@ static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 struct Borderless {
     /// `COGNAC_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// A swap chain bigger than the monitor, or `COGNAC_NO_TEARING` /
-    /// `COGNAC_BORDERLESS_COMPOSED`.
+    /// `COGNAC_BORDERLESS_COMPOSED`: only on request. A window a pixel short
+    /// shows the taskbar along the bottom row and squeezes the picture one
+    /// row (1440 rows into 1439: the whole of it is softened), so neither
+    /// `COGNAC_NO_TEARING` (flip presents without `ALLOW_TEARING` never tear,
+    /// Independent Flip included) nor a swap chain bigger than the monitor
+    /// (DWM composes it anyway when it cannot scale it in hardware) turns it
+    /// on. From VODKA v0.7.4 (skuza-oss/vodka #196 by endcerro, #207,
+    /// GPL-3.0-or-later).
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -19746,20 +19750,16 @@ fn switch_borderless(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
         let m = monitor.rcMonitor;
-        // Only trim 1px off borderless height when the swap chain exceeds the monitor's
-        // dimensions (or opted in via COGNAC_NO_TEARING=1 / COGNAC_BORDERLESS_COMPOSED=1),
-        // keeping full monitor height for normal native-resolution / G-SYNC setups
-        // (avoids Windows 11 taskbar auto-hide regressions). Opt out with COGNAC_BORDERLESS_EXACT=1.
+        // A pixel is left off the height only with COGNAC_BORDERLESS_COMPOSED=1
+        // ([`Borderless::composed`]), and COGNAC_BORDERLESS_EXACT=1 wins over it.
         // Never under Wine, where the trim stops the window counting as full-screen
-        // ([`Borderless::stays_short`]); the three switches are then ignored.
+        // ([`Borderless::stays_short`]); both switches are then ignored.
         let env_on = |name: &str| {
             std::env::var(name)
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
-        let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed)
-            || env_on("COGNAC_NO_TEARING")
-            || env_on("COGNAC_BORDERLESS_COMPOSED");
+        let composed = env_on("COGNAC_BORDERLESS_COMPOSED");
         let short = Borderless {
             exact: env_on("COGNAC_BORDERLESS_EXACT"),
             composed,
