@@ -174,7 +174,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **AMD Radeon `0x887A0006` / `0x887A0005` (`-2005270523`) at World Entry:**
   - Use the **`v1.1.8-amd` (or newer `-amd` pre-release)** build, which adds **`COGNAC_NO_LIVE_QUADS`** (`#353`/`#430` live-quads kill-form fix) and raw null UAV views (`#761`/`#762`). If it still occurs, run once with `COGNAC_D3D12_DRED=1` and attach `zip-logs`.
 - **240Hz+ DSC Monitor Shows "No Signal" in Borderless Fullscreen:**
-  - **Fixed in v1.1.8 (`#804`)** — update to `v1.1.8+`.
+  - **Fixed in v1.1.8 (`#804`)** — update to `v1.1.8+`. Still so: pick an output no larger than the monitor, or set `COGNAC_NO_TEARING=1` and `COGNAC_BORDERLESS_COMPOSED=1`.
 - **DualSense R2 Trigger Stuck Stiff / Pressed with `COGNAC_DS_TRIGGERS=1`:**
   - **Fixed in v1.1.8 (`#875`)** — zero-strength mode `0x26` now emits `effect_off()` (`0x05`) and triggers release cleanly on exit.
 - **`controls.ini` Seems Ignored / Wrong Keys:**

@@ -473,6 +473,9 @@ pub(crate) struct Hosted {
     /// ([`filled`]). A mip handle's texture keeps [`filled::NEVER_READ`].
     there: std::sync::atomic::AtomicU32,
     present: std::sync::atomic::AtomicU32,
+    /// The level the last look at its memory found whole, of one that lacks
+    /// levels ([`filled::look`]); [`filled::NEVER_READ`]: none.
+    whole: std::sync::atomic::AtomicU32,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Hosted {}
@@ -544,6 +547,7 @@ impl Hosted {
             refilled: AtomicU64::new(0),
             there: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
             present: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
+            whole: std::sync::atomic::AtomicU32::new(filled::NEVER_READ),
         })
     }
 

@@ -291,10 +291,13 @@ pub(super) fn look() {
         let there = hosted.there.load(Relaxed);
         if there == shape.held {
             over.push(address);
-        } else if hosted.queued.load(Relaxed) == 0
-            && next_finer(&shape, there).is_some_and(|level| all_there(address, &shape, level))
-        {
-            read_again(address, hosted, shape);
+        } else if hosted.queued.load(Relaxed) == 0 {
+            let whole = next_finer(&shape, there).filter(|&level| {
+                all_there(address, &shape, level) && !crate::pager::landing(address as usize, shape.len as usize)
+            });
+            if twice(&hosted.whole, whole) {
+                read_again(address, hosted, shape);
+            }
         }
     }
     if over.is_empty() {
@@ -310,6 +313,19 @@ pub(super) fn look() {
         }
     }
     LACKS.store(lacking.len() as u64, Relaxed);
+}
+
+/// Whether a look that found the level `whole` is the second in a row that
+/// did (`last`: what the look before found). The title maps a level's pages
+/// first and fills them then: read between the two, the level would show what
+/// its pages held before.
+fn twice(last: &std::sync::atomic::AtomicU32, whole: Option<u32>) -> bool {
+    let now = whole.unwrap_or(NEVER_READ);
+    if last.swap(now, Relaxed) != now || now == NEVER_READ {
+        return false;
+    }
+    last.store(NEVER_READ, Relaxed);
+    true
 }
 
 /// Queues another read of the levels at `address`, as an event of the same
@@ -366,6 +382,7 @@ mod tests {
             refilled: AtomicU64::new(0),
             there: std::sync::atomic::AtomicU32::new(NEVER_READ),
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            whole: std::sync::atomic::AtomicU32::new(NEVER_READ),
         })
     }
 
@@ -576,6 +593,23 @@ mod tests {
     }
 
     #[test]
+    fn a_level_is_read_once_two_looks_in_a_row_find_it_whole() {
+        let last = std::sync::atomic::AtomicU32::new(NEVER_READ);
+        assert!(!twice(&last, None) && !twice(&last, None));
+        assert!(!twice(&last, Some(2)));
+        assert!(twice(&last, Some(2)));
+        // Asked anew after it.
+        assert!(!twice(&last, Some(2)));
+        // Its bytes under way, or its pages gone, between two looks; another level.
+        assert!(!twice(&last, None));
+        assert!(!twice(&last, Some(2)));
+        assert!(!twice(&last, Some(1)));
+        assert!(twice(&last, Some(1)));
+        // Nothing reads in a test: no read is under way.
+        assert!(!crate::pager::landing(0x1000, 0x1000));
+    }
+
+    #[test]
     fn a_volume_is_there_as_a_whole_or_not_at_all() {
         // 64 KiB blocks of 32x32x16 (thick), and linear.
         for layout in [0x109, 1] {
@@ -707,8 +741,10 @@ mod tests {
         assert_eq!((hosted.queued.load(Relaxed), shown()), (0, 2));
         released((address + behind) as usize, 64 << 10);
 
-        // Its own: read again, and shown once every submission sent before
-        // the copy has finished.
+        // Its own: read again at the second look that finds it so, and shown
+        // once every submission sent before the copy has finished.
+        look();
+        assert_eq!(hosted.queued.load(Relaxed), 0);
         look();
         assert_eq!(hosted.queued.load(Relaxed), 1);
         let next = crate::host::finished() + 1;
@@ -728,6 +764,7 @@ mod tests {
         // All of it: shown at once where nothing runs before the copy, and
         // the texture is looked at no more.
         memory.come(shape.layout.bytes_from(1), shape.layout.size, 0x55);
+        look();
         look();
         host.execute(&[]);
         assert_eq!((shown(), hosted.there.load(Relaxed)), (0, 0));

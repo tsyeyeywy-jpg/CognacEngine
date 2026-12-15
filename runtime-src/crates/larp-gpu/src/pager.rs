@@ -164,6 +164,13 @@ pub(crate) fn in_arena(at: usize, len: usize) -> bool {
     size != 0 && at >= base && at.checked_add(len).is_some_and(|end| end <= base + size)
 }
 
+/// Whether a storage read the layer serves still writes `[at, at + len)`: pages that are there,
+/// with bytes that are not yet (`crate::texevents`, the look for levels that were not there). False
+/// before [`install`].
+pub(crate) fn landing(at: usize, len: usize) -> bool {
+    IN_FLIGHT.get().is_some_and(|in_flight| in_flight(at, len))
+}
+
 /// The front end replaced the pager's entry points; `title` is where the
 /// title keeps its lock and counters, `in_flight` whether a storage read
 /// still writes a range, `budget` the pool budget the launch asked for in

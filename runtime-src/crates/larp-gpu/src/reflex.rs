@@ -339,6 +339,9 @@ fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
 /// did not; calls NVAPI refused.
 static SLEEPS: AtomicU64 = AtomicU64::new(0);
 static SLEPT_US: AtomicU64 = AtomicU64::new(0);
+/// All the driver's sleeps since the start, in microseconds ([`line`] takes
+/// the others back to 0).
+static SLEPT_TOTAL_US: AtomicU64 = AtomicU64::new(0);
 static LONGEST_US: AtomicU64 = AtomicU64::new(0);
 static OF_A_TICK: AtomicU64 = AtomicU64::new(0);
 static OF_THEIR_OWN: AtomicU64 = AtomicU64::new(0);
@@ -405,10 +408,17 @@ pub fn tick_begin() {
     mark(api, frame, Kind::SimulationStart);
 }
 
+/// Microseconds the driver has slept before the title's game ticks since the
+/// start: the panel's question what holds the frame rate (`crate::overlay`).
+pub(crate) fn slept_total_us() -> u64 {
+    SLEPT_TOTAL_US.load(Relaxed)
+}
+
 /// Counts a sleep before a game tick of `us` microseconds, for [`line`].
 fn slept(us: u64) {
     SLEEPS.fetch_add(1, Relaxed);
     SLEPT_US.fetch_add(us, Relaxed);
+    SLEPT_TOTAL_US.fetch_add(us, Relaxed);
     LONGEST_US.fetch_max(us, Relaxed);
 }
 

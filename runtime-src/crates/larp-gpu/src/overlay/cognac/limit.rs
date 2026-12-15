@@ -20,8 +20,9 @@
 //!   Recorded at 3840x2160 from half of it: a wait of 28% in the middle
 //!   window (20% to 43% in four of five); at 2560x1440 with no upscaling:
 //!   53% to 60%; the card 100% busy in both.
-//! - [`Limit::Cpu`]: the wait is 3% or less, the card 93% busy or less, and
-//!   the swap chain's presents take 10% or less. Recorded at 1920x1080 from
+//! - [`Limit::Cpu`]: the wait is 3% or less, the card 93% busy or less, the
+//!   swap chain's presents take 10% or less, and the driver's sleep before
+//!   the title's ticks (Reflex) 3% or less. Recorded at 1920x1080 from
 //!   a third of it: no wait in the middle window, 2% in one of ten, the card
 //!   85% to 94% busy. The presents took 1.8% at most in any window; where
 //!   they take more, the display stands in the frame (vertical sync, a full
@@ -74,10 +75,10 @@
 //!   was read for it: the system's count has soft and hard faults in one.
 //! - **Streaming that holds nobody up.** A texture that comes late with no
 //!   thread waiting for it does not limit the frame rate and is not seen.
-//! - **Reflex's sleep.** With Reflex on the driver sleeps before a game tick
-//!   in place of the wait at the fence, and that sleep has no running total:
-//!   a card at its limit then reads as mixed. (It was off in the sessions
-//!   above.)
+//! - **What Reflex's sleep stands for.** With Reflex on the driver sleeps
+//!   before a game tick in place of the wait at the fence: for the card, or
+//!   for a cap of its own. Counted, it only rules the processor out: mixed.
+//!   (It was off in the sessions above.)
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -137,6 +138,8 @@ pub(super) struct Waits {
     pub(super) streaming: u64,
     /// Inside the swap chain's `Present`.
     pub(super) presents: u64,
+    /// Slept by the driver before the title's game ticks (Reflex).
+    pub(super) reflex: u64,
     /// Slept by the title at the frame clock.
     pub(super) clock: u64,
 }
@@ -149,6 +152,7 @@ impl Waits {
             pipelines: self.pipelines.saturating_sub(before.pipelines),
             streaming: self.streaming.saturating_sub(before.streaming),
             presents: self.presents.saturating_sub(before.presents),
+            reflex: self.reflex.saturating_sub(before.reflex),
             clock: self.clock.saturating_sub(before.clock),
         }
     }
@@ -231,7 +235,9 @@ pub(super) fn judge(s: &Signals) -> Verdict {
         (None, None) => is(Limit::NotEnough(Missing::CardClock), 0),
         (None, Some(_)) if !s.fence_counted => is(Limit::NotEnough(Missing::FenceWaits), 0),
         (None, Some(busy))
-            if share(card) <= CARD_HARDLY && busy <= BUSY_ROOM && share(w.presents) <= PRESENTS_HARDLY =>
+            if share(card.max(w.reflex)) <= CARD_HARDLY
+                && busy <= BUSY_ROOM
+                && share(w.presents) <= PRESENTS_HARDLY =>
         {
             is(Limit::Cpu, card)
         }
@@ -360,6 +366,12 @@ mod tests {
         // The display holding the presents (vertical sync) is neither.
         let mut s = world(0.0, 60.0);
         s.waits.presents = 600_000;
+        assert_eq!(limit(&s), Limit::Mixed);
+        // Nor is the driver that sleeps before the title's ticks (Reflex).
+        let mut s = world(0.0, 60.0);
+        s.waits.reflex = 60_000;
+        assert_eq!(limit(&s), Limit::Cpu);
+        s.waits.reflex = 600_000;
         assert_eq!(limit(&s), Limit::Mixed);
     }
 

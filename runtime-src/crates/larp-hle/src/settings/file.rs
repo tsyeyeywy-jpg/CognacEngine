@@ -205,23 +205,51 @@ pub(super) fn when(when: When) -> String {
 
 /// Localised version of [`when`] for the F10 overlay menu.
 pub(super) fn when_localized(when: When) -> String {
+    when_with(when, of_a_profile(std::env::var("COGNAC_CITY_FPS").ok().as_deref()))
+}
+
+/// Whether the settings file is the copy the start script makes of a launcher's
+/// profile (`settings-ab.ini`, `crate::runtime`'s `profile_path`): made anew at
+/// every start through that script, so what waits for the next start comes with
+/// the menu's own restart (`super::extra::restart`) alone.
+fn of_a_profile(which: Option<&str>) -> bool {
+    which.is_some_and(|p| p.trim().eq_ignore_ascii_case("ab"))
+}
+
+/// [`when_localized`], the file being a profile's copy or not ([`of_a_profile`]).
+fn when_with(when: When, profile: bool) -> String {
     match when {
         When::Now => larp_core::i18n::text("menu.effect.now").to_owned(),
         When::Reset => larp_core::i18n::text("menu.effect.reset").to_owned(),
-        When::Start(why) => larp_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
+        When::Start(why) => {
+            let key = if profile { "menu.effect.start_profile" } else { "menu.effect.start" };
+            larp_core::i18n::format(key, &[&localize_start_reason(why)])
+        }
     }
 }
 
 fn localize_start_reason(why: &str) -> &str {
-    let key = match why {
+    start_reason_key(why).map_or(why, larp_core::i18n::text)
+}
+
+/// The locale key of a [`When::Start`]'s reason.
+fn start_reason_key(why: &str) -> Option<&'static str> {
+    Some(match why {
         "the title makes its window and back buffers at this size once, at start" => "setting.start_reason.resolution",
         "no hook of the condition of the settings manager's update" => "setting.start_reason.no_update_hook",
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
         "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
-        _ => return why,
-    };
-    larp_core::i18n::text(key)
+        "heap samplers are made as the title writes them, the most at its start" => "setting.start_reason.samplers",
+        "a crash was reported after changing reflections during play" => "setting.start_reason.reflections",
+        "the display is told to the title, and the swap chain's colour space chosen, once at start" =>
+            "setting.start_reason.display",
+        "the display is told to the title once, at start" => "setting.start_reason.display_told",
+        "the hook is placed once, before the title starts" => "setting.start_reason.hook",
+        "the title takes the value while it runs, but draws with it only once its renderer's resources are made again" =>
+            "setting.start_reason.renderer",
+        _ => return None,
+    })
 }
 
 /// The file as it is written when there is none: every option at its
@@ -399,6 +427,20 @@ mod tests {
         assert_eq!(entries, [("upscaler", "dlss"), ("reflex", "off"), ("sharpening", "0.2")]);
     }
 
+    /// A start with a launcher's profile writes the file anew: the menu does
+    /// not promise then that a choice waits for any next start.
+    #[test]
+    fn a_profiles_file_keeps_no_choice_for_the_next_start() {
+        let start = When::Start("the title makes its window and back buffers at this size once, at start");
+        assert_ne!(when_with(start, true), when_with(start, false));
+        assert!(when_with(start, true).contains("profile"), "{}", when_with(start, true));
+        for when in [When::Now, When::Reset] {
+            assert_eq!(when_with(when, true), when_with(when, false));
+        }
+        assert!(of_a_profile(Some("ab")) && of_a_profile(Some(" AB ")));
+        assert!(!of_a_profile(None) && !of_a_profile(Some("quality")) && !of_a_profile(Some("1")));
+    }
+
     /// The reasons already mapped to a locale key keep their localised text
     /// under the default (English) catalog.
     #[test]
@@ -412,6 +454,20 @@ mod tests {
             let expected = larp_core::i18n::format("menu.effect.start", &[&larp_core::i18n::text(key)]);
             assert_eq!(when_localized(When::Start(why)), expected);
         }
+    }
+
+    /// No option's reason is shown in English beside a translated menu.
+    #[test]
+    fn every_start_reason_of_the_options_has_a_locale_key() {
+        let mut reasons = 0;
+        for setting in larp_game::settings::SETTINGS {
+            if let When::Start(why) = setting.when {
+                let key = start_reason_key(why).unwrap_or_else(|| panic!("{}: no key for {why:?}", setting.key));
+                assert!(larp_core::i18n::lookup(key).is_some(), "{key} is in no catalog");
+                reasons += 1;
+            }
+        }
+        assert!(reasons >= 9, "{reasons}");
     }
 
     /// The two reasons that used to fall through to raw English (upload
@@ -428,6 +484,10 @@ mod tests {
             (
                 "the experimental HUD frame reset is unavailable",
                 "setting.start_reason.hud_reset",
+            ),
+            (
+                "heap samplers are made as the title writes them, the most at its start",
+                "setting.start_reason.samplers",
             ),
         ] {
             assert!(

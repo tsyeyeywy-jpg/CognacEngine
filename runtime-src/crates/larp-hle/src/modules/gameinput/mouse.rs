@@ -2725,7 +2725,8 @@ pub(crate) mod reports {
 
     /// The thread's message loop, until something ends it.
     fn listen(window: HWND) -> Back {
-        let mut hearing = Hearing::default();
+        let clicks = CLICKS.load(Ordering::Relaxed);
+        let mut hearing = Hearing { clicks, before: clicks, ..Hearing::default() };
         let mut msg = wm::MSG::default();
         loop {
             // SAFETY: `msg` is ours; the messages of this thread.
@@ -2782,6 +2783,9 @@ pub(crate) mod reports {
         heard: bool,
         /// [`CLICKS`] at the check before.
         clicks: u32,
+        /// [`CLICKS`] when the thread took the mouse: a button let go before
+        /// that had its report in the game's window.
+        before: u32,
         /// When the game's window was last told of motion (µs).
         nudged: u64,
     }
@@ -2826,7 +2830,7 @@ pub(crate) mod reports {
             // A button let go in the game's window is a report made with the
             // game in front, and came here long before this check if it was
             // there at the last one.
-            let used = std::mem::replace(&mut self.clicks, CLICKS.load(Ordering::Relaxed)) != 0;
+            let used = std::mem::replace(&mut self.clicks, CLICKS.load(Ordering::Relaxed)) != self.before;
             match owner {
                 Some(Owner::Other(window)) => Some(Back::Taken(window)),
                 Some(Owner::Nobody) => Some(Back::Removed),
@@ -3243,6 +3247,16 @@ pub(crate) mod reports {
             message(GAME, wm::WM_LBUTTONUP, 0);
             assert_eq!(deaf.check(Some(Owner::Us)), None);
             assert_eq!(deaf.check(None), Some(Back::Unheard));
+            // One let go before the thread had the mouse was the window's.
+            let clicks = CLICKS.load(Relaxed);
+            assert_ne!(clicks, 0);
+            let mut late = Hearing { clicks, before: clicks, ..Hearing::default() };
+            for _ in 0..3 {
+                assert_eq!(late.check(Some(Owner::Us)), None);
+            }
+            message(GAME, wm::WM_LBUTTONUP, 0);
+            assert_eq!(late.check(Some(Owner::Us)), None);
+            assert_eq!(late.check(Some(Owner::Us)), Some(Back::Unheard));
             // One report, whatever was in it, and the thread hears.
             let mut hearing = Hearing::default();
             hearing.report(0);

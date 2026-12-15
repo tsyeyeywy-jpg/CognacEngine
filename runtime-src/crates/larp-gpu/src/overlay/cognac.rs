@@ -536,6 +536,7 @@ fn look(window: &Window) -> limit::Look {
             pipelines: crate::pipeline::in_play_totals().0,
             streaming: STREAM_WAIT.load(Relaxed),
             presents: crate::host::present_total_us(),
+            reflex: crate::reflex::slept_total_us(),
             clock: crate::frame::held_us(),
         },
         busy: busy.is_finite().then_some(busy),

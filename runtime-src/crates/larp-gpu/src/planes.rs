@@ -476,9 +476,10 @@ enum Shown {
     /// Pixel for pixel.
     Whole,
     /// Stretched by DXGI (`DXGI_SCALING_STRETCH`) because the borderless
-    /// window is kept a row short of its screen, which only
-    /// `COGNAC_BORDERLESS_COMPOSED` asks for (`host::switch_borderless`):
-    /// 1440 rows into 1439, so most of the screen is a mix of two rows.
+    /// window is kept a row short of its screen, for a swap chain larger
+    /// than it or because `COGNAC_BORDERLESS_COMPOSED` asks
+    /// (`host::switch_borderless`): 1440 rows into 1439, so most of the
+    /// screen is a mix of two rows.
     RowShort,
     /// Stretched by DXGI.
     Stretched,
@@ -533,9 +534,13 @@ impl Way {
         let shown = match shown {
             Shown::Whole => "shown pixel for pixel".to_owned(),
             Shown::RowShort => format!(
-                "stretched by DXGI into a window one row short of its {} screen (COGNAC_BORDERLESS_COMPOSED asks for \
-                 that window)",
-                size(self.screen)
+                "stretched by DXGI into a window one row short of its {} screen ({})",
+                size(self.screen),
+                if (0..2).any(|i| self.buffers[i] > self.screen[i]) {
+                    "kept so for a swap chain larger than it"
+                } else {
+                    "COGNAC_BORDERLESS_COMPOSED asks for that window"
+                }
             ),
             Shown::Stretched => "stretched by DXGI into the window".to_owned(),
         };
@@ -781,6 +786,8 @@ mod tests {
         );
         // So is one whose swap chain has another size than the screen.
         assert_eq!(Way { plane: FHD, picture: FHD, buffers: FHD, ..short }.shown(), Shown::RowShort);
+        let larger = line(Way { plane: [3840, 2160], picture: [3840, 2160], buffers: [3840, 2160], ..short });
+        assert!(larger.contains("2560x1440 screen (kept so for a swap chain larger than it)"), "{larger}");
         // A screen that is not known, and a window that has the screen's
         // rows but not its columns.
         assert_eq!(Way { screen: [0, 0], ..short }.shown(), Shown::Stretched);

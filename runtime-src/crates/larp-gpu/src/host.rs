@@ -2087,7 +2087,8 @@ pub(crate) fn submission_totals() -> [u64; 2] {
 }
 
 /// Microseconds since the start spent inside the swap chain's `Present`
-/// (DXGI's call alone, with Streamline's hooks around it): the frame-times
+/// (DXGI's call alone, with Streamline's hooks around it, or those of the
+/// layer's own frame generation, `crate::dlssfg`): the frame-times
 /// file's `present_us` (`crate::frametimes`), which tells a long frame held
 /// up in the present (the display, the compositor, a full flip queue) from
 /// one the title's threads held up.
@@ -2096,6 +2097,11 @@ static PRESENT_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 /// [`PRESENT_TOTAL_US`].
 pub(crate) fn present_total_us() -> u64 {
     PRESENT_TOTAL_US.load(Ordering::Relaxed)
+}
+
+/// Counts one call of the swap chain's `Present` ([`PRESENT_TOTAL_US`]).
+pub(crate) fn present_took(call: std::time::Duration) {
+    PRESENT_TOTAL_US.fetch_add(call.as_micros() as u64, Ordering::Relaxed);
 }
 
 /// After submissions: shader-written ranges compared and copied back into
@@ -15241,6 +15247,9 @@ fn buffers() -> u32 {
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the swap chain is larger than the monitor its window was on when
+/// it was made ([`Borderless`]).
+static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's window (its `HWND`), 0 before the swap chain is made.
 static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -18439,7 +18448,7 @@ impl Host {
                     crate::slfg::after_present();
                 }
                 let in_present = called.elapsed();
-                PRESENT_TOTAL_US.fetch_add(in_present.as_micros() as u64, Ordering::Relaxed);
+                present_took(in_present);
                 if flown != 0 {
                     present_ahead(flown, air, in_present);
                 }
@@ -18515,6 +18524,7 @@ impl Host {
                 }
             };
             PRESENT_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+            OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             OUTPUT_SIZE.store(
                 u64::from(width) << 32 | u64::from(height),
                 Ordering::Relaxed,
@@ -19771,14 +19781,16 @@ fn forget_borderless(kept: &mut Option<Windowed>, gone: HWND) -> bool {
 struct Borderless {
     /// `COGNAC_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// `COGNAC_BORDERLESS_COMPOSED`: only on request. A window a pixel short
-    /// shows the taskbar along the bottom row and squeezes the picture one
-    /// row (1440 rows into 1439: the whole of it is softened), so neither
-    /// `COGNAC_NO_TEARING` (flip presents without `ALLOW_TEARING` never tear,
-    /// Independent Flip included) nor a swap chain bigger than the monitor
-    /// (DWM composes it anyway when it cannot scale it in hardware) turns it
-    /// on. From VODKA v0.7.4 (skuza-oss/vodka #196 by endcerro, #207,
-    /// GPL-3.0-or-later).
+    /// `COGNAC_BORDERLESS_COMPOSED`, or a swap chain bigger than its monitor
+    /// ([`OVERSIZED_SWAPCHAIN`]). A window a pixel short shows the taskbar
+    /// along the bottom row and squeezes the picture one row (1440 rows into
+    /// 1439: the whole of it is softened), so `COGNAC_NO_TEARING` (flip
+    /// presents without `ALLOW_TEARING` never tear, Independent Flip
+    /// included) does not turn it on. After VODKA v0.7.4 (skuza-oss/vodka
+    /// #196 by endcerro, #207, GPL-3.0-or-later), which lets it go for the
+    /// bigger swap chain too: kept for that one here, as a part of the remedy
+    /// for "No Signal" on 240 Hz DSC screens, where DXGI scales the picture
+    /// down in any case and one row more or less is not seen.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -19833,7 +19845,7 @@ fn switch_borderless(hwnd: HWND) {
         SetWindowLongPtrW(hwnd, GWL_STYLE, style & !frame);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !edges);
         let m = monitor.rcMonitor;
-        // A pixel is left off the height only with COGNAC_BORDERLESS_COMPOSED=1
+        // A pixel is left off the height for a picture larger than the screen and with COGNAC_BORDERLESS_COMPOSED=1
         // ([`Borderless::composed`]), and COGNAC_BORDERLESS_EXACT=1 wins over it.
         // Never under Wine, where the trim stops the window counting as full-screen
         // ([`Borderless::stays_short`]); both switches are then ignored.
@@ -19842,7 +19854,7 @@ fn switch_borderless(hwnd: HWND) {
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
-        let composed = env_on("COGNAC_BORDERLESS_COMPOSED");
+        let composed = env_on("COGNAC_BORDERLESS_COMPOSED") || OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed);
         let short = Borderless {
             exact: env_on("COGNAC_BORDERLESS_EXACT"),
             composed,
