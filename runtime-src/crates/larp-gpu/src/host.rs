@@ -4404,6 +4404,88 @@ static BUDGET_SPENT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::ato
 /// all.
 static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Places for the programs whose indirect dispatches the clamp bounds
+/// (`crate::indirect` `OVER`: eleven), by hash; 0, a free one.
+type Clamped = [u64; 12];
+
+/// The dispatches the clamp cut short: records whose counts it lowered, or
+/// ran empty because their list had spent its budget. The tiles of the
+/// screen such a dispatch leaves out keep what an earlier frame put there,
+/// and nothing else says why, in a release build's log or on the screen.
+/// Added up as the lists report their last run ([`HostList::budget`]) and
+/// written by the meter's second, at once and then at most every minute.
+struct CutShort {
+    /// The records cut short, and all the clamp bounded in the same runs.
+    records: u64,
+    bounded: u64,
+    /// The lists' runs with such a record, and those of them that spent the
+    /// whole budget.
+    runs: u64,
+    spent: u64,
+    programs: Clamped,
+    logged: Option<std::time::Instant>,
+}
+
+static CUT_SHORT: Mutex<CutShort> = Mutex::new(CutShort::new());
+
+impl CutShort {
+    const fn new() -> CutShort {
+        CutShort { records: 0, bounded: 0, runs: 0, spent: 0, programs: [0; 12], logged: None }
+    }
+
+    /// A list's run: what it `spent` of its budget, the records of it cut
+    /// short and all bounded, and the programs it dispatched through the
+    /// clamp.
+    fn add(&mut self, spent: u64, [cut, bounded]: [u32; 2], programs: &Clamped) {
+        if cut == 0 {
+            return;
+        }
+        self.records += u64::from(cut);
+        self.bounded += u64::from(bounded);
+        self.runs += 1;
+        self.spent += u64::from(spent >= 1 << 27);
+        for &program in programs.iter().filter(|p| **p != 0) {
+            clamped(&mut self.programs, program);
+        }
+    }
+
+    /// The line for the log, if there is something to say and it is due;
+    /// the counts start anew with it.
+    fn line(&mut self, now: std::time::Instant) -> Option<String> {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(60);
+        if self.records == 0 || !crate::sessionwatch::due(&mut self.logged, now, QUIET) {
+            return None;
+        }
+        let CutShort { records, bounded, runs, spent, programs, logged } = std::mem::replace(self, CutShort::new());
+        self.logged = logged;
+        let why = if spent > 0 {
+            format!("{spent} of the runs spent all a list may (2^27 threads): what came after in them ran empty")
+        } else {
+            "no run spent all a list may: the records asked for more groups than the layer runs in one dispatch".to_owned()
+        };
+        let programs: Vec<String> = programs.iter().filter(|p| **p != 0).map(|p| format!("{p:016x}")).collect();
+        let programs = if programs.is_empty() { "not known".to_owned() } else { programs.join(", ") };
+        Some(format!(
+            "indirect dispatches cut short: {records} of the {bounded} records bounded in {runs} runs of lists; {why}. The \
+             programs those lists dispatch that way: {programs}. The parts of the screen left out keep what an earlier frame put \
+             there: square blocks in shadows or indirect light can be this. Counted since the last such line, written once a \
+             minute at most"
+        ))
+    }
+}
+
+/// Puts `program` in a place of `programs`, once.
+fn clamped(programs: &mut Clamped, program: u64) {
+    if let Some(place) = programs.iter_mut().find(|p| **p == program || **p == 0) {
+        *place = program;
+    }
+}
+
+/// The program of a compute pipeline, by its name (`[compute <hash>]`).
+fn compute_program(name: &str) -> Option<u64> {
+    u64::from_str_radix(name.strip_prefix("[compute ")?.strip_suffix(']')?, 16).ok()
+}
+
 /// `COGNAC_GPU_TIMING`: whether the timing run is on. In every build a
 /// queue's submissions then wait for the card one by one ([`late`] is off).
 /// In a diagnostics build each list of a submission also runs and is timed
@@ -5235,6 +5317,13 @@ struct Deferred {
     /// The bytes of the indirect scratch buffer the clamps of this
     /// recording wrote, from its start ([`HostList::indirect_slot`]).
     indirect_used: u64,
+    /// A clamp was recorded: the next pipeline bound is that of the dispatch
+    /// it is for ([`Deferred::note_clamped`]).
+    clamp_open: bool,
+    /// The programs of those dispatches. The words the clamps of a run wrote
+    /// are read at the list's next submission with a clamp, so these outlive
+    /// the reset between ([`HostList::budget`] takes them).
+    clamped: Clamped,
     /// Buffer objects (`crate::bufobj`) the list used while a write lock
     /// on them was open, each once: their bytes go up at its submission.
     open_uses: Vec<std::sync::Arc<crate::bufobj::Object>>,
@@ -5271,6 +5360,16 @@ impl Deferred {
         true
     }
 
+    /// The pipeline `name` was bound: the program of the clamped dispatch, if
+    /// a clamp was recorded just before.
+    fn note_clamped(&mut self, name: &str) {
+        if std::mem::take(&mut self.clamp_open)
+            && let Some(program) = compute_program(name)
+        {
+            clamped(&mut self.clamped, program);
+        }
+    }
+
     /// Holds `buffer` (`size` bytes of upload memory) until the list is
     /// reset.
     fn hold_upload(&mut self, buffer: ID3D12Resource, size: u64) {
@@ -5304,6 +5403,9 @@ impl Deferred {
             readback_backs,
             budget_zeroed,
             indirect_used,
+            clamp_open,
+            // (Of the run the budget's words are of: see its declaration.)
+            clamped: _,
             open_uses,
             at_close,
             #[cfg(feature = "diagnostics")]
@@ -5331,6 +5433,7 @@ impl Deferred {
         readback_backs.reuse();
         *budget_zeroed = false;
         *indirect_used = 0;
+        *clamp_open = false;
         open_uses.reuse();
         at_close.reuse();
         #[cfg(feature = "diagnostics")]
@@ -13689,6 +13792,8 @@ impl HostList {
         if !deferred.budget_zeroed {
             deferred.budget_zeroed = true;
             let at = *data;
+            // The programs of the run those words are of.
+            let ran = std::mem::take(&mut deferred.clamped);
             // SAFETY: the list's own mapped words, written before it runs.
             // The words after the budget hold what the clamp noted about the
             // list's last run (mesh dispatches: the largest group count
@@ -13706,8 +13811,12 @@ impl HostList {
                 if spent >= 1 << 27 {
                     BUDGET_SPENT[1].fetch_add(1, Ordering::Relaxed);
                 }
-                for (k, note) in CLAMP_NOTES.iter().enumerate() {
-                    note.fetch_add(u64::from(words.add(5 + k).read_volatile()), Ordering::Relaxed);
+                let noted = [5, 6].map(|k| words.add(k).read_volatile());
+                for (note, n) in CLAMP_NOTES.iter().zip(noted) {
+                    note.fetch_add(u64::from(n), Ordering::Relaxed);
+                }
+                if noted[0] != 0 {
+                    CUT_SHORT.lock().unwrap_or_else(|e| e.into_inner()).add(spent, noted, &ran);
                 }
                 // Words 7 and 8: the check of records executed as made
                 // (`crate::indirect::record_check`).
@@ -13850,7 +13959,9 @@ impl HostList {
     pub(crate) fn indirect_slot(&self, size: u64) -> Option<(ID3D12Resource, u64)> {
         let at = self.deferred().indirect_used;
         let buffer = self.indirect_scratch(at.checked_add(size)?)?;
-        self.deferred().indirect_used = at + size;
+        let mut deferred = self.deferred();
+        deferred.indirect_used = at + size;
+        deferred.clamp_open = true;
         Some((buffer, at))
     }
 
@@ -13951,6 +14062,7 @@ impl HostList {
             let mut deferred = self.deferred();
             let first = deferred.keep_object(pso);
             deferred.keep_object(root);
+            deferred.note_clamped(name);
             first
         };
         if first {
@@ -15598,6 +15710,10 @@ impl Meter {
                 n[0],
             );
         }
+        let cut = CUT_SHORT.lock().unwrap_or_else(|e| e.into_inner()).line(now);
+        if let Some(line) = cut {
+            tracing::warn!("{line}");
+        }
         {
             let m = |i: usize| crate::shadow::MAPPED[i].load(Ordering::Relaxed);
             let c = |i: usize| SCRATCH_ON_CARD[i].load(Ordering::Relaxed);
@@ -15973,6 +16089,101 @@ mod headline_tests {
         h.add(1.0, 60.0, [0.0; HEADLINE_FIGURES], None);
         assert_eq!(h.figures().3, None);
         assert!((h.figures().0 - 60.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod cut_short_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const GATHER: u64 = 0x2dc3_64df_5d32_78b8;
+    const DENOISE: u64 = 0x0ea6_fac3_8d09_6770;
+
+    fn programs(of: &[u64]) -> Clamped {
+        let mut out = Clamped::default();
+        for &p in of {
+            clamped(&mut out, p);
+        }
+        out
+    }
+
+    #[test]
+    fn dispatches_cut_short_are_said_at_once_and_then_once_a_minute() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut c = CutShort::new();
+        assert_eq!(c.line(at(0)), None, "nothing cut, nothing said");
+        // A run that spent its budget to the last thread and cut nothing.
+        c.add(1 << 27, [0, 9], &programs(&[GATHER]));
+        assert_eq!(c.line(at(1)), None);
+
+        c.add(1 << 27, [3, 11], &programs(&[GATHER]));
+        c.add(5_000, [1, 4], &programs(&[DENOISE, GATHER]));
+        let line = c.line(at(2)).expect("the first is said at once");
+        assert!(line.contains("4 of the 15 records bounded in 2 runs"), "{line}");
+        assert!(line.contains("1 of the runs spent all a list may"), "{line}");
+        assert!(line.contains("that way: 2dc364df5d3278b8, 0ea6fac38d096770. The parts"), "{line}");
+
+        // Every second after: counted, and written a minute on.
+        let mut said = Vec::new();
+        for s in 3..=130 {
+            c.add(0, [1, 2], &programs(&[DENOISE]));
+            said.extend(c.line(at(s)).map(|line| (s, line)));
+        }
+        let [(62, first), (122, second)] = &said[..] else { panic!("{said:?}") };
+        for line in [first, second] {
+            assert!(line.contains("60 of the 120 records bounded in 60 runs"), "{line}");
+            assert!(line.contains("no run spent all a list may") && line.contains("that way: 0ea6fac38d096770. The"), "{line}");
+        }
+        // Over: what was left is said once, then no more.
+        assert!(c.line(at(1000)).is_some_and(|line| line.contains("8 of the 16 records")));
+        assert_eq!(c.line(at(5000)), None);
+    }
+
+    #[test]
+    fn a_line_with_no_program_known_says_so() {
+        let mut c = CutShort::new();
+        c.add(1 << 27, [2, 2], &Clamped::default());
+        let line = c.line(Instant::now()).expect("due");
+        assert!(line.contains("that way: not known. The parts"), "{line}");
+    }
+
+    #[test]
+    fn programs_are_kept_once_and_no_more_than_there_is_room_for() {
+        let mut kept = programs(&[GATHER, DENOISE, GATHER, DENOISE]);
+        assert_eq!(kept[..3], [GATHER, DENOISE, 0]);
+        for p in 1..100 {
+            clamped(&mut kept, p);
+        }
+        assert_eq!(kept[..4], [GATHER, DENOISE, 1, 2]);
+        assert_eq!(kept.last(), Some(&10));
+    }
+
+    #[test]
+    fn a_program_is_read_from_its_pipelines_name() {
+        assert_eq!(compute_program("[compute 2dc364df5d3278b8]"), Some(GATHER));
+        for other in ["[vertex 2dc364df5d3278b8, pixel 0ea6fac38d096770]", "[compute ]", "[compute x]", "compute", ""] {
+            assert_eq!(compute_program(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_list_names_the_dispatch_a_clamp_was_for_and_keeps_it_past_its_reset() {
+        let mut d = Deferred::default();
+        // Bound with no clamp before it: a dispatch executed as it was made.
+        d.note_clamped("[compute 0ea6fac38d096770]");
+        assert_eq!(d.clamped, Clamped::default());
+        d.clamp_open = true;
+        d.note_clamped("[compute 2dc364df5d3278b8]");
+        d.note_clamped("[compute 0ea6fac38d096770]");
+        assert_eq!(d.clamped, programs(&[GATHER]));
+        // The run's words are read after the list is reset and recorded again.
+        d.clamp_open = true;
+        d.clear();
+        assert!(!d.clamp_open);
+        assert_eq!(std::mem::take(&mut d.clamped), programs(&[GATHER]));
     }
 }
 
