@@ -1504,6 +1504,22 @@ def _ve_profiles(root) -> list:
     return _ve_choices(root)["profile"]
 
 
+def _ve_profile_name(profile: str) -> str:
+    """A profile by the name the pages give it."""
+    machine = common.load_by_path("cognac_machine", os.path.join(os.path.dirname(os.path.abspath(__file__)), "machine.py"))
+    return machine.PROFILE_NAMES.get(profile) or {"metro-plus": "Metro+ 2К"}.get(profile, profile)
+
+
+def package_describe(ctx) -> dict | None:
+    """What a start of the active Cognac package gives the runtime (CognacRuntime.describe: the description
+    launch_plan gives with the command), for the first page; None for another runtime, or when none is chosen. It
+    needs no game folder: what stops a start is preflight's to say."""
+    record = active(ctx)
+    if not record or record.get("adapter") != CognacRuntime.id:
+        return None
+    return adapter_of(record["adapter"]).describe(record)
+
+
 def _ve_optional(declared, current, context=None, choices=None) -> list:
     """The optional switches as the pages draw them: each with its words, whether the active runtime has it and, when
     not, the reason; each value likewise. All of them take effect at the next start."""
@@ -2003,17 +2019,49 @@ class CognacRuntime:
         if words:
             args += ["-Set", ",".join(words)]
         expected = features.predict(raw, declared, bool(safe), root)
-        passed = expected["env"]
-        experimental = features.experimental_on(expected)
-        multiplier = passed.get("COGNAC_FRAME_GENERATION", "off")
-        describe = {"profile_id": "cognac-" + cfg["profile"], "profile_name": "Cognac " + cfg["profile"].title(),
-                    "console": cfg["console"], "upscaler": cfg["upscaler"], "output": cfg["output"],
-                    "render_scale": float(cfg["scale"]), "anisotropy": cfg["af"],
-                    "frame_gen": int(multiplier[:-1]) if multiplier != "off" else 0,
-                    "frame_generator": passed.get("COGNAC_FRAME_GENERATOR"),
-                    "fps_cap": int(cfg["cap"]), "experimental": experimental, "safe": bool(safe)}
         return {"argv": args, "cwd": root, "env": {}, "dropped": [], "notes": notes,
-                "starter": self.SCRIPT, "describe": describe, "set": words, "expected": expected}
+                "starter": self.SCRIPT, "describe": self.describe(record, safe, expected), "set": words,
+                "expected": expected}
+
+    def describe(self, record, safe=False, expected=None) -> dict:
+        """What a start of this package gives the runtime, in the fields the pages show: the first page before a
+        start and the run's own record are this one answer, made of the same prediction as the command
+        (backend/features.py predict). A size is [width, height]; `render` is None where the title picks its own
+        (the upscaler is off). `summary`: the first page's line, part by part, and the other words of a page
+        (`upscaler_text`, `smoothing`) in Russian, as all a Cognac package says."""
+        root = record["path"]
+        raw = dict(_ve_file(root)["raw"])
+        declared = _ve_declared(root)
+        expected = expected or features.predict(raw, declared, bool(safe), root)
+        cfg = _ve_values(features.safe_settings(raw) if safe else raw, declared)
+        passed = expected["env"]
+        multiplier = passed.get("COGNAC_FRAME_GENERATION", "off")
+        generated = int(multiplier[:-1]) if multiplier != "off" else 0
+        generator = passed.get("COGNAC_FRAME_GENERATOR")
+        output = [int(side) for side in cfg["output"].split("x")]
+        size = features.render_size(cfg["output"], cfg["scale"]) if cfg["upscaler"] != "off" else None
+        render = [int(side) for side in size.split("x")] if size else None
+        upscaler = {"dlss": f"DLSS, пресет {cfg['preset']}", "fsr": "FSR"}.get(cfg["upscaler"], "апскейлер игры")
+        words = [{"series-s": "Series S", "series-x": "Series X"}[cfg["console"]], f"профиль «{_ve_profile_name(cfg['profile'])}»",
+                 f"{upscaler}: {render[0]}×{render[1]} → {output[0]}×{output[1]}" if render
+                 else f"{upscaler}, вывод {output[0]}×{output[1]}"]
+        if generated:
+            words.append(f"генерация кадров {generated}×"
+                         + (f" ({features.VALUE_NAMES['fg_gen'].get(generator, generator)})" if generator else ""))
+        words += [f"до {cfg['cap']} кадров/с", "без рамки, во весь экран" if cfg["mode"] == "borderless" else "в окне"]
+        if safe:
+            words.append("безопасный запуск: экспериментальные функции выключены")
+        return {"runtime": self.id, "profile_id": "cognac-" + cfg["profile"],
+                "profile_name": "Cognac: " + _ve_profile_name(cfg["profile"]),
+                "console": cfg["console"], "upscaler": cfg["upscaler"], "upscaler_text": upscaler,
+                "output": output, "render": render, "render_scale": float(cfg["scale"]) if render else None,
+                "anisotropy": cfg["af"], "fullscreen": cfg["mode"] == "borderless",
+                "frame_gen": generated, "frame_generator": generator, "fps_cap": int(cfg["cap"]),
+                "smoothing": {"dlss": "Сглаживание: DLSS (игра рисует со сдвигом кадра и отдаёт сглаживание апскейлеру)",
+                              "fsr": "Сглаживание: FSR (игра рисует со сдвигом кадра и отдаёт сглаживание апскейлеру)"}.get(
+                                  cfg["upscaler"], "Сглаживание: собственный апскейлер игры"),
+                "summary": words, "warnings": [],
+                "experimental": features.experimental_on(expected), "safe": bool(safe)}
 
 
 def _package_runtime(root: str):

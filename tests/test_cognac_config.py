@@ -569,6 +569,14 @@ class AvailabilityTests(Base):
         self.assertIn("NVIDIA RTX", reason)
         self.assertEqual(state["describe"]["upscaler"], "stretch")
         self.assertTrue(any('DLSS not available' in w for w in state["describe"]["warnings"]))
+        language = common.language()
+        common.set_language("ru")
+        try:
+            told = next(str(w) for w in config.describe(self.ctx)["warnings"] if "DLSS" in str(w))
+        finally:
+            common.set_language(language)
+        self.assertIn("растян", told)
+        self.assertNotIn("anti-aliasing", told, "no half of a warning stays in English")
         argv = config.play_command(self.ctx)
         self.assertIn("-NoDlss", argv)
         self.assertNotIn("-Dlss", argv)

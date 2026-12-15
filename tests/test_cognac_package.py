@@ -15,7 +15,9 @@ card's rules; frame generation up to 6x with its generator; the forbidden pairin
 chosen upscaler whose library is missing or does not pass its check is said before a start, and a runtime folder
 without the DLSS files at all; "Безопасный запуск" offered after a failed start with an experimental feature on;
 two packages side by side (name, version, the experimental mark, one-click switch there and back, own data and
-cache, switches following the active one); the start's command (always the profile mode; a label; a safe start).
+cache, switches following the active one); the start's command (always the profile mode; a label; a safe start); the
+first page shows what that command gives the runtime (profile, sizes, upscaler, cap, console), never the settings or
+the warnings of the script runtime.
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import shutil
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +52,7 @@ common = load("cognac_common", os.path.join(BACKEND, "common.py"))
 runtimes = load("cognac_runtimes", os.path.join(BACKEND, "runtimes.py"))
 hardware = load("cognac_hardware", os.path.join(BACKEND, "hardware.py"))
 components = load("cognac_components", os.path.join(BACKEND, "components.py"))
+runner = load("cognac_runner", os.path.join(BACKEND, "runner.py"))
 fixtures = load("cognac_fixtures", os.path.join(COGNAC, "tools", "fixtures.py"))
 features = runtimes.features
 core = common.load_core()
@@ -575,6 +579,82 @@ class TheStartsCommand(Case):
         self.save(other, {"sharp": "0.4", "profile": "metro"})
         self.assertEqual(runtimes.preflight(other), [])
         self.assertEqual(self.on_disk(held), OWNER)
+
+
+class TheFirstPage(Case):
+    """GET /api/runner/preflight with a Cognac package active: the page "Играть" shows the start of that package, the
+    same answer launch_plan gives with the command."""
+
+    OLD = {"profile_id": "rtx3060", "profile_name": "RTX 3060", "console": "series-x", "upscaler": "stretch",
+           "output": [1920, 1080], "render": [1280, 720], "fps_cap": 30, "ray_tracing": False,
+           "summary": ["Series X", "stretch"], "warnings": ["d3d12\\Get-NVIDIA-DLSS.cmd downloads them"]}
+
+    def first_page(self, ctx) -> dict:
+        ctx.modules.pop("hardware", None)       # this PC's own memory and drives are not this test's
+        ctx.modules["config"] = types.SimpleNamespace(
+            describe=lambda _ctx: dict(self.OLD),
+            play_command=lambda _ctx, prepare_only=False: ["powershell", "-SkipMemoryCheck"])
+        supervisor = runner.Supervisor(runner.Hooks(core))
+        supervisor.attach(ctx)
+        return supervisor.preflight()
+
+    def test_it_shows_what_the_start_gives_the_runtime(self):
+        root = self.package()
+        ctx = self.ctx_for(root)
+        page = self.first_page(ctx)
+        found = page["describe"]
+        self.assertEqual(found["summary"], ["Series S", "профиль «Город · Metro»", "DLSS, пресет K: 1712×960 → 2560×1440",
+                                            "до 120 кадров/с", "без рамки, во весь экран"])
+        self.assertEqual((found["runtime"], found["console"], found["output"], found["render"], found["fps_cap"],
+                          found["fullscreen"], found["upscaler_text"]),
+                         ("cognac-package", "series-s", [2560, 1440], [1712, 960], 120, True, "DLSS, пресет K"))
+        self.assertEqual(found["profile_name"], "Cognac: Город · Metro")
+        plan = runtimes.launch_plan(ctx)
+        self.assertEqual(found, plan["describe"], "one description: before the start, and of the run")
+        passed = plan["expected"]["env"]
+        self.assertEqual((passed["COGNAC_RESOLUTION"], passed["COGNAC_DLSS_PRESET"], passed["COGNAC_FRAME_RATE"]),
+                         ("2560x1440", "K", "120"))
+        self.assertEqual((page["warnings"], page["describe_error"], page["refusal"]), ([], None, None),
+                         "nothing of the script runtime's settings, and no file of its folder is named")
+        self.assertNotIn("Get-NVIDIA", json.dumps(page, ensure_ascii=False))
+
+    def test_it_follows_the_settings_of_the_package(self):
+        root = self.package()
+        ctx = self.ctx_for(root)
+        self.save(ctx, {"console": "series-x", "output": "3840x2160", "scale": "0.5", "upscaler": "fsr", "cap": "60",
+                        "mode": "windowed", "fg": "2x"})
+        self.assertEqual(self.first_page(ctx)["describe"]["summary"],
+                         ["Series X", "профиль «Город · Metro»", "FSR: 1920×1088 → 3840×2160", "генерация кадров 2× (FSR)",
+                          "до 60 кадров/с", "в окне"])
+        self.save(ctx, {"upscaler": "off"})
+        found = self.first_page(ctx)["describe"]
+        self.assertEqual((found["summary"][2], found["render"], found["render_scale"]),
+                         ("апскейлер игры, вывод 3840×2160", None, None), "the title then picks its own size")
+        self.assertNotIn("DLSS", found["smoothing"])
+
+    def test_a_safe_start_names_the_profile_it_takes(self):
+        root = self.package(declared=EVERY)
+        ctx = self.ctx_for(root)
+        self.save(ctx, {"profile": "metro-plus"})
+        self.assertEqual(self.first_page(ctx)["describe"]["summary"][1], "профиль «Metro+ 2К»")
+        safe = runtimes.launch_plan(ctx, safe=True)["describe"]
+        self.assertEqual((safe["profile_id"], safe["summary"][1], safe["safe"]),
+                         ("cognac-metro", "профиль «Город · Metro»", True))
+        self.assertIn("безопасный запуск", safe["summary"][-1])
+
+    def test_without_a_game_folder_the_settings_are_still_told(self):
+        ctx = self.ctx_for(self.package())
+        ctx.update_settings(game_dir="")
+        page = self.first_page(ctx)
+        self.assertEqual(page["describe"]["output"], [2560, 1440])
+        self.assertTrue(page["refusal"])
+
+    def test_another_runtime_keeps_its_own_page(self):
+        ctx = self.ctx_for()
+        self.assertIsNone(runtimes.package_describe(ctx))
+        page = self.first_page(ctx)
+        self.assertEqual(page["describe"], self.OLD)
+        self.assertEqual([w["source"] for w in page["warnings"]], ["config"])
 
 
 class TwoRuntimesSideBySide(Case):

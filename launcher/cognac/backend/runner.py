@@ -32,8 +32,9 @@ Routes:
                                         is listed in "skipped")
     POST /api/runner/open-log           the run's log file (the "@leonida log=" path) in the text editor
     GET  /api/runner/state              what state(ctx) says, with the last status
-    GET  /api/runner/preflight          what will run and what stands in the way: config.describe, the warnings of
-                                        hardware and config, the memory now, this PC's facts
+    GET  /api/runner/preflight          what will run and what stands in the way: config.describe (with a Cognac
+                                        package active the description of its own start, runtimes.package_describe),
+                                        the warnings of hardware and config, the memory now, this PC's facts
     GET  /api/runner/history?limit=N    the run history, newest first
     GET  /api/runner/log?limit=N        the output of the current (or last) start of this session
 
@@ -1070,10 +1071,14 @@ class Supervisor:
         ctx = self.ctx
         config = ctx.module("config")
         hardware = ctx.module("hardware")
-        describe, describe_error = None, None
-        if config is None:
+        # A Cognac package keeps its settings itself: what its start gives the runtime is told by its own adapter
+        # (the words of launch_plan), never by the settings of the script runtime, which that start does not read.
+        look = getattr(ctx.module("runtimes"), "package_describe", None)
+        package = look(ctx) if callable(look) else None
+        describe, describe_error = package, None
+        if package is None and config is None:
             describe_error = Msg('The "Graphics" section did not load.')
-        else:
+        elif package is None:
             try:
                 describe = config.describe(ctx)
             except ApiError as err:
@@ -1100,7 +1105,7 @@ class Supervisor:
         elif config is None:
             refusal = Msg('The "Graphics" section did not load.')
         else:
-            skip = bool(_try(lambda: "-SkipMemoryCheck" in config.play_command(ctx)))
+            skip = package is None and bool(_try(lambda: "-SkipMemoryCheck" in config.play_command(ctx)))
             problems = install_problems(ctx, skip)
             if problems:
                 refusal = " ".join(problems)

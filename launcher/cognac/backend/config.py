@@ -1004,7 +1004,7 @@ def _effective(options: dict, env: dict) -> dict:
     dlss_reason = _dlss_reason(options, env)
     if options["upscaler"] == "dlss" and dlss_reason:
         warnings.append(tr('DLSS not available ({0}): ', (dlss_reason)) +
-                        (Msg('the picture will be stretched without anti-aliasing.') if series_s else Msg("the game's upscaler is used.")))
+                        (tr('the picture will be stretched without anti-aliasing.') if series_s else tr("the game's upscaler is used.")))
     mode = None
     dynamic = False
     render_min = None

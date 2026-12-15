@@ -173,11 +173,15 @@ export default {
       cfg: null,
       cfgError: null,
     };
-    /** What a start runs, in one line: config's own summary lines when it gives them, else the short form. */
+    /** What a start runs, in one line: the summary lines of the one who described it (backend/config.py, or the
+     *  Cognac package's own adapter, which says nothing of ray tracing), else the short form. */
     const describeLine = (d) => (Array.isArray(d && d.summary) && d.summary.length
-      ? [...d.summary, ...(d.ray_tracing ? [] : [t("without ray tracing")])].join(" · ")
+      ? [...d.summary, ...(d.ray_tracing === false ? [t("without ray tracing")] : [])].join(" · ")
       : summaryText(fmt, d));
     const runnerSlice = () => obj(model.state.runner);
+    /** A Cognac package is the active runtime: it keeps its settings itself (the page "Графика"), so the two
+     *  pickers here, which change the settings of the script runtime, would change nothing of its start. */
+    const cognacPackage = () => obj(obj(model.state.runtimes).active).adapter === "cognac-package";
     const runnerLoaded = () => {
       const modules = obj(obj(model.state.app).modules);
       return modules.runner === undefined ? Object.keys(runnerSlice()).length > 0 : modules.runner === "ok";
@@ -210,6 +214,11 @@ export default {
     const graphicsBtn = ui.button({ label: t("Graphics settings"), icon: "sliders", kind: "ghost",
       onClick: () => ctx.go("graphics") });
 
+    const settingsBtn = ui.button({ label: t("Graphics settings"), icon: "sliders", kind: "secondary", size: "l",
+      title: "Профиль, разрешение, апскейлер и лимит кадров запуска — на странице «Графика»",
+      onClick: () => ctx.go("graphics") });
+    settingsBtn.hidden = true;
+
     const picker = (label, control) => {
       const id = ui.uid("home-pick");
       control.setAttribute("aria-labelledby", id);
@@ -217,6 +226,9 @@ export default {
       return h("div", { class: "home-pick" }, h("span", { class: "home-pick__label", id }, label), control);
     };
 
+    const pickers = h("div", { class: "home-hero__pickers" },
+      picker(t("Console profile"), consoleSelect),
+      picker(t("PC profile"), profileSelect));
     const hero = h("section", { class: "home-hero", "aria-labelledby": "home-title" },
       art,
       h("div", { class: "home-hero__scrim", "aria-hidden": "true" }),
@@ -228,10 +240,7 @@ export default {
         h("p", { class: "home-hero__note home-hero__unofficial" },
           t("Unofficial project: COGNAC is not affiliated with or endorsed by the game's publisher.")),
         h("div", { class: "home-hero__actions" },
-          h("div", { class: "home-hero__primary" }, playBtn, stopBtn),
-          h("div", { class: "home-hero__pickers" },
-            picker(t("Console profile"), consoleSelect),
-            picker(t("PC profile"), profileSelect))),
+          h("div", { class: "home-hero__primary" }, playBtn, stopBtn), settingsBtn, pickers),
         pickerNote,
         h("div", { class: "home-hero__secondary" }, prepareBtn, goodBtn, graphicsBtn)));
 
@@ -544,7 +553,11 @@ export default {
       const lock = isBusy || !runnerOk;
       consoleSelect.setDisabled(lock);
       profileSelect.setDisabled(lock || !profileSelect.dataset.ready);
-      const good = slice.last_good;
+      const pack = cognacPackage();
+      pickers.hidden = pack;
+      settingsBtn.hidden = !pack;
+      graphicsBtn.hidden = pack;
+      const good = pack ? null : slice.last_good;     // (what it gives back are the script runtime's settings)
       goodBtn.hidden = !good;
       goodBtn.setDisabled(isBusy);
       if (good) {
@@ -562,6 +575,11 @@ export default {
     }
 
     function renderPickers() {
+      if (cognacPackage()) {
+        pickerNote.hidden = true;
+        renderHero();
+        return;
+      }
       const facts = model.preflight && model.preflight.facts;
       const cm = configModel(model.schema, model.cfg, model.state.config, facts,
         obj(model.state.hardware).recommended);
@@ -824,7 +842,10 @@ export default {
     function renderPicture() {
       const run = model.run;
       const status = model.status;
-      const last = model.history && model.history.runs ? model.history.runs.find((r) => r.picture) : null;
+      // (With a Cognac package active, a picture measured by another runtime is not the last of this one.)
+      const pack = cognacPackage();
+      const last = model.history && model.history.runs ? model.history.runs.find((r) => r.picture
+        && (!pack || String(r.profile_id || "").startsWith("cognac-"))) : null;
       let picture = null;
       let source = "";
       if (run && run.busy && status && status.picture) {
@@ -864,13 +885,19 @@ export default {
         const d = mark ? {
           output: mark.output, render: mark.render, upscaler: mark.upscaler, scale: Number(mark.scale),
         } : { output: describe.output, render: describe.render, upscaler: describe.upscaler,
-          scale: describe.render_scale };
-        pictureBody.append(h("p", { class: "home-picture__source" },
-          mark ? t("According to the launch script") : t("From the selected settings: the game has not been launched yet")),
+          words: describe.upscaler_text, scale: describe.render_scale };
+        let from = t("From the selected settings: the game has not been launched yet");
+        if (mark) {
+          from = t("According to the launch script");
+        } else if (pack) {
+          from = "Следующий запуск — по настройкам страницы «Графика»";
+        }
+        pictureBody.append(h("p", { class: "home-picture__source" }, from),
         ui.kv([
           [t("Output"), fmt.resolution(d.output)],
-          [t("Render"), fmt.resolution(d.render), known(d.scale) ? t`scale ${fmt.num(d.scale, 3, { trim: true })}` : null],
-          [t("Scaling"), upscalerName(fmt, d.upscaler)],
+          [t("Render"), !d.render && pack ? "размер выбирает игра" : fmt.resolution(d.render),
+            known(d.scale) ? t`scale ${fmt.num(d.scale, 3, { trim: true })}` : null],
+          [t("Scaling"), d.words || upscalerName(fmt, d.upscaler)],
           [t("Window"), describe && describe.fullscreen === true ? t("fullscreen (borderless)")
             : (describe && describe.fullscreen === false ? t("windowed") : null)],
         ]));
@@ -881,7 +908,9 @@ export default {
       const aa = (picture && picture.upscaler) || (mark && mark.upscaler) || (describe && describe.upscaler);
       if (aa) {
         let words = t("No anti-aliasing: without DLSS the edges are jagged");
-        if (String(aa).startsWith("dlss")) {
+        if (!picture && !mark && describe && describe.smoothing) {
+          words = describe.smoothing;
+        } else if (String(aa).startsWith("dlss")) {
           words = t("Anti-aliasing: DLSS (the game renders with jitter and leaves anti-aliasing to the upscaler)");
         } else if (aa === "title") {
           words = t("Anti-aliasing: the game's own upscaler (the Series X path)");
@@ -1083,6 +1112,9 @@ export default {
     }
 
     async function loadConfig() {
+      if (cognacPackage()) {
+        return;
+      }
       try {
         const [schema, cfg] = await Promise.all([
           model.schema ? Promise.resolve(model.schema) : api.get("/api/config/schema"),
