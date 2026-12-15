@@ -508,6 +508,11 @@ impl Hosted {
     /// description is no texture's.
     fn make(shape: &Shape, kind: usize) -> Option<Hosted> {
         crate::host::host()?;
+        Hosted::described(shape, kind)
+    }
+
+    /// [`Hosted::make`], asking for no device.
+    fn described(shape: &Shape, kind: usize) -> Option<Hosted> {
         let desc = crate::resource::placed_host_desc(&shape.desc)?;
         Some(Hosted {
             desc,
@@ -529,6 +534,18 @@ impl Hosted {
     /// not made yet. `None`: the description is no texture's.
     pub(crate) fn for_handle(shape: &Shape) -> Option<Arc<Hosted>> {
         Hosted::make(shape, MIP_HANDLE).map(Arc::new)
+    }
+
+    /// [`Hosted::for_handle`] for tests that have no device: never made.
+    #[cfg(test)]
+    pub(crate) fn for_test(shape: &Shape) -> Arc<Hosted> {
+        Arc::new(Hosted::described(shape, MIP_HANDLE).expect("a texture's description"))
+    }
+
+    /// It was asked for and the host had no memory ([`Hosted::unmade`]).
+    #[cfg(test)]
+    pub(crate) fn refuse_for_test(&self) {
+        assert!(self.made.set(None).is_ok(), "asked for once");
     }
 
     /// For a loaded handle's texture of `shape` (`crate::mips`): as

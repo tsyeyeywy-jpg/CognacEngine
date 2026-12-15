@@ -48,6 +48,14 @@
 //! handle, `crate::texevents::handle_shows`), and the slots showing the
 //! handle are made again at the next drain, after its copies.
 //!
+//! A change whose levels did not all come (a read failed, a slice was not
+//! detiled, the level between it and the texture shown was refused before
+//! it), or whose texture the host had no memory for, does not take the place
+//! of a complete texture: a piece of a heap holds what was in it before, and
+//! a level nothing was copied into shows that. The handle goes on showing
+//! the texture it has, coarser than the title asked for, until a change that
+//! is complete ([`complete`], counted: [`REFUSED`]).
+//!
 //! A texture per change, where the console mapped pages into one range: a
 //! host texture whose levels come and go in place would be a reserved
 //! (tiled) one, which Direct3D 12 guarantees at this layer's floor only for
@@ -226,6 +234,8 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`COGNAC_KEPT_CHECK`); no budget reported for the card.
 
+#[cfg(test)]
+mod change_tests;
 mod pool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -1452,9 +1462,20 @@ fn cpu_image_of(r: &mut Record, shape: &Shape) -> Option<CpuImage> {
 /// Completes `r`'s changes that are complete, oldest first: each only once
 /// the one before it is.
 fn advance(store: &mut Store, handle: u64, r: &mut Record) {
+    advance_with(store, handle, r, exchange);
+}
+
+/// [`advance`], with what shows a change's texture ([`exchange`]; the
+/// tests', which have no device, note it).
+fn advance_with(
+    store: &mut Store,
+    handle: u64,
+    r: &mut Record,
+    mut show: impl FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
+) {
     while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
         let Some(c) = r.changes.pop_front() else { break };
-        complete(store, handle, r, c);
+        complete(store, handle, r, c, &mut show);
     }
 }
 
@@ -1465,8 +1486,30 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
 /// holds every piece of its levels; the texture shown before is let go
 /// ([`Store::release`]). A change found in the store shows its texture with
 /// no copy (module comment, "Kept textures": the order).
-fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
+///
+/// Nothing is shown of a change whose texture is not to be had or got none
+/// of the levels it brings, nor of one that lacks a piece where the handle
+/// shows a complete texture: that one stays, with its place in the store
+/// (module comment, "Changes"). Before, it was replaced whatever had come.
+/// After VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), mips.rs
+/// `complete` and `advance_until`.
+fn complete(
+    store: &mut Store,
+    handle: u64,
+    r: &mut Record,
+    c: Change,
+    show: impl FnOnce(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Vec<Op>),
+) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
+    // (A drain asked for the texture already, for an upload of the change.)
+    if hosted.unmade() {
+        if c.found && let Some(name) = c.name {
+            store.release(name, &hosted);
+        }
+        let first = c.first;
+        premise(REFUSED, || format!("handle {handle:#x}: the host had no memory for its levels from {first} on"));
+        return;
+    }
     if c.found {
         let Some(name) = c.name else { return };
         // The texture it shows already: the change's hold is let go.
@@ -1474,7 +1517,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             store.release(name, &hosted);
             return;
         }
-        exchange(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
+        show(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
         if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
             store.release(old_name, old);
         }
@@ -1504,7 +1547,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
-    let mut ops = Vec::new();
+    let mut copy = None;
     let kept: Vec<u32> = (c.first..layout.desc.mips).filter(|l| !(c.new.0..c.new.1).contains(l)).collect();
     if !kept.is_empty() {
         match &r.shown {
@@ -1535,10 +1578,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                     whole = false;
                     premise(PLACE, || format!("handle {handle:#x}: {lacking} pieces of the levels it keeps are not in its texture"));
                 }
-                add(CARD_COPIES, subresources.len() as u64);
-                add(CARD_BYTES, bytes);
                 if !subresources.is_empty() {
-                    ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
+                    copy = Some((old.clone(), subresources, bytes));
                 }
             }
             None => {
@@ -1549,7 +1590,27 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             }
         }
     }
-    exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
+    // Nothing came of what it brings, or (a first level past the texture's)
+    // it holds no level at all.
+    let nothing = c.done.is_empty() && (c.new.0 < c.new.1 || kept.is_empty());
+    if nothing || (r.shown_whole && !whole) {
+        let shown = r.shown.as_ref().map(|(first, ..)| *first);
+        premise(REFUSED, || {
+            format!(
+                "handle {handle:#x}: its levels from {} on ({}..{} of them read) did not all come; it shows those from \
+                 {shown:?} on as before",
+                c.first, c.new.0, c.new.1
+            )
+        });
+        return;
+    }
+    let mut ops = Vec::new();
+    if let Some((from, subresources, bytes)) = copy {
+        add(CARD_COPIES, subresources.len() as u64);
+        add(CARD_BYTES, bytes);
+        ops.push(Op::Copy { from, into: hosted.clone(), subresources });
+    }
+    show(handle, r, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),
@@ -2638,7 +2699,8 @@ pub(crate) fn given_up_bytes() -> u64 {
 /// textures (module comment): a mip texture with no name; a name found
 /// with another description; a read of a change answered from the store; a
 /// piece detiled again that differs from what filled the found texture; no
-/// budget reported for the card.
+/// budget reported for the card. And a change refused ([`complete`]): its
+/// levels did not all come, or the host had no memory for its texture.
 const UNKNOWN: usize = 0;
 const STALE: usize = 1;
 const OTHER_DESC: usize = 2;
@@ -2658,7 +2720,8 @@ const KEPT_OTHER_DESC: usize = 15;
 const KEPT_READ: usize = 16;
 const KEPT_DIFFERENT: usize = 17;
 const KEPT_NO_BUDGET: usize = 18;
-const PREMISES: usize = 19;
+const REFUSED: usize = 19;
+const PREMISES: usize = 20;
 const PREMISE_NAMES: [&str; PREMISES] = [
     "a handle not known",
     "a handle used after its release",
@@ -2679,6 +2742,7 @@ const PREMISE_NAMES: [&str; PREMISES] = [
     "a read made for a change answered from the store",
     "a piece of a found texture detiled again differs from what filled it (COGNAC_KEPT_CHECK; expected 0)",
     "no budget reported for the card's memory (nothing is kept)",
+    "a change of levels that did not all come, or with no memory for its texture: the handle keeps the texture it shows",
 ];
 /// Since the start, in every build.
 static WRONG: [AtomicU64; PREMISES] = [const { AtomicU64::new(0) }; PREMISES];
