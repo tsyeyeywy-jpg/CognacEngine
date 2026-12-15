@@ -9,9 +9,12 @@
 # The compiler flags are those of VODKA's own published builds (scripts\build-release.ps1, "vodka.exe: fat LTO and
 # one codegen unit, as the published builds are"): target-cpu=x86-64-v3, fat link-time optimisation, one codegen
 # unit. An x86-64-v3 program needs a CPU with AVX2 (as the title itself does); the program then holds the mark
-# VODKA-CPU:x86-64-v3; and does not check the CPU itself. The two --remap-path-prefix flags keep this PC's folder
-# names out of the program, as runtime-src\build-city.ps1 does for the stable runtime; they stand in
+# VODKA-CPU:x86-64-v3; and does not check the CPU itself. The two --remap-path-prefix flags keep the folder of this
+# PC's user out of the program, as runtime-src\build-city.ps1 does for the stable runtime; they stand in
 # CARGO_ENCODED_RUSTFLAGS with the target CPU because that variable, where set, is read in place of RUSTFLAGS.
+# (The folder this tree is built in is still named in the program: VODKA keeps it for its check that game data is
+# never written into the source tree, crates\larp-core\src\policy.rs, and the vendored opus sources name their
+# files in their assertions.)
 #
 # Afterwards: python -I -X utf8 package-next.py --out <new folder>
 param(

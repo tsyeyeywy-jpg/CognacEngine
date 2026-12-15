@@ -263,8 +263,8 @@ def stage(out: Path, baseline: bool = False) -> int:
         "`build-next.ps1` runs `cargo build --locked --release -p larp --bin Cognac` with the compiler flags of VODKA's\n"
         "own published builds (its `scripts/build-release.ps1`): `-C target-cpu=x86-64-v3`,\n"
         "`CARGO_PROFILE_RELEASE_LTO=fat`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`, and two `--remap-path-prefix` flags\n"
-        "that keep the builder's folder names out of the program. An x86-64-v3 program needs a CPU with AVX2 and does\n"
-        "not check for it itself.\n\n"
+        "that keep the folder of the builder's user out of the program. An x86-64-v3 program needs a CPU with AVX2\n"
+        "and does not check for it itself.\n\n"
         f"This package's program was compiled for: {flags}.\n"
     ).encode()
     # (The program was looked at in `program`; a script or a text may name such a folder as an example.)
