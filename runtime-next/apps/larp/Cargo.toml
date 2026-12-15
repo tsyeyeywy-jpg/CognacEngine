@@ -11,6 +11,13 @@ publish.workspace = true
 name = "vodka"
 path = "src/main.rs"
 
+# Cognac Next (UPSTREAM-VODKA.md): the same program under the name the Cognac
+# launcher starts and the NVIDIA driver profile of the Cognac runtime is made
+# for (bin\Cognac.exe). `vodka` stays for VODKA's own tests and scripts.
+[[bin]]
+name = "Cognac"
+path = "src/main.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true

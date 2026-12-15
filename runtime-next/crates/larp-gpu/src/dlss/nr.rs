@@ -107,7 +107,17 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What a request becomes: off in Cognac's safe mode (`crate::cognac`), the
+/// request itself otherwise.
+fn allowed(on: Option<bool>, safe_mode: bool) -> Option<bool> {
+    if safe_mode { Some(false) } else { on }
+}
+
 pub fn ask(on: Option<bool>) {
+    // Cognac Next: the one place `EPOCH` leaves zero, so safe mode holds
+    // here for settings.ini at the start and for every F10 edit; no runtime
+    // check, DLL verification or driver probe follows a request it refuses.
+    let on = allowed(on, crate::cognac::safe_mode());
     if on.unwrap_or(false) {
         let _ = EPOCH.compare_exchange(0, PENDING, Relaxed, Relaxed);
     } else {
@@ -248,6 +258,9 @@ fn failure_status(why: &str) -> String {
 /// The latest frame determines status. A cumulative count cannot establish
 /// that a new resolution or a resumed scene actually evaluated.
 pub fn status() -> String {
+    if crate::cognac::safe_mode() {
+        return crate::cognac::SAFE_MODE_STATUS.to_owned();
+    }
     if !asked() {
         return String::new();
     }
@@ -1656,6 +1669,19 @@ mod tests {
         assert_eq!(scale_or_one(0.0), 1.0);
         assert_eq!(scale_or_one(-0.5), -0.5);
         assert_eq!(scale_or_one(1920.0), 1920.0);
+    }
+
+    // Cognac Next: on values handed in, as the test below asks for neural
+    // rendering in this same process (`crate::cognac`'s tests).
+    #[test]
+    fn cognac_safe_mode_refuses_every_request_for_neural_rendering() {
+        assert_eq!(allowed(Some(true), true), Some(false));
+        assert_eq!(allowed(Some(false), true), Some(false));
+        assert_eq!(allowed(None, true), Some(false));
+        assert_eq!(allowed(Some(true), false), Some(true), "without safe mode the request stands");
+        assert_eq!(allowed(Some(false), false), Some(false));
+        assert_eq!(allowed(None, false), None);
+        assert!(crate::cognac::SAFE_MODE_STATUS.chars().count() <= 74, "one F10 row");
     }
 
     #[test]

@@ -36,9 +36,48 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        cognac_version_resource();
     }
     replacements();
     build_id();
+}
+
+/// Cognac Next (`UPSTREAM-VODKA.md`): the version resource of the `Cognac`
+/// program (`cognac-next.rc`: the product name of the Cognac runtime, with
+/// "Next" and the VODKA version it is built from in the description), made
+/// by the Windows SDK's resource compiler (the one `RC` names, else the
+/// newest of the Windows Kits, else `rc.exe` on the path) and linked into
+/// that program only. Where the compiler is missing or fails the program is
+/// built without the resource and the build says so: `vodka` and the tests
+/// need none.
+fn cognac_version_resource() {
+    println!("cargo:rerun-if-changed=cognac-next.rc");
+    println!("cargo:rerun-if-env-changed=RC");
+    let rc = std::env::var_os("RC").filter(|rc| !rc.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+        let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|version| version.path().join("x64").join("rc.exe"))
+            .filter(|exe| exe.is_file())
+            .collect();
+        found.sort();
+        found.pop().unwrap_or_else(|| "rc.exe".into())
+    });
+    let res = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR")).join("cognac-next.res");
+    match Command::new(&rc).args(["/nologo", "/fo"]).arg(&res).arg("cognac-next.rc").output() {
+        Ok(run) if run.status.success() => println!("cargo:rustc-link-arg-bin=Cognac={}", res.display()),
+        Ok(run) => println!(
+            "cargo:warning=Cognac.exe is built without its version resource: {} failed: {}",
+            rc.display(),
+            String::from_utf8_lossy(&run.stdout).trim().replace('\n', " ")
+        ),
+        Err(e) => println!(
+            "cargo:warning=Cognac.exe is built without its version resource: {} did not start: {e}; name rc.exe in RC",
+            rc.display()
+        ),
+    }
 }
 
 /// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit

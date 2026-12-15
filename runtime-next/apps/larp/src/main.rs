@@ -5,6 +5,8 @@
 
 mod agility;
 mod census;
+/// Cognac Next: the Cognac launch contract (`UPSTREAM-VODKA.md`).
+mod cognac;
 mod copyback;
 mod first_person_fov;
 mod heap_events;
@@ -250,6 +252,11 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    // Cognac Next: the Cognac launch contract (`COGNAC_*`, `VICTORIA_*`) as
+    // this program's own `LARP_*`, before anything reads the environment
+    // (the allocator's defaults above read none of it) and while this is
+    // the only thread. What it did is said once the log is open.
+    let cognac = cognac::adopt();
     larp_core::logging::init();
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
@@ -269,6 +276,7 @@ fn main() -> Result<()> {
     std::hint::black_box("VODKA-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    cognac.log();
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

@@ -1,0 +1,4 @@
+# Cognac Next: every file of this tree is stored and checked out byte for byte (as VODKA's repository holds
+# it, with LF), whatever core.autocrlf says: HLSL and Rust sources are compiled into the program as text and
+# hashed for the shader cache, so other line endings would build another program from the same commit.
+* -text

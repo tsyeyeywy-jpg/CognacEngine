@@ -294,8 +294,17 @@ fn camera_tuning() -> &'static CameraTuning {
     })
 }
 
+/// What a request for `mode` becomes: `Off` in Cognac's safe mode
+/// (`crate::cognac`), the request itself otherwise.
+fn allowed(mode: Mode, safe_mode: bool) -> Mode {
+    if safe_mode { Mode::Off } else { mode }
+}
+
 /// Selected only by the manual frame_warp entry in settings.ini.
 pub fn set_mode(mode: Mode) {
+    // Cognac Next: the one writer of `MODE`, so safe mode holds here for
+    // settings.ini at the start and for every F10 edit.
+    let mode = allowed(mode, crate::cognac::safe_mode());
     init_from_env();
     let prev = MODE.swap(mode as u8, Ordering::AcqRel);
     if prev != mode as u8 {
@@ -449,6 +458,9 @@ pub(crate) fn overlay_stats() -> Option<OverlayStats> {
 
 /// Live status string for the in-game F10 menu.
 pub fn status() -> String {
+    if crate::cognac::safe_mode() {
+        return crate::cognac::SAFE_MODE_STATUS.to_owned();
+    }
     overlay_stats().map(|s| s.status()).unwrap_or_default()
 }
 
@@ -2072,6 +2084,21 @@ mod camera_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Cognac Next: on values handed in, as no test of this crate may set the
+    // process-wide switch (`crate::cognac`'s tests).
+    #[test]
+    fn cognac_safe_mode_keeps_frame_warp_off_whatever_is_asked() {
+        assert_eq!(allowed(Mode::On, true), Mode::Off);
+        assert_eq!(allowed(Mode::Off, true), Mode::Off);
+        assert_eq!(allowed(Mode::On, false), Mode::On, "without safe mode the request stands");
+        assert_eq!(allowed(Mode::Off, false), Mode::Off);
+        // Every word settings.ini or a tool may hold for "on" ends as off.
+        for word in ["1", "on", "true", "yes", "enabled", "auto", "nvidia", "reflex2", "latewarp", "ngx"] {
+            let asked = Mode::parse(word).unwrap_or_else(|| panic!("{word}"));
+            assert_eq!(allowed(asked, true), Mode::Off, "{word}");
+        }
+    }
 
     #[test]
     fn experimental_paths_preserve_default_and_reject_failed_fields() {

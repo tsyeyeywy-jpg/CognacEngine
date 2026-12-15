@@ -26,6 +26,8 @@ mod texheap;
 mod barriers;
 mod byteviews;
 mod cullfirst;
+/// Cognac Next: safe mode and the driver profile left alone (`UPSTREAM-VODKA.md`).
+pub mod cognac;
 pub mod nvprofile;
 mod pix;
 mod made;

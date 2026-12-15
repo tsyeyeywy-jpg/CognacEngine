@@ -1,0 +1,28 @@
+// Cognac Next: the version resource of Cognac.exe (build.rs, cognac_version_resource).
+// The product name is the Cognac runtime's; the description says what this build is.
+1 VERSIONINFO
+FILEVERSION 0,7,4,0
+PRODUCTVERSION 0,7,4,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "CompanyName", "Cognac\0"
+   VALUE "FileDescription", "Cognac Next (experimental, modified build of VODKA v0.7.4)\0"
+   VALUE "FileVersion", "0.7.4.0\0"
+   VALUE "InternalName", "Cognac\0"
+   VALUE "OriginalFilename", "Cognac.exe\0"
+   VALUE "ProductName", "Cognac\0"
+   VALUE "ProductVersion", "0.7.4.0\0"
+   VALUE "LegalCopyright", "GPL-3.0-or-later. VODKA is the work of skuza and its contributors; see UPSTREAM-VODKA.md and LICENSE.\0"
+   VALUE "Comments", "Cognac Next: experimental second runtime of the Cognac project, a modified build of VODKA v0.7.4 (commit 18b1fcf3b8c035ccab46975557cbe4fde0d71f6b)\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END

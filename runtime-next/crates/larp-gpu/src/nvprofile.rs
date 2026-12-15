@@ -349,6 +349,16 @@ pub fn ensure() -> Outcome {
     if cfg!(test) {
         return Outcome::NotHere("driver profile changes disabled in GPU tests".to_owned());
     }
+    // Cognac Next: nothing is read from or written to the driver's settings
+    // database unless `COGNAC_NVPROFILE=write` asks (`crate::cognac`: the
+    // profile of `Cognac.exe` is the Cognac launcher's, and the bit added
+    // below would change its value for the other Cognac runtime too).
+    if crate::cognac::driver_profile_left() {
+        return Outcome::NotHere(
+            "Cognac Next leaves the NVIDIA profile of this program's name as it is (COGNAC_NVPROFILE=write for VODKA's own)"
+                .to_owned(),
+        );
+    }
     if crate::host::on_wine() {
         return Outcome::NotHere("under Wine, whose driver has no settings database".to_owned());
     }
