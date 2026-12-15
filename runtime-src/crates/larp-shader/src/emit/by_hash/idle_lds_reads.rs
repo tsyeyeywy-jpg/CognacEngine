@@ -61,4 +61,16 @@
     0xf8f50ab85e7b10bb, // CS_DrawBatch
     0xcbf9b65f2249ba96, // CS_CullWaterPatchesUsingCalmingInfo
     0xbad01f53f53248e5, // plane-shot LDS fault (131 dwords)
+    // Two more whose group-memory reads are reached by lanes outside EXEC (frontier 96e6ddc, larp
+    // PR #4059; via SousaTrashBin/larp 959b4f0). Adapted from VODKA v0.7.4 (skuza-oss/vodka,
+    // GPL-3.0-or-later), emit/by_hash/idle_lds_reads.rs.
+    // - CS_TemporalResolve1_Alpha: the reads of the 8 x 8 cache (0x8dc, 0x8e4 and from 0xa64 to
+    //   0x12d0), whose address registers v9, v27 and v30 are made under the EXEC that the skips at
+    //   0x4b0, 0x65c, 0x724 and 0x8a8 test: the lanes without a pixel to resolve hold something
+    //   else there.
+    // - CS_CalcRTClassificationListCounts: the read at 0xfe0 in the loop 0xfb0-0x1018, behind the
+    //   skip at 0xfa8: v1, its address, is made at 0xfd8 under that EXEC, and a lane outside it
+    //   still holds the tile's flag word there.
+    0x34992f2b65a789a5, // CS_TemporalResolve1_Alpha
+    0x67353810417f6c19, // CS_CalcRTClassificationListCounts
 ]

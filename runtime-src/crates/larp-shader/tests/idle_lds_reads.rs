@@ -13,3 +13,13 @@ fn cull_water_patches_calming_info_uses_idle_lds_guard() {
 fn plane_shot_uses_idle_lds_guard() {
     assert!(IDLE_LDS_READS.contains(&0xbad01f53f53248e5));
 }
+
+#[test]
+fn temporal_resolve1_alpha_uses_idle_lds_guard() {
+    assert!(IDLE_LDS_READS.contains(&0x34992f2b65a789a5));
+}
+
+#[test]
+fn calc_rt_classification_list_counts_uses_idle_lds_guard() {
+    assert!(IDLE_LDS_READS.contains(&0x67353810417f6c19));
+}

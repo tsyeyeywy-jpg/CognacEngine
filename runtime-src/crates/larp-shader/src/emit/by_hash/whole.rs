@@ -284,4 +284,17 @@
     // half-wave on its own, lane 0 judged the tile by its upper four rows: a tile with a shadow's
     // edge in the lower four was stored as one value, an 8 x 8-pixel block.
     (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
+
+    // CS_RayPrePass_Opaque_SSR and CS_RayPrePass_Alpha (8 x 8 threads, one console wave, one dword
+    // of LDS), two of the ray pre-passes of the screen-space reflections: car paint, glass. Run
+    // stripped (`ir::without_skips`: 54 and 20 skips left out) on a host of 32-lane waves, their
+    // masks came out in 4 x 4 stair steps, small square blocks in reflections; run as the console
+    // runs them, every skip kept and the two host waves exchanging, the squares were gone (frontier
+    // 96e6ddc, larp PR #4059; via SousaTrashBin/larp 959b4f0 and VGLALALA/vodka-rdna #39,
+    // c72843e4). That is their report: which left-out skip made the steps is not known, and nobody
+    // has compared the two forms on this project's card. (The other four pre-passes, Opaque,
+    // Alpha_SSR, Water and Water_SSR, translate with their skips and need no rule.)
+    // Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), emit/by_hash/whole.rs.
+    (0x7168_dd78_1ca7_efb9, Rule::WaveWide),
+    (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide),
 ]
