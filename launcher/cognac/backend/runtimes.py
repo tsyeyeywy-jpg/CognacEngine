@@ -1877,7 +1877,8 @@ def _ve_check(ctx, refresh=False):
                 heap=int(match[1])
                 break
         add("Профиль NVIDIA при последнем запуске", (f"Память шейдеров {heap} МиБ" if heap else "Запустите игру для проверки") +
-            (" · закройте игру и запустите Cognac-NVIDIA.cmd от администратора" if heap and heap<1024 else ""),
+            (" — мало. Если профиля драйвера NVIDIA для Cognac.exe ещё нет, Windows при запуске игры спросит права "
+             "администратора: согласитесь, и станет 2048 МиБ" if heap and heap<1024 else ""),
             heap>=1024 if heap else None)
     code, procs = common.quiet_run([os.path.join(os.environ.get("SystemRoot",r"C:\Windows"),"System32","tasklist.exe"),"/FO","CSV","/NH"],timeout=4) if ctx.can_run else (None, "")
     overlap = [n for n in ("DS4Windows.exe","reWASD.exe","InputMapper.exe","JoyToKey.exe","x360ce.exe")
