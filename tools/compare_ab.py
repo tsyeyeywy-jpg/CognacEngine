@@ -146,7 +146,8 @@ def switches(run: Path) -> dict:
                     if separator and name.startswith(prefix):
                         found[name[len(prefix):]] = value
     if _is_next(run):
-        found = {name: value for name, value in found.items() if name not in _not_read(run)}
+        unread = _not_read(run)
+        found = {name: value for name, value in found.items() if name not in unread}
         chosen = found.get(SHARPENER) or (_rows(run / NEXT_OPTIONS) or {}).get(SHARPENER_ROW) or "default"
         found[SHARPENER] = "rcas" if chosen.lower() == "default" else chosen.lower()
     else:
