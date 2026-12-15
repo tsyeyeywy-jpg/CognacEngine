@@ -174,6 +174,60 @@ fn no_ray_query_starts_below_zero() {
     assert_eq!(read, expected, "the starts read by hand are no longer the ones in the sources");
 }
 
+/// `text` without the lines of its `#ifdef <name>` ... `#endif` blocks.
+fn outside_ifdef(text: &str, name: &str) -> String {
+    let mut depth = 0usize;
+    let mut out = String::new();
+    for line in text.lines() {
+        let directive = line.trim_start();
+        if depth > 0 {
+            if directive.starts_with("#if") {
+                depth += 1;
+            } else if directive.starts_with("#endif") {
+                depth -= 1;
+            }
+            continue;
+        }
+        if directive.strip_prefix("#ifdef").is_some_and(|rest| rest.trim() == name) {
+            depth = 1;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The counters at `u252` are read by a diagnostics build's report alone (`rt.rs`, `positions_report`), and an
+/// atomic of every wave costs the card time: a replacement adds to them only where `COGNAC_RT_COUNTS` is defined,
+/// in the build `apps/larp/build.rs` makes of it for such a program (`rt-counts/`). After VODKA v0.7.4
+/// (skuza-oss/vodka, GPL-3.0-or-later), shaders/replace, whose `rt_count` has the same gate.
+#[test]
+fn only_the_counting_build_adds_to_the_counters() {
+    let mut counting = Vec::new();
+    for (name, text) in sources() {
+        let Some(at) = text.find("register(u252") else {
+            continue;
+        };
+        let declared = text[..at].trim_end().trim_end_matches(':').trim_end();
+        let counters = declared.rsplit(char::is_whitespace).next().unwrap();
+        let used = format!("{counters}.");
+        assert!(text.contains(&used), "{name}: {counters} is declared and never used");
+        assert!(
+            !outside_ifdef(&text, "COGNAC_RT_COUNTS").contains(&used),
+            "{name}: {counters} is used where COGNAC_RT_COUNTS is not defined"
+        );
+        counting.push(name);
+    }
+    assert!(counting.len() >= 6, "only {counting:?} declare the counters: the search misses them");
+}
+
+#[test]
+fn an_ifdef_block_ends_at_its_own_endif() {
+    let text = "a\n#ifdef X\nb\n#if Y\nc\n#endif\nd\n#endif\ne\n#ifdef XY\nf\n#endif\n";
+    assert_eq!(outside_ifdef(text, "X"), "a\ne\n#ifdef XY\nf\n#endif\n");
+}
+
 #[test]
 fn only_the_two_clamps_count_as_one() {
     assert!(clamped_at_zero("max(_1, 0.0f)"));

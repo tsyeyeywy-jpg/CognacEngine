@@ -55,8 +55,8 @@
 //   committed hit's instance has a copy that holds its (geometry, primitive), and the console's three loads,
 //   at 12 x slot with the order byte 0x09, are the copy's vertices: the load through the order byte's bits
 //   1:0 vertex 1 (+12), the 66072 term vertex 0 (+0), bits 3:2 vertex 2 (+24). The normal, the instance
-//   transform and the facing test are the title's code. It also counts lanes (u252, from byte 34000; README
-//   "Ray tracing"): blocks 0 (site 1) and 1 (site 2), 12 and 13 the facing test;
+//   transform and the facing test are the title's code. A diagnostics build's also counts lanes (u252, from
+//   byte 34000; README "Ray tracing"): blocks 0 (site 1) and 1 (site 2), 12 and 13 the facing test;
 // - the title's stop: each walk counts its passes per lane (console v21 at sites 1 and 2, v31 at site 3: 0 at
 //   E, one more at each top-level pass of the wave and at each of the lane's bottom-level node tests) and,
 //   after each bottom-level node test, leaves the walk with its committed hit as it stands where the cap is
@@ -124,15 +124,18 @@ uint rt_triangle(uint copy, uint geometry, uint primitive)
         return RT_NONE;
     return copy + 4u * (geometries + 2u) + 36u * (first.x + primitive);
 }
-// Adds the active lanes where `lanes` holds to counter `i`, once a wave.
+// Adds the active lanes where `lanes` holds to counter `i`, once a wave, in the build with
+// COGNAC_RT_COUNTS defined (README "Compiling"); without it a call does nothing.
 void rt_count(uint i, bool lanes)
 {
+#ifdef COGNAC_RT_COUNTS
     uint n = WaveActiveCountBits(lanes);
     if (WaveIsFirstLane() && n != 0u)
     {
         uint was;
         rt_counts.InterlockedAdd(RT_COUNTS_AT + 4u * i, n, was);
     }
+#endif
 }
 cbuffer _63_65 : register(b0, space0)
 {

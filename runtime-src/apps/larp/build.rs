@@ -22,6 +22,11 @@
 //! (without `-Zi`/`-Zs`, current SDK 10.0.26100 emits none, keeping `.dxil`
 //! outputs byte-for-byte identical).
 //!
+//! A diagnostics build also compiles the sources that name `COGNAC_RT_COUNTS`
+//! with it defined, into `rt-counts/` of that folder: they then count lanes for
+//! the report only such a build makes, and its loader lays them over the others.
+//! The folder is every build's, so the others are compiled without it always.
+//!
 //! The script runs again when anything under `shaders/` changes, when the
 //! resolved dxc.exe does (with `DXC`, and `PATH` and `PATHEXT` when the
 //! compiler is found by them; one that is no file cannot be watched, and the
@@ -181,11 +186,13 @@ fn compile(
     to: &Path,
     profile: &str,
     heap_size: Option<u32>,
-    opt_flag: &str,
+    flags: &[&str],
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
-    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt_flag, "-Qstrip_reflect", "-Qstrip_debug"]);
+    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021"]);
+    command.args(flags);
+    command.args(["-Qstrip_reflect", "-Qstrip_debug"]);
     if let Some(size) = heap_size {
         // No -validator-version pin: dxc 1.8 (the current Windows SDK) rejects
         // 1.9, and the DXIL it emits is what every existing replacement uses.
@@ -266,7 +273,8 @@ fn replacements() {
         include = include.max(modified(&compiler));
     }
     let mut failed: Vec<String> = Vec::new();
-    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static str)> = Vec::new();
+    let mut jobs: Vec<(&Path, PathBuf, &'static str, Option<u32>, &'static [&'static str])> = Vec::new();
+    let diagnostics = std::env::var_os("CARGO_FEATURE_DIAGNOSTICS").is_some();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -306,23 +314,23 @@ fn replacements() {
             line.trim_start().starts_with("#include") && line.contains("view_heap_layout.hlsli")
         });
         let needs_nvidia_od = name == "191ecaed66eea3b1.compute";
-        let variants: Vec<(PathBuf, Option<u32>, &str)> = [
-            (out.clone(), uses_layout.then_some(1_000_000), "-O3"),
-        ]
-        .into_iter()
-        .chain(uses_layout.then(|| (out.join("heap-2097152"), Some(2_097_152), "-O3")))
-        .chain(needs_nvidia_od.then(|| (out.join("nvidia-od"), uses_layout.then_some(1_000_000), "-Od")))
-        .chain((needs_nvidia_od && uses_layout).then(|| {
-            (out.join("nvidia-od").join("heap-2097152"), Some(2_097_152), "-Od")
-        }))
-        .collect();
-        for (dir, heap_size, opt_flag) in variants {
+        let counts_lanes = diagnostics && source.contains("COGNAC_RT_COUNTS");
+        let sets: [(bool, PathBuf, &'static [&'static str]); 3] = [
+            (true, out.clone(), &["-O3"]),
+            (needs_nvidia_od, out.join("nvidia-od"), &["-Od"]),
+            (counts_lanes, out.join("rt-counts"), &["-O3", "-DCOGNAC_RT_COUNTS"]),
+        ];
+        let variants = sets.into_iter().filter(|(wanted, ..)| *wanted).flat_map(|(_, dir, flags)| {
+            let wide = uses_layout.then(|| (dir.join("heap-2097152"), Some(2_097_152), flags));
+            [(dir, uses_layout.then_some(1_000_000), flags)].into_iter().chain(wide)
+        });
+        for (dir, heap_size, flags) in variants {
             std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
             let to = dir.join(format!("{name}.dxil"));
             if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
                 continue;
             }
-            jobs.push((path.as_path(), to, profile, heap_size, opt_flag));
+            jobs.push((path.as_path(), to, profile, heap_size, flags));
         }
     }
     if !jobs.is_empty() {
@@ -337,10 +345,10 @@ fn replacements() {
                 scope.spawn(|| {
                     loop {
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(from, ref to, profile, heap_size, opt_flag)) = jobs.get(index) else {
+                        let Some(&(from, ref to, profile, heap_size, flags)) = jobs.get(index) else {
                             break;
                         };
-                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, opt_flag) {
+                        if let Err(e) = compile(&compiler, from, to, profile, heap_size, flags) {
                             compile_failed.lock().unwrap().push((index, e));
                         }
                     }

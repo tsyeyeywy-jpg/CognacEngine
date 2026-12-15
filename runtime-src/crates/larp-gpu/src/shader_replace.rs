@@ -36,12 +36,17 @@
 //! view heap by index, which the layer shows in their slots (`crate::rt`
 //! "heap slots").
 //!
+//! A folder inside it can hold a set laid over it ([`laid_over`] names those of
+//! this run): containers alone, each tried before the program's own file of the
+//! folder, whose `.views` and `.interface` it takes. One that is refused leaves
+//! that file in use, and the translation where there is none.
+//!
 //! A program that does not translate has no interface to take. Its
 //! replacement comes with `<hash>.<stage>.interface` ([`Interface`]): the
 //! interface is made from the console's layout and that file
 //! ([`without_translation`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -166,6 +171,17 @@ struct File {
     wide: Option<Box<File>>,
     /// Sidecar `-Od` build for drivers whose compiler OOMs on the `-O3` binary.
     od: Option<Box<File>>,
+    /// For a file of a set laid over others ([`lay_over`]): the program's file
+    /// without that set, which is used where this one is refused.
+    under: Option<Box<File>>,
+}
+
+impl File {
+    /// This file, then the one below it in each set down to the folder's own:
+    /// the order they are tried in.
+    fn sets(&self) -> impl Iterator<Item = &File> {
+        std::iter::successors(Some(self), |file| file.under.as_deref())
+    }
 }
 
 /// The usable files of the folder, or why the folder was not read.
@@ -183,7 +199,7 @@ pub(super) fn missing_wide_variants() -> usize {
     FOLDER
         .get()
         .and_then(|folder| folder.as_ref().ok())
-        .map_or(0, |files| files.values().filter(|file| file.wide.is_none()).count())
+        .map_or(0, |files| files.values().filter(|file| file.sets().all(|f| f.wide.is_none())).count())
 }
 
 /// Programs replaced without a translation (an interface from the layout and the file).
@@ -226,17 +242,20 @@ pub(crate) fn identity() -> [u8; 32] {
 }
 
 /// The folder's path and its files and those of its variant folders
-/// ([`attach_variants`]), each by its path in the folder and its bytes, in
-/// sorted order; a file that does not read counts by its error's kind.
-fn folder_identity(dir: &Path) -> [u8; 32] {
+/// ([`attach_variants`]) and of the sets laid over it (`over`), each by its
+/// path in the folder and its bytes, in sorted order; a file that does not
+/// read counts by its error's kind.
+fn folder_identity(dir: &Path, over: &[&str]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     let mut part = |bytes: &[u8]| {
         hash.update(&(bytes.len() as u64).to_le_bytes());
         hash.update(bytes);
     };
     part(dir.as_os_str().as_encoded_bytes());
-    for sub in ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"] {
-        let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
+    let base = ["", "heap-2097152", "nvidia-od", "nvidia-od/heap-2097152"].map(str::to_owned);
+    let over = over.iter().flat_map(|set| [(*set).to_owned(), format!("{set}/heap-2097152")]);
+    for sub in base.into_iter().chain(over) {
+        let at = if sub.is_empty() { dir.to_path_buf() } else { dir.join(&sub) };
         let Ok(entries) = std::fs::read_dir(&at) else {
             part(format!("{sub}: none").as_bytes());
             continue;
@@ -301,21 +320,39 @@ fn entry(hash: &str, stage: &str) -> Option<&'static File> {
 /// The build of a replacement for the host's view heap. Every 1M-slot build
 /// has the portable heap's null, title-end and heap-view slots built in, so on
 /// the wide heap (`COGNAC_VIEW_HEAP=uncapped`) only a `heap-2097152` build is
-/// usable: without one the program is the translation's, as on `main`.
+/// usable: without one the program is the set's below or the translation's, as
+/// on `main`.
 fn pick_heap_variant<'a>(hash: &str, stage: &str, file: &'a File) -> Option<&'a File> {
     if larp_shader::emit::view_heap_limit() == (1 << 21) - 1 {
         if file.wide.is_none() {
             let lighting = needs_wide_lighting_variant(hash);
-            tracing::debug!(hash, stage, lighting, "shader replacement: no wide-heap build, the translation is used");
+            let instead = instead_of(file);
+            tracing::debug!(hash, stage, lighting, "shader replacement: no wide-heap build, {instead}");
         }
         return file.wide.as_deref();
     }
     Some(file)
 }
 
+/// What the program gets where `file` is not used, for the log.
+fn instead_of(file: &File) -> &'static str {
+    if file.under.is_some() { "the set below it is tried" } else { "the translation is used" }
+}
+
 /// The usable file for program `hash` of `stage`.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
-    entry(hash, stage).and_then(|f| pick_heap_variant(hash, stage, f))
+    entry(hash, stage)?.sets().find_map(|f| pick_heap_variant(hash, stage, f))
+}
+
+/// The set of the replacements that add to the counters ([`View`]), compiled
+/// with `COGNAC_RT_COUNTS`: `build.rs` makes it in a diagnostics build, the only
+/// one whose report reads them (`crate::rt`).
+const COUNTING: &str = "rt-counts";
+
+/// The sets this run lays over the folder's own files ([`lay_over`]), each a
+/// folder in it, the one to be tried first last.
+fn laid_over(diagnostics: bool) -> Vec<&'static str> {
+    diagnostics.then_some(COUNTING).into_iter().collect()
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -331,9 +368,10 @@ pub fn open() -> Result<(), String> {
                 return Ok(HashMap::new());
             }
             folder().and_then(|dir| {
+                let over = laid_over(cfg!(feature = "diagnostics"));
                 // Before the files load: an edit while reading changes this, so it fails closed.
-                let _ = READ_IDENTITY.set(folder_identity(&dir));
-                read(&dir).map(compact)
+                let _ = READ_IDENTITY.set(folder_identity(&dir, &over));
+                read(&dir, &over).map(compact)
             })
         })
         .as_ref()
@@ -452,13 +490,8 @@ fn checkout_build_output(cwd: &Path) -> Option<PathBuf> {
     (cwd.join("Cargo.toml").is_file() && built.is_dir()).then_some(built)
 }
 
-fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
-    let mut files = HashMap::new();
-    let mut refused = 0u64;
-    // Profiles can keep the translated game shaders for replacements that
-    // are incompatible with their host descriptor layout.
-    let native = std::env::var("COGNAC_NATIVE_SHADERS").unwrap_or_default();
-    let native: std::collections::HashSet<_> = native.split_ascii_whitespace().collect();
+/// The files of a set's folder but those of the `native` programs, in order.
+fn listed(dir: &Path, native: &HashSet<&str>) -> Result<Vec<PathBuf>, String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
     let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
@@ -467,6 +500,18 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         !name.split_once('.').is_some_and(|(hash, _)| native.contains(hash))
     });
     paths.sort();
+    Ok(paths)
+}
+
+/// The usable files of `dir`, with the sets `over` laid over them.
+fn read(dir: &Path, over: &[&str]) -> Result<HashMap<(String, &'static str), File>, String> {
+    let mut files = HashMap::new();
+    let mut refused = 0u64;
+    // Profiles can keep the translated game shaders for replacements that
+    // are incompatible with their host descriptor layout.
+    let native = std::env::var("COGNAC_NATIVE_SHADERS").unwrap_or_default();
+    let native: HashSet<&str> = native.split_ascii_whitespace().collect();
+    let paths = listed(dir, &native)?;
     // The names as this pass saw them, for the warning below (no second listing).
     let names = file_names(&paths);
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -548,7 +593,53 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     if let Some(why) = nothing_usable(files.len(), &names) {
         tracing::warn!(folder = %dir.display(), "shader replacements: {why}");
     }
+    for set in over {
+        let at = dir.join(set);
+        let mut refused = 0u64;
+        match listed(&at, &native) {
+            Ok(paths) => {
+                let programs = lay_over(&at, paths, &mut files, &mut refused);
+                tracing::info!(folder = %at.display(), programs, refused, "shader replacements: a set laid over the folder's own files");
+            }
+            Err(why) => tracing::warn!(set, "shader replacements: a set is not laid over the folder's own files: {why}"),
+        }
+        REFUSED.fetch_add(refused, Relaxed);
+    }
     Ok(files)
+}
+
+/// Lays the containers at `paths`, a set's folder `at`, over `files`: each is
+/// tried before the file its program has so far, which stays under it
+/// ([`File::under`]) and gives it its structure views and its interface. For
+/// how many programs it has a usable one.
+fn lay_over(
+    at: &Path,
+    paths: Vec<PathBuf>,
+    files: &mut HashMap<(String, &'static str), File>,
+    refused: &mut u64,
+) -> usize {
+    let mut laid = 0;
+    for path in paths {
+        let (key, mut file) = match load(&path) {
+            Ok(loaded) => loaded,
+            Err(why) => {
+                *refused += 1;
+                tracing::warn!(file = %path.display(), "shader replacement refused: {why}; its program keeps what it has without this set");
+                continue;
+            }
+        };
+        if let Some(under) = files.remove(&key) {
+            file.views.clone_from(&under.views);
+            file.interface.clone_from(&under.interface);
+            file.heap = under.heap;
+            file.under = Some(Box::new(under));
+        }
+        let name = path.file_name().expect("listed in a folder");
+        file.wide = load_variant(&at.join("heap-2097152").join(name), &file, "wide", refused).map(Box::new);
+        files.insert(key, file);
+        laid += 1;
+    }
+    laid
 }
 
 fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Option<File> {
@@ -662,7 +753,7 @@ fn a_folder_of_hlsl_sources_reads_as_nothing_usable_and_its_names_give_the_hint(
     for name in ["002e93a6cc2aa355.compute.hlsl", "02737aba304c298a.compute.HLSL", "002e93a6cc2aa355.compute.views"] {
         std::fs::write(dir.join(name), b"// source, not a container").unwrap();
     }
-    let files = read(&dir).expect("a readable folder");
+    let files = read(&dir, &[]).expect("a readable folder");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
     paths.sort();
     let warning = nothing_usable(files.len(), &file_names(&paths));
@@ -816,6 +907,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         interface: None,
         wide: None,
         od: None,
+        under: None,
     };
     Ok(((hash, stage), file))
 }
@@ -1029,13 +1121,13 @@ fn initialized_nvidia_shadow_info<T>(
 
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
-/// declares added to the interface. The file's path when it did.
+/// declares added to the interface: the first of its sets' files ([`File::sets`])
+/// that the host takes. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
-    let base = entry(hash, stage)?;
-    let o3_variant = pick_heap_variant(hash, stage, base);
-    let od_variant = base.od.as_deref().and_then(|f| pick_heap_variant(hash, stage, f));
-    let env = std::env::var("COGNAC_NVIDIA_SHADOW_REPLACE").ok();
-    let file = if stage == "compute" && hash == "191ecaed66eea3b1" {
+    let top = entry(hash, stage)?;
+    if stage == "compute" && hash == "191ecaed66eea3b1" {
+        let od_variant = top.sets().find_map(|f| f.od.as_deref()).and_then(|f| pick_heap_variant(hash, stage, f));
+        let env = std::env::var("COGNAC_NVIDIA_SHADOW_REPLACE").ok();
         let (ver, blackwell) = initialized_nvidia_shadow_info(crate::host::host_cell(), |h| {
             (h.nvidia_driver_version(), h.is_nvidia_blackwell())
         });
@@ -1063,7 +1155,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                     driver = %driver,
                     "shader replacement using -Od variant for 191ecaed66eea3b1 on NVIDIA Blackwell 616-620 driver to avoid compiler OOM (#249) while keeping shadow fixes (#1201/#1215)"
                 );
-                od_variant?
+                return put(hash, stage, od_variant?, "the translation is used", host);
             }
             NvidiaShadowPolicy::UseO3 => {
                 if env
@@ -1077,12 +1169,25 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                         "COGNAC_NVIDIA_SHADOW_REPLACE=od requested, but nvidia-od variant is missing; falling back to default replacement"
                     );
                 }
-                o3_variant?
             }
         }
-    } else {
-        o3_variant?
-    };
+    }
+    first_taken(top, hash, stage, host)
+}
+
+/// The first file of `top`'s sets that the host takes, put in ([`put`]).
+fn first_taken<'a>(top: &'a File, hash: &str, stage: &str, host: &mut HostShader) -> Option<&'a Path> {
+    top.sets().find_map(|set| {
+        let file = pick_heap_variant(hash, stage, set)?;
+        put(hash, stage, file, instead_of(set), host)
+    })
+}
+
+/// Puts `file` in place of `host`'s code, with the structure views it declares
+/// added to the interface, if the host declares all it binds. Its path when it
+/// did; `host` is left as it was when not, and the log says what the program
+/// gets `instead`.
+fn put<'a>(hash: &str, stage: &str, file: &'a File, instead: &str, host: &mut HostShader) -> Option<&'a Path> {
     let with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
@@ -1091,7 +1196,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
                 hash,
                 stage,
                 file = %file.path.display(),
-                "shader replacement refused: {why}; the translation is used"
+                "shader replacement refused: {why}; {instead}"
             );
             return None;
         }
@@ -1107,7 +1212,7 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             stage,
             file = %file.path.display(),
             "shader replacement refused: it binds {b}, which the host does not declare for this program (it \
-             declares: {}); the translation is used",
+             declares: {}); {instead}",
             interface(&with)
         );
         return None;
@@ -1320,6 +1425,8 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod source_tests;
+#[cfg(test)]
+mod sets_tests;
 
 #[cfg(test)]
 mod tests {

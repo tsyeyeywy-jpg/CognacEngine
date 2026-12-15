@@ -28,8 +28,8 @@
 //   (slot s holds vertex s), are the copy's vertices: the load through the order byte's bits 3:2
 //   vertex 2, bits 1:0 vertex 1, the third slot term vertex 0, in the order of the triangle's
 //   indices. The frame stays identity; the normal, the instance transform, the front sign and the
-//   facing test are the title's code. It also counts lanes (u252, from byte 34000; README "Ray
-//   tracing");
+//   facing test are the title's code. A diagnostics build's also counts lanes (u252, from byte
+//   34000; README "Ray tracing");
 // - each body's UV buffer is read through the lane's own record +16, not the first active lane's,
 //   as the conversion made it (Not established, below);
 // - each query's candidate loop stops where the title's walk stops: a pass count from 0, one a
@@ -167,15 +167,18 @@ uint rt_triangle(uint copy, uint geometry, uint primitive)
         return RT_NONE;
     return copy + 4u * (geometries + 2u) + 36u * (first.x + primitive);
 }
-// Adds the active lanes where `lanes` holds to counter `i`, once a wave.
+// Adds the active lanes where `lanes` holds to counter `i`, once a wave, in the build with
+// COGNAC_RT_COUNTS defined (README "Compiling"); without it a call does nothing.
 void rt_count(uint i, bool lanes)
 {
+#ifdef COGNAC_RT_COUNTS
     uint n = WaveActiveCountBits(lanes);
     if (WaveIsFirstLane() && n != 0u)
     {
         uint was;
         rt_counts.InterlockedAdd(RT_COUNTS_AT + 4u * i, n, was);
     }
+#endif
 }
 
 Buffer<float4> heap_buf(uint i) { Buffer<float4> r = ResourceDescriptorHeap[i]; return r; }

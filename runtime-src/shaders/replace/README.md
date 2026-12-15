@@ -231,7 +231,8 @@ A view declared with `positions` adds to the interface:
 - `u252 space1`, the counters: the replacement may add to the 16 dwords from byte 34000
   (`crate::rt::POSITION_COUNTS_AT`): per block b (0 to 3) at dword 3b lanes at its position test, 3b + 1 lanes
   with positions, 3b + 2 normals of length 0; at 12 lanes at the facing test, at 13 lanes passing it. The
-  diagnostics report prints them per frame.
+  diagnostics report prints them per frame. Nothing else reads them, and an atomic of every wave is not free, so
+  a replacement adds to them under `#ifdef COGNAC_RT_COUNTS` only ("Compiling"; a test checks the sources).
 
 All three are root UAVs (`RWByteAddressBuffer`), read only but the counters: the pool is written on one list
 and read on others, on both queues, so it stays in unordered access. Root views have no bounds: read an
@@ -295,12 +296,19 @@ Replacements that include `view_heap_layout.hlsli` are compiled for both the 1,0
 including the `heap-2097152` subdirectory. On a wide heap, seven portable lighting replacements use
 their translated shaders until a matching wide build is available.
 
+A diagnostics build (`--features diagnostics`) also compiles the files that name `COGNAC_RT_COUNTS` with it
+defined, into `rt-counts/` of the built folder, and its program lays that set over the others: for each program
+in it, its file is tried first and the folder's own is used where that one is refused. A release build neither
+makes nor reads `rt-counts/`: leave it out of a package.
+
 ## What the log says
 
 - `shader replacements` with the folder, the usable files, those with declared structure views, those with an
   interface (`with_interface`) and the refused files, at the first program looked up; before it, `shader replacement refused: <why>` for each file that is
   misnamed, not a DXIL container, of another stage than its name, or carries a root signature, and for each
   declaration refused.
+- `shader replacements: a set laid over the folder's own files`, with its folder and the programs it has a usable
+  file for, for each such set ("Compiling"); `shader replaced` then names the file used.
 - `shader replaced` per program: hash, stage, file, size, `blake3` (of the bytes used), `vkd3d_hash` (the
   name of vkd3d-proton's dumps), `digest` kept or set, `structure_views` declared (`t<248+k>=<root
   parameter>/<dword>`, `+positions(u<248+k>,u254)` for one declared with positions),
