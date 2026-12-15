@@ -59,6 +59,7 @@ pub(super) struct Snapshot {
     /// The title's clock and weather, if the settings ask for them
     /// (`game_clock`).
     pub(super) clock: Option<String>,
+    pub(super) reflex: super::words::Reflex,
     /// What limits the frame rate.
     pub(super) limit: Verdict,
     /// The memory left, and the frames a wait for a pipeline held up.
@@ -113,6 +114,7 @@ impl System {
         Snapshot {
             timing,
             clock: crate::overlay::perf::game_clock(),
+            reflex: super::words::Reflex::now(),
             limit,
             left: notice::memory(),
             held_up: notice::held_up(),

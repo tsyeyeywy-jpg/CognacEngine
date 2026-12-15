@@ -3,13 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use larp_core::i18n::{format, text};
+use larp_core::i18n::{display_width, format, text};
 
 use super::limit::{Limit, Missing, Said, Verdict};
 use super::notice::{HeldUp, Memory};
 
 /// The columns a row of the panel has for its label and its value together.
-#[cfg(test)]
 const COLUMNS: usize = 54;
 
 pub(super) fn state(limit: Limit) -> &'static str {
@@ -80,6 +79,64 @@ pub(super) fn pipelines(held_up: &HeldUp, making: u64) -> String {
     }
 }
 
+/// The label of [`Reflex`]'s row: a name, the same in every language.
+pub(super) const REFLEX: &str = "NVIDIA Reflex";
+
+/// How NVIDIA Reflex stands, as far as `crate::reflex` gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Reflex {
+    Off,
+    /// The driver took the mode, and frames are presented with their numbers.
+    /// How long it holds the game's tick back is not given: the log has that
+    /// ("Reflex: N sleeps before a game tick").
+    On,
+    /// Asked for and not on, with the settings menu's reason.
+    Asked(String),
+}
+
+impl Reflex {
+    /// From `status`, why the mode asked for does not stand (empty where it
+    /// does, and off is one), and the number of the frame being presented
+    /// with it, 0 where the driver has it off.
+    fn of(status: String, presenting: u64) -> Reflex {
+        match (status.is_empty(), presenting) {
+            (false, _) => Reflex::Asked(status),
+            (true, 0) => Reflex::Off,
+            (true, _) => Reflex::On,
+        }
+    }
+
+    pub(super) fn now() -> Reflex {
+        Reflex::of(crate::reflex::status(), crate::reflex::presenting())
+    }
+
+    /// The row's value, in the menu's words for on and off. A reason too long
+    /// for the row is cut: the menu has the whole of it.
+    pub(super) fn said(&self) -> String {
+        match self {
+            Reflex::Off => text("menu.choice.off").to_owned(),
+            Reflex::On => text("menu.choice.on").to_owned(),
+            Reflex::Asked(why) => cut(why, COLUMNS - REFLEX.len() - 2),
+        }
+    }
+}
+
+/// `s` in `columns` at most, its end left out where it is longer.
+fn cut(s: &str, columns: usize) -> String {
+    if display_width(s) <= columns {
+        return s.to_owned();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if display_width(&out) + display_width(c.encode_utf8(&mut [0; 4])) + 1 > columns {
+            break;
+        }
+        out.push(c);
+    }
+    out.truncate(out.trim_end().len());
+    out + "…"
+}
+
 /// The time of day `ago` before `now` (hours, minutes and seconds).
 fn time_of_day([h, m, s]: [u16; 3], ago: Duration) -> String {
     const DAY: u64 = 86_400;
@@ -123,8 +180,6 @@ pub(super) fn diagnosis(said: Option<Said>, shown: bool, held_up: &HeldUp, memor
 
 #[cfg(test)]
 mod tests {
-    use larp_core::i18n::display_width;
-
     use super::*;
 
     /// Every language's text of `key`, with `args` in place of `{0}` on.
@@ -304,6 +359,30 @@ mod tests {
         assert_eq!(pipelines(&HeldUp::default(), 13), "13 in the background, no frame waited");
         let h = HeldUp { frames: 3, longest_us: 244_100, last: None };
         assert_eq!(pipelines(&h, 13), "frames that waited: 3, up to 245 ms");
+    }
+
+    #[test]
+    fn reflex_is_off_on_or_asked_for_with_the_reason() {
+        assert_eq!(Reflex::of(String::new(), 0), Reflex::Off);
+        assert_eq!(Reflex::of(String::new(), 4711), Reflex::On);
+        assert_eq!((Reflex::Off.said(), Reflex::On.said()), ("off".to_owned(), "on".to_owned()));
+        let refused = Reflex::of("The driver refused the mode.".to_owned(), 0);
+        assert_eq!(refused.said(), "The driver refused the mode.");
+        // Another mode is asked for while one stands: not yet the driver's.
+        let next = Reflex::of("Given to the driver at the title's next frame.".to_owned(), 4711);
+        assert!(matches!(next, Reflex::Asked(_)));
+        let long = Reflex::Asked("Not there: no nvapi64.dll: the card's driver is not NVIDIA's.".to_owned());
+        assert_eq!(long.said(), "Not there: no nvapi64.dll: the card's…");
+        assert!(REFLEX.len() + 2 + display_width(&long.said()) <= COLUMNS);
+    }
+
+    #[test]
+    fn a_text_is_cut_by_columns_not_by_bytes() {
+        assert_eq!(cut("Драйвер", 7), "Драйвер");
+        assert_eq!(cut("Драйвер отклонил", 8), "Драйвер…");
+        // Two columns a character.
+        assert_eq!(cut("驱动拒绝了此模式", 9), "驱动拒绝…");
+        assert_eq!(cut("abc", 0), "…");
     }
 
     #[test]

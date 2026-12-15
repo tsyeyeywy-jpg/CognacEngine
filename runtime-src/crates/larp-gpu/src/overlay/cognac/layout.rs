@@ -11,7 +11,7 @@ const PAD: f32 = 14.0;
 const ROW: f32 = 17.0;
 /// The height of the section on what limits the frame rate: its heading and
 /// its rows. The sections under it stand this much lower.
-const LIMIT: f32 = 23.0 + 4.0 * ROW;
+const LIMIT: f32 = 23.0 + 5.0 * ROW;
 const BACKDROP: [u8; 3] = [18, 21, 27];
 const TEXT: [u8; 3] = [229, 237, 244];
 const MUTED: [u8; 3] = [156, 172, 188];
@@ -159,6 +159,7 @@ impl Paint<'_> {
         self.row(257.0, text("f9.ram.row"), &words::pc_memory(&s.left), short_color(s.left.pc_short.is_some(), TEXT));
         self.row(274.0, text("f9.pipelines.row"), &words::pipelines(&s.held_up, s.pipeline.pending),
                  count_color(s.held_up.frames));
+        self.row(291.0, words::REFLEX, &s.reflex.said(), if s.reflex == words::Reflex::On { GOOD } else { TEXT });
 
         self.heading(204.0 + LIMIT, "SYSTEM / RENDER");
         self.split(223.0 + LIMIT, ("CPU process", &number(s.cpu.usage.map(|v| v as f32), 1, "%"), TEXT),
@@ -299,6 +300,7 @@ mod tests {
         }
         let snapshot = Snapshot {
             clock: Some(larp_core::i18n::format("f9.clock.weather", &[&"14:35", &text("f9.weather.tropical_storm")])),
+            reflex: words::Reflex::Asked(text("status.reflex_next_frame").to_owned()),
             timing: super::super::Timings { current: Some(60.0), average: Some(57.0), last_ms: Some(16.7),
                 low: Some(54.0), low_tenth: Some(48.0), longest: Some(82.0), stutters: 4, severe: 1,
                 longest_stall: 82_000, last_stall: Some((82_000, Cause::Pipeline)), bottlenecks: [1, 3, 0, 0, 0, 2] },
