@@ -135,6 +135,45 @@ fn a_set_is_tried_before_the_folder_and_a_refused_file_leaves_what_is_below_it()
 }
 
 #[test]
+fn a_damaged_file_is_refused_and_one_without_a_digest_is_not() {
+    let whole = signed(container(1, &[3]));
+    // A byte of the code: everything but the digest still holds.
+    let damaged = |mut bytes: Vec<u8>| {
+        let code = bytes.windows(4).position(|w| w == *b"BC\xC0\xDE").expect("its bitcode") + 4;
+        bytes[code] ^= 0x40;
+        bytes
+    };
+    let marked = |mark: u8| {
+        let mut bytes = container(3, &[3]);
+        bytes[4..20].fill(mark);
+        bytes
+    };
+    let folder = Folder::new("damaged");
+    folder.put("00000000000000aa.compute.dxil", &whole);
+    folder.put("00000000000000bb.compute.dxil", &damaged(whole.clone()));
+    // Its variants and a set's file, all damaged: the program keeps its own file.
+    for sub in ["heap-2097152", "nvidia-od", "over"] {
+        folder.put(&format!("{sub}/00000000000000aa.compute.dxil"), &damaged(signed(container(2, &[3]))));
+    }
+    for over in [&[][..], &["over"]] {
+        let files = folder.read(over);
+        assert_eq!(taken(&folder, &files, A), (Some("00000000000000aa.compute.dxil".to_owned()), whole.clone()));
+        let file = &files[&(A.to_owned(), "compute")];
+        assert!(!file.digest_set && file.wide.is_none() && file.od.is_none() && file.under.is_none());
+        assert_eq!(taken(&folder, &files, B), (None, b"translated".to_vec()));
+    }
+    // No digest at all, as a compiler without validation writes it, is set as before.
+    for mark in 0..=2 {
+        folder.put("00000000000000cc.compute.dxil", &marked(mark));
+        let files = folder.read(&[]);
+        assert!(files[&(C.to_owned(), "compute")].digest_set, "{mark}");
+        assert_eq!(taken(&folder, &files, C).1, signed(container(3, &[3])));
+    }
+    folder.put("00000000000000cc.compute.dxil", &marked(3));
+    assert_eq!(taken(&folder, &folder.read(&[]), C), (None, b"translated".to_vec()));
+}
+
+#[test]
 fn a_file_of_a_set_that_is_no_container_and_a_set_that_is_not_there_leave_the_folder_s_own() {
     let folder = Folder::new("sets-bad");
     folder.put("00000000000000aa.compute.dxil", &container(1, &[3]));

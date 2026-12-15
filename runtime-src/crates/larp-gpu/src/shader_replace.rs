@@ -21,9 +21,10 @@
 //! checked against the container's `PSV0` at the program's first use.
 //!
 //! The folder is read once per process, at [`open`]; every file is checked
-//! then and a file that is not a usable container is refused with one
-//! line. A refused file, or a replacement whose bindings the host does not
-//! declare, leaves the translation in place.
+//! then and a file that is not a usable container, or no longer the one that
+//! was written ([`no_digest`]), is refused with one line. A refused file, or
+//! a replacement whose bindings the host does not declare, leaves the
+//! translation in place.
 //!
 //! Beside a container, `<hash>.<stage>.views` declares the structure views
 //! the replacement traces with ray queries ([`View`]): what the translation
@@ -155,10 +156,9 @@ impl ReplacementHash {
 /// A usable file of the folder.
 struct File {
     path: PathBuf,
-    /// The container, its digest set if the file's did not match.
+    /// The container, its digest set if the file had none.
     bytes: Vec<u8>,
-    /// Whether the file's digest was wrong (zero: compiled without
-    /// validation) and was set.
+    /// Whether the file had no digest ([`no_digest`]) and it was set.
     digest_set: bool,
     bindings: Vec<Binding>,
     /// The structure views its `.views` file declares (none without one).
@@ -869,6 +869,19 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
     Ok(f)
 }
 
+/// Whether the digest of a container says that it was given none: zeros
+/// (compiled without validation), or one of the two marks newer compilers
+/// put there instead (every byte 1, every byte 2). Any other was computed
+/// over the bytes as they were written: where it does not match, the file has
+/// changed since (a copy cut short, a bad sector, zeros left by a power cut).
+/// Such code is not handed to the driver with a digest made to fit, as it was
+/// before. After VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// crates/larp-gpu/src/shader_replace.rs, which refuses it in the package's
+/// own folder.
+fn no_digest(digest: &[u8]) -> bool {
+    digest[0] <= 2 && digest.iter().all(|&b| b == digest[0])
+}
+
 /// A file of the folder: its key (hash, stage) and contents, or why it is
 /// refused.
 fn load(path: &Path) -> Result<((String, &'static str), File), String> {
@@ -895,6 +908,11 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     let digest = larp_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
+        if !no_digest(&bytes[4..20]) {
+            return Err("it is damaged, its contents do not match its own checksum \
+                        (install the package again to get it back)"
+                .to_owned());
+        }
         bytes[4..20].copy_from_slice(&digest);
     }
     let file = File {
@@ -1251,7 +1269,7 @@ fn put<'a>(hash: &str, stage: &str, file: &'a File, instead: &str, host: &mut Ho
         size = file.bytes.len(),
         blake3 = %&blake3::hash(&file.bytes).to_hex()[..16],
         vkd3d_hash = format_args!("{:016x}", fnv1(&file.bytes)),
-        digest = if file.digest_set { "set (the file's did not match)" } else { "kept" },
+        digest = if file.digest_set { "set (the file had none)" } else { "kept" },
         structure_views = %views_text(&file.views),
         heap_structures = file.heap,
         positions = if reads_positions(file) { "read" } else { "not read" },
