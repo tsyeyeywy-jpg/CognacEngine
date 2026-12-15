@@ -1373,6 +1373,20 @@ pub struct Hooks {
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
+    /// The `ja rel32` taken when the camera turned further since the last
+    /// frame than a rate times the frame's time (the rate is a tunable of
+    /// the title's: 220 degrees a second by the default in its code, about
+    /// 330 by the note this comes from). Where it goes, the title turns the
+    /// last frame's camera towards this one until the limit is kept, and
+    /// its motion vectors follow from that camera: a quick turn's are far
+    /// shorter than what moved on the screen, and the upscaler and frame
+    /// generation smear the picture or break it up. Made nops, a quick turn
+    /// goes the way of a slow one.
+    ///
+    /// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+    /// `crates/larp-game/src/hooks.rs`, which credits SASKOMANDO (SAS CNF
+    /// LARP LAUNCHER 1.4.2, GPL-3.0, 3c3ed03; larpcity/larp #3362).
+    pub turn_limit: Option<Load>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -2119,6 +2133,8 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    // vucomiss angle, limit; ja title+0x87_5600 (the last camera's turn).
+    turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0x00, 0x00], new: &[0x90; 6] }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2174,6 +2190,26 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    /// The turn limit is one `ja rel32` made nops of the same length: the
+    /// way of a slow turn, with nothing else in the function moved.
+    #[test]
+    fn the_turn_limit_is_a_ja_made_nops_of_its_length() {
+        for h in HOOKS {
+            let Some(l) = h.turn_limit else { continue };
+            assert_eq!(l.old.len(), 6, "a whole ja rel32");
+            assert_eq!(l.old.len(), l.new.len());
+            assert_eq!(l.old[..2], [0x0F, 0x87], "a ja rel32");
+            assert!(l.new.iter().all(|&b| b == 0x90), "nops alone");
+        }
+        let l = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.turn_limit)
+            .expect("the build's entry");
+        assert_eq!(l.rva, 0x87_52D4);
+        // Where it goes: the last frame's camera turned towards this one.
+        let rel = i32::from_le_bytes(l.old[2..].try_into().unwrap()) as usize;
+        assert_eq!(l.rva + l.old.len() + rel, 0x87_5600);
     }
 
     #[test]

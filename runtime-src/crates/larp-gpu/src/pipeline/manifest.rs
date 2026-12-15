@@ -156,6 +156,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "COGNAC_DS_TRIGGERS",
     "COGNAC_MOUSE_CAMERA",
     "COGNAC_MOUSE_CAMERA_SENS",
+    // Whether the title's limit on the camera's turn between two frames, and
+    // with it the short motion vectors of quick turns, stays (`larp` hooks
+    // `turn_limit`): title code, never a pipeline.
+    "COGNAC_TURN_LIMIT",
     // Whether the mods beside Cognac.exe are loaded (`larp` mods): they hook
     // the title's scripts, never a pipeline. The A/B of a run without them
     // (`series-s-quality-1080p.cmd clean`) keeps the warm manifest.
@@ -1049,6 +1053,7 @@ mod tests {
             ("COGNAC_FRAME_RATE", "30"),
             ("COGNAC_REFLEX_SLEEP", "0"),
             ("COGNAC_MOUSE_CAMERA", "stick"),
+            ("COGNAC_TURN_LIMIT", "1"),
             ("COGNAC_UPSCALER_SCALE", "0.42"),
             ("COGNAC_SHARPENING", "0.3"),
             ("COGNAC_CITY_DETAIL", "1"),

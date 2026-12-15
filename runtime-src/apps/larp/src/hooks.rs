@@ -2709,6 +2709,99 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Removes the title's limit on the camera's turn between two frames, which
+/// made the motion vectors of a quick turn far too short
+/// (`larp_game::hooks::Hooks::turn_limit`), if it is a build we have it
+/// for. `COGNAC_TURN_LIMIT=1` keeps the limit, for a comparison. Call
+/// before the title runs.
+///
+/// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// `apps/larp/src/hooks.rs`, which credits SASKOMANDO (SAS CNF LARP
+/// LAUNCHER 1.4.2, GPL-3.0, 3c3ed03; larpcity/larp #3362).
+pub fn turn_limit(blake3_hex: &str, base: usize) {
+    let Some(l) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
+        tracing::warn!("hook: none for this build (turn limit): the motion vectors of quick turns stay short");
+        return;
+    };
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet.
+    match unsafe { turn_limit_at(&l, base, larp_core::switch::on("COGNAC_TURN_LIMIT")) } {
+        Ok(true) => tracing::info!("hook: motion vectors follow the camera through quick turns (title+{:#x})", l.rva),
+        Ok(false) => tracing::info!(
+            "hook: the title's limit on the camera's turn between two frames is kept (COGNAC_TURN_LIMIT); the motion vectors of quick turns stay short"
+        ),
+        Err(e) => tracing::warn!(
+            "hook: the turn limit at title+{:#x} not patched: {e}; the motion vectors of quick turns stay short",
+            l.rva
+        ),
+    }
+}
+
+/// Takes the limit's jump `l` out of the image at `base` unless it is to be
+/// kept (`keep`); whether it is out. The bytes are checked before they are
+/// changed: an image with others there is left as it is.
+///
+/// # Safety
+/// `base + l.rva` is mapped code of `l.old.len()` bytes that no thread runs.
+unsafe fn turn_limit_at(l: &larp_game::hooks::Load, base: usize, keep: bool) -> Result<bool, larp_loader::DetourError> {
+    if keep {
+        return Ok(false);
+    }
+    // SAFETY: the caller's promise.
+    unsafe { larp_loader::patch(base + l.rva, l.old, l.new) }.map(|()| true)
+}
+
+#[cfg(test)]
+mod turn_limit_tests {
+    use super::{RETAIL_BUILD, turn_limit, turn_limit_at};
+
+    const PAGE: usize = 4096;
+    /// Where in its page the jump lies in these tests, with code around it.
+    const AT: usize = 0x40;
+
+    /// Memory whose one whole page stands for the image's page at `rva`:
+    /// `code` there and `0xCC` all around. With it the base of the image it
+    /// would be a page of, and where `code` lies in the memory.
+    fn image_with(code: &[u8], rva: usize) -> (Vec<u8>, usize, usize) {
+        let mut memory = vec![0xCCu8; 2 * PAGE];
+        let start = memory.as_mut_ptr() as usize;
+        let at = start.next_multiple_of(PAGE) - start + AT;
+        memory[at..at + code.len()].copy_from_slice(code);
+        (memory, start + at - rva, at)
+    }
+
+    /// On by default, by the build's own entry: the six bytes of the jump
+    /// become nops and nothing beside them changes.
+    #[test]
+    fn a_quick_turns_jump_is_taken_out_by_default() {
+        let l = larp_game::hooks::hooks(RETAIL_BUILD).and_then(|h| h.turn_limit).expect("the build's entry");
+        let (memory, base, at) = image_with(l.old, l.rva);
+        turn_limit(RETAIL_BUILD, base);
+        assert_eq!(memory[at..at + 6], [0x90; 6]);
+        assert!(memory[..at].iter().chain(&memory[at + 6..]).all(|&b| b == 0xCC), "only the jump changed");
+        // A build without an entry changes nothing and needs no image.
+        turn_limit("0000", 0);
+    }
+
+    /// `COGNAC_TURN_LIMIT=1` keeps the limit, and code that is not the jump
+    /// expected is left as it is.
+    #[test]
+    fn the_limit_is_kept_by_the_switch_and_other_code_is_not_touched() {
+        let l = larp_game::hooks::hooks(RETAIL_BUILD).and_then(|h| h.turn_limit).expect("the build's entry");
+        let (memory, base, at) = image_with(l.old, l.rva);
+        // SAFETY: the page above, which nothing runs.
+        assert!(matches!(unsafe { turn_limit_at(&l, base, true) }, Ok(false)));
+        assert_eq!(&memory[at..at + 6], l.old);
+
+        // `jae` in place of `ja`: not this build's code.
+        let other = [0x0F, 0x83, 0x26, 0x03, 0x00, 0x00];
+        let (memory, base, at) = image_with(&other, l.rva);
+        // SAFETY: as above.
+        assert!(unsafe { turn_limit_at(&l, base, false) }.is_err());
+        assert_eq!(memory[at..at + 6], other);
+    }
+}
+
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`larp_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's
