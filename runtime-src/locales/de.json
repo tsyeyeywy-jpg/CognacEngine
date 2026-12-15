@@ -299,6 +299,8 @@
         "recommend.why.tex_2": "A card with 6 GB or less fills quickly: two levels down keeps the textures in its memory.",
         "setting.alpha_transmission.about": "Qualität des Lichts durch dünne Oberflächen (Blätter, Stoff).",
         "setting.alpha_transmission.label": "Lichtdurchlässigkeit",
+        "setting.anisotropy_all.about": "Experimentell: sich wiederholende Texturen, die das Spiel ohne Anisotropie filtert (Straßen und Wände schräg gesehen), erhalten ebenfalls die Stärke von „Anisotropic filtering“: in der Ferne schärfer, aber teurer für die Grafikkarte. Dafür muss jene Option auf 8x oder 16x stehen. Im Spiel noch nicht bestätigt. Gilt ab dem nächsten Start.",
+        "setting.anisotropy_all.label": "Anisotropie für alle Flächen",
         "setting.antilag2.about": "Startet jeden Frame-Tick so spät wie möglich für geringere Eingabelatenz. Aus, solange die Frame-Erzeugung läuft (AMD).",
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "Erlaubt dem Titel Aufgaben auf der asynchronen Compute-Queue.",

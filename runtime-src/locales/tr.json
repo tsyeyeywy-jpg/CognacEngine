@@ -296,6 +296,8 @@
         "recommend.why.tex_2": "A card with 6 GB or less fills quickly: two levels down keeps the textures in its memory.",
         "setting.alpha_transmission.about": "İnce yüzeylerden (yaprak, kumaş) geçen ışık kalitesi.",
         "setting.alpha_transmission.label": "İnce yüzey ışığı",
+        "setting.anisotropy_all.about": "Deneysel: oyunun anizotropi olmadan filtrelediği yinelenen dokular (eğik görülen yollar ve duvarlar) da “Anisotropic filtering” gücünü alır: uzakta daha keskin, ancak ekran kartına daha pahalı. O seçeneğin 8x veya 16x olması gerekir. Oyunda henüz doğrulanmadı. Bir sonraki başlatmada uygulanır.",
+        "setting.anisotropy_all.label": "Tüm yüzeylerde anizotropi",
         "setting.antilag2.about": "Daha düşük giriş gecikmesi için oyun adımını en geç başlatır. Kare oluşturma çalışırken kendiliğinden kapanır (AMD).",
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "Oyunun eşzamansız hesaplama kuyruğunu kullanmasına izin verir.",

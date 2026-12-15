@@ -298,6 +298,8 @@
         "recommend.why.tex_2": "A card with 6 GB or less fills quickly: two levels down keeps the textures in its memory.",
         "setting.alpha_transmission.about": "光線穿透薄表面（樹葉、布料）的品質。",
         "setting.alpha_transmission.label": "薄表面透光",
+        "setting.anisotropy_all.about": "實驗性：遊戲未使用異向性過濾的重複紋理（斜看的道路與牆面）也採用「Anisotropic filtering」的強度：遠處更清晰，但顯示卡負擔更大。需要該選項為 8x 或 16x。尚未在遊戲中確認。下次啟動時生效。",
+        "setting.anisotropy_all.label": "所有表面異向性過濾",
         "setting.antilag2.about": "驅動程式盡量延遲每幀遊戲邏輯以降低控制器延遲；幀生成執行時自動關閉。僅限 AMD 顯示卡。",
         "setting.antilag2.label": "AMD Anti-Lag 2",
         "setting.async_compute_enabled.about": "允許遊戲在非同步運算佇列上執行工作。",

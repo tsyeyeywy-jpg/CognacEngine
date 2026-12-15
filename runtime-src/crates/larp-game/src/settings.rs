@@ -64,6 +64,10 @@ pub enum Target {
     /// The least anisotropy of the title's anisotropic heap samplers
     /// (`larp_gpu::sampler::ask_anisotropy`): 0 the title's own, else 2 to 16.
     Anisotropy,
+    /// The title's plain trilinear heap samplers of repeating textures given
+    /// that anisotropy too (`larp_gpu::sampler::ask_anisotropy_all`): 0 off,
+    /// 1 on.
+    AnisotropyAll,
     /// The title's texture detail upgrades a frame raised with the frame
     /// time (`larp_hle::settings`' `pace`): 0 off, 1 on.
     TexturePace,
@@ -128,7 +132,7 @@ impl Target {
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
             Target::Anisotropy => Some("the title's own"),
-            Target::TexturePace => Some("off"),
+            Target::AnisotropyAll | Target::TexturePace => Some("off"),
             Target::NvapiCvv => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
             Target::Language => Some("auto"),
@@ -159,6 +163,7 @@ impl Target {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
             | Target::NvapiCvv
@@ -619,6 +624,18 @@ pub const SETTINGS: &[Setting] = &[
         when: When::Start("heap samplers are made as the title writes them, the most at its start"),
         env: Some("COGNAC_ANISOTROPY"),
     },
+    // Off by default: not seen in the game yet. The plan is at
+    // `larp_gpu::sampler`'s `ALL`.
+    Setting {
+        key: "anisotropy_all",
+        page: Page::Picture,
+        label: "Anisotropy for all surfaces",
+        about: "Experimental: repeating textures the title filters without anisotropy (roads and walls seen at a slant) get the strength of Anisotropic filtering too: sharper at a distance, at more cost to the graphics card. Needs that option at 8x or 16x. Not yet confirmed in game. Takes effect at the next start.",
+        target: Target::AnisotropyAll,
+        choices: SWITCH,
+        when: When::Start("heap samplers are made as the title writes them, the most at its start"),
+        env: None,
+    },
     // Off by default: not seen in the game yet. The plan: an A/B of the same
     // drive at the same frame rate; on by default if sharp textures come
     // sooner and frames get no longer, else the row and `pace` go.
@@ -986,6 +1003,18 @@ mod weather_fix_tests {
 #[cfg(test)]
 mod texture_row_tests {
     use super::{Kind, SETTINGS, Target, When};
+
+    #[test]
+    fn anisotropy_for_all_surfaces_is_read_at_the_start_like_the_anisotropy_and_off_by_default() {
+        let row = |key: &str| SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key} is no option"));
+        let (all, strength) = (row("anisotropy_all"), row("anisotropy"));
+        assert_eq!((all.target, all.env), (Target::AnisotropyAll, None));
+        assert_eq!(all.when, strength.when);
+        assert!(matches!(all.when, When::Start(_)));
+        assert_eq!(all.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
+        assert_eq!(all.target.layer_default(), Some("off"));
+        assert!(!all.target.in_block());
+    }
 
     #[test]
     fn the_texture_pace_is_a_switch_of_the_menu_and_the_file_off_by_default() {

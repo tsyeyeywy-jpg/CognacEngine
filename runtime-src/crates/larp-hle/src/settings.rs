@@ -364,6 +364,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
+        | Target::AnisotropyAll
         | Target::TexturePace
         | Target::WeatherFix => switch_value(&text),
         // Nits, any number of the variable's range (`larp_gpu::hdr`).
@@ -446,6 +447,7 @@ fn env_values(s: &Setting) -> String {
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
+        | Target::AnisotropyAll
         | Target::TexturePace
         | Target::WeatherFix => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
@@ -480,6 +482,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::Anisotropy => larp_gpu::sampler::ask_anisotropy(value.unwrap_or(0.0) as u32),
+        Target::AnisotropyAll => larp_gpu::sampler::ask_anisotropy_all(value == Some(1.0)),
         Target::TexturePace => pace::set(value == Some(1.0)),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         // Default: as the variable says (unset: on).
@@ -548,6 +551,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::Anisotropy => larp_gpu::sampler::anisotropy_status(),
+        Target::AnisotropyAll => larp_gpu::sampler::anisotropy_all_status(),
         Target::TexturePace => pace::status(live()),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
@@ -1138,6 +1142,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
             | Target::NvapiCvv
@@ -1198,6 +1203,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::Anisotropy
+            | Target::AnisotropyAll
             | Target::TexturePace
             | Target::WeatherFix
             | Target::NvapiCvv
@@ -1375,7 +1381,8 @@ pub unsafe fn updating(manager: usize) {
 /// restart list needs no update (`larp_game::settings::When::Reset`).
 ///
 /// The texture pace ([`pace`]) counts the frames here too, and hands its
-/// number over as such a change.
+/// number over as such a change; and so does the census of the title's
+/// samplers (`larp_gpu::sampler::frame_passed`), for its one line.
 ///
 /// The frame's ask is also where the world LOD scale is held
 /// ([`lod_scale_once`]): every frame, whichever way the hand-over ends, so
@@ -1394,6 +1401,7 @@ pub unsafe fn asking(manager: usize) {
     // SAFETY: the caller's.
     unsafe { hand_over(manager) };
     lod_scale_once();
+    larp_gpu::sampler::frame_passed();
 }
 
 /// [`asking`]'s hand-over of a waiting change to the manager's set.
@@ -1917,7 +1925,7 @@ mod tests {
     #[test]
     fn the_texture_switches_are_at_default_in_a_new_settings_file() {
         let file = file::File::parse(&file::default_text());
-        for key in ["texture_pace"] {
+        for key in ["anisotropy_all", "texture_pace"] {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
             assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
