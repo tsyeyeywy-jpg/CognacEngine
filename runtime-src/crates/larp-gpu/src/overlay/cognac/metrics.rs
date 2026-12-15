@@ -72,7 +72,8 @@ pub(super) struct Snapshot {
     pub(super) gpu_ms: Option<f32>,
     pub(super) cpu_prep: Option<f32>,
     pub(super) draw_calls: u64,
-    pub(super) render: Option<[u32; 4]>,
+    /// The upscaler's sizes, or why a chosen one does not run; `None` for the title's own.
+    pub(super) upscaler: Option<String>,
     pub(super) pipeline: Pipeline,
 }
 
@@ -125,7 +126,7 @@ impl System {
             gpu_ms: value(GPU_MS.load(Relaxed)),
             cpu_prep: value(CPU_PREP.load(Relaxed)),
             draw_calls: DRAW_CALLS.load(Relaxed),
-            render: crate::dlss::overlay_sizes(),
+            upscaler: crate::dlss::overlay_text(),
             pipeline: Pipeline {
                 resident: graphics + compute,
                 cached,

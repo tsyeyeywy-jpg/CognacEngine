@@ -142,10 +142,7 @@ impl Paint<'_> {
         self.text(right, 28.0, 11.0, 400, MUTED, Align::Right, "LAST FRAME");
         self.text(right, 43.0, 24.0, 700, frame_color(t.last_ms), Align::Right, &number(t.last_ms, 1, " ms"));
 
-        let resolution = s.render.map_or_else(|| "N/A".to_owned(), |[rw, rh, ow, _oh]| {
-            format!("{rw}x{rh}  /  {:.0}%", 100.0 * rw as f32 / ow as f32)
-        });
-        self.row(78.0, "Internal / scale", &resolution, TEXT);
+        self.row(78.0, "Internal / scale", s.upscaler.as_deref().unwrap_or("N/A"), TEXT);
         let (w, h) = self.layout.output;
         self.row(95.0, "Output | 192-frame graph", &format!("{w}x{h}"), DIM);
         self.split(166.0, ("Average FPS", &number(t.average, 1, ""), TEXT),
@@ -314,7 +311,7 @@ mod tests {
                 geometry: 840 << 20, ray_tracing: 410 << 20, free: 310 << 20,
                 copies: 647 << 20, bind: 190 << 20, other: 237 << 20, unnamed: 200 << 20 }),
             gpu_busy: Some(94.0), gpu_ms: Some(15.7), cpu_prep: Some(2.7), draw_calls: 6730,
-            render: Some([1280, 720, 1920, 1080]),
+            upscaler: Some("1280x720  /  67%".to_owned()),
             pipeline: Pipeline { resident: 6588, cached: Some(89_500), pending: 13,
                 hit_rate: Some(98.2), compiling: 3, translation_ms: 145.2, psos_ms: 3_500.0,
                 errors: 0, blocked: 1 },
