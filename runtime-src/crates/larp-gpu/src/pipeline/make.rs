@@ -355,6 +355,33 @@ impl Pending {
         self.tell_dropped();
     }
 
+    /// Makes it by `make` ([`Pending::make`]; a parameter for the tests). A
+    /// panic in there, of the shader translator's mostly, costs this pipeline
+    /// alone: it stands as one the host refused, who waits for it is woken, and
+    /// the thread goes on to its next. Let through, it ended the worker with
+    /// the pipeline counted as being made for good: the menu's hold, the world's
+    /// load and every draw with it waited without an end while the watchdog was
+    /// fed, and on a title thread it ended the run.
+    ///
+    /// Adapted from VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+    /// `crates/larp-gpu/src/pipeline/make.rs`, `make_caught` and `make_with`
+    /// (hodenbaer, #1505).
+    fn make_with(&self, make: impl FnOnce(&Pending)) {
+        let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(self))) else {
+            return;
+        };
+        // An answer it has already stands.
+        let _ = self.made.set(None);
+        {
+            let (lock, done) = &DONE;
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            done.notify_all();
+        }
+        panicked(self, &*panic);
+        #[cfg(feature = "diagnostics")]
+        self.tell_dropped();
+    }
+
     /// Says how many draws or dispatches were dropped while it was being made
     /// ([`note_dropped`]), now that it is (diagnostics).
     #[cfg(feature = "diagnostics")]
@@ -651,6 +678,31 @@ fn drawn_before(key: &str) -> bool {
             drawn
         })
         .contains(key)
+}
+
+/// The making of `p` on this thread ended in `panic`: takes back what it left
+/// for the thread's next pipeline, and says it with the shaders' hashes (the
+/// first 16, then at each power of two; where in the code is in crashes.log).
+fn panicked(p: &Pending, panic: &(dyn std::any::Any + Send)) {
+    // That a pipeline is made for its blob alone, so that the next would be
+    // passed over; the name and the samplers noted for the warm manifest.
+    let _ = super::blobs::unless_on_disk(false, || ());
+    forget_described();
+    // And what the translator was set to, if it was in there.
+    super::translator_interrupted();
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    let nth = SAID.fetch_add(1, Ordering::Relaxed) + 1;
+    if nth <= 16 || nth.is_power_of_two() {
+        tracing::error!(
+            pipeline = %p.key,
+            shaders = ?p.shaders,
+            quad = p.base.is_some(),
+            panic = super::panic_text(panic),
+            nth,
+            "pipeline: an error of ours while it was made (a panic, its place is in crashes.log): its draws are dropped, \
+             the other pipelines are made as ever"
+        );
+    }
 }
 
 /// The host pipeline [`Pending::make`] ends with for a pipeline, or `None`
@@ -1363,7 +1415,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     let here = claim(p);
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
-        make_here(p);
+        make_here(p, Pending::make);
     } else {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         // Asked for without waking a worker ([`wakes_workers`]) and taken by
@@ -1639,10 +1691,11 @@ fn claim(p: &Pending) -> bool {
 /// made" line after it never came).
 ///
 /// Its creation is counted towards the in-play split
-/// ([`super::blobs::in_play`]).
-fn make_here(p: &Pending) {
+/// ([`super::blobs::in_play`]). `make` is [`Pending::make`] but in the tests; a
+/// panic in it comes back here as a pipeline refused ([`Pending::make_with`]).
+fn make_here(p: &Pending, make: impl FnOnce(&Pending)) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    super::blobs::in_play(|| p.make());
+    super::blobs::in_play(|| p.make_with(make));
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished();
@@ -1706,7 +1759,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
     }
     let started = Instant::now();
     if !p.computes() && claim(p) {
-        make_here(p);
+        make_here(p, Pending::make);
     } else {
         bump(p);
         until_made(p, left);
@@ -2485,7 +2538,7 @@ fn wait(p: &Pending, frame: u64) {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
         if !p.computes() && claim(p) {
-            make_here(p);
+            make_here(p, Pending::make);
         } else {
             until_made(p, left);
         }
@@ -2798,7 +2851,7 @@ fn start_with(p: &Arc<Pending>, priority: u8, wake: bool) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            p.make_with(Pending::make);
         }
         return;
     }
@@ -2945,7 +2998,7 @@ fn leaves(index: usize, steady: usize, holding: bool) -> bool {
 /// `COGNAC_WORKER_STACK_MB=<n>` sets it (`0`: the default); unset, 64 MiB
 /// under Wine, the default elsewhere. Reserved, not committed: it costs
 /// address space, not memory.
-fn worker_stack() -> Option<usize> {
+pub(super) fn worker_stack() -> Option<usize> {
     let mb = std::env::var("COGNAC_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
     match mb {
         Some(0) => None,
@@ -3271,16 +3324,7 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
                 set_own_thread_priority(normal);
             });
             let began = Instant::now();
-            BUSY.fetch_add(1, Ordering::Relaxed);
-            {
-                // Cleared however `make` ends: no stale maker for a waiter
-                // to raise. If the compiler crashes in here this thread never
-                // returns: `lost` accounts for what follows for it.
-                let _making = Making::new(&p.maker, worker_id(slot));
-                let _compile = Compile::begin(slot, &p);
-                p.make();
-            }
-            BUSY.fetch_sub(1, Ordering::Relaxed);
+            worker_makes(slot, &p, Pending::make);
             // Raised by a waiter: only the worker sets itself back, at its
             // next pipeline ([`after_made`]).
             raised = after_made(lock, mark, raised);
@@ -3298,6 +3342,23 @@ fn spawn_worker_slot(hold_role: Option<(usize, usize)>) -> bool {
         true
     }
 }
+
+/// Worker `slot` makes `p`, which it popped, by `make` ([`Pending::make`]; a
+/// parameter for the tests). It comes back from a panic in there too, so that
+/// its place is free and what it does after each pipeline is done.
+fn worker_makes(slot: usize, p: &Arc<Pending>, make: impl FnOnce(&Pending)) {
+    BUSY.fetch_add(1, Ordering::Relaxed);
+    {
+        // Cleared however `make` ends: no stale maker for a waiter
+        // to raise. If the compiler crashes in here this thread never
+        // returns: `lost` accounts for what follows for it.
+        let _making = Making::new(&p.maker, worker_id(slot));
+        let _compile = Compile::begin(slot, p);
+        p.make_with(make);
+    }
+    BUSY.fetch_sub(1, Ordering::Relaxed);
+}
+
 /// The workers' time since the start, in ns: waiting for a pipeline to
 /// make, and making them (of which the translations' and the host's are
 /// `TRANSLATION_NS` and the blobs' counts). Read by [`say_drained`].
@@ -5196,6 +5257,125 @@ mod tests {
         let under_pressure = kept_under_commit_guard(p.world.load(Ordering::Relaxed), true);
         assert!(p.needs_blob_only(under_pressure));
         assert_eq!(warm_decision(Mode::On, p.needs_blob_only(under_pressure), true, true), Warm::Skip);
+    }
+
+    /// Taken by the tests that add to the queue's counts ([`WAITING`],
+    /// [`FINISHED`], [`BUSY`]) and by those that read them.
+    pub(super) static COUNTED: Mutex<()> = Mutex::new(());
+
+    /// A panic in the making of a pipeline (the translator's, in the field):
+    /// the draw that waits for it goes on without it, the worker has its place
+    /// back and makes the next one, and nothing stays counted as being made, for
+    /// which the menu's hold and the world's load would wait without an end.
+    #[test]
+    fn a_make_that_panics_wakes_its_waiters_and_its_worker_makes_the_next() {
+        let _counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        let [first, second] = [pending("pixel", "panics"), pending("pixel", "after it")];
+        let mut queue = Queue::new();
+        for p in [&first, &second] {
+            assert_eq!(queue.push(p, QUEUED), Some(true));
+        }
+        let (waiting, done, busy) =
+            (WAITING.fetch_add(2, Ordering::Relaxed), FINISHED.load(Ordering::Relaxed), BUSY.load(Ordering::Relaxed));
+        // Two draws wait for it, as `wait_for` does; woken by the notification
+        // and not by the end of a look each second, which they do not have here.
+        let (ready, registered) = std::sync::mpsc::channel();
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                let (p, ready) = (first.clone(), ready.clone());
+                std::thread::spawn(move || {
+                    let (lock, done) = &DONE;
+                    let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    ready.send(()).unwrap();
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while p.made.get().is_none() {
+                        let left = until.saturating_duration_since(Instant::now());
+                        assert!(!left.is_zero(), "nobody woke the draw that waits");
+                        held = done.wait_timeout(held, left).unwrap_or_else(|e| e.into_inner()).0;
+                    }
+                    until.saturating_duration_since(Instant::now())
+                })
+            })
+            .collect();
+        (0..2).for_each(|_| registered.recv().unwrap());
+        // Each gave the lock up to wait.
+        drop(DONE.0.lock().unwrap_or_else(|e| e.into_inner()));
+
+        // (on a thread of its own, as a worker's is: it remembers the panic)
+        let worker = std::thread::spawn({
+            let mut queue = queue;
+            move || {
+                let p = queue.pop(5).unwrap();
+                worker_makes(5, &p, |p| {
+                    assert_eq!(p.maker.load(Ordering::Relaxed), worker_id(5));
+                    assert_eq!(BUSY.load(Ordering::Relaxed), busy + 1);
+                    super::super::blobs::unless_on_disk(true, || panic!("index out of bounds in the translator"));
+                });
+                finished();
+                // Nothing of it is left for what the thread makes next: that one
+                // is not passed over for its blob, nor noted under its name.
+                assert!(!super::super::blobs::warming() && !super::super::blobs::passed_over());
+                assert_eq!(super::super::blobs::take_last_name(), None);
+                let p = queue.pop(5).unwrap();
+                worker_makes(5, &p, |p| assert!(p.made.set(None).is_ok()));
+                finished();
+                assert!(queue.pop(5).is_none());
+            }
+        });
+        worker.join().unwrap();
+        for waiter in waiters {
+            let left = waiter.join().expect("woken");
+            assert!(left > Duration::from_secs(1), "by the end of the test's patience: {left:?} left");
+        }
+        // As one the host refused: answered, with no pipeline, and not made again.
+        for p in [&first, &second] {
+            assert!(matches!(p.made.get(), Some(None)));
+            assert_eq!((p.maker.load(Ordering::Relaxed), p.queue_state.load(Ordering::Relaxed)), (0, MAKING));
+            assert!(!p.warmed.load(Ordering::Relaxed));
+        }
+        assert_eq!(BUSY.load(Ordering::Relaxed), busy, "its place");
+        assert_eq!(WAITING.load(Ordering::Relaxed), waiting);
+        assert_eq!(FINISHED.load(Ordering::Relaxed), done + 2);
+    }
+
+    /// A panic after the answer is there (in what is counted or said of it)
+    /// leaves the answer.
+    #[test]
+    fn a_panic_after_the_answer_leaves_it() {
+        std::thread::spawn(|| {
+            let p = pending("pixel", "answered");
+            let made = std::sync::atomic::AtomicBool::new(false);
+            p.make_with(|p| {
+                assert!(p.made.set(None).is_ok());
+                made.store(true, Ordering::Relaxed);
+                panic!("in a counter");
+            });
+            assert!(made.load(Ordering::Relaxed) && matches!(p.made.get(), Some(None)));
+            // Nothing is made twice: an answer is an answer.
+            p.make_with(Pending::make);
+            assert!(matches!(p.made.get(), Some(None)));
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The title's own thread makes a pipeline its draw waits for ([`make_here`]):
+    /// a panic there ended the run.
+    #[test]
+    fn a_panic_on_the_titles_thread_is_one_refused_pipeline_to_it() {
+        let _counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::spawn(|| {
+            let p = pending("compute", "panics");
+            let (waiting, making) = (WAITING.fetch_add(1, Ordering::Relaxed), HERE_NOW.load(Ordering::Relaxed));
+            p.queue_state.store(QUEUED, Ordering::Relaxed);
+            assert!(claim(&p));
+            make_here(&p, |_| panic!("in the translator"));
+            assert!(matches!(p.made.get(), Some(None)));
+            assert_eq!(WAITING.load(Ordering::Relaxed), waiting);
+            assert_eq!(HERE_NOW.load(Ordering::Relaxed), making);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

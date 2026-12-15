@@ -145,7 +145,7 @@ impl Shader {
             &self.translated,
             || {
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false);
+                let mut done = translating(|| translate(&self.container, false));
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -287,7 +287,7 @@ impl Shader {
                     return None;
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true);
+                let done = translating(|| translate(&self.container, true));
                 drop(zone);
                 match done {
                     Ok(t) => {
@@ -335,9 +335,17 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
     let mut made_here = false;
     let t = cell.get_or_init(|| {
         made_here = true;
+        // Counted until it ends, by a panic too.
+        struct Active;
+        impl Drop for Active {
+            fn drop(&mut self) {
+                OVERLAY_SHADER_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         OVERLAY_SHADER_ACTIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let active = Active;
         let translated = init();
-        OVERLAY_SHADER_ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        drop(active);
         if translated.is_none() {
             OVERLAY_SHADER_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -410,6 +418,59 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
     let native = programs.iter().find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))?;
     let host = crate::shader_replace::without_translation(hash, stage, native)?;
     Some(native_half(host, programs))
+}
+
+thread_local! {
+    /// The making of a pipeline on this thread ended in a panic
+    /// ([`translating`], [`translator_interrupted`]).
+    static INTERRUPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A panic unwound through the making of a pipeline on this thread, perhaps
+/// through the translator: its later translations are made on threads of their
+/// own ([`translating`]).
+fn translator_interrupted() {
+    INTERRUPTED.set(true);
+}
+
+/// Runs `f`, a translation. A panic in it is an error like any other: the
+/// shader does not translate, and only its pipelines go without.
+///
+/// The translator keeps the settings of the program it is at per thread (that
+/// it makes a quad mask variant, that it lowers for waves of 32, and others) and
+/// puts them back as it returns, not as it unwinds. The next program translated
+/// on the thread would be translated with them, and its translation kept on
+/// disk under the ordinary one's name. So after a panic this thread makes its
+/// translations on a new thread each, which costs a tenth of a millisecond.
+/// (VODKA puts the settings back in the translator itself, skuza-oss/vodka #1505
+/// by hodenbaer. Here any change of the translator's sources would have every
+/// shader of every player translated again.)
+fn translating<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    let caught = || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|panic| {
+            translator_interrupted();
+            Err(format!("the translator panicked: {}", panic_text(&*panic)))
+        })
+    };
+    if !INTERRUPTED.get() {
+        return caught();
+    }
+    std::thread::scope(|scope| {
+        let mut builder = std::thread::Builder::new().name("larp-translate".into());
+        if let Some(stack) = make::worker_stack() {
+            builder = builder.stack_size(stack);
+        }
+        match builder.spawn_scoped(scope, caught) {
+            Ok(thread) => thread.join().unwrap_or_else(|panic| Err(panic_text(&*panic).to_owned())),
+            Err(e) => Err(format!("no thread to translate it on: {e}")),
+        }
+    })
+}
+
+/// What a panic says.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
+    let said = panic.downcast_ref::<String>().map(String::as_str);
+    said.or_else(|| panic.downcast_ref::<&'static str>().copied()).unwrap_or("a panic without a text")
 }
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
@@ -1188,6 +1249,98 @@ pub(crate) fn live_quads_report() {
         LIVE_QUADS[0].load(Relaxed),
         LIVE_QUADS[1].load(Relaxed)
     );
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use std::cell::Cell;
+    use std::sync::OnceLock;
+
+    use super::{INTERRUPTED, OVERLAY_SHADER_ACTIVE, Translated, timed, translating};
+
+    thread_local! {
+        /// A setting as the translator has them: put back when a translation
+        /// returns, not when it unwinds (`larp_shader`, `with_quad_mask`).
+        static QUAD_MASK: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
+        let was = QUAD_MASK.replace(true);
+        let r = f();
+        QUAD_MASK.set(was);
+        r
+    }
+
+    #[test]
+    fn a_translation_that_panics_is_an_error_and_its_settings_reach_no_other() {
+        // (a thread of its own: what it keeps is kept for its life)
+        std::thread::spawn(|| {
+            let here = std::thread::current().id();
+            let at = || Ok((std::thread::current().id(), QUAD_MASK.get()));
+            // As ever: on the thread that asks.
+            assert_eq!(translating(at), Ok((here, false)));
+            let failed: Result<(), String> =
+                translating(|| with_quad_mask(|| panic!("index out of bounds: the len is 3 but the index is 7")));
+            assert_eq!(
+                failed.unwrap_err(),
+                "the translator panicked: index out of bounds: the len is 3 but the index is 7"
+            );
+            assert!(QUAD_MASK.get(), "the fault: the setting stays with the thread");
+            // The next program is translated without it, and so are all after.
+            for _ in 0..2 {
+                let (thread, quad_mask) = translating(at).unwrap();
+                assert!(thread != here && !quad_mask);
+            }
+            // Errors and panics come back from there too.
+            assert_eq!(translating(|| Err::<(), _>("unknown opcode".to_owned())), Err("unknown opcode".to_owned()));
+            let again: Result<(), String> = translating(|| std::panic::panic_any(7));
+            assert_eq!(again.unwrap_err(), "the translator panicked: a panic without a text");
+            assert!(INTERRUPTED.get());
+        })
+        .join()
+        .unwrap();
+        // Another thread is as it was.
+        std::thread::spawn(|| assert!(!INTERRUPTED.get())).join().unwrap();
+    }
+
+    #[test]
+    fn a_shader_whose_translation_panics_does_not_translate_and_is_not_counted_as_under_way() {
+        // Caught where it happens: the answer stands for every pipeline with it.
+        let cell: OnceLock<Option<Translated>> = OnceLock::new();
+        let made = std::thread::scope(|s| {
+            s.spawn(|| timed(&cell, || translating(|| panic!("in the translator")).ok()).is_some()).join().unwrap()
+        });
+        assert!(!made && matches!(cell.get(), Some(None)));
+        assert!(timed(&cell, || panic!("asked for once")).is_none());
+        // Anywhere else on the way: not answered, and no longer counted.
+        let cell: OnceLock<Option<Translated>> = OnceLock::new();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = timed(&cell, || panic!("beside the translator"));
+        }));
+        assert!(unwound.is_err() && cell.get().is_none());
+        // (Other tests translate meanwhile: theirs end, one left would not.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while OVERLAY_SHADER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            assert!(std::time::Instant::now() < until, "a translation that ended is counted as under way");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The translator itself: what is no container is refused in the same words,
+    /// on a thread that had a panic as on any other.
+    #[test]
+    fn the_translator_has_the_same_answer_after_a_panic() {
+        std::thread::spawn(|| {
+            let translate =
+                || translating(|| larp_shader::emit::translate(b"no container").map(|_| ()).map_err(|e| e.to_string()));
+            let refused = translate();
+            assert!(refused.is_err());
+            super::translator_interrupted();
+            assert_eq!(translate(), refused);
+        })
+        .join()
+        .unwrap();
+    }
 }
 
 #[cfg(test)]

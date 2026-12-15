@@ -22,8 +22,9 @@
 //! waits for a pipeline or makes one, while the workers have any to make, and
 //! while Windows commit headroom, free memory or the card's budget is short. It
 //! ends at the number asked for, at [`BLOB_SHARE`] of blobs for each of that
-//! number, and for the rest of the run at the first creation that fails. A
-//! creation under way goes on to its end: a driver call cannot be left.
+//! number, and for the rest of the run at the first creation that fails (by a
+//! panic too, said as a worker's is: [`super::panicked`]). A creation under way
+//! goes on to its end: a driver call cannot be left.
 //!
 //! **How many.** The number of the settings, cut to what NVIDIA's shader heap
 //! allows before it comes here (`larp_hle::settings`, `extra::ask_prewarm`): the
@@ -543,9 +544,12 @@ impl Around for Worker {
         MAKES.store(id, Ordering::Relaxed);
         super::forget_described();
         let began = Instant::now();
-        let translated = translate(p);
-        self.priority(false);
-        let made = HostPipeline::new(&p.shaders, p.graphics.as_deref(), false);
+        let mut translated = 0;
+        let made = unless_it_panics(p, || {
+            translated = translate(p);
+            self.priority(false);
+            HostPipeline::new(&p.shaders, p.graphics.as_deref(), false)
+        });
         self.priority(true);
         let took = began.elapsed();
         let done = if made.is_some() {
@@ -565,6 +569,15 @@ impl Around for Worker {
     fn rest(&mut self) {
         std::thread::sleep(REST);
     }
+}
+
+/// What `make` makes of `p`. A panic in it is said with `p`'s shaders, and is a
+/// creation that failed like another ([`Made::Failed`]).
+fn unless_it_panics<T>(p: &Pending, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|panic| {
+        super::panicked(p, &*panic);
+        None
+    })
 }
 
 /// What the card's use may grow by and stay at its target
@@ -711,7 +724,7 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
 
     use super::super::super::Shader;
-    use super::super::tests::shader;
+    use super::super::tests::{COUNTED, shader};
     use super::super::{FINISHED, MAKING, NOT_QUEUED, QUEUED, REQUESTED, WAITING, claim};
     use super::*;
 
@@ -944,6 +957,7 @@ mod tests {
         let _ = refused.made.set(None);
         assert!(!take(&mut queue, &refused, 40));
 
+        let _counted = lock(&COUNTED);
         let counted = [&WAITING, &FINISHED].map(|n| n.load(Relaxed));
         let p = left(&mesh, "free", 0, 1);
         assert!(take(&mut queue, &p, 40));
@@ -968,6 +982,7 @@ mod tests {
 
     #[test]
     fn a_failure_is_no_answer_unless_a_draw_waits_for_one() {
+        let _counted = lock(&COUNTED);
         let counted = [&WAITING, &FINISHED].map(|n| n.load(Relaxed));
         let mesh = shader("mesh", "m");
         let mut queue = Queue::new();
@@ -1003,6 +1018,23 @@ mod tests {
         assert!(ended.is_err());
         assert_eq!((p.queue_state.load(Relaxed), p.maker.load(Relaxed)), (NOT_QUEUED, 0));
         assert!(free(&p));
+    }
+
+    /// The panic is a creation that failed, said with the shaders by the thread
+    /// that knows them; what it left on the thread is taken back.
+    #[test]
+    fn a_panic_in_a_creation_is_a_creation_that_failed() {
+        std::thread::spawn(|| {
+            let p = left(&shader("mesh", "m"), "p", 0, 1);
+            assert_eq!(unless_it_panics(&p, || Some(7)), Some(7));
+            assert_eq!(unless_it_panics(&p, || None::<u8>), None);
+            let made: Option<u8> =
+                unless_it_panics(&p, || blobs::unless_on_disk(true, || panic!("in the translator")).0);
+            assert_eq!(made, None);
+            assert!(!blobs::warming() && p.made.get().is_none(), "what becomes of it is `settle`'s");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

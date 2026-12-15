@@ -525,6 +525,12 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
     (made, passed)
 }
 
+/// Whether this thread is in [`unless_on_disk`] with `warming`.
+#[cfg(test)]
+pub(crate) fn warming() -> bool {
+    WARMING.get().0
+}
+
 /// Whether [`pipeline`] passed over the creation it was last asked for on
 /// this thread ([`unless_on_disk`]): not a failure, and not to be tried
 /// another way.
