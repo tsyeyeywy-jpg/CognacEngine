@@ -8,6 +8,7 @@ mod metrics;
 mod notice;
 #[cfg(test)]
 mod recorded;
+mod threads;
 mod words;
 
 use std::cell::{Cell, RefCell};

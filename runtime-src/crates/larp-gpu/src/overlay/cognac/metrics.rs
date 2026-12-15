@@ -4,16 +4,12 @@ use std::time::{Duration, Instant};
 
 use crate::host::Host;
 use crate::hostmem::{Place, Pool};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 use super::limit::Verdict;
 use super::notice::{self, HeldUp, Memory};
+use super::threads::{self, Thread};
 use super::{CPU_PREP, DRAW_CALLS, GPU_BUSY, GPU_MS, Relaxed, Timings};
 
 #[derive(Clone, Default)]
@@ -80,6 +76,9 @@ pub(super) struct Snapshot {
 #[derive(Default)]
 pub(super) struct System {
     last: Option<(Instant, Option<u64>)>,
+    /// The system's list of threads ([`threads`]) and, of the last reading,
+    /// when each of the process's was made and how long it had run.
+    list: threads::List,
     threads: HashMap<u32, (u64, u64)>,
     state: Cpu,
     memory: Option<(u64, u64)>,
@@ -141,49 +140,35 @@ impl System {
         }
     }
 
+    /// How many of the process's threads ran since the last reading, `elapsed`
+    /// before (100 ns), and which ran longest.
     fn read_threads(&mut self, elapsed: Option<f64>) {
-        let pid = std::process::id();
-        // SAFETY: a read-only system snapshot and handles closed in this scope.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
+        let Some(list) = self.list.read() else {
             self.state.threads = None;
             self.state.hottest = None;
             return;
-        }
-        let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        };
         let mut next = HashMap::with_capacity(self.threads.len());
         let mut count = 0;
         let mut active = 0;
         let mut compared = 0;
         let mut hottest = (0, 0);
-        // SAFETY: entry matches the API's structure size and is writable.
-        let mut ok = unsafe { Thread32First(snapshot, &mut entry) };
-        while ok != 0 {
-            if entry.th32OwnerProcessID == pid {
-                count += 1;
-                let id = entry.th32ThreadID;
-                if let Some((birth, cpu)) = thread_times(id) {
-                    next.insert(id, (birth, cpu));
-                    if let Some(&(original, previous)) = self.threads.get(&id)
-                        && birth == original && cpu >= previous
-                    {
-                        let delta = cpu - previous;
-                        compared += 1;
-                        if delta != 0 {
-                            active += 1;
-                        }
-                        if delta > hottest.1 {
-                            hottest = (id, delta);
-                        }
-                    }
+        for Thread { id, birth, cpu } in threads::of_process(list, std::process::id()) {
+            count += 1;
+            next.insert(id, (birth, cpu));
+            if let Some(&(original, previous)) = self.threads.get(&id)
+                && birth == original && cpu >= previous
+            {
+                let delta = cpu - previous;
+                compared += 1;
+                if delta != 0 {
+                    active += 1;
+                }
+                if delta > hottest.1 {
+                    hottest = (id, delta);
                 }
             }
-            entry.dwSize = size_of::<THREADENTRY32>() as u32;
-            // SAFETY: as for the first entry.
-            ok = unsafe { Thread32Next(snapshot, &mut entry) };
         }
-        // SAFETY: the snapshot was opened above.
-        unsafe { CloseHandle(snapshot) };
         self.threads = next;
         self.state.threads = (compared != 0).then_some((active, count));
         self.state.hottest = elapsed.filter(|&n| hottest.0 != 0 && n > 0.0).map(|n| {
@@ -201,19 +186,6 @@ fn process_times() -> Option<u64> {
     // SAFETY: a process pseudohandle and four writable FILETIME values.
     (unsafe { GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut kernel, &mut user) } != 0)
         .then(|| file_ticks(kernel) + file_ticks(user))
-}
-
-fn thread_times(id: u32) -> Option<(u64, u64)> {
-    // SAFETY: read-only handle to a thread from the current process's snapshot.
-    let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
-    if handle.is_null() {
-        return None;
-    }
-    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: opened handle and writable outputs.
-    let ok = unsafe { GetThreadTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } != 0;
-    unsafe { CloseHandle(handle) };
-    ok.then(|| (file_ticks(start), file_ticks(kernel) + file_ticks(user)))
 }
 
 impl Vram {
@@ -235,3 +207,48 @@ impl Vram {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::super::threads::tests::{Sleepers, walked};
+    use super::*;
+
+    #[test]
+    fn a_second_reading_compares_the_threads_with_the_first() {
+        let sleepers = Sleepers::new(8);
+        let mut system = System::default();
+        // The first has nothing to compare with.
+        system.read_threads(None);
+        assert_eq!((system.state.threads, system.state.hottest.is_none()), (None, true));
+        assert!(sleepers.ids.iter().all(|id| system.threads.contains_key(id)));
+        // This thread runs, for two of the system's ticks at least however
+        // busy the PC is, the others sleep.
+        let ran = || {
+            let [mut birth, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+            // SAFETY: the thread's pseudohandle and four writable FILETIME values.
+            let ok = unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+                GetThreadTimes(GetCurrentThread(), &mut birth, &mut end, &mut kernel, &mut user)
+            };
+            assert_ne!(ok, 0);
+            file_ticks(kernel) + file_ticks(user)
+        };
+        let (at, before) = (Instant::now(), ran());
+        while ran() < before + 320_000 {
+            std::hint::spin_loop();
+        }
+        system.read_threads(Some(at.elapsed().as_secs_f64() * 1e7));
+        let (active, count) = system.state.threads.expect("two readings");
+        assert!(active >= 1 && count > sleepers.ids.len(), "{active} of {count}");
+        // (Another test's thread may be the busiest.)
+        let (id, _, share) = system.state.hottest.clone().expect("a thread ran");
+        assert!(id != 0 && !sleepers.ids.contains(&id) && share > 0.0 && share <= 100.0, "{id}: {share}%");
+        // A thread of the same id made at another time is another thread:
+        // what it ran is not compared.
+        for (birth, _) in system.threads.values_mut() {
+            *birth += 1;
+        }
+        system.read_threads(Some(1e7));
+        assert_eq!((system.state.threads, system.state.hottest.is_none()), (None, true));
+        assert!(walked(std::process::id()).len() >= sleepers.ids.len());
+    }
+}
