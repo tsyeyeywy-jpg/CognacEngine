@@ -1671,10 +1671,75 @@ pub(crate) fn retire<T: 'static>(object: T) {
 /// never completion side effects such as `rt::Remake`.
 type ReleaseEntry = (u64, usize, Box<dyn std::any::Any + Send>);
 static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
-/// Approximate upload bytes currently queued in `larp-reaper`; batches that
-/// would push retained memory over `REAPER_BYTE_BUDGET` drop inline instead.
+/// Approximate upload bytes currently queued in `larp-reaper`; entries that
+/// would push retained memory over `REAPER_BYTE_BUDGET` drop inline instead
+/// ([`past_reaper`]).
 static REAPER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
+
+/// What [`bury`] let go itself since the last frame line, with no room left
+/// at the reaper: entries and their bytes ([`released_here_line`]).
+static RELEASED_HERE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Beside the frame line, where there was any: [`RELEASED_HERE`].
+fn released_here_line() {
+    let [entries, bytes] = RELEASED_HERE.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+    if entries != 0 {
+        tracing::info!(
+            "upload memory let go by the thread that lands submissions, {} MB waiting for the reaper already (or \
+             COGNAC_OPT_RELEASE_HELD=0): {entries} entries, {:.1} MB",
+            REAPER_BYTE_BUDGET >> 20,
+            bytes as f64 / 1e6,
+        );
+    }
+}
+
+/// Counts `bytes` into `backlog` if that keeps it within `budget`: whether
+/// it did.
+fn reserve_reaper(backlog: &std::sync::atomic::AtomicUsize, bytes: usize, budget: usize) -> bool {
+    backlog
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| held.checked_add(bytes).filter(|&sum| sum <= budget))
+        .is_ok()
+}
+
+/// Parts `batch` between the reaper and the caller. What stays in it goes
+/// to the reaper: its bytes are returned, and counted into `backlog`, which
+/// they keep within `budget`. What does not fit is returned with them, for
+/// the caller to let go. Each entry on its own, in order, so a batch over
+/// the budget is not let go whole by the caller, and one entry larger than
+/// the budget keeps no other from the reaper.
+fn past_reaper(
+    batch: &mut Vec<ReleaseEntry>,
+    backlog: &std::sync::atomic::AtomicUsize,
+    budget: usize,
+) -> (usize, Vec<ReleaseEntry>) {
+    let whole = batch.iter().fold(0usize, |sum, (_, bytes, _)| sum.saturating_add(*bytes));
+    if reserve_reaper(backlog, whole, budget) {
+        return (whole, Vec::new());
+    }
+    let mut taken = 0;
+    let past = batch
+        .extract_if(.., |(_, bytes, _)| {
+            let fits = reserve_reaper(backlog, *bytes, budget);
+            if fits {
+                taken += *bytes;
+            }
+            !fits
+        })
+        .collect();
+    (taken, past)
+}
+
+/// Lets `batch` go on this thread, counted ([`RELEASED_HERE`]).
+fn release_here(batch: Vec<ReleaseEntry>) {
+    if batch.is_empty() {
+        return;
+    }
+    let bytes = batch.iter().fold(0u64, |sum, (_, bytes, _)| sum.saturating_add(*bytes as u64));
+    RELEASED_HERE[0].fetch_add(batch.len() as u64, Ordering::Relaxed);
+    RELEASED_HERE[1].fetch_add(bytes, Ordering::Relaxed);
+    drop(batch);
+}
 
 pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
     #[cfg(test)]
@@ -1746,9 +1811,12 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
 
 /// Drops what waited for submissions up to `finished`.
 /// `RETIRED` (which may hold completion actions like `rt::Remake`) is always
-/// dropped synchronously before returning; `RETIRED_RELEASE` (release-only COM
-/// uploads/shadows) is handed to the bounded `larp-reaper` worker when enabled
-/// and within `REAPER_BYTE_BUDGET`, falling back to inline drop otherwise.
+/// dropped synchronously before returning; of `RETIRED_RELEASE` (release-only
+/// COM uploads/shadows) what fits within `REAPER_BYTE_BUDGET` is handed to the
+/// bounded `larp-reaper` worker when enabled ([`past_reaper`]), and the rest is
+/// let go here. With [`late`] this is the thread that lands flights
+/// (`larp-relay`), and the next landing, with the fence signals and read-backs
+/// the title waits for, stands behind it; without, the submitting thread.
 fn bury(finished: u64) {
     let done: Vec<(u64, Retired)> = {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
@@ -1766,7 +1834,7 @@ fn bury(finished: u64) {
         }
     };
     drop(done);
-    let release_done: Vec<ReleaseEntry> = {
+    let mut release_done: Vec<ReleaseEntry> = {
         let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
         if retired.is_empty() {
             return;
@@ -1783,30 +1851,25 @@ fn bury(finished: u64) {
     if release_done.is_empty() {
         return;
     }
-    let batch_bytes = release_done
-        .iter()
-        .fold(0usize, |acc, (_, b, _)| acc.saturating_add(*b));
     if crate::perf_flags::opt_release_held()
-        && batch_bytes <= REAPER_BYTE_BUDGET
         && let Some(tx) = reaper_tx()
     {
-        let prev = REAPER_BYTES.fetch_add(batch_bytes, Ordering::Relaxed);
-        if prev.saturating_add(batch_bytes) <= REAPER_BYTE_BUDGET {
-            if let Err(
+        let (bytes, past) = past_reaper(&mut release_done, &REAPER_BYTES, REAPER_BYTE_BUDGET);
+        if !release_done.is_empty()
+            && let Err(
                 std::sync::mpsc::TrySendError::Full((bytes, batch))
                 | std::sync::mpsc::TrySendError::Disconnected((bytes, batch)),
-            ) = tx.try_send((batch_bytes, release_done))
-            {
-                if bytes != 0 {
-                    REAPER_BYTES.fetch_sub(bytes, Ordering::Relaxed);
-                }
-                drop(batch);
+            ) = tx.try_send((bytes, release_done))
+        {
+            if bytes != 0 {
+                REAPER_BYTES.fetch_sub(bytes, Ordering::Relaxed);
             }
-            return;
+            release_here(batch);
         }
-        REAPER_BYTES.fetch_sub(batch_bytes, Ordering::Relaxed);
+        release_here(past);
+        return;
     }
-    drop(release_done);
+    release_here(release_done);
 }
 
 /// Immediately offloads an already-settled release-only object to `larp-reaper`
@@ -15800,6 +15863,7 @@ impl Meter {
                 tracing::info!("{line}");
             }
             crate::mips::traffic_line();
+            released_here_line();
             crate::reflex::line();
             crate::cardzones::report();
             crate::submitzones::report();
@@ -16818,6 +16882,42 @@ mod execute_own_retirement_tests {
         assert!(panicked.is_err());
         assert_eq!(SUBMIT_WINDOW.lock().unwrap().active.len(), 0);
         assert!(unwound.load(Ordering::SeqCst));
+    }
+
+    /// A finished submission's batch over the reaper's budget: this thread
+    /// lets go only what does not fit, and every entry goes, once the
+    /// submission it waited for has finished and not before.
+    #[test]
+    fn bury_hands_the_reaper_what_fits_of_a_batch_over_its_budget() {
+        struct Where(Arc<Mutex<Vec<(usize, std::thread::ThreadId)>>>, usize);
+        impl Drop for Where {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().push((self.1, std::thread::current().id()));
+            }
+        }
+        let _state = StateGuard::enter(50, 50);
+        let gone = Arc::new(Mutex::new(Vec::new()));
+        let guard = enter_submit_guard();
+        // Two of three fit, with room for what other tests have there.
+        for i in 0..3 {
+            retire_release(REAPER_BYTE_BUDGET / 16 * 7, Where(gone.clone(), i));
+        }
+        assert_eq!(guard.advance_started(), 51);
+        bury(50);
+        assert!(gone.lock().unwrap().is_empty());
+        FINISHED.store(51, Ordering::SeqCst);
+        bury(51);
+        let here = std::thread::current().id();
+        assert_eq!(gone.lock().unwrap().iter().filter(|g| g.1 == here).copied().collect::<Vec<_>>(), [(2, here)]);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while gone.lock().unwrap().len() < 3 {
+            assert!(Instant::now() < deadline, "the reaper let the others go");
+            std::thread::yield_now();
+        }
+        let mut all: Vec<usize> = gone.lock().unwrap().iter().map(|g| g.0).collect();
+        all.sort_unstable();
+        assert_eq!(all, [0, 1, 2]);
+        assert!(RELEASED_HERE[0].load(Ordering::Relaxed) >= 1);
     }
 
     #[test]
@@ -20444,28 +20544,28 @@ mod fault_address_tests {
     }
 }
 
-/// Deduplicates upload buffers by key and sums each unique buffer's width once.
+/// Deduplicates upload buffers by key: each unique buffer with its width.
 fn dedup_buffers_by_key<T>(
     buffers: impl IntoIterator<Item = T>,
     mut key_of: impl FnMut(&T) -> usize,
     mut bytes_of: impl FnMut(&T) -> usize,
-) -> (Vec<T>, usize) {
+) -> Vec<(T, usize)> {
     let mut seen = FastSet::default();
     let mut unique = Vec::new();
-    let mut total_bytes = 0usize;
     for buffer in buffers {
         if seen.insert(key_of(&buffer)) {
-            total_bytes = total_bytes.saturating_add(bytes_of(&buffer));
-            unique.push(buffer);
+            let bytes = bytes_of(&buffer);
+            unique.push((buffer, bytes));
         }
     }
-    (unique, total_bytes)
+    unique
 }
 
 /// Deduplicates upload `ID3D12Resource` handles by raw COM pointer and retires
-/// them in one `retire_release` batch weighted by unique buffer bytes.
+/// each with its own bytes: entries of their own, so that of a burst's arenas
+/// those that fit the reaper's budget go to it ([`past_reaper`]).
 fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource>) {
-    let (unique, bytes) = dedup_buffers_by_key(
+    let unique = dedup_buffers_by_key(
         buffers,
         |b| b.as_raw() as usize,
         |b| {
@@ -20473,8 +20573,8 @@ fn retire_unique_upload_buffers(buffers: impl IntoIterator<Item = ID3D12Resource
             usize::try_from(unsafe { b.GetDesc() }.Width).unwrap_or(usize::MAX)
         },
     );
-    if !unique.is_empty() {
-        retire_release(bytes, unique);
+    for (buffer, bytes) in unique {
+        retire_release(bytes, buffer);
     }
 }
 
@@ -20495,13 +20595,84 @@ mod mips_retire_batch_tests {
         let arena_c = Buf { ptr: 0x3000, bytes: 32 << 20 };
 
         let input = [arena_a, arena_a, own_b, arena_a, arena_c, own_b];
-        let (unique, total_bytes) = dedup_buffers_by_key(input, |b| b.ptr, |b| b.bytes);
+        let unique = dedup_buffers_by_key(input, |b| b.ptr, |b| b.bytes);
 
-        assert_eq!(unique, vec![arena_a, own_b, arena_c]);
-        assert_eq!(total_bytes, (32 + 12 + 32) << 20);
+        assert_eq!(unique, vec![(arena_a, 32 << 20), (own_b, 12 << 20), (arena_c, 32 << 20)]);
 
-        let (empty, empty_bytes) = dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes);
-        assert!(empty.is_empty());
-        assert_eq!(empty_bytes, 0);
+        assert!(dedup_buffers_by_key(Vec::<Buf>::new(), |b| b.ptr, |b| b.bytes).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod past_reaper_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{REAPER_BYTE_BUDGET, ReleaseEntry, past_reaper};
+
+    const MIB: usize = 1 << 20;
+
+    fn batch(sizes: &[usize]) -> Vec<ReleaseEntry> {
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &bytes)| (i as u64, bytes, Box::new(()) as Box<dyn std::any::Any + Send>))
+            .collect()
+    }
+
+    fn which(entries: &[ReleaseEntry]) -> Vec<u64> {
+        entries.iter().map(|e| e.0).collect()
+    }
+
+    /// `sizes` with `held` bytes at the reaper already: which entries go to
+    /// it, which are left to the caller, and what it holds then.
+    fn parted(sizes: &[usize], held: usize) -> (Vec<u64>, Vec<u64>, usize) {
+        let backlog = AtomicUsize::new(held);
+        let mut batch = batch(sizes);
+        let (taken, past) = past_reaper(&mut batch, &backlog, REAPER_BYTE_BUDGET);
+        assert_eq!(taken, batch.iter().map(|e| e.1).sum::<usize>());
+        assert_eq!(backlog.load(Ordering::Relaxed), held + taken);
+        (which(&batch), which(&past), held + taken)
+    }
+
+    #[test]
+    fn a_batch_over_the_budget_leaves_the_caller_only_what_does_not_fit() {
+        assert_eq!(parted(&[32 * MIB, 8 * MIB], 0), (vec![0, 1], vec![], 40 * MIB));
+        // Three arenas of a burst: all three were the caller's before.
+        assert_eq!(parted(&[32 * MIB, 32 * MIB, 32 * MIB], 0), (vec![0, 1], vec![2], 64 * MIB));
+        // With work left at the reaper.
+        assert_eq!(parted(&[32 * MIB, 32 * MIB], 32 * MIB), (vec![0], vec![1], 64 * MIB));
+        // One buffer larger than the budget keeps no other from the reaper.
+        assert_eq!(parted(&[85 * MIB, 32 * MIB, usize::MAX, 1], 0), (vec![1, 3], vec![0, 2], 32 * MIB + 1));
+        // No room at all: what has no bytes to count still goes.
+        assert_eq!(parted(&[1, 0, 32 * MIB], REAPER_BYTE_BUDGET), (vec![1], vec![0, 2], REAPER_BYTE_BUDGET));
+        assert_eq!(parted(&[], REAPER_BYTE_BUDGET), (vec![], vec![], REAPER_BYTE_BUDGET));
+    }
+
+    /// Threads parting batches at once never count more than the budget in,
+    /// and what each counted in is what it was told.
+    #[test]
+    fn the_budget_holds_with_batches_parted_on_several_threads() {
+        let backlog = AtomicUsize::new(0);
+        let taken: usize = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4usize)
+                .map(|t| {
+                    let backlog = &backlog;
+                    scope.spawn(move || {
+                        let mut sum = 0;
+                        for i in 0..64usize {
+                            let mut batch = batch(&[(t + i) % 5 * MIB, 3 * MIB, (t * i) % 7 * MIB]);
+                            let (taken, past) = past_reaper(&mut batch, backlog, REAPER_BYTE_BUDGET);
+                            assert_eq!(batch.len() + past.len(), 3);
+                            assert!(backlog.load(Ordering::Relaxed) <= REAPER_BYTE_BUDGET);
+                            sum += taken;
+                        }
+                        sum
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().expect("a thread")).sum()
+        });
+        assert_eq!(backlog.load(Ordering::Relaxed), taken);
+        assert!(taken <= REAPER_BYTE_BUDGET);
     }
 }
