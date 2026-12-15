@@ -40,7 +40,7 @@ enum Root {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VertexView {
     address: u64,
     size: u32,
@@ -48,7 +48,7 @@ pub(crate) struct VertexView {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct IndexView {
     address: u64,
     size: u32,
@@ -509,7 +509,7 @@ pub(crate) struct State {
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
-/// rests on, beside the title's own set calls (which empty the note): the
+/// rests on, beside the title's own views (another one empties the note): the
 /// list and its refreshes ([`HostList::refresh_key`]: another host list has
 /// nothing set, and after the list's refreshes were emptied each copy is
 /// asked again), the count of changes and the frame the host copies were
@@ -2872,25 +2872,40 @@ impl State {
         }
     }
 
+    /// The same views set again keep what the host list has recorded
+    /// ([`InputKey`]): whatever else a recording rests on is in its key, so
+    /// the next draw notes its use of the copies and records nothing.
+    /// From VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later), `draw.rs`.
     pub(crate) fn set_vertex_buffers(&mut self, start: u32, views: &[VertexView]) {
-        self.input_vertex = None;
+        let mut changed = false;
         for (i, v) in views.iter().enumerate() {
             if let Some(slot) = self.vertex.get_mut(start as usize + i) {
+                changed |= *slot != *v;
                 *slot = *v;
             }
+        }
+        if changed {
+            self.input_vertex = None;
         }
     }
 
     pub(crate) fn clear_vertex_buffers(&mut self, start: u32, count: u32) {
-        self.input_vertex = None;
+        let mut changed = false;
         for slot in self.vertex.iter_mut().skip(start as usize).take(count as usize) {
+            changed |= *slot != VertexView::default();
             *slot = VertexView::default();
+        }
+        if changed {
+            self.input_vertex = None;
         }
     }
 
     pub(crate) fn set_index_buffer(&mut self, view: Option<&IndexView>) {
-        self.input_index = None;
-        self.index = view.copied().unwrap_or_default();
+        let next = view.copied().unwrap_or_default();
+        if self.index != next {
+            self.index = next;
+            self.input_index = None;
+        }
     }
 
     /// Render targets and depth, set on the host list at once.
@@ -3330,7 +3345,7 @@ impl State {
     /// The vertex buffers the pipeline's input layout reads (`slots`) and,
     /// for an indexed draw, the index buffer, on the host list, each brought
     /// up to date when the list is submitted. Recorded where the title set
-    /// them anew or what a recording rests on moved ([`InputKey`]); a draw
+    /// other ones or what a recording rests on moved ([`InputKey`]); a draw
     /// that finds both as recorded notes its use of the copies and records
     /// nothing. False if the index buffer has no host copy (the draw is
     /// dropped).
@@ -7953,6 +7968,58 @@ fn rects_eq(a: &[RECT], b: &[RECT]) -> bool {
 #[cfg(test)]
 mod fixed_state_tests {
     use super::*;
+
+    #[test]
+    fn the_same_input_views_set_again_keep_what_the_list_has_recorded() {
+        let v = VertexView { address: 0x1000_0000, size: 4096, stride: 32 };
+        let i = IndexView { address: 0x2000_0000, size: 600, format: 57 };
+        // As a draw leaves them ([`State::input_buffers`]).
+        let recorded = (Some(((1, 0), 7, 3, 1)), Some(((1, 0), 7, 3, 0)));
+        let mut state = State::default();
+        state.set_vertex_buffers(0, &[v]);
+        state.set_index_buffer(Some(&i));
+        let stands = |state: &State| (state.input_vertex.is_some(), state.input_index.is_some());
+        (state.input_vertex, state.input_index) = recorded;
+
+        state.set_vertex_buffers(0, &[v]);
+        state.set_index_buffer(Some(&i));
+        state.clear_vertex_buffers(1, 31);
+        assert_eq!(stands(&state), (true, true), "the same views, and empty slots emptied");
+        // A slot past the last one is the title's mistake and changes nothing.
+        state.set_vertex_buffers(31, &[VertexView::default(), v]);
+        assert_eq!(stands(&state), (true, true));
+
+        // Each field by itself, in any slot, is another recording.
+        for other in [VertexView { address: 0x1000_0100, ..v }, VertexView { size: 4095, ..v }, VertexView { stride: 24, ..v }] {
+            (state.input_vertex, state.input_index) = recorded;
+            state.set_vertex_buffers(0, &[other]);
+            assert_eq!(stands(&state), (false, true), "{other:?}");
+            assert_eq!(state.vertex[0], other);
+            state.set_vertex_buffers(0, &[v]);
+        }
+        (state.input_vertex, state.input_index) = recorded;
+        state.set_vertex_buffers(0, &[v, v]);
+        assert_eq!(stands(&state), (false, true), "a second slot");
+        (state.input_vertex, state.input_index) = recorded;
+        state.clear_vertex_buffers(1, 1);
+        assert_eq!(stands(&state), (false, true), "a slot that held a buffer emptied");
+        for other in [IndexView { address: 0x2000_0002, ..i }, IndexView { size: 602, ..i }, IndexView { format: 42, ..i }] {
+            (state.input_vertex, state.input_index) = recorded;
+            state.set_index_buffer(Some(&other));
+            assert_eq!(stands(&state), (true, false), "{other:?}");
+            state.set_index_buffer(Some(&i));
+        }
+        (state.input_vertex, state.input_index) = recorded;
+        state.set_index_buffer(None);
+        assert_eq!(stands(&state), (true, false), "no index buffer");
+
+        // An emptied list has nothing recorded, whatever is set on it again.
+        state.set_index_buffer(Some(&i));
+        (state.input_vertex, state.input_index) = recorded;
+        state.clear();
+        state.set_vertex_buffers(0, &[VertexView::default()]);
+        assert_eq!(stands(&state), (false, false));
+    }
 
     #[test]
     fn f32_array_eq_is_bitwise_exact() {
