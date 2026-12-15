@@ -92,6 +92,8 @@ impl Opt {
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
+            // One of the two was chosen at the start: the hook is there.
+            When::Start(_) if matches!(self.def.target, Target::Weather | Target::TimeOfDay) && crate::weather_choice::placed() => When::Now,
             w => w,
         }
     }
@@ -320,6 +322,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Sharpener | Target::Fov(_) | Target::PipelinePrewarm => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        // The same; `default` is the title's own, whatever the file says
+        // (-1 is none of the choices: `crate::weather_choice`).
+        Target::Weather | Target::TimeOfDay => match text.trim() {
+            t if t.eq_ignore_ascii_case("default") => Some(-1.0),
+            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+        },
         // Also the switch's old numbers, which the documented variable
         // takes: 0 off, 1 on.
         Target::AntiLag2 => match text.trim() {
@@ -436,6 +444,7 @@ fn env_values(s: &Setting) -> String {
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Sharpener | Target::Fov(_) | Target::PipelinePrewarm => names(),
+        Target::Weather | Target::TimeOfDay => format!("default, {}", names()),
         Target::AntiLag2 => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -510,6 +519,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
         Target::GameClock => crate::weather::clock::set(value == Some(1.0)),
+        Target::Weather => crate::weather_choice::set_weather(value),
+        Target::TimeOfDay => crate::weather_choice::set_time(value),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -548,6 +559,16 @@ fn display_choice(target: Target, text: &str) -> String {
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
         "game" => Some("menu.value.title"),
+        "clear" => Some("menu.choice.clear"),
+        "rain" => Some("menu.choice.rain"),
+        "thunder" => Some("menu.choice.thunder"),
+        "fog" => Some("menu.choice.fog"),
+        "overcast" => Some("menu.choice.overcast"),
+        "morning" => Some("menu.choice.morning"),
+        "day" => Some("menu.choice.day"),
+        "evening" => Some("menu.choice.evening"),
+        "night" => Some("menu.choice.night"),
+        "cycle" => Some("menu.choice.cycle"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -575,6 +596,8 @@ fn ours_status(target: Target) -> String {
         Target::WeatherFix => crate::weather::status(),
         Target::GameClock => crate::weather::clock::status(),
         Target::PipelinePrewarm => extra::prewarm_status(),
+        Target::Weather => crate::weather_choice::weather_status().to_owned(),
+        Target::TimeOfDay => crate::weather_choice::time_status().to_owned(),
         Target::Language
         | Target::CopyEarly
         | Target::MipsEarly
@@ -1197,6 +1220,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
+            | Target::Weather
+            | Target::TimeOfDay
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
@@ -1264,6 +1289,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::GrayTextures
             | Target::WeatherFix
             | Target::GameClock
+            | Target::Weather
+            | Target::TimeOfDay
             | Target::NvapiCvv
             | Target::CopyEarly
             | Target::MipsEarly
