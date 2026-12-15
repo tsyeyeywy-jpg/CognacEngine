@@ -297,6 +297,39 @@ mod tests {
     }
 }
 
+/// Whether a stall of `s` seconds is to be said now, `said` times having been
+/// before, and whether with every thread's stack: at `after` seconds, with
+/// them, and at three times that, without. The title's own watchdog ends the
+/// run after 30 seconds without a frame: stacks that waited for the second
+/// report (60 seconds) never came.
+fn report_due(said: u32, s: u64, after: u64) -> Option<bool> {
+    match said {
+        0 if s >= after => Some(true),
+        1 if s >= 3 * after => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::{parse_stall_s, report_due};
+
+    /// The title's watchdog (its own code, about 30 seconds without a frame).
+    const WATCHDOG_S: u64 = 30;
+
+    #[test]
+    fn the_stacks_come_before_the_titles_watchdog_ends_the_run() {
+        let after = parse_stall_s(None);
+        assert_eq!(report_due(0, after - 1, after), None);
+        assert_eq!(report_due(0, after, after), Some(true));
+        assert!(after + 5 < WATCHDOG_S);
+        // Once more at three times it, without them; then nothing.
+        assert_eq!(report_due(1, 3 * after - 1, after), None);
+        assert_eq!(report_due(1, 3 * after, after), Some(false));
+        assert_eq!(report_due(2, 100 * after, after), None);
+    }
+}
+
 /// Starts the thread that watches for stalls (and hitches, [`hitch_ms`]),
 /// once.
 pub(crate) fn start() {
@@ -333,11 +366,11 @@ pub(crate) fn start() {
                     continue;
                 }
                 let s = since.elapsed().as_secs();
-                if (said == 0 && s >= after_s()) || (said == 1 && s >= 3 * after_s()) {
+                if let Some(with_stacks) = report_due(said, s, after_s()) {
                     said += 1;
                     say(&format!("no frame begun for {s} s (frame {frame})"));
-                    if said == 2 {
-                        stacks("still no frame");
+                    if with_stacks {
+                        stacks(&format!("no frame begun for {s} s"));
                     }
                 }
             }
@@ -354,19 +387,26 @@ pub(crate) fn stacks_with(dump: fn()) {
     let _ = STACKS.set(dump);
 }
 
-/// Every thread's stack, once per run: where each thread waits during a
-/// stall (at a lock of ours, the title's, or in the system). At the second
-/// report of a stall, three times `COGNAC_STALL_S` without a frame: a
-/// title that has stopped for good says nothing else, and no debugger
-/// attaches from outside under Proton. `COGNAC_STACKS` (diagnostics
-/// builds) prints them at set times instead.
+/// The stalls of a run whose stacks are printed: one at the first start, while
+/// tens of thousands of pipelines are made, must not use up the only one.
+const STACKS_A_RUN: u32 = 3;
+
+/// Every thread's stack, for the first [`STACKS_A_RUN`] stalls of a run: where
+/// each thread waits (at a lock of ours, the title's, or in the system). At
+/// the first report of a stall ([`report_due`]): a title that has stopped for
+/// good says nothing else, and no debugger attaches from outside under Proton.
+/// `COGNAC_STACKS` (diagnostics builds) prints them at set times instead.
+///
+/// The time and the fault: VODKA v0.7.4 (skuza-oss/vodka, GPL-3.0-or-later),
+/// this file (its changelog 0.4.14, #122).
 fn stacks(why: &str) {
-    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static PRINTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let Some(dump) = STACKS.get() else { return };
-    if DONE.swap(true, Relaxed) {
+    let times = PRINTED.fetch_add(1, Relaxed) + 1;
+    if times > STACKS_A_RUN {
         return;
     }
-    tracing::warn!("stall: {why}; every thread's stack follows (said once)");
+    tracing::warn!("stall: {why}; every thread's stack follows ({times} of at most {STACKS_A_RUN} in a run)");
     dump();
 }
 
