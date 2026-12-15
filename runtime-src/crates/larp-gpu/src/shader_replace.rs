@@ -1319,6 +1319,9 @@ pub(crate) fn report() {
 }
 
 #[cfg(test)]
+mod source_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{NvidiaShadowPolicy, nvidia_shadow_policy};
 

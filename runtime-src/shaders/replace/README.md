@@ -183,9 +183,12 @@ translation has them; the replacement uses
 
 ```hlsl
 RaytracingAccelerationStructure scene : register(t248, space1);
-RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(scene, flags, mask, ray); ...
+RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q; q.TraceRayInline(scene, flags, mask, ray); ...
 ```
 
+- Every query names `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` among its template flags, as the translation's do:
+  the layer builds triangle geometry only (`rt.rs`, `describe`, refuses a structure with anything else), and
+  the flag tells the driver so. A test checks the sources (`shader_replace/source_tests.rs`).
 - A declaration of a view the translation already declares must name the same place; a different one is refused.
 - A declaration that does not parse, or with no container beside it, is refused; the container beside a refused
   declaration is not used.
