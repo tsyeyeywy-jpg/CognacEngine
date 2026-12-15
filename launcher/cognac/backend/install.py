@@ -93,6 +93,7 @@ OLD_DEFAULT_PARTS = ("Leonida", "d3d12")       # under %LOCALAPPDATA%: the core'
 MIGRATION_STORE = "data-migration"             # data-migration.json: what a copy to CognacData did, for the way back
 MIGRATION_JOB = "install-migrate-data"
 MOVE_JOB = "install-move-data"
+RENAME_PATIENCE = 30.0      # seconds a whole and checked copy waits for a program that still has one of its files open
 PARTIAL_MARK = ".partial-"                     # <target>.partial-<time>: a copy that is not whole yet (never in use)
 PARTIAL_NOTE = "COGNAC-UNFINISHED-COPY.txt"    # written into one that could not be removed, saying what it is
 HASH_CHUNK = 1 << 20
@@ -592,6 +593,14 @@ def game_report(ctx, game: str | None = None, full: bool = True) -> dict:
     return report
 
 
+def package_root(ctx) -> str | None:
+    """The folder of the chosen Cognac runtime, which keeps its saves and caches in itself (data, cache) whatever the
+    data folder is; None for the other runtimes: theirs are in the data folder."""
+    runtimes = ctx.module("runtimes")
+    active = runtimes.active(ctx) if runtimes is not None else None
+    return active["path"] if active and active.get("adapter") == "cognac-package" else None
+
+
 def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
     """What stands in the way of a start, in the exact words the page shows; [] when nothing does. Cheap (os.stat
     and one disk_usage): the runner asks it before every start. `skip_disk`: the start passes -SkipMemoryCheck,
@@ -601,9 +610,7 @@ def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
     problem = game_problem(game)
     if problem:
         problems.append(problem)
-    runtimes = ctx.module("runtimes")
-    active = runtimes.active(ctx) if runtimes is not None else None
-    cognac_root = active["path"] if active and active.get("adapter") == "cognac-package" else None
+    cognac_root = package_root(ctx)
     data = os.path.join(cognac_root, "data") if cognac_root else ctx.data_root()
     problem = data_problem(data)
     if problem:
@@ -612,16 +619,18 @@ def launch_problems(ctx, skip_disk: bool = False) -> list[str]:
     place = None if skip_disk else disk(cache)
     if place and place["free_gb"] < CACHE_STOP_GB:
         problems.append(tr('Drive {0} (shader cache) has {1} GB free — less than {2:g} GB: the launch script will not start (free up space or choose another data folder).', (place['drive']), (place['free_gb']), (CACHE_STOP_GB)))
-    if _copy_runs(ctx):
+    if _runs(ctx, MIGRATION_JOB):
         # A game that writes into the folder being read would make the copy something else than its source.
         problems.append(Msg('The data folder is being copied to CognacData: wait for the copy to end, or cancel it.'))
+    elif _runs(ctx, MOVE_JOB):
+        problems.append(Msg('The data folder is being copied or moved right now: wait for that to end.'))
     return problems
 
 
-def _copy_runs(ctx) -> bool:
-    """Whether the copy of the data folder to CognacData runs now (cheap: the jobs' own list)."""
+def _runs(ctx, name: str) -> bool:
+    """Whether the job of that name runs now (cheap: the jobs' own list)."""
     jobs = getattr(ctx, "jobs", None)
-    return bool(jobs is not None and jobs.running(MIGRATION_JOB))
+    return bool(jobs is not None and jobs.running(name))
 
 
 def warnings(ctx, caps: dict | None = None) -> list[str]:
@@ -762,6 +771,7 @@ def start_old_cache(ctx, body: dict) -> dict:
     if body.get("confirm") is not True:
         raise ApiError(Msg('Moving the old cache was not confirmed.'), status=400)
     _require_quiet(ctx, Msg('remove the old cache'))
+    _require_no_data_job(ctx)
     data = ctx.data_root()
     source = os.path.join(data, "cache")
     if not os.path.isdir(source) or os.path.islink(source):
@@ -788,7 +798,9 @@ def move_data(ctx, source: str, target: str, progress) -> dict:
     """Moves the data folder `source` to `target` (empty or missing). On one drive each entry is renamed; on
     another the tree is copied, checked (same files, same sizes) and then the old folder is renamed to
     <name>.old-<time> beside itself: nothing is erased, the page says where it is. launcher.json then names
-    `target`. Raises ApiError with the reason; on a failed copy the copy is left in `target` and nothing else moved."""
+    `target`. Raises ApiError with the reason. A move that fails or is cancelled on the way is undone: what was renamed
+    goes back under its name, so the saves are never in one folder and the caches in the other. On a failed copy the
+    copy is left in `target` and nothing else moved."""
     source, target = norm(source), norm(target)
     if source.casefold() == target.casefold():
         raise ApiError(Msg('It is the same folder.'))
@@ -801,10 +813,35 @@ def move_data(ctx, source: str, target: str, progress) -> dict:
         raise ApiError(problem)
     entries = [n for n in os.listdir(source)] if os.path.isdir(source) else []
     os.makedirs(target, exist_ok=True)
+    renamed: list[tuple[str, str]] = []         # (from, to), in order: what a failure has to rename back
+    try:
+        aside = _move_entries(source, target, entries, renamed, progress)
+        ctx.update_settings(data_dir=target)
+    except BaseException as err:
+        stuck = []
+        for before, now in reversed(renamed):
+            try:
+                os.replace(now, before)
+            except OSError:
+                stuck.append(now)
+        if stuck:
+            traceback.print_exc()
+            raise ApiError(tr('The data folder was not moved: {0}. These parts of it could not be put back: {1}. Move them to {2} by hand.', (err.message if isinstance(err, ApiError) else _os_text(err)), (", ".join(stuck)), (source)), status=500) from None
+        if isinstance(err, OSError):
+            raise ApiError(tr('The data folder was not moved: {0}. Everything is where it was: {1}.', (_os_text(err)), (source)), status=500) from None
+        raise
+    ctx.changed()
+    return {"moved_to": target, "old_kept": aside, "entries": len(entries)}
+
+
+def _move_entries(source: str, target: str, entries: list[str], renamed: list, progress) -> str | None:
+    """The work of move_data: every rename done is added to `renamed`. Returns where the old folder was kept after a
+    copy to another drive, None on one drive."""
     if _same_volume(source, target):
         for index, name in enumerate(entries):
             progress(index, len(entries), name)
             os.replace(os.path.join(source, name), os.path.join(target, name))
+            renamed.append((os.path.join(source, name), os.path.join(target, name)))
         aside = None
     else:
         need, count = _tree_size(source, progress)
@@ -831,9 +868,8 @@ def move_data(ctx, source: str, target: str, progress) -> dict:
             raise ApiError(tr('The copy did not match the data folder ({0} files of {1}): the old folder was left as it is, launcher.json was not changed.', (got_count), (count)), status=500)
         aside = source.rstrip("\\/") + time.strftime(".old-%Y%m%d-%H%M%S")
         os.replace(source, aside)
-    ctx.update_settings(data_dir=target)
-    ctx.changed()
-    return {"moved_to": target, "old_kept": aside, "entries": len(entries)}
+        renamed.append((source, aside))
+    return aside
 
 
 def start_move_data(ctx, body: dict) -> dict:
@@ -845,6 +881,8 @@ def start_move_data(ctx, body: dict) -> dict:
     chosen = ctx.pick_folder(Msg('New data folder (caches and saves)'), os.path.dirname(source))
     if not chosen:
         return {"chosen": False}
+    _require_quiet(ctx, Msg('move the data folder'))        # the dialog may have been open for a while
+    _require_no_data_job(ctx)
     return {"chosen": True, "job": ctx.jobs.start(MOVE_JOB,
                                                   lambda progress: move_data(ctx, source, chosen, progress),
                                                   title=Msg('Moving the data folder'))}
@@ -1406,17 +1444,28 @@ def _migrate(ctx, source: str, target: str, progress, record: dict) -> dict:
         _verify_copy(source, partial, plan, progress, copied, total)
         record["stage"] = "switch"
         progress(total, total, tr('Every file matches. Switching to the CognacData folder…'))
-        if not _compare(source, plan, times=True)["same"]:
-            raise ApiError(Msg('The old data folder changed while it was being copied: the copy is not used.'))
-        if ctx.game_running():
-            raise ApiError(Msg('The game was started while the data folder was being copied: the copy is not used.'))
-        if str(ctx.settings().get("data_dir", "")).strip() != record["setting_before"]:
-            raise ApiError(Msg('The data folder was changed in the settings while the copy ran: the copy is not used.'))
-        if _has_entries(target):
-            raise ApiError(tr('The folder {0} got files of its own while the copy ran: nothing in it was touched.', (target)))
-        if os.path.lexists(target):
-            os.rmdir(target)            # an empty folder of that name: the whole copy takes its place
-        os.replace(partial, target)
+        deadline = time.monotonic() + RENAME_PATIENCE
+        while True:
+            if not _compare(source, plan, times=True)["same"]:
+                raise ApiError(Msg('The old data folder changed while it was being copied: the copy is not used.'))
+            if ctx.game_running():
+                raise ApiError(Msg('The game was started while the data folder was being copied: the copy is not used.'))
+            if str(ctx.settings().get("data_dir", "")).strip() != record["setting_before"]:
+                raise ApiError(Msg('The data folder was changed in the settings while the copy ran: the copy is not used.'))
+            if _has_entries(target):
+                raise ApiError(tr('The folder {0} got files of its own while the copy ran: nothing in it was touched.', (target)))
+            if os.path.lexists(target):
+                os.rmdir(target)        # an empty folder of that name: the whole copy takes its place
+            try:
+                os.replace(partial, target)
+                break
+            except PermissionError:
+                # Windows renames no folder while a file in it is open, and an antivirus reads what was just written.
+                # The checks above are made anew before each try.
+                if time.monotonic() >= deadline:
+                    raise
+            progress(total, total, Msg('Every file matches. Waiting until another program (an antivirus, as a rule) has read the copy…'))
+            time.sleep(0.5)
         _settle(target)                 # the rename is on the disk before launcher.json may name the folder
     except BaseException as err:
         left = _discard_partial(partial, source) if partial else None
@@ -1485,6 +1534,8 @@ def start_migrate_data(ctx, body: dict) -> dict:
         chosen = ctx.pick_folder(Msg('Where to make the CognacData folder'), os.path.dirname(source))
         if not chosen:
             return {"chosen": False}
+        _require_quiet(ctx, Msg('copy the data folder'))        # the dialog may have been open for a while
+        _require_no_data_job(ctx)
         chosen = norm(chosen)
         target = chosen if data_kind(chosen, "") == "cognac" else os.path.join(chosen, DATA_DIR_NAME)
     else:
@@ -1605,7 +1656,8 @@ def target_places(source: str, roots: list[str], local: str) -> list[dict]:
 
 def migration_view(ctx) -> dict:
     """What the page shows of the data folder's name: {name, kind, current, sources, last, rollback, job, adopted,
-    default}. `sources` are the older data folders a copy to CognacData is offered for: the one in use when its name
+    default}. `adopted`: the folder this start chose for a new install's saves, None when the chosen runtime does not
+    use it. `sources` are the older data folders a copy to CognacData is offered for: the one in use when its name
     is an older one, and those found that were not dealt with yet; each {id, path, in_use, exists, has_data, cache,
     saves, targets}. Cheap: the folders are looked at, never walked."""
     roots, local = _scope(ctx)
@@ -1636,7 +1688,8 @@ def migration_view(ctx) -> dict:
                     and job["state"] == "running"), None)
     last = _settled(store["last"], current, running is not None)
     return {"name": DATA_DIR_NAME, "kind": kind, "current": current, "sources": sources, "last": last,
-            "rollback": _rollback_info(last, current), "job": running, "adopted": adopted,
+            "rollback": _rollback_info(last, current), "job": running,
+            "adopted": None if package_root(ctx) else adopted,
             "default": default_data_dir(local) or None}
 
 
@@ -1645,7 +1698,10 @@ def adopt_default(ctx, roots: list[str] | None = None, local: str | None = None)
     (new_install_data_dir), data_dir becomes %LOCALAPPDATA%\\CognacData. The setting is the only thing written: the
     folder itself is made by the first start, as the old default was. Returns the folder, or None when nothing was
     adopted: an existing install is never repointed, and neither is one whose user switched back to the old default.
-    `roots` and `local` stand in for this PC's in tests."""
+    A launcher.json that is there and does not read is an existing install too: the folder it named is not known, and a
+    new one written over it would hide the saves. `roots` and `local` stand in for this PC's in tests."""
+    if ctx.core.settings_unreadable(ctx.settings_path):
+        return None
     if roots is None or local is None:
         roots, local = _scope(ctx)
     chosen = new_install_data_dir(ctx.settings(), roots, local)
@@ -1682,7 +1738,7 @@ def overview(ctx) -> dict:
         "game": report,
         "data": {"path": data, "set": bool(str(settings.get("data_dir", "")).strip()), "problem": data_problem(data)
                  or None, "disk": disk(data), "default": migration["default"], "kind": migration["kind"],
-                 "has_data": _has_entries(data)},
+                 "has_data": _has_entries(data), "package": package_root(ctx)},
         "migration": migration,
         "builds": builds(ctx),
         "build_in_use": (describe or {}).get("build"),
@@ -1783,7 +1839,7 @@ def start(ctx) -> None:
         traceback.print_exc()
         adopted = None
     if adopted:
-        ctx.log(tr('New install: saves, settings and caches are kept in {0}.', (adopted)))
+        ctx.log(tr('New install: the data folder is {0}.', (adopted)))
 
 
 def stop(ctx) -> None:

@@ -460,11 +460,17 @@ export default {
         rows.push([t("Drive"), t`${data.disk.drive} — ${fmt.num(data.disk.free_gb, 1)} GB free of `
           + t`${fmt.num(data.disk.total_gb, 0)} GB`]);
       }
+      if (data.package) {
+        rows.unshift([t("The chosen Cognac runtime"), h("span", { class: "mono selectable" }, data.package),
+          t("its saves are in data, its cache in cache")]);
+      }
       const copying = Boolean(info.migration && info.migration.job);
       const busy = info.game_running || copying;
       dataBox.replaceChildren(ui.card({
         title: t("Data folder (-Data)"), icon: "save", tone: data.problem ? "bad" : null,
-        subtitle: t("The runtime writes translated shaders, built pipelines (PSO) and saves here."),
+        subtitle: data.package
+          ? t("The chosen Cognac runtime does not use it: its saves and caches are in its own folder. The data folder is for the Leonida and VIctory runtimes.")
+          : t("The runtime writes translated shaders, built pipelines (PSO) and saves here."),
         footer: ui.row(
           ui.button({ label: t("Choose…"), icon: "folder", size: "s", disabled: !info.can_pick || busy,
             onClick: () => pick("data_dir") }),

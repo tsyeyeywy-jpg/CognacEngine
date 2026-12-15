@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -235,6 +236,75 @@ class MoveDataTests(Base):
         self.assertEqual((target / "cache-2" / "a.bin").read_bytes(), b"abc")
         self.assertTrue(result["old_kept"] and os.path.isdir(result["old_kept"]))
         self.assertFalse(source.exists())
+
+    def saves_and_caches(self) -> Path:
+        source = Path(self.ctx.data_root())
+        for name in ("cache-2/a.bin", "data/save.bin", "logs/l.txt"):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_bytes(name.encode())
+        return source
+
+    def test_a_move_that_fails_on_the_way_is_undone(self):
+        source, target = self.saves_and_caches(), self.tmp / "moved"
+        before, real = tree_digest(source), os.replace
+
+        def held(a, b):             # the game's log viewer, an editor or an antivirus has a file of logs\\ open
+            if Path(a) == source / "logs":
+                raise PermissionError(13, "The process cannot access the file")
+            return real(a, b)
+
+        with mock.patch.object(install.os, "replace", held), self.assertRaises(ApiError) as caught:
+            install.move_data(self.ctx, str(source), str(target), lambda *a: None)
+        self.assertIn("Everything is where it was", caught.exception.message)
+        self.assertEqual(tree_digest(source), before)
+        self.assertEqual(os.listdir(target), [])
+        self.assertEqual(self.ctx.data_root(), str(source))
+        # cancelled half way: the same
+        def cancel(done, total, text):
+            if done == 2:
+                raise common.JobCancelled()
+        with self.assertRaises(common.JobCancelled):
+            install.move_data(self.ctx, str(source), str(target), cancel)
+        self.assertEqual(tree_digest(source), before)
+        # and when launcher.json cannot be written, on one drive and after a copy to another
+        for same in (True, False):
+            place = self.tmp / f"moved-{same}"
+            with mock.patch.object(self.ctx, "update_settings", side_effect=OSError(5, "I/O error")), \
+                    mock.patch.object(install, "_same_volume", return_value=same), self.assertRaises(ApiError):
+                install.move_data(self.ctx, str(source), str(place), lambda *a: None)
+            self.assertEqual(tree_digest(source), before)
+
+    def test_what_could_not_be_put_back_is_named(self):
+        source, target = self.saves_and_caches(), self.tmp / "moved"
+        real = os.replace
+
+        def held(a, b):
+            if Path(a) == source / "logs" or Path(b) == source / "data":
+                raise PermissionError(13, "The process cannot access the file")
+            return real(a, b)
+
+        with mock.patch.object(install.os, "replace", held), mock.patch.object(install.traceback, "print_exc"), \
+                self.assertRaises(ApiError) as caught:
+            install.move_data(self.ctx, str(source), str(target), lambda *a: None)
+        self.assertIn(str(target / "data"), caught.exception.message)
+        self.assertIn(str(source), caught.exception.message)
+
+    def test_the_game_started_while_the_dialog_was_open(self):
+        self.saves_and_caches()
+        games = iter((False, True))
+        self.ctx.game_running = lambda: next(games)
+        self.ctx.pick_folder = lambda *a: str(self.tmp / "moved")
+        with self.assertRaises(ApiError) as caught:
+            install.start_move_data(self.ctx, {"confirm": True})
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(self.ctx.jobs.running())
+
+    def test_no_start_while_the_folder_is_moved(self):
+        self.assertEqual(install.launch_problems(self.ctx), [])
+        self.ctx.jobs.running = lambda name=None: name == install.MOVE_JOB
+        self.assertTrue(any("moved right now" in problem for problem in install.launch_problems(self.ctx)))
+        with self.assertRaises(ApiError):
+            install.start_old_cache(self.ctx, {"confirm": True})
 
     def test_refusals(self):
         source = Path(self.ctx.data_root())
@@ -672,6 +742,32 @@ class NewInstallTests(CognacDataBase):
         self.assertEqual(view["migration"]["sources"], [])
         self.assertTrue(any("New install" in line for line in self.ctx.log_tail()["lines"]))
 
+    def test_a_launcher_json_that_does_not_read_is_no_new_install(self):
+        # After a power cut the file can be there and hold zeros: the folder it named is not known any more, and
+        # writing another one over it would hide the saves for good.
+        shutil.rmtree(self.old)
+        for broken in (b"\0" * 200, b'{"data_dir": "F:', b""):
+            (self.settings / "launcher.json").write_bytes(broken)
+            self.assertIsNone(install.adopt_default(self.ctx, [str(self.e)], str(self.local)))
+            self.assertEqual((self.settings / "launcher.json").read_bytes(), broken)
+
+    def test_a_cognac_runtime_keeps_its_saves_itself_and_the_page_says_so(self):
+        shutil.rmtree(self.old)
+        self.ctx.update_settings(data_dir="")
+        root = str(self.tmp / "runtime")
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(
+            active=lambda ctx: {"adapter": "cognac-package", "path": root})
+        install.start(self.ctx)
+        self.addCleanup(install.stop, self.ctx)
+        view = install.overview(self.ctx)
+        self.assertIsNone(view["migration"]["adopted"], "no banner that the saves are in CognacData")
+        self.assertEqual(view["data"]["package"], root)
+        self.assertEqual(view["data"]["path"], str(self.local / "CognacData"), "the folder of the other runtimes")
+        self.ctx.modules["runtimes"] = types.SimpleNamespace(active=lambda ctx: {"adapter": "leonida-play", "path": root})
+        view = install.overview(self.ctx)
+        self.assertEqual((view["migration"]["adopted"], view["data"]["package"]),
+                         (str(self.local / "CognacData"), None))
+
     def test_a_launcher_with_settings_of_its_own_adopts_nothing_of_this_pc(self):
         # Without the stand-in scope: an isolated launcher (a test, --settings-dir) never looks at the PC's drives
         # or the user's folder by itself.
@@ -926,6 +1022,45 @@ class CognacDataCopyTests(CognacDataBase):
         self.assertEqual(install._compare(str(self.tmp / "nothing"), install._empty_inventory(), times=True)["same"],
                          True)
         self.assertFalse(install._compare(str(self.tmp / "nothing"), plan, times=True)["same"])
+
+    def held_copy(self, tries: int):
+        """A stand-in for the rename that gives the copy its name: refused `tries` times, as Windows does while an
+        antivirus has a file of the folder open."""
+        real, refused = os.replace, []
+
+        def replace(a, b):
+            if ".partial-" in os.path.basename(str(a)) and os.path.isdir(a) and len(refused) < tries:
+                refused.append(a)
+                raise PermissionError(13, "Access is denied")
+            return real(a, b)
+
+        return mock.patch.object(install.os, "replace", replace), refused
+
+    def test_a_checked_copy_waits_for_a_program_that_reads_it(self):
+        patch, refused = self.held_copy(2)
+        with patch, mock.patch.object(install.time, "sleep", lambda s: None):
+            job = self.copy()
+        self.assertEqual(len(refused), 2)
+        self.assertEqual(job["result"]["state"], "switched")
+        self.assertEqual(self.setting(), str(self.new))
+        self.assertEqual(tree_digest(self.new), self.before)
+
+    def test_a_copy_that_stays_held_is_given_up_after_a_while(self):
+        patch, refused = self.held_copy(10 ** 9)
+        with patch, mock.patch.object(install, "RENAME_PATIENCE", 0.0):
+            job = self.copy(expect="failed")
+        self.assertEqual(len(refused), 1)
+        self.assertIn("Access is denied", job["error"])
+        self.assert_nothing_changed()
+
+    def test_a_game_started_while_the_copy_waits_keeps_the_copy_from_being_used(self):
+        patch, _refused = self.held_copy(1)
+        running = []
+        with patch, mock.patch.object(install.time, "sleep", lambda s: running.append(True)), \
+                mock.patch.object(self.ctx, "game_running", lambda: bool(running)):
+            job = self.copy(expect="failed")
+        self.assertIn("The game was started", job["error"])
+        self.assert_nothing_changed()
 
     def test_a_failure_in_the_middle_of_the_copy_leaves_the_old_folder_and_the_setting(self):
         launcher_json = (self.settings / "launcher.json").read_bytes()

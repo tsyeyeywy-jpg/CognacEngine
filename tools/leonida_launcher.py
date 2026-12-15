@@ -185,19 +185,57 @@ def with_last_good(settings: dict) -> dict | None:
 
 
 def load_settings(path: str | None = None) -> dict:
+    """launcher.json as settings; the defaults when there is none or it does not read. A byte order mark (Notepad,
+    PowerShell) is read over."""
     try:
-        with open(path or config_path(), encoding="utf-8") as f:
+        with open(path or config_path(), encoding="utf-8-sig") as f:
             return normalise(json.load(f))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return normalise(None)
 
 
+def settings_unreadable(path: str | None = None) -> bool:
+    """launcher.json is there and gives no settings: it is no JSON (a power cut can leave zeros in its place) or cannot
+    be opened. It is not the same as a first start, where there is none."""
+    try:
+        with open(path or config_path(), encoding="utf-8-sig") as f:
+            return not isinstance(json.load(f), dict)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def save_settings(settings: dict, path: str | None = None) -> None:
+    """Writes launcher.json whole or not at all: it names the folder with the player's saves, and a power cut or a full
+    disk in the middle of the writing must leave the former one. One that did not read is kept as <name>.corrupt."""
     path = path or config_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(normalise(settings), f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    part = f"{path}.{os.getpid()}-{threading.get_ident()}.part"
+    try:
+        with open(part, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(normalise(settings), f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        if settings_unreadable(path):
+            try:
+                os.replace(path, path + ".corrupt")
+            except OSError:
+                pass
+        for attempt in range(40):
+            try:
+                os.replace(part, path)
+                return
+            except PermissionError:         # Windows: another program has the file open at this moment
+                if attempt == 39:
+                    raise
+                time.sleep(0.025)
+    finally:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
 
 
 def game_exe_present(folder: str) -> bool:

@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -40,6 +41,39 @@ class SettingsTests(unittest.TestCase):
             bad = os.path.join(tmp, "bad.json")
             Path(bad).write_text("{not json", encoding="utf-8")
             self.assertEqual(launcher.load_settings(bad), launcher.DEFAULTS)
+
+    def test_a_file_saved_by_notepad_or_powershell_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "launcher.json")
+            Path(path).write_bytes(b"\xef\xbb\xbf" + json.dumps({"game_dir": "E:/game", "data_dir": "E:/d"}).encode())
+            self.assertFalse(launcher.settings_unreadable(path))
+            loaded = launcher.load_settings(path)
+            self.assertEqual((loaded["game_dir"], loaded["data_dir"]), ("E:/game", "E:/d"))
+
+    def test_the_file_is_written_whole_or_not_at_all(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "launcher.json")
+            launcher.save_settings(settings(data_dir="E:/d"), path)
+            before = Path(path).read_bytes()
+
+            def cut(data, f, **kw):
+                f.write('{"data_dir": "E:')
+                raise OSError(28, "No space left on device")
+
+            with unittest.mock.patch.object(launcher.json, "dump", cut), self.assertRaises(OSError):
+                launcher.save_settings(settings(data_dir="F:/other"), path)
+            self.assertEqual(Path(path).read_bytes(), before)
+            self.assertEqual(os.listdir(tmp), ["launcher.json"])
+
+    def test_a_file_that_does_not_read_is_kept_beside_the_new_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "launcher.json")
+            self.assertFalse(launcher.settings_unreadable(path), "none at all is a first start")
+            Path(path).write_bytes(b"\0" * 300)                    # what a power cut can leave
+            self.assertTrue(launcher.settings_unreadable(path))
+            launcher.save_settings(settings(data_dir="E:/d"), path)
+            self.assertEqual(launcher.load_settings(path)["data_dir"], "E:/d")
+            self.assertEqual(Path(path + ".corrupt").read_bytes(), b"\0" * 300)
 
     def test_wrong_types_and_unknown_keys_are_dropped(self):
         got = launcher.normalise({"dlss": "yes", "resolution": "999", "game_dir": 5, "extra": 1, "log": True})
