@@ -48,6 +48,8 @@ public static class Dummy {
         names.Sort(StringComparer.Ordinal);
         foreach (string n in names) lines.Add("env " + n);
         File.WriteAllLines(Path.Combine(here, "dummy-saw.txt"), lines.ToArray());
+        string frames = Environment.GetEnvironmentVariable("COGNAC_FRAME_TIMES");
+        if (!String.IsNullOrEmpty(frames)) File.WriteAllText(frames, "frame,t_us,interval_us\n1,0,\n");
         Console.Out.WriteLine("dummy Cognac.exe: " + string.Join(" ", args));
         if (args.Length > 0 && args[0] == "prepare-shaders") Console.Out.WriteLine("prepared     10/10 shaders (4 cached, 6 newly translated, 0 pipelines, 0 skipped)");
         Console.Error.WriteLine("dummy stderr line");
@@ -110,6 +112,9 @@ $playLog = Get-Content -Raw -LiteralPath (Join-Path $pkg 'logs\play.log')
 Check 'default start: play.log has the program''s standard output and its standard error' ($playLog -match 'dummy Cognac\.exe: run' -and $playLog -match 'dummy stderr line')
 $runTxt = @(Get-ChildItem -LiteralPath (Join-Path $pkg 'logs\runs') -Recurse -Filter run.txt)
 Check 'default start: logs\runs\<time>_t1\run.txt' ($runTxt.Count -eq 1 -and (Get-Content -Raw -LiteralPath $runTxt[0].FullName) -match 'label    t1')
+$kept = if ($runTxt.Count) { $runTxt[0].DirectoryName } else { $pkg }
+Check 'default start: COGNAC_FRAME_TIMES is logs\frames.csv, as in the stable package' ($r.env -contains "COGNAC_FRAME_TIMES=$(Join-Path $pkg 'logs\frames.csv')")
+Check 'default start: the session folder keeps frames.csv, play.log, settings.ini and cognac-settings.json' (-not @('frames.csv', 'play.log', 'settings.ini', 'cognac-settings.json' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $kept $_) -PathType Leaf) }).Count)
 Check 'default start: cache and data are marked as this runtime''s' ((Test-Path -LiteralPath (Join-Path $pkg 'cache\.cognac-next')) -and (Test-Path -LiteralPath (Join-Path $pkg 'data\.cognac-next')))
 
 Write-Host "2. every switch on in cognac-settings.json"
@@ -156,6 +161,8 @@ Check 'prepare: exit 0' ($r.code -eq 0)
 Check 'prepare: prepare-shaders <game folder> --prepare-mode full' (($r.args -join '|') -eq ('prepare-shaders|' + $game + '|--prepare-mode|full'))
 Check 'prepare: @leonida stage=pipelines and verdict=prepared' ((@($r.out | Where-Object { $_ -eq '@leonida stage=pipelines' }).Count -eq 1) -and (@($r.out | Where-Object { $_ -eq '@leonida stage=end verdict=prepared' }).Count -eq 1))
 Check 'prepare: no run of the title' (-not ($r.args -contains '--execute'))
+$runDir = @(Get-ChildItem -LiteralPath (Join-Path $pkg 'logs\runs') -Directory -Filter '*_t6') | Select-Object -Last 1
+Check 'prepare: no frame times asked for and none kept' (-not @($r.env | Where-Object { $_.StartsWith('COGNAC_FRAME_TIMES=') }).Count -and $runDir -and -not (Test-Path -LiteralPath (Join-Path $runDir.FullName 'frames.csv')))
 
 Write-Host "7. a setting that is not one of its values stops the start"
 Set-Settings @{ frame_warp = 'yes' }

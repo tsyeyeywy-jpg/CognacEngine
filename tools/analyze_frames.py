@@ -76,10 +76,11 @@ def read_frames(path: Path) -> list[Frame]:
                 faults=int(_num(row, "faults")),
                 translated=int(_num(row, "translated")),
                 present_ms=_num(row, "present_us", 1e-3),
+                # An empty cell is a figure this runtime does not have (Cognac Next): no value, not a zero.
                 extra={k: _num(row, k) for k in ("title_commit_kb", "title_heap_kb", "layer_big_kb", "pc_made_kb",
                                                  "guard_faults", "first_binds", "remapped", "title_wait_us",
                                                  "tex_send_us", "heap_pass_us")
-                       if k in row},
+                       if row.get(k) not in (None, "")},
             ))
     return frames
 
@@ -208,7 +209,8 @@ def print_fault_sources(src: dict) -> None:
 #   scenes      every frame between a scene's bounds counts, also one with few draw calls
 #
 # The frames.csv columns, one row per present, written by larp-gpu frametimes.rs: schema "frames-22", and "frames-20"
-# of builds before the last two columns. New columns are added at the end; every reader goes by name.
+# of builds before the last two columns. New columns are added at the end; every reader goes by name. Cognac Next
+# writes the same columns and leaves the ones it has no figure for (layer_big_kb, title_commit_kb, title_heap_kb) empty.
 # Times are microseconds, sizes KiB, the rest are counts of that one frame.
 METHOD_ID = "tz-1"
 SCHEMA_NAME = "frames-22"

@@ -94,6 +94,18 @@ binary target, so VODKA's own tests and scripts work as before.
 | `package/README.md` | new | what the package is (a modified build of VODKA v0.7.4), how to try it and how to go back |
 | `crates/larp-gpu/src/nvprofile.rs` | an early return in `ensure()` unless `COGNAC_NVPROFILE=write` | VODKA adds bit `0x40000000` to driver setting `0x001ABC0F` of the profile matched by the program's name. For `Cognac.exe` that is the Cognac launcher's own profile, which holds the heap as a size (`0x80000000`); the sum `0xC0000000` would change the driver settings of the stable Cognac runtime too |
 
+### Ported from the Cognac runtime (2026-12-15)
+
+Code of the Cognac runtime (the Cognac project's other fork of larp, GPL-3.0-or-later) put into this tree, each with
+its own comments. All of it is off unless asked for, except where the table says otherwise.
+
+| File | Change | Reason |
+|---|---|---|
+| `crates/larp-gpu/src/frametimes.rs` | new, after the Cognac runtime's file of that name | `logs\frames.csv`, one line per present (`COGNAC_FRAME_TIMES` / `LARP_FRAME_TIMES` names the file; off unless it does): the same 21 columns in the same order, read by the same tools. Figures come from VODKA's own per-frame statistics (the hitch counters of `host.rs`); `layer_big_kb`, `title_commit_kb` and `title_heap_kb` have no counterpart here and stay empty |
+| `crates/larp-gpu/src/host.rs`, `draw.rs`, `pipeline.rs`, `pipeline/make.rs`, `watch.rs`, `hostmem.rs`, `lib.rs`; `apps/larp/src/hooks.rs` | the counters those lines need, each a relaxed addition | the waits for a pipeline are timed where the hitch line already timed its longest ones, so that line's `pso_wait_ms` now has the short waits too |
+| `crates/larp-gpu/src/pipeline/manifest.rs` | `LARP_FRAME_TIMES` is a knob of the run | it does not reach a pipeline's description: the warm manifest is kept |
+| `apps/larp/src/cognac.rs` | `FRAME_TIMES` taken out of `UNREAD` | it has a reader now |
+
 ## Building
 
 `rust-toolchain.toml` pins Rust 1.98.1 (x86_64-pc-windows-msvc). With Visual Studio Build Tools (C++ x64) and the

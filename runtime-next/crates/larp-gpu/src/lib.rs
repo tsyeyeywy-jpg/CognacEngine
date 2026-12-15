@@ -86,6 +86,8 @@ mod drivercache;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
+/// Cognac Next: one line per presented frame in a file (`LARP_FRAME_TIMES`).
+mod frametimes;
 pub mod hdr;
 mod finals;
 pub mod cardzones;
@@ -152,6 +154,7 @@ pub use host::{
     on_every_report, on_failure, on_frame_thread, on_report, on_window_gone, on_window_input,
     require_gameplay_device, set_frame_threads, window_input,
 };
+pub use frametimes::title_sleeps;
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call

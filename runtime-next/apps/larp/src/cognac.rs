@@ -44,7 +44,7 @@ const OWN: &str = "LARP_";
 /// the launcher's feature table and the archived runs) that VODKA v0.7.4 has
 /// no reader for, checked name by name against this tree: they are not made
 /// into `LARP_*` variables.
-const UNREAD: [&str; 29] = [
+const UNREAD: [&str; 28] = [
     "AGILITY",
     "ANISOTROPY",
     "BARRIER_DEDUP",
@@ -54,7 +54,6 @@ const UNREAD: [&str; 29] = [
     "EVEN_PACING",
     "FAULT_SITES",
     "FG_BACKEND",
-    "FRAME_TIMES",
     "GAME_CLOCK",
     "HOST_NAME",
     "INPUT_LIVE",
@@ -451,12 +450,12 @@ mod tests {
                 ("COGNAC_PROMPTS", "auto"),
                 ("COGNAC_CONTROLS", "mnk"),
                 ("COGNAC_MFG_UNLOCKER", "0"),
+                ("COGNAC_FRAME_TIMES", r"D:\next\logs\frames.csv"),
                 // No reader in VODKA v0.7.4.
                 ("COGNAC_ANISOTROPY", "16x"),
                 ("COGNAC_CITY_DETAIL", "1"),
                 ("COGNAC_CITY_FPS", "ab"),
                 ("COGNAC_CITY_NATIVE_MATH", "1"),
-                ("COGNAC_FRAME_TIMES", r"D:\next\logs\frames.csv"),
                 ("COGNAC_KEEP_DRAWN_PIPELINES", "1"),
                 ("COGNAC_KEEP_DRAWN_SIBLINGS", "1"),
                 ("COGNAC_KEEP_WORLD_LOAD", "1"),
@@ -479,6 +478,7 @@ mod tests {
                 ("LARP_DS_TRIGGERS", "1".to_owned()),
                 ("LARP_FRAME_GENERATION", "off".to_owned()),
                 ("LARP_FRAME_RATE", "120".to_owned()),
+                ("LARP_FRAME_TIMES", r"D:\next\logs\frames.csv".to_owned()),
                 ("LARP_FSR_PATH", r"D:\next\bin\fsr".to_owned()),
                 ("LARP_KEPT_MIPS_MB", "2560".to_owned()),
                 ("LARP_PROMPTS", "auto".to_owned()),
@@ -497,7 +497,6 @@ mod tests {
                 "COGNAC_CITY_DETAIL",
                 "COGNAC_CITY_FPS",
                 "COGNAC_CITY_NATIVE_MATH",
-                "COGNAC_FRAME_TIMES",
                 "COGNAC_KEEP_DRAWN_PIPELINES",
                 "COGNAC_KEEP_DRAWN_SIBLINGS",
                 "COGNAC_KEEP_WORLD_LOAD",

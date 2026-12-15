@@ -371,13 +371,13 @@ class Prepare(Case):
         self.assertFalse(offered[b["id"]]["ready"])
         self.assertIn("frame times", str(offered[b["id"]]["why"]))
 
-    def test_the_shipped_next_script_still_keeps_no_frame_times(self):
-        """When Cognac Next learns to save frames.csv this test says so: the comparison then takes it by itself."""
+    def test_the_shipped_next_script_keeps_frame_times(self):
+        """Cognac Next saves frames.csv as the stable runtime does: the comparison takes it for a side."""
         path = os.path.join(REPO, "runtime-next", "package", "bin", "launch.ps1")
         if not os.path.isfile(path):
             self.skipTest("no runtime-next in this checkout")
         with open(path, encoding="utf-8-sig") as f:
-            self.assertNotIn("frames.csv", f.read())
+            self.assertIn("frames.csv", f.read())
 
     def test_two_profiles_differ_in_the_profile_and_its_own_switches_only(self):
         a = self.package("one")

@@ -209,6 +209,23 @@ class Reading(unittest.TestCase):
         self.assertEqual(other.schema, "frames-21 (other columns)")
         self.assertEqual((len(loaded.rows), len(other.rows)), (3, 3))
 
+    def test_the_file_of_cognac_next_leaves_figures_it_does_not_have_empty(self):
+        absent = ("layer_big_kb", "title_commit_kb", "title_heap_kb")
+        rows = frames([50_000, 120_000, 50_000])
+        for row in rows:
+            row.update({name: "" for name in absent}, pc_made_kb=64)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_csv(Path(tmp), rows)
+            loaded = af.load_rows(path)
+            listed = af.read_frames(path)
+        self.assertEqual(loaded.schema, af.SCHEMA_NAME)
+        self.assertEqual((len(loaded.rows), dict(loaded.excluded)), (3, {"no interval (first present)": 1}))
+        for frame in listed:
+            self.assertFalse(set(absent) & set(frame.extra))         # no value, not a zero
+            self.assertEqual(frame.extra["pc_made_kb"], 64.0)
+            self.assertEqual(frame.extra["guard_faults"], 0.0)       # a zero that was written stays one
+        self.assertAlmostEqual(af.analyse(listed, 3000, 60.0)["fps"], 3 * 1000.0 / 220.0)
+
     def test_a_clock_that_goes_back_is_left_out(self):
         rows = frames([50_000] * 4)
         rows[3]["t_us"] = 10

@@ -3033,7 +3033,8 @@ impl PrepPath {
 /// Direct draws, mesh dispatches and dispatches counted as dropped since
 /// the last call. The stage counters also observe indirect execution.
 pub(crate) fn take_dropped() -> u64 {
-    let dropped = DROPPED.swap(0, Ordering::Relaxed);
+    let all = DROPPED.load(Ordering::Relaxed);
+    let dropped = all.saturating_sub(DROPPED_TAKEN.swap(all, Ordering::Relaxed));
     #[cfg(feature = "diagnostics")]
     {
         let direct = PrepPath::Direct.take(&DRAW_COUNTERS);
@@ -3053,6 +3054,12 @@ pub(crate) fn take_dropped() -> u64 {
 
 /// Draws and dispatches dropped since the last [`take_dropped`].
 pub(crate) fn dropped_now() -> u64 {
+    DROPPED.load(Ordering::Relaxed).saturating_sub(DROPPED_TAKEN.load(Ordering::Relaxed))
+}
+
+/// Draws and dispatches dropped since the start (the frame-times file,
+/// `crate::frametimes`).
+pub(crate) fn dropped_total() -> u64 {
     DROPPED.load(Ordering::Relaxed)
 }
 
@@ -3603,7 +3610,10 @@ fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     let k = joined.partition_point(|r| r.1 <= start);
     joined.get(k).is_some_and(|r| r.0 < end)
 }
+/// Draws and dispatches dropped since the start, and how many of them
+/// [`take_dropped`] has given out.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+static DROPPED_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// Marks the last traced draw as not run on the host.
 #[cfg(feature = "diagnostics")]
@@ -5347,6 +5357,7 @@ impl State {
             self.host_pipeline = p.pso.as_raw() as usize;
             if self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
+                crate::frametimes::bound(self.host_pipeline);
             }
             // The title may release the pipeline before it submits the list.
             self.keep_unk(list, self.host_pipeline, p.pso_unk.as_ref());

@@ -289,6 +289,8 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
+    // The frame-times file's `title_wait_us` (`None`, so no clock, without it).
+    let _slept = larp_gpu::title_sleeps();
     // One sample across wakes and retries, excluding spins and the original call.
     #[cfg(feature = "diagnostics")]
     let finish_wait = larp_gpu::fence::waits::start_title();

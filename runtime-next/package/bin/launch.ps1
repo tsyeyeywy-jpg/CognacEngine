@@ -15,8 +15,9 @@
 #     Cognac.exe that the stable runtime's launcher made applies to this program too.
 #   - cache\, data\ and logs\ are this package's own: a cache or data folder made by another runtime is refused.
 # -Set NAME=VALUE[,NAME=VALUE...]: switches for this start only, set after user.env and user.ps1 (so they win), never
-# written anywhere. -Label NAME: when the game ends, logs\play.log is copied to logs\runs\<start time>_<NAME>\ with
-# run.txt (the exe's SHA-256, the switches set here, start and end).
+# written anywhere. -Label NAME: when the game ends, logs\play.log, logs\frames.csv (one line per frame), the settings
+# and the title's options are copied to logs\runs\<start time>_<NAME>\ with run.txt (the exe's SHA-256, the switches
+# set here, start and end).
 # -SafeMode (or COGNAC_SAFE_MODE=1 from -Set): the experimental features (Frame Warp, Neural Rendering) are off for
 # this start only, whatever cognac-settings.json, user.env, user.ps1 or -Set say; the program refuses them as well.
 param(
@@ -153,6 +154,9 @@ try {
     throw "Cannot lock this Cognac Next installation. Close its running game or preparation ($lockPath)."
 }
 $log = Join-Path $logs $(if ($WarmCache) { 'prewarm.log' } else { 'play.log' })
+# One line per presented frame, as the stable package asks for it (user.env with COGNAC_FRAME_TIMES= takes it away).
+$framesFile = Join-Path $logs 'frames.csv'
+$env:COGNAC_FRAME_TIMES = $framesFile
 Set-Location -LiteralPath $here
 
 try {
@@ -433,6 +437,8 @@ try {
         if ($prepareMode -notin 'fast', 'balanced', 'full') { $prepareMode = 'full' }
         if (Test-Path -LiteralPath 'env:COGNAC_PREPARE_MODE') { Remove-Item -LiteralPath 'env:COGNAC_PREPARE_MODE' }
         $env:RUST_LOG = 'info'
+        # No frame is shown: the last session's frames.csv stays as it is.
+        Remove-Item -LiteralPath 'env:COGNAC_FRAME_TIMES' -ErrorAction SilentlyContinue
         $args_ = @('prepare-shaders', "`"$gameDir`"", '--prepare-mode', $prepareMode)
     } else {
         $args_ = @('run', "`"$title`"", '--execute')
@@ -496,6 +502,10 @@ try {
         New-Item -ItemType Directory -Force $runDir | Out-Null
         Copy-Item -LiteralPath $log -Destination $runDir
         if (-not $WarmCache -and (Test-Path -LiteralPath $settingsFile)) { Copy-Item -LiteralPath $settingsFile -Destination $runDir }
+        if ($CognacMode) { Copy-Item -LiteralPath $configFile -Destination $runDir }
+        if (-not $WarmCache -and (Test-Path -LiteralPath $framesFile) -and (Get-Item -LiteralPath $framesFile).LastWriteTime -ge $started) {
+            Copy-Item -LiteralPath $framesFile -Destination $runDir
+        }
         $digest = [Security.Cryptography.SHA256]::Create()
         try {
             $stream = [IO.File]::OpenRead($cognacExe)
