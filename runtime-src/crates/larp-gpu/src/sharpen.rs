@@ -1,9 +1,10 @@
 //! Sharpening of the upscaled picture, one strength for whichever upscaler
 //! answers the title's (the layer's settings, [`ask`]): FSR sharpens with
 //! its own RCAS, given the strength in its dispatch (`crate::fsr`); DLSS
-//! has no sharpening of its own, so an NVIDIA Image Scaling pass of ours in
-//! its sharpen-only mode runs on DLSS's output, in the title's list where
-//! the dispatch stands. With the title's own upscaler nothing is sharpened.
+//! has no sharpening of its own, so a pass of ours runs on DLSS's output,
+//! in the title's list where the dispatch stands: NVIDIA Image Scaling in
+//! its sharpen-only mode, or AMD's RCAS ([`ask_sharpener`]). With the
+//! title's own upscaler nothing is sharpened.
 //!
 //! The title sharpens neither: its FidelityFX dispatch asks for none (the
 //! FSR object's sharpness, 0 from its constructor), and its own sharpening
@@ -47,10 +48,29 @@
 //! Not known: where the title's unexposed values lie against the scale
 //! NIS's linear mode is tuned for (1.0 is 80 nits, 12.5 is 1000); its edge
 //! threshold and its luminance ramp are absolute, its correction relative.
+//! In a dark scene most of the picture is under that threshold and is not
+//! sharpened at all (4 to 8 % of a model picture at 0.02 is, 80 % at 0.5).
 //!
-//! A failure (the compiler, the host's objects, a format the host cannot
-//! sample or store) is said once and gives the pass up for the run: the
-//! picture stays as DLSS made it.
+//! # RCAS (`sharpen/rcas.hlsl`)
+//!
+//! The second filter has no such threshold: the same picture k times as
+//! bright comes out k times as bright, sharpened the same (adapted from
+//! VODKA v0.7.4, which replaced NIS with it; the shader's comment says what
+//! is ours). It takes the pass as NIS does: the same two views, root
+//! signature and constants, no texture or copy of its own. It is milder: on a
+//! model picture as soft as an upscaler's it raises the finest detail 1.2,
+//! 1.7 and 2.3 times at 0.4, 0.8 and 1, at every exposure; NIS at 0.4 does
+//! 1.7 times at an exposure of 0.02, 2.2 and 2.3 at 0.1 and 0.5 and 1.4 at 2.
+//! So RCAS at 1 is about NIS at 0.4 in a mid-bright scene.
+//!
+//! The plan for the choice (`upscaler_sharpener`, NIS by default): the owner
+//! compares the two in game on one spot, in the dark and by day, at strengths
+//! that match. RCAS becomes the default if it is at least as sharp without
+//! more shimmer; if not, it goes and NIS stays alone.
+//!
+//! A failure (the host's objects, a format the host cannot sample or store)
+//! is said once and gives the pass up for the run: the picture stays as DLSS
+//! made it. One of a filter's own (the compiler) gives that filter up alone.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -77,14 +97,106 @@ pub fn strength() -> f32 {
     f32::from_bits(ASKED.load(Relaxed))
 }
 
-// The alternate filter occupies the existing post-DLSS pass. No extra
+/// The sharpeners asked for by number ([`ask_sharpener`]; the settings'
+/// `upscaler_sharpener`).
+pub const NIS: u32 = 0;
+pub const RCAS: u32 = 1;
+
+static SHARPENER: AtomicU32 = AtomicU32::new(NIS);
+
+/// Asks for the filter of DLSS's picture, [`NIS`] or [`RCAS`] (any other
+/// number is NIS); taken at the next dispatch.
+pub fn ask_sharpener(which: u32) {
+    SHARPENER.store(if which == RCAS { RCAS } else { NIS }, Relaxed);
+}
+
+/// A filter that can take the pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Filter {
+    /// NVIDIA Image Scaling, sharpening alone.
+    Nis,
+    /// AMD FidelityFX RCAS.
+    Rcas,
+    /// The city profile's own, linear HDR only (`COGNAC_CITY_DETAIL=1`).
+    CityDetail,
+}
+
+// The alternate filters occupy the existing post-DLSS pass. No extra
 // texture, queue submission or copy. Keep SDR and stock profiles on NIS.
 const CITY_DETAIL: &str = include_str!("city_detail.hlsl");
-const CITY_BLOCK: u32 = 16;
+const RCAS_SHADER: &str = include_str!("sharpen/rcas.hlsl");
 
-fn city_detail(hdr: bool) -> bool {
+fn city_detail_on() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    hdr && *ENABLED.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL"))
+    *ENABLED.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL"))
+}
+
+/// The filter that runs where `asked` is asked for ([`ask_sharpener`]):
+/// `city` (`COGNAC_CITY_DETAIL=1`) puts the city's in its place in linear HDR
+/// (`hdr`), whichever it is.
+fn filter_for(asked: u32, hdr: bool, city: bool) -> Filter {
+    match asked {
+        _ if hdr && city => Filter::CityDetail,
+        RCAS => Filter::Rcas,
+        _ => Filter::Nis,
+    }
+}
+
+/// The filter that runs now on DLSS's picture, in linear HDR (`hdr`) or not.
+fn filter(hdr: bool) -> Filter {
+    filter_for(SHARPENER.load(Relaxed), hdr, city_detail_on())
+}
+
+impl Filter {
+    /// Its name, in the log and the menu.
+    fn name(self) -> &'static str {
+        match self {
+            Filter::Nis => "NVIDIA Image Scaling",
+            Filter::Rcas => "AMD RCAS",
+            Filter::CityDetail => "Cognac City Detail",
+        }
+    }
+
+    /// The side of the pixels a group of it takes.
+    fn block(self) -> u32 {
+        match self {
+            Filter::Nis => BLOCK,
+            Filter::Rcas => 8,
+            Filter::CityDetail => 16,
+        }
+    }
+
+    /// What its card time goes under (`crate::cardzones`).
+    fn card_name(self) -> &'static str {
+        match self {
+            Filter::Nis => "layer: NIS sharpening of DLSS's picture",
+            Filter::Rcas => "layer: RCAS sharpening of DLSS's picture",
+            Filter::CityDetail => "layer: Cognac City Detail",
+        }
+    }
+
+    /// Where [`Pass::pipelines`] has its pipeline of the linear HDR mode
+    /// (`hdr`) or the SDR one.
+    fn index(self, hdr: bool) -> usize {
+        self as usize * 2 + usize::from(hdr)
+    }
+
+    /// Why it was given up for the run, if it was.
+    fn given_up(self) -> Option<&'static str> {
+        FILTER_GIVEN_UP[self as usize].get().map(String::as_str)
+    }
+}
+
+const FILTERS: usize = 3;
+
+/// The end of the line that names the filter that runs: that it runs in
+/// place of the one chosen. Nothing with none chosen, where the line is what
+/// it was before there was a choice.
+fn stands_in(filter: Filter, asked: u32) -> &'static str {
+    match (filter, asked) {
+        (Filter::CityDetail, RCAS) => " in place of AMD RCAS, which upscaler_sharpener asks for (COGNAC_CITY_DETAIL=1)",
+        _ => "",
+    }
 }
 
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");
@@ -103,8 +215,10 @@ const VIEWS: u32 = 64;
 /// The first subresource, as a barrier's range.
 const FIRST: [u32; 6] = [0; 6];
 
-/// Why the pass was given up for the run.
+/// Why the pass was given up for the run, and why a filter alone was (by
+/// [`Filter`]).
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
+static FILTER_GIVEN_UP: [OnceLock<String>; FILTERS] = [const { OnceLock::new() }; FILTERS];
 /// The frame of the last DLSS evaluation ([`evaluated`]; 0: none yet) and
 /// whether it was HDR.
 static LAST_DLSS: AtomicU64 = AtomicU64::new(0);
@@ -120,8 +234,16 @@ fn give_up(why: String) {
     }
 }
 
+/// `filter` cannot run: given up for the run, the other ones not.
+fn give_up_filter(filter: Filter, why: String) {
+    if FILTER_GIVEN_UP[filter as usize].set(why.clone()).is_ok() {
+        tracing::warn!("sharpening: {} given up for the run; DLSS's picture is not sharpened by it: {why}", filter.name());
+    }
+}
+
 /// `NISConfig` (`NIS_Config.h`), the shader's constants in their order
-/// (read by the shader alone, from the bytes).
+/// (read by the shader alone, from the bytes). The other filters read two
+/// of them: the output's size and the strength (`reserved`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
@@ -197,11 +319,14 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
     }
 }
 
-/// The shader's source: NIS's options ahead of its main file, its header
-/// in the place the main file includes it.
-fn source(hdr: bool) -> String {
-    if city_detail(hdr) {
-        return CITY_DETAIL.to_owned();
+/// The shader's source of `filter`: NIS's options ahead of its main file,
+/// its header in the place the main file includes it; RCAS's mode ahead of
+/// its file.
+fn source(filter: Filter, hdr: bool) -> String {
+    match filter {
+        Filter::Nis => {}
+        Filter::Rcas => return format!("#define SHARPEN_HDR {}\n{RCAS_SHADER}", u8::from(hdr)),
+        Filter::CityDetail => return CITY_DETAIL.to_owned(),
     }
     let options = format!(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {BLOCK}\n\
@@ -213,8 +338,9 @@ fn source(hdr: bool) -> String {
 }
 
 /// What the pass records with: the heap of its views, the root signature,
-/// a pipeline for each mode (SDR, linear HDR; made at its first pass, None
-/// if it could not be), and our texture.
+/// a pipeline for each filter and mode (SDR, linear HDR; made at its first
+/// pass, None if it could not be), and our texture, with what was last said
+/// of the pass.
 struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -222,8 +348,55 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2],
-    copy: Mutex<Option<ID3D12Resource>>,
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2 * FILTERS],
+    copy: Mutex<Ours>,
+}
+
+/// Our texture, and what the log was last told runs on it.
+#[derive(Default)]
+struct Ours {
+    texture: Option<ID3D12Resource>,
+    said: Option<Said>,
+}
+
+/// What the log's line names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Said {
+    filter: Filter,
+    asked: u32,
+    hdr: bool,
+    size: (u64, u32),
+    format: i32,
+    /// The strength, as an `f32`'s bits.
+    strength: u32,
+}
+
+impl Said {
+    /// Whether the log is told, `last` the last it was: the first pass, and a
+    /// change of the filter, the mode, the size or the format. One of the
+    /// strength too while another filter than the first is asked for: the two
+    /// are compared in the game at strengths that match, and the settings
+    /// menu's changes are in no other line. With NIS a change of the strength
+    /// says nothing, as ever.
+    fn is_news(&self, last: Option<Said>) -> bool {
+        last.is_none_or(|last| {
+            let strength = if self.asked == NIS { last.strength } else { self.strength };
+            last != Said { strength, ..*self }
+        })
+    }
+
+    /// The line: which filter runs on DLSS's picture, and how.
+    fn say(&self) {
+        tracing::info!(
+            size = format_args!("{}x{}", self.size.0, self.size.1),
+            format = self.format,
+            mode = if self.hdr { "linear HDR" } else { "SDR" },
+            strength = f32::from_bits(self.strength),
+            filter = self.filter.name(),
+            "sharpening: post-DLSS filter{}",
+            stands_in(self.filter, self.asked)
+        );
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -304,25 +477,26 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
-                pipelines: [OnceLock::new(), OnceLock::new()],
-                copy: Mutex::new(None),
+                pipelines: [const { OnceLock::new() }; 2 * FILTERS],
+                copy: Mutex::new(Ours::default()),
             })
         }
     }
 
-    /// The pipeline of the linear HDR mode (`hdr`) or the SDR one.
-    fn pipeline(&self, device: &ID3D12Device, hdr: bool) -> Option<&ID3D12PipelineState> {
-        self.pipelines[usize::from(hdr)]
+    /// The pipeline of `filter` in the linear HDR mode (`hdr`) or the SDR
+    /// one.
+    fn pipeline(&self, device: &ID3D12Device, filter: Filter, hdr: bool) -> Option<&ID3D12PipelineState> {
+        self.pipelines[filter.index(hdr)]
             .get_or_init(|| {
-                let made = self.make(device, hdr);
-                made.map_err(|e| give_up(format!("its pipeline, HDR {hdr} ({e})"))).ok()
+                let made = self.make(device, filter, hdr);
+                made.map_err(|e| give_up_filter(filter, format!("its pipeline, HDR {hdr} ({e})"))).ok()
             })
             .as_ref()
     }
 
-    fn make(&self, device: &ID3D12Device, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, filter: Filter, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let code = crate::host::compile(&source(hdr), s!("main"), s!("cs_5_1"))?;
+        let code = crate::host::compile(&source(filter, hdr), s!("main"), s!("cs_5_1"))?;
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -337,16 +511,31 @@ impl Pass {
     /// Our texture for DLSS to write in the output's place, of `desc` (the
     /// output's, at the upscaled size): the one there is if it has that
     /// size and format, else a new one in the common layout, with unordered
-    /// access.
-    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, hdr: bool) -> Option<ID3D12Resource> {
-        let mut copy = self.copy.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = copy.as_ref() {
+    /// access. `now` is what runs on it, for the log ([`Said::is_news`]).
+    fn copy(&self, device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC, now: Said) -> Option<ID3D12Resource> {
+        let mut ours = self.copy.lock().unwrap_or_else(|e| e.into_inner());
+        let there = ours.texture.as_ref().filter(|c| {
             // SAFETY: a live resource.
             let d = unsafe { c.GetDesc() };
-            if (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format) {
-                return Some(c.clone());
+            (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format)
+        });
+        let texture = match there {
+            Some(c) => c.clone(),
+            None => {
+                let made = Self::texture(device, desc)?;
+                ours.texture = Some(made.clone());
+                made
             }
+        };
+        if now.is_news(ours.said) {
+            ours.said = Some(now);
+            now.say();
         }
+        Some(texture)
+    }
+
+    /// A new texture of `desc`'s size and format for [`Pass::copy`].
+    fn texture(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<ID3D12Resource> {
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 {
             give_up(format!("the output is no plain 2D texture ({desc:?})"));
             return None;
@@ -390,16 +579,61 @@ impl Pass {
         crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &made);
         crate::residency::set_resource(device, &made, crate::residency::Priority::Critical);
         MADE.fetch_add(1, Relaxed);
-        tracing::info!(
-            size = format_args!("{}x{}", desc.Width, desc.Height),
-            format = desc.Format.0,
-            mode = if hdr { "linear HDR" } else { "SDR" },
-            strength = strength(),
-            filter = if city_detail(hdr) { "Cognac City Detail" } else { "NVIDIA Image Scaling" },
-            "sharpening: post-DLSS filter"
-        );
-        *copy = Some(made.clone());
         Some(made)
+    }
+
+    /// Records the pass into `list`: `pipeline` reads `from` and writes as
+    /// much of `to` (both of `format`) as `constants` say the picture is, in
+    /// groups of `block` by `block` pixels, through views in the two slots
+    /// of our heap at `slot`.
+    ///
+    /// # Safety
+    /// An open list of the pass's device; `from` readable by its shaders and
+    /// `to` in the unordered access state where the list stands, both alive
+    /// until it has run; no list still to run uses the two slots.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record(
+        &self,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+        [from, to]: [&ID3D12Resource; 2],
+        format: DXGI_FORMAT,
+        slot: u32,
+        constants: &Config,
+        block: u32,
+    ) {
+        let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.cpu + ((slot + at) * self.step) as usize };
+        let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
+            },
+        };
+        let write = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
+        };
+        let [_, _, width, height] = constants.output_viewport;
+        // SAFETY: the caller's list and textures; slots of our heap; our
+        // heap, root signature and pipeline, live as long as the pass;
+        // constants of the root signature's count.
+        unsafe {
+            device.CreateShaderResourceView(from, Some(&read), cpu(0));
+            device.CreateUnorderedAccessView(to, None::<&ID3D12Resource>, Some(&write), cpu(1));
+            list.SetDescriptorHeaps(&[Some(self.views.clone())]);
+            list.SetComputeRootSignature(&self.root);
+            list.SetPipelineState(pipeline);
+            list.SetComputeRoot32BitConstants(0, CONSTANTS, std::ptr::from_ref(constants).cast(), 0);
+            list.SetComputeRootDescriptorTable(
+                1,
+                D3D12_GPU_DESCRIPTOR_HANDLE { ptr: self.gpu + u64::from(slot * self.step) },
+            );
+            list.Dispatch(width.div_ceil(block), height.div_ceil(block), 1);
+        }
     }
 }
 
@@ -426,7 +660,7 @@ fn fits(upscale: [u32; 2], output: &D3D12_RESOURCE_DESC) -> bool {
 /// A DLSS evaluation readied for the pass behind it ([`ahead`]): our
 /// texture, which DLSS writes in the title's output's place, and all the
 /// pass needs, found before the evaluation: once DLSS has written our
-/// texture, nothing stands between it and NIS's writing the output.
+/// texture, nothing stands between it and the filter's writing the output.
 pub(crate) struct Ahead {
     texture: ID3D12Resource,
     /// The host texture of the title's output.
@@ -434,6 +668,9 @@ pub(crate) struct Ahead {
     host: &'static crate::host::Host,
     pass: &'static Pass,
     pipeline: &'static ID3D12PipelineState,
+    /// The filter `pipeline` is of: one asked for since is the next
+    /// dispatch's.
+    filter: Filter,
     desc: D3D12_RESOURCE_DESC,
     strength: f32,
     hdr: bool,
@@ -451,16 +688,16 @@ impl Ahead {
 /// output), in linear HDR (`hdr`, the context's FFX_HDR) or not: where a
 /// strength is asked and the pass can run, our texture for DLSS to write
 /// in the output's place, taken to the unordered access layout, kept by
-/// the list. NIS then writes the output from it ([`after`]). None: DLSS
-/// writes the output, and nothing is sharpened.
+/// the list. The filter then writes the output from it ([`after`]). None:
+/// DLSS writes the output, and nothing is sharpened.
 ///
 /// DLSS writes `upscale` (the dispatch's upscale size) from the output's
 /// origin, which may be less than the output: our texture is that size, so
-/// NIS reads only what DLSS wrote and writes that much of the output, and,
-/// in whole blocks of 32 by 32, as much past it up to the next multiple of
-/// 32 (the picture's edge, sampled clamped, sharpened); the rest of the
-/// output keeps what it had, as with DLSS alone. (Before, the whole output
-/// was copied and sharpened.)
+/// the filter reads only what DLSS wrote and writes that much of the output,
+/// and, NIS in whole blocks of 32 by 32, as much past it up to the next
+/// multiple of 32 (the picture's edge, sampled clamped, sharpened); the rest
+/// of the output keeps what it had, as with DLSS alone. (Before, the whole
+/// output was copied and sharpened.)
 pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u32; 2]) -> Option<Ahead> {
     let strength = strength();
     if strength <= 0.0 || GIVEN_UP.get().is_some() {
@@ -471,14 +708,24 @@ pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u
     let output = unsafe { ID3D12Resource::from_raw_borrowed(&output) }?;
     let host = crate::host::host()?;
     let pass = pass(&host.device)?;
-    let pipeline = pass.pipeline(&host.device, hdr)?;
+    let asked = SHARPENER.load(Relaxed);
+    let filter = filter_for(asked, hdr, city_detail_on());
+    let pipeline = pass.pipeline(&host.device, filter, hdr)?;
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     if !fits(upscale, &desc) {
         return None;
     }
     let desc = D3D12_RESOURCE_DESC { Width: u64::from(upscale[0]), Height: upscale[1], ..desc };
-    let texture = pass.copy(&host.device, &desc, hdr)?;
+    let now = Said {
+        filter,
+        asked,
+        hdr,
+        size: (desc.Width, desc.Height),
+        format: desc.Format.0,
+        strength: strength.to_bits(),
+    };
+    let texture = pass.copy(&host.device, &desc, now)?;
     // From the common layout it rests in, behind the previous pass's read.
     let to_write = crate::barriers::texture(
         &texture,
@@ -489,18 +736,18 @@ pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u
     );
     crate::barriers::record_textures(&list.list, &[to_write]);
     list.keep(&texture);
-    Some(Ahead { texture, output: output.clone(), host, pass, pipeline, desc, strength, hdr })
+    Some(Ahead { texture, output: output.clone(), host, pass, pipeline, filter, desc, strength, hdr })
 }
 
 /// Behind the DLSS evaluation [`ahead`] readied, into `list`: our texture
 /// back to the common layout, which holds the shader's read; where the
-/// evaluation `succeeded`, NIS reads it and writes the title's output (in
-/// the unordered access layout), and the title's state is set again by its
-/// next draw or dispatch.
+/// evaluation `succeeded`, the filter reads it and writes the title's output
+/// (in the unordered access layout), and the title's state is set again by
+/// its next draw or dispatch.
 pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahead, succeeded: bool) {
-    let Ahead { texture: copy, output, host, pass, pipeline, desc, strength, hdr } = ahead;
-    // Behind DLSS's writes, ahead of NIS's read (or the next evaluation's
-    // barrier, where it failed).
+    let Ahead { texture: copy, output, host, pass, pipeline, filter, desc, strength, hdr } = ahead;
+    // Behind DLSS's writes, ahead of the filter's read (or the next
+    // evaluation's barrier, where it failed).
     let to_read = crate::barriers::texture(
         &copy,
         FIRST,
@@ -513,45 +760,21 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
         return;
     }
     evaluated(hdr);
-    let (width, height) = (desc.Width as u32, desc.Height);
-    let constants = config(strength, width, height, hdr);
+    let constants = config(strength, desc.Width as u32, desc.Height, hdr);
     let slot = pass.next.fetch_add(1, Relaxed) % (VIEWS / 2) * 2;
-    let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
-    let read = D3D12_SHADER_RESOURCE_VIEW_DESC {
-        Format: desc.Format,
-        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-            Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, ..Default::default() },
-        },
-    };
-    let write = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-        Format: desc.Format,
-        ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
-    };
-    let city = city_detail(hdr);
-    let block = if city { CITY_BLOCK } else { BLOCK };
-    crate::cardzones::own(list, if city { "layer: Cognac City Detail" } else { "layer: NIS sharpening of DLSS's picture" });
+    crate::cardzones::own(list, filter.card_name());
     #[cfg(feature = "diagnostics")]
-    list.note_op(|| "Post-DLSS sharpening: DLSS's picture in our texture, sharpened into the output".to_owned());
-    let l = &list.list;
-    // SAFETY: an open list; slots of our heap; the output, live, and our
-    // texture, which the list keeps ([`ahead`]); our heap, root signature
-    // and pipeline, live as long as the process; constants of the root
-    // signature's count.
+    list.note_op(|| format!("Post-DLSS sharpening ({}): DLSS's picture in our texture, sharpened into the output", filter.name()));
+    // SAFETY: an open list; the output, live, in the unordered access layout
+    // the title hands it in, and our texture, which the list keeps
+    // ([`ahead`]), in the common layout; the ring's slots, whose lists of
+    // half a ring ago have run.
     unsafe {
-        host.device.CreateShaderResourceView(&copy, Some(&read), cpu(0));
-        crate::shows::wrote(cpu(0), Some(&copy), "as NIS's view of the upscaled picture DLSS wrote for it");
-        host.device.CreateUnorderedAccessView(&output, None::<&ID3D12Resource>, Some(&write), cpu(1));
-        crate::shows::wrote(cpu(1), Some(&output), "as NIS's view of the title's upscaled picture");
-        l.SetDescriptorHeaps(&[Some(pass.views.clone())]);
-        l.SetComputeRootSignature(&pass.root);
-        l.SetPipelineState(pipeline);
-        l.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
-        l.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
-        l.Dispatch(width.div_ceil(block), height.div_ceil(block), 1);
+        pass.record(&host.device, &list.list, pipeline, [&copy, &output], desc.Format, slot, &constants, filter.block());
     }
+    let cpu = |at: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + at) * pass.step) as usize };
+    crate::shows::wrote(cpu(0), Some(&copy), "as the sharpener's view of the upscaled picture DLSS wrote for it");
+    crate::shows::wrote(cpu(1), Some(&output), "as the sharpener's view of the title's upscaled picture");
     state.after_foreign(list);
     PASSES.fetch_add(1, Relaxed);
 }
@@ -565,27 +788,38 @@ pub(crate) fn evaluated(hdr: bool) {
 
 /// For the settings menu: which sharpener runs, or why none.
 pub fn status() -> String {
-    if strength() <= 0.0 {
-        return larp_core::i18n::text("status.sharpen_off").to_owned();
+    let hdr = HDR.load(Relaxed);
+    let filter = filter(hdr);
+    status_of(
+        strength(),
+        GIVEN_UP.get().map(String::as_str).or(filter.given_up()),
+        crate::dlss::upscaler(),
+        (LAST_DLSS.load(Relaxed) != 0).then_some(hdr),
+        filter,
+    )
+}
+
+/// [`status`] at strength `strength`, the pass or its filter `given_up`, with
+/// `upscaler` answering; `evaluated`: DLSS has made a picture, in linear HDR
+/// or not; `filter` runs on it.
+fn status_of(strength: f32, given_up: Option<&str>, upscaler: u32, evaluated: Option<bool>, filter: Filter) -> String {
+    use larp_core::i18n::{format, text};
+    if strength <= 0.0 {
+        return text("status.sharpen_off").to_owned();
     }
-    if let Some(why) = GIVEN_UP.get() {
-        return larp_core::i18n::format("status.sharpen_nis_failed", &[why]);
+    match (upscaler, given_up) {
+        (crate::dlss::DLSS, None) => {}
+        (crate::dlss::FSR, _) => return text("status.sharpen_fsr").to_owned(),
+        (crate::dlss::DLSS, Some(why)) => return format("status.sharpen_failed", &[&filter.name(), &why]),
+        _ => return text("status.sharpen_title_unsupported").to_owned(),
     }
-    match crate::dlss::upscaler() {
-        crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
-            if city_detail(HDR.load(Relaxed)) {
-                return "Cognac City Detail (HDR)".to_owned();
-            }
-            let mode = if HDR.load(Relaxed) {
-                larp_core::i18n::text("status.sharpen_mode_hdr")
-            } else {
-                "SDR"
-            };
-            larp_core::i18n::format("status.sharpen_nis_mode", &[&mode])
+    match evaluated {
+        None => format("status.sharpen_filter", &[&filter.name()]),
+        Some(true) if filter == Filter::CityDetail => format("status.sharpen_city", &[&filter.name()]),
+        Some(hdr) => {
+            let mode = if hdr { text("status.sharpen_mode_hdr") } else { "SDR" };
+            format("status.sharpen_filter_mode", &[&filter.name(), &mode])
         }
-        crate::dlss::DLSS => larp_core::i18n::text("status.sharpen_nis").to_owned(),
-        crate::dlss::FSR => larp_core::i18n::text("status.sharpen_fsr").to_owned(),
-        _ => larp_core::i18n::text("status.sharpen_title_unsupported").to_owned(),
     }
 }
 
@@ -606,8 +840,118 @@ pub(crate) fn report(frames: f64) {
 }
 
 #[cfg(test)]
+mod shader_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filter_asked_for_runs_unless_the_citys_takes_linear_hdr() {
+        for hdr in [false, true] {
+            assert_eq!(filter_for(NIS, hdr, false), Filter::Nis);
+            assert_eq!(filter_for(RCAS, hdr, false), Filter::Rcas);
+            // No other number is a filter's.
+            assert_eq!(filter_for(7, hdr, false), Filter::Nis);
+        }
+        for asked in [NIS, RCAS] {
+            assert_eq!(filter_for(asked, true, true), Filter::CityDetail);
+            assert_eq!(filter_for(asked, false, true), filter_for(asked, false, false));
+        }
+    }
+
+    /// The log's line says when the filter chosen is not the one that runs,
+    /// and with none chosen it is the line it was.
+    #[test]
+    fn the_line_says_that_the_citys_filter_takes_the_chosen_ones_place() {
+        assert_eq!(stands_in(Filter::Nis, NIS), "");
+        assert_eq!(stands_in(Filter::CityDetail, NIS), "");
+        assert_eq!(stands_in(Filter::Rcas, RCAS), "");
+        let said = stands_in(Filter::CityDetail, RCAS);
+        assert!(said.contains(Filter::Rcas.name()) && said.contains("COGNAC_CITY_DETAIL=1"), "{said}");
+    }
+
+    /// A switch of the filter is said, either way; the strength only while
+    /// another filter than the first is asked for.
+    #[test]
+    fn the_log_follows_what_runs_and_is_as_it_was_with_nis() {
+        let nis = Said {
+            filter: Filter::Nis,
+            asked: NIS,
+            hdr: true,
+            size: (2560, 1440),
+            format: DXGI_FORMAT_R16G16B16A16_FLOAT.0,
+            strength: 0.4f32.to_bits(),
+        };
+        let rcas = Said { filter: Filter::Rcas, asked: RCAS, ..nis };
+        for now in [nis, rcas] {
+            assert!(now.is_news(None));
+            assert!(!now.is_news(Some(now)));
+            for other in [
+                Said { hdr: false, ..now },
+                Said { size: (3840, 2160), ..now },
+                Said { format: DXGI_FORMAT_R11G11B10_FLOAT.0, ..now },
+            ] {
+                assert!(other.is_news(Some(now)) && now.is_news(Some(other)));
+            }
+        }
+        assert!(rcas.is_news(Some(nis)) && nis.is_news(Some(rcas)));
+        let stronger = |said: Said| Said { strength: 1f32.to_bits(), ..said };
+        assert!(!stronger(nis).is_news(Some(nis)));
+        assert!(stronger(rcas).is_news(Some(rcas)));
+        // The city's filter in RCAS's place: the choice itself is said.
+        let city = Said { filter: Filter::CityDetail, ..nis };
+        assert!(Said { asked: RCAS, ..city }.is_news(Some(city)));
+    }
+
+    /// The menu names the filter that runs, never another one.
+    #[test]
+    fn the_status_names_the_filter_that_runs() {
+        use crate::dlss::{DLSS, FSR, OWN};
+        let names = [Filter::Nis, Filter::Rcas, Filter::CityDetail].map(Filter::name);
+        for filter in [Filter::Nis, Filter::Rcas, Filter::CityDetail] {
+            for evaluated in [None, Some(true), Some(false)] {
+                for given_up in [None, Some("no compiler")] {
+                    let said = status_of(0.4, given_up, DLSS, evaluated, filter);
+                    let named: Vec<_> = names.iter().filter(|n| said.contains(**n)).collect();
+                    assert_eq!(named, [&filter.name()], "{said}");
+                    assert_eq!(said.contains("no compiler"), given_up.is_some(), "{said}");
+                }
+            }
+            // Nothing of it where it does not run: off, under FSR (which
+            // sharpens by itself), with the title's own upscaler.
+            for said in [
+                status_of(0.0, None, DLSS, Some(true), filter),
+                status_of(0.4, None, FSR, Some(true), filter),
+                status_of(0.4, None, OWN, Some(true), filter),
+            ] {
+                assert!(names.iter().all(|n| !said.contains(n)), "{said}");
+            }
+        }
+        // The city's says that it runs in place of the choice.
+        assert!(status_of(0.4, None, DLSS, Some(true), Filter::CityDetail).contains("COGNAC_CITY_DETAIL=1"));
+    }
+
+    #[test]
+    fn each_filter_and_mode_has_a_pipeline_of_its_own() {
+        let mut at: Vec<usize> = [Filter::Nis, Filter::Rcas, Filter::CityDetail]
+            .iter()
+            .flat_map(|f| [f.index(false), f.index(true)])
+            .collect();
+        at.sort_unstable();
+        assert_eq!(at, (0..2 * FILTERS).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn every_filter_compiles_in_both_modes_with_the_runtime_compiler() {
+        use windows::core::s;
+        for filter in [Filter::Nis, Filter::Rcas, Filter::CityDetail] {
+            for hdr in [false, true] {
+                crate::host::compile(&source(filter, hdr), s!("main"), s!("cs_5_1"))
+                    .unwrap_or_else(|e| panic!("{}, HDR {hdr}: {e}", filter.name()));
+            }
+        }
+    }
 
     #[test]
     fn city_detail_compiles_with_the_runtime_compiler() {

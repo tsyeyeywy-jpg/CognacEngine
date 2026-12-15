@@ -318,7 +318,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Sharpener | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // Also the switch's old numbers, which the documented variable
         // takes: 0 off, 1 on.
         Target::AntiLag2 => match text.trim() {
@@ -430,7 +430,7 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Sharpener | Target::Fov(_) => names(),
         Target::AntiLag2 => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -473,6 +473,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::Sharpener => larp_gpu::sharpen::ask_sharpener(value.unwrap_or(0.0) as u32),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => larp_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -545,7 +546,7 @@ fn ours_status(target: Target) -> String {
         Target::AntiLag2 => larp_gpu::antilag::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
-        Target::Sharpening => larp_gpu::sharpen::status(),
+        Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
@@ -1135,6 +1136,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Sharpener
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1196,6 +1198,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Sharpener
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1550,6 +1553,26 @@ mod tests {
     fn legacy_ui_size_only_uses_active_virtual_hud() {
         assert_eq!(legacy_ui_size(None), (3840, 2160));
         assert_eq!(legacy_ui_size(Some((5160, 2160))), (5160, 2160));
+    }
+
+    #[test]
+    fn the_dlss_sharpener_is_read_by_name_or_number_and_stays_the_layers_own() {
+        let s = SETTINGS.iter().find(|s| s.key == "upscaler_sharpener").expect("the option is there");
+        for (text, pick) in [("nis", Some(0)), ("RCAS", Some(1)), ("1", Some(1)), ("default", None)] {
+            assert_eq!(parse(s, text), Some(pick), "{text}");
+        }
+        assert_eq!(parse(s, "cas"), None);
+        // No variable sets it, and nothing of it goes into the title's block.
+        assert!(env(s).is_none());
+        let mut block = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        // SAFETY: our block, BLOCK_SIZE bytes, on this thread only.
+        unsafe { put(block.as_mut_ptr().cast::<u8>(), s.target, 1.0) };
+        assert!(block.iter().all(|&b| b == 0));
+        // At default in a new file, and its row is beside the strength's.
+        let file = file::File::parse(&file::default_text());
+        assert!(file.entries().any(|e| e.key == "upscaler_sharpener" && parse(s, e.value) == Some(None)));
+        let at = |key: &str| SETTINGS.iter().position(|s| s.key == key);
+        assert_eq!(at("upscaler_sharpener"), at("upscaler_sharpening").map(|i| i + 1));
     }
 
     /// The hold writes only when the title's value differs from what was

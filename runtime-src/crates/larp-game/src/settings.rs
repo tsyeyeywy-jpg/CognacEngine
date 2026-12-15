@@ -41,6 +41,9 @@ pub enum Target {
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
+    /// The filter that sharpens DLSS's picture (`larp_gpu::sharpen`): 0
+    /// NVIDIA Image Scaling, 1 AMD RCAS.
+    Sharpener,
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// HDR10 output (`larp_gpu::hdr`): 0 off, 1 on.
@@ -120,6 +123,7 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
+            Target::Sharpener => Some("nis"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -153,6 +157,7 @@ impl Target {
             | Target::AntiLag2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Sharpener
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -454,7 +459,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        about: "Sharpening of the upscaled picture: FSR's own under FSR, the filter of the row below under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -471,6 +476,18 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("COGNAC_SHARPENING"),
+    },
+    // NIS by default: RCAS was not seen in the game yet. The plan is at
+    // `larp_gpu::sharpen`'s module comment.
+    Setting {
+        key: "upscaler_sharpener",
+        page: Page::Picture,
+        label: "DLSS sharpener",
+        about: "What sharpens DLSS's picture, at the strength of the row above: NVIDIA Image Scaling (nis), which leaves most of a dark scene alone, or AMD's RCAS (rcas, not yet tried in game), which sharpens the same at every brightness. RCAS is milder: at a middling brightness its 1 is about nis at 0.4. FSR has its own. Switches at once.",
+        target: Target::Sharpener,
+        choices: &[c("nis", 0.0), c("rcas", 1.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "hud_placement",
@@ -951,6 +968,15 @@ mod picture_effect_tests {
             assert_eq!(target.layer_default(), Some("on"));
             assert!(!target.in_block());
         }
+    }
+
+    #[test]
+    fn the_dlss_sharpener_is_the_old_one_until_another_is_chosen_and_has_no_variable() {
+        let s = option("upscaler_sharpener");
+        assert_eq!((s.target, s.env, s.when), (Target::Sharpener, None, When::Now));
+        assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("nis", 0.0), ("rcas", 1.0)]);
+        assert_eq!(s.target.layer_default(), Some("nis"));
+        assert!(!s.target.in_block());
     }
 
     #[test]

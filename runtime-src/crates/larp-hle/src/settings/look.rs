@@ -120,7 +120,10 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
+            (
+                "look.section.upscaler",
+                &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener"],
+            ),
             (
                 "look.section.detail",
                 &["taa", "texture_detail", "anisotropy", "anisotropy_all", "texture_pace", "+graphics_preset"],
@@ -1818,6 +1821,21 @@ mod tests {
                 LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).any(|(_, keys)| keys.contains(&key)),
                 "{key} has no row"
             );
+        }
+    }
+
+    #[test]
+    fn the_upscaling_tab_has_the_dlss_rows_under_the_strength() {
+        let upscaling = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.upscaling").expect("upscaling tab");
+        let rows = upscaling.1.iter().find(|(title, _)| *title == "look.section.upscaler").map(|(_, keys)| *keys).expect("its section");
+        let strength = rows.iter().position(|k| *k == "upscaler_sharpening").expect("the strength's row");
+        for (i, key) in ["upscaler_sharpener"].into_iter().enumerate() {
+            assert_eq!(rows.get(strength + 1 + i), Some(&key));
+            assert!(larp_game::settings::SETTINGS.iter().any(|s| s.key == key), "{key} is no option");
+            for part in ["label", "about"] {
+                let key = format!("setting.{key}.{part}");
+                assert!(larp_core::i18n::lookup(&key).is_some(), "{key} has no text");
+            }
         }
     }
 
