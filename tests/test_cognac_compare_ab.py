@@ -226,6 +226,11 @@ class TwoRuntimes(unittest.TestCase):
         self.assertEqual(told(self.sides(set_a=fsr, set_b=fsr)), (["SHARPENING: a = 0.4, b = 1"], [], []))
         none = "COGNAC_SHARPENING=0"
         self.assertEqual(told(self.sides(set_a=none, set_b=none)), ([], [], []))
+        off = "COGNAC_UPSCALER=off"
+        self.assertEqual(told(self.sides(set_a=off, set_b=off)), ([], [self.NUMBERS], []))
+        # The Cognac runtime has no switch of the filter: one set there makes its session nobody else's.
+        stray = self.sides(set_a="COGNAC_SHARPENER=cas")
+        self.assertEqual((told(stray)[:2], len(ab.between_runtimes(stray))), (([], [self.NUMBERS]), 2))
 
     def test_the_filter_is_a_picture_setting_within_one_runtime(self):
         a, b = session(self.base, "x", 50.0, seconds=20), session(self.base, "y", 50.0, seconds=20)

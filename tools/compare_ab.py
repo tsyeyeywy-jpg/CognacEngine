@@ -149,6 +149,8 @@ def switches(run: Path) -> dict:
         found = {name: value for name, value in found.items() if name not in _not_read(run)}
         chosen = found.get(SHARPENER) or (_rows(run / NEXT_OPTIONS) or {}).get(SHARPENER_ROW) or "default"
         found[SHARPENER] = "rcas" if chosen.lower() == "default" else chosen.lower()
+    else:
+        found.pop(SHARPENER, None)      # no switch of the Cognac runtime's: set there, it does nothing
     return {name: value for name, value in found.items() if value}
 
 
@@ -246,7 +248,9 @@ def differences(sessions: list[dict]) -> tuple[list[str], list[str]]:
     names = sorted({name for s in sessions for name in s["switches"]})
     picture, other = [], []
     two = _two_runtimes(sessions)
-    alike = two and {_sharpened(s) for s in sessions} == ALIKE
+    sharpened = {_sharpened(s) for s in sessions}
+    # (With the title's own upscaler nothing is sharpened, whatever the number says.)
+    alike = two and sharpened == ALIKE or {name for name, _strength in sharpened} == {"off"}
     for name in names:
         # Only Cognac Next has the switch of the filter: it is compared among its own sessions (between_runtimes).
         own = [s for s in sessions if name in s["switches"]] if two and name == SHARPENER else sessions
