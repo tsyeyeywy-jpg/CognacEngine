@@ -9350,8 +9350,12 @@ impl Host {
         retire_unique_upload_buffers(
             drained.uploads.into_iter().filter_map(|upload| upload.buffer()),
         );
+        // Again, whatever each was made from: the record of a view placed
+        // where the same view was before its memory was released has the
+        // same words, and its slot still shows the released texture, which
+        // the end of the linger would make null.
         for handle in drained.mirrors {
-            crate::descriptor::mirror_now(handle);
+            crate::descriptor::remake(handle, crate::descriptor::host::By::Drain);
         }
     }
 
