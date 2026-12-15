@@ -18211,6 +18211,10 @@ impl Host {
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
             SHOWN_IN.store(0, Ordering::Release);
+            // Nor the one kept as borderless: the next has its frame.
+            if forget_borderless(&mut WINDOWED.lock().unwrap_or_else(|e| e.into_inner()), p.hwnd) {
+                BORDERLESS_AGAIN.store(true, Ordering::Relaxed);
+            }
             *presenter = None;
         }
         if presenter.is_none() {
@@ -18221,6 +18225,11 @@ impl Host {
                     return None;
                 }
             };
+            // (A start in a borderless window has asked for it already, and
+            // the second message finds it done.)
+            if BORDERLESS_AGAIN.swap(false, Ordering::Relaxed) {
+                set_borderless(true);
+            }
         }
         let p = presenter.as_mut()?;
         let picture = [width, height];
@@ -19692,6 +19701,18 @@ unsafe impl Send for Windowed {}
 
 static WINDOWED: Mutex<Option<Windowed>> = Mutex::new(None);
 
+/// The window destroyed under its swap chain was borderless: the one that
+/// takes its place is made so too.
+static BORDERLESS_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Drops from `kept` ([`WINDOWED`]) what it has of `gone`, a window that was
+/// destroyed; true if it was borderless. Left there, the window that takes its
+/// place was taken for the borderless one: the start's switch did nothing, and
+/// the picture stayed in a frame with its edge cut off.
+fn forget_borderless(kept: &mut Option<Windowed>, gone: HWND) -> bool {
+    kept.take_if(|w| w.hwnd == gone.0 as usize).is_some()
+}
+
 /// What decides whether a borderless window stays a pixel short of its
 /// monitor ([`Borderless::stays_short`]).
 #[derive(Clone, Copy)]
@@ -19815,7 +19836,7 @@ fn switch_borderless(hwnd: HWND) {
 mod alt_enter_tests {
     use std::sync::atomic::{AtomicU8, Ordering};
 
-    use super::{WINDOWED, WINDOWPLACEMENT, Windowed, report_key_switch};
+    use super::{HWND, WINDOWED, WINDOWPLACEMENT, Windowed, forget_borderless, report_key_switch};
 
     /// What the callback was last given: 0 nothing, 1 windowed, 2 borderless.
     static GIVEN: AtomicU8 = AtomicU8::new(0);
@@ -19830,6 +19851,20 @@ mod alt_enter_tests {
 
     fn a_window_before() -> Windowed {
         Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
+    }
+
+    #[test]
+    fn a_destroyed_window_is_not_kept_as_the_borderless_one() {
+        let window = |hwnd: usize| HWND(hwnd as *mut std::ffi::c_void);
+        // Another window than the one destroyed stays as it is.
+        let mut kept = Some(a_window_before());
+        assert!(!forget_borderless(&mut kept, window(2)));
+        assert!(kept.is_some());
+        // The one destroyed: the next window can be made borderless again.
+        assert!(forget_borderless(&mut kept, window(1)));
+        assert!(kept.is_none());
+        // It was framed: nothing to make again.
+        assert!(!forget_borderless(&mut kept, window(1)));
     }
 
     /// The callback gets the mode the window ended in: borderless after a
