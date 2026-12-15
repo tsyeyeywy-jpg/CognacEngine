@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::{GUID, HRESULT, Interface};
 
-use super::{GONE, HostPipeline, NAME, PLACES, SETS, Set, Since, TRAIL, Trail, reported};
+use super::{GONE, Held, HostPipeline, NAME, PLACES, SETS, Set, Since, TRAIL, Trail, counts_there, reported};
 use crate::host::HostList;
 use crate::host::pix_test_support::mock_host_list;
 
@@ -33,8 +33,8 @@ fn the_pipeline_being_set_is_named_while_the_call_runs() {
     let at = trail.take(11);
     let mut inside = String::new();
     trail.around(at, &set(0x1000, "[compute 00aa]", 0), || inside = said(&trail, 11));
-    let what = "compute 0x1000 [compute 00aa], list 7, frame 9633, used before, not released since, its memory is \
-                not there\n";
+    let what = "compute 0x1000 [compute 00aa], list 7, frame 9633, used before, not released since, its references \
+                unknown\n";
     assert!(inside.contains(&format!("  this thread (11) is inside SetPipelineState with {what}")), "{inside}");
     assert!(inside.starts_with("larp: pipelines at this exception, in frame 9634 "), "{inside}");
     assert!(inside.ends_with("  host pipelines the layer released in this run: 0\n"), "{inside}");
@@ -278,19 +278,42 @@ static SLOTS: Slots = Slots({
     slots
 });
 
-/// A list, pipeline state or root signature that counts its references. As a
-/// list it runs `on_set` inside `SetPipelineState`.
+/// A list, pipeline state or root signature that counts its references where
+/// the package's Direct3D does (`super::counter`). As a list it runs `on_set`
+/// inside `SetPipelineState`.
 #[repr(C)]
 struct Fake {
+    /// The object that counts: what stands for its table of functions, and
+    /// the references, those handed out in the upper half.
+    table: AtomicU64,
+    count: AtomicU64,
+    /// Where that one is, six words before the interface.
+    counter: AtomicU64,
+    between: [u64; 5],
+    /// The interface: pointers to a fake lead here.
     slots: &'static [*const (); LIST_SLOTS],
-    refs: AtomicU32,
     on_set: Box<dyn Fn(usize)>,
 }
+const INTERFACE: usize = offset_of!(Fake, slots);
+const TABLE: u64 = 0x7ff9_0001_6078;
+const ONE: u64 = 1 << 32;
 
 impl Fake {
     /// The object, with the one reference the caller gets.
     fn new(on_set: impl Fn(usize) + 'static) -> *mut c_void {
-        Box::into_raw(Box::new(Fake { slots: &SLOTS.0, refs: AtomicU32::new(1), on_set: Box::new(on_set) })).cast()
+        let made = Box::into_raw(Box::new(Fake {
+            table: AtomicU64::new(TABLE),
+            count: AtomicU64::new(ONE),
+            counter: AtomicU64::new(0),
+            between: [0; 5],
+            slots: &SLOTS.0,
+            on_set: Box::new(on_set),
+        }));
+        // SAFETY: made above.
+        unsafe {
+            (*made).counter.store(made as u64, Relaxed);
+            made.byte_add(INTERFACE).cast()
+        }
     }
 }
 
@@ -298,7 +321,7 @@ impl Fake {
 /// `this` is a live [`Fake`].
 unsafe fn fake<'a>(this: *mut c_void) -> &'a Fake {
     // SAFETY: the caller's.
-    unsafe { &*this.cast::<Fake>() }
+    unsafe { &*this.byte_sub(INTERFACE).cast::<Fake>() }
 }
 
 unsafe extern "system" fn query(this: *mut c_void, _iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
@@ -312,15 +335,15 @@ unsafe extern "system" fn query(this: *mut c_void, _iid: *const GUID, out: *mut 
 
 unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
     // SAFETY: called on a live fake.
-    unsafe { fake(this) }.refs.fetch_add(1, Relaxed) + 1
+    (unsafe { fake(this) }.count.fetch_add(ONE, Relaxed) >> 32) as u32 + 1
 }
 
 unsafe extern "system" fn release(this: *mut c_void) -> u32 {
     // SAFETY: called on a live fake, which the last reference frees.
     unsafe {
-        let left = fake(this).refs.fetch_sub(1, AcqRel) - 1;
+        let left = (fake(this).count.fetch_sub(ONE, AcqRel) >> 32) as u32 - 1;
         if left == 0 {
-            drop(Box::from_raw(this.cast::<Fake>()));
+            drop(Box::from_raw(this.byte_sub(INTERFACE).cast::<Fake>()));
         }
         left
     }
@@ -394,20 +417,47 @@ fn bind_notes_the_pipeline_before_the_driver_gets_it() {
     }
     let calls = std::mem::take(&mut *text.lock().unwrap());
     assert_eq!(calls.iter().map(|call| call.0).collect::<Vec<_>>(), [first_at, second_at, first_at]);
-    for ((at, text), (p, used)) in calls.iter().zip([
-        (&first, "used for the first time"),
-        (&second, "used for the first time"),
-        (&first, "used before"),
+    // (The list takes a reference of its own behind the first call.)
+    for ((at, text), (p, used, references)) in calls.iter().zip([
+        (&first, "used for the first time", 1),
+        (&second, "used for the first time", 1),
+        (&first, "used before", 2),
     ]) {
         let line = own_line(text, *at).unwrap_or_else(|| panic!("not noted before the call:\n{text}"));
         assert!(line.contains(" is inside SetPipelineState with "), "{line}");
         assert!(line.contains(&format!("{}, list {}, frame ", p.name, list.id())), "{line}");
-        assert!(line.contains(&format!(", {used}, not released since, its first words ")), "{line}");
+        let held = format!(", {used}, not released since, references {references} and Direct3D's own 0");
+        assert!(line.ends_with(&held), "{line}");
     }
     // The one the list had until then follows.
     assert!(own_line(&calls[1].1, first_at).is_some_and(|line| line.contains(" set before that ")), "{}", calls[1].1);
     let after = said(&TRAIL, crate::host::thread_id());
     assert!(own_line(&after, first_at).is_some_and(|line| line.contains(" set last ")), "{after}");
+}
+
+/// Nothing says where Direct3D counts references, so they are told only where
+/// a live pipeline has shown it, and of no memory that holds something else.
+#[test]
+fn references_are_told_only_where_they_are_known_to_be_counted() {
+    let (made, at) = pipeline("[compute 00000000000000f6]");
+    let held = |counts| Held { counts, pipeline: at }.to_string();
+    assert_eq!(counts_there(&made.pso), Some(TABLE));
+    assert_eq!(held(TABLE), "references 1 and Direct3D's own 0");
+    let more = [made.pso.clone(), made.pso.clone()];
+    assert_eq!(held(TABLE), "references 3 and Direct3D's own 0");
+    drop(more);
+    assert_eq!(held(0), "its references unknown");
+    // Given back, its first words become the heap's: no count of references.
+    // SAFETY: a live fake.
+    let object = unsafe { fake(made.pso.as_raw()) };
+    object.table.store(at as u64, Relaxed);
+    assert_eq!(held(TABLE), "its object is GONE");
+    object.table.store(TABLE, Relaxed);
+    assert_eq!(Held { counts: TABLE, pipeline: 0x1000 }.to_string(), "its object is GONE");
+    // Windows' own Direct3D: an object stands there too, and counts nothing.
+    let other = [TABLE, 0];
+    object.counter.store(other.as_ptr() as u64, Relaxed);
+    assert_eq!(counts_there(&made.pso), None);
 }
 
 /// However a host pipeline goes, and not only where the maker releases one.
@@ -450,7 +500,8 @@ fn a_fault_inside_the_call_is_reported_with_the_pipeline() {
     assert_eq!(code, Some(ENDED as i32), "{text}{}", String::from_utf8_lossy(&out.stdout));
     let own = text.lines().find(|line| line.contains(" is inside SetPipelineState with "));
     let own = own.unwrap_or_else(|| panic!("no report:\n{text}"));
-    assert!(own.starts_with("  this thread (") && own.contains(NAME) && own.contains("not released since"), "{text}");
+    assert!(own.starts_with("  this thread (") && own.contains(NAME), "{text}");
+    assert!(own.ends_with(", not released since, references 1 and Direct3D's own 0"), "{text}");
     assert!(text.contains("  host pipelines the layer released in this run: 0"), "{text}");
 }
 

@@ -20,6 +20,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, fence};
 
+use windows::Win32::Graphics::Direct3D12::ID3D12PipelineState;
 use windows::core::Interface;
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_PRIV_INSTRUCTION,
@@ -70,16 +71,17 @@ pub(crate) fn setting(p: &HostPipeline, list: u64, call: impl FnOnce()) {
         released: TRAIL.released.load(Relaxed),
     };
     let at = match PLACE.get() {
-        NONE_YET => take_place(),
+        NONE_YET => take_place(&p.pso),
         at => at,
     };
     TRAIL.around(at, &set, call);
 }
 
 /// A thread's first pipeline: its place, and with the first of them all the
-/// handler that writes the report.
+/// handler that writes the report. Where references are counted is tried out
+/// on it too, until that is known.
 #[cold]
-fn take_place() -> usize {
+fn take_place(pso: &ID3D12PipelineState) -> usize {
     static HANDLER: std::sync::Once = std::sync::Once::new();
     HANDLER.call_once(|| {
         // Behind every handler there is: those that take a fault (the write
@@ -88,6 +90,13 @@ fn take_place() -> usize {
         // SAFETY: a handler that lives as long as the process.
         unsafe { AddVectoredExceptionHandler(0, Some(on_fault)) };
     });
+    // (A thread that takes or gives back a reference of this pipeline at the
+    // same moment spoils the try; the next thread makes another.)
+    if TRAIL.counts.load(Relaxed) == 0
+        && let Some(table) = counts_there(pso)
+    {
+        TRAIL.counts.store(table, Relaxed);
+    }
     let at = TRAIL.take(crate::host::thread_id());
     PLACE.set(at);
     at
@@ -245,6 +254,8 @@ struct Trail {
     released: AtomicU64,
     /// The last of them: number `n` is at `(n - 1) % GONE`.
     gone: [Gone; GONE],
+    /// What [`counts_there`] found; 0: nothing so far.
+    counts: AtomicU64,
 }
 
 impl Trail {
@@ -254,6 +265,7 @@ impl Trail {
             asked: AtomicUsize::new(0),
             released: AtomicU64::new(0),
             gone: [const { Gone::new() }; GONE],
+            counts: AtomicU64::new(0),
         }
     }
 
@@ -367,7 +379,8 @@ impl Trail {
                     _ => "set before that",
                 };
                 last = last.or(Some(set.pipeline));
-                line(format_args!("  this thread ({thread}) {what} {}, {}", Told(self, &set), Words(set.pipeline)));
+                let held = Held { counts: self.counts.load(Relaxed), pipeline: set.pipeline };
+                line(format_args!("  this thread ({thread}) {what} {}, {held}", Told(self, &set)));
             }
         }
         if last.is_none() {
@@ -438,19 +451,46 @@ impl std::fmt::Display for Told<'_> {
     }
 }
 
-/// The first two words of the object at an address. In the `D3D12.dll` of
-/// the crash the first is its table of functions and the second its
-/// references, the ones handed out in the upper half: 0 there is a pipeline
-/// nobody holds.
-struct Words(usize);
+/// The object that counts a pipeline's references, as the package's
+/// `D3D12Core.dll` (1.620.2) has it: its address stands 0x30 before the
+/// pipeline, and its first two words are its table of functions and the
+/// count, the references handed out in the upper half and Direct3D's own in
+/// the lower. That is documented nowhere, and Windows' own version has it
+/// elsewhere: [`counts_there`] finds out.
+fn counter(pipeline: usize) -> Option<(u64, u64)> {
+    let object = word(pipeline.wrapping_sub(0x30))? as usize;
+    Some((word(object)?, word(object.wrapping_add(8))?))
+}
 
-impl std::fmt::Display for Words {
+/// Whether [`counter`] is right here, tried on a live pipeline: a reference
+/// more has to show. Gives the table of functions these objects have, by
+/// which one is told from memory that has been given back since.
+fn counts_there(pso: &ID3D12PipelineState) -> Option<u64> {
+    let (table, count) = counter(pso.as_raw() as usize)?;
+    let more = pso.clone();
+    let now = counter(pso.as_raw() as usize);
+    drop(more);
+    (now == Some((table, count.wrapping_add(1 << 32)))).then_some(table)
+}
+
+/// Whether a pipeline is still there and held. One that is not, though the
+/// layer has not released it, lost a reference to somebody who had none.
+struct Held {
+    /// [`Trail::counts`].
+    counts: u64,
+    pipeline: usize,
+}
+
+impl std::fmt::Display for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (mut table, mut counts) = ([0; 8], [0; 8]);
-        if peek(self.0, &mut table) && peek(self.0.wrapping_add(8), &mut counts) {
-            write!(f, "its first words {:#x} {:#x}", u64::from_le_bytes(table), u64::from_le_bytes(counts))
-        } else {
-            f.write_str("its memory is not there")
+        if self.counts == 0 {
+            return f.write_str("its references unknown");
+        }
+        match counter(self.pipeline) {
+            Some((table, count)) if table == self.counts => {
+                write!(f, "references {} and Direct3D's own {}", count >> 32, count as u32)
+            }
+            _ => f.write_str("its object is GONE"),
         }
     }
 }
@@ -497,6 +537,12 @@ fn peek(address: usize, to: &mut [u8]) -> bool {
         ReadProcessMemory(GetCurrentProcess(), address as *const _, to.as_mut_ptr().cast(), to.len(), &mut read)
     };
     ok != 0 && read == to.len()
+}
+
+/// The word at an address, if there is memory.
+fn word(address: usize) -> Option<u64> {
+    let mut bytes = [0; 8];
+    peek(address, &mut bytes).then(|| u64::from_le_bytes(bytes))
 }
 
 /// A line of the report, made on the stack.
