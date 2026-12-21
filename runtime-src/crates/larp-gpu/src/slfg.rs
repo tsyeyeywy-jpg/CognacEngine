@@ -485,7 +485,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// The interposer is NVIDIA's, by its Authenticode signature.
-fn verify_signature(path: &Path) -> Result<(), String> {
+pub(crate) fn verify_signature(path: &Path) -> Result<(), String> {
     use windows_sys::Win32::Security::WinTrust::*;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
@@ -1061,6 +1061,18 @@ unsafe extern "C" fn present_error(error: *const i32) {
     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline: DLSS Frame Generation: a present failed");
 }
 
+fn confirmed_frame(frame_count: u32, status: u32) -> bool {
+    status == 0 && frame_count > 1
+}
+
+#[test]
+fn require_an_extra_present_and_success_status() {
+    assert!(!confirmed_frame(0, 0));
+    assert!(!confirmed_frame(1, 0));
+    assert!(!confirmed_frame(2, 4));
+    assert!(confirmed_frame(2, 0));
+}
+
 /// After the present: what DLSS-G says it showed.
 pub(crate) fn after_present() {
     if !live() {
@@ -1081,7 +1093,16 @@ pub(crate) fn after_present() {
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
     let (quiet, say) = quiet_step(QUIET.load(Relaxed), state.num_frames_actually_presented);
     QUIET.store(quiet, Relaxed);
+    if confirmed_frame(state.num_frames_actually_presented, state.status) {
+        static FIRST_EXTRA: std::sync::Once = std::sync::Once::new();
+        FIRST_EXTRA.call_once(|| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "city-dlss-fg   presented-extra");
+        });
+    }
     if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "city-dlss-fg   no-extra");
         tracing::warn!(
             presents = quiet,
             external_unlocker = crate::mfg::external_loaded(),

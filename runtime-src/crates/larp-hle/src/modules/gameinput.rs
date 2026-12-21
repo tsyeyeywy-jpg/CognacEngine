@@ -552,7 +552,8 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
+    const KEYS: [(u8, u32); 16] = [
+        (0x47, menu::MODE),
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
@@ -569,7 +570,8 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         (0x20, menu::RESET),
         (0x46, menu::RESET_ALL),
     ];
-    const BUTTONS: [(u32, u32); 10] = [
+    const BUTTONS: [(u32, u32); 11] = [
+        (LEFT_STICK, menu::MODE),
         (UP, menu::UP),
         (DOWN, menu::DOWN),
         (LEFT, menu::LEFT),
@@ -1125,6 +1127,11 @@ impl State {
         }
         if !keys.is_empty() {
             note_input(LastInput::KeyboardMouse);
+        }
+        if larp_gpu::framewarp::active() {
+            larp_gpu::framewarp::set_menu_locked(blocked);
+            let pad = pads.iter().flatten().next().copied().unwrap_or_default();
+            larp_gpu::framewarp::record_stick(pad.right_x, pad.right_y);
         }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();

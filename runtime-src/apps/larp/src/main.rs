@@ -70,7 +70,7 @@ static HEAP: larp_gpu::Counting<larp_gpu::memsrc::Big<mimalloc::MiMalloc>> =
 #[derive(Parser)]
 #[command(
     name = "Cognac",
-    version = "1.4.0.0",
+    version = "1.4.0.3",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
@@ -83,6 +83,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Query Windows Store availability without loading a title or changing settings.
+    StoreStatus,
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -285,6 +287,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     larp_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
+        Command::StoreStatus => {
+            println!("{}", larp_hle::modules::xstore::store_status());
+            Ok(())
+        }
         Command::Inspect {
             file,
             imports,

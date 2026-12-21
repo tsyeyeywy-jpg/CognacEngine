@@ -31,6 +31,7 @@ pub(super) struct Place {
     row: Vec<usize>,
     /// Per tab, the list's vertical offset in the 1920 × 1080 reference layout.
     scroll: Vec<f32>,
+    simple: bool,
     /// Asking whether to reset the tab's options to their defaults.
     ask_reset: bool,
     /// Choosing a value of the row from its list (Enter opened it): the
@@ -226,7 +227,7 @@ fn tabs(s: &State) -> Vec<Tab> {
             untested[untested_tab(opt.def.key)].push(Item::Opt(o));
         }
     }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested) {
+    for (name, items) in UNTESTED_TABS.iter().zip(untested).filter(|_| !s.menu.look.simple) {
         tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
     }
     for t in &mut tabs {
@@ -346,7 +347,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
-    if act & UP != 0 {
+    if act & menu::MODE != 0 && std::env::var("COGNAC_MENU_LAYOUT").as_deref() != Ok("wide") {
+        s.menu.look.simple = !s.menu.look.simple;
+        if s.menu.look.simple && tab >= LAYOUT.len() {
+            s.menu.look.tab = 0;
+        }
+    } else if act & UP != 0 {
         s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
         s.menu.look.row[tab] = (at + 1) % list.len();
@@ -527,6 +533,8 @@ impl ListLayout {
 /// painting (at the present) needs nothing of it.
 #[derive(Clone)]
 struct View {
+    simple: bool,
+    timings: Vec<Option<When>>,
     chinese: bool,
     title: String,
     tabs: Vec<String>,
@@ -603,16 +611,23 @@ fn view(s: &mut State) -> View {
     let style_words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
     let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
     let mut lines = Vec::new();
+    let mut timings = Vec::new();
     let mut picked = 0;
     let mut n = 0;
     let mut pending_any = false;
     for section in &tabs[tab].sections {
+        timings.push(None);
         lines.push(Line::Heading(upper(t(section.title), chinese)));
         for item in &section.items {
             if n == at {
                 picked = lines.len();
             }
             n += 1;
+            timings.push(match *item {
+                Item::Opt(o) if s.opts[o].env.is_none() => Some(s.opts[o].when(s.live)),
+                Item::Console => Some(When::Start("console")),
+                _ => None,
+            });
             lines.push(match *item {
                 Item::Style => Line::Row {
                     label: t("look.menu_style.label").to_owned(),
@@ -933,6 +948,8 @@ fn view(s: &mut State) -> View {
     s.menu.look.scroll[tab] = layout.scroll;
     View {
         chinese,
+        simple: s.menu.look.simple,
+        timings,
         title: t("look.title").to_owned(),
         tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
         tab,
@@ -1033,6 +1050,9 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
+#[path = "compact.rs"]
+mod compact;
+
 /// Shows the menu as it stands in the new look, from the next present on.
 /// False if it cannot be (the caller shows the classic panel).
 pub(super) fn show(s: &mut State) -> bool {
@@ -1044,7 +1064,15 @@ pub(super) fn show(s: &mut State) -> bool {
     if paint(&v, 320, 180).is_none() {
         return false;
     }
-    larp_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
+    let wide = std::env::var("COGNAC_MENU_LAYOUT").as_deref() == Ok("wide");
+    larp_gpu::overlay::show_painted(Arc::new(move |w, h| {
+        if wide {
+            let unit = (w / 16).min(h / 9) * 3 / 4;
+            paint(&v, unit * 16, unit * 9)
+        } else {
+            compact::sidebar(&v, w, h).or_else(||paint(&v,w,h))
+        }
+    }));
     true
 }
 
@@ -1860,6 +1888,8 @@ mod tests {
         View {
             layout: ListLayout::new(&lines, 1, 0.0),
             chinese: false,
+            simple: false,
+            timings: vec![],
             title: "LARP SETTINGS".into(),
             tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
             tab: 5,
@@ -1926,6 +1956,58 @@ mod tests {
         assert_eq!(up.bounds[9].0 - up.scroll, LIST_TOP);
         let short = ListLayout::new(&lines[..3], 2, up.scroll);
         assert_eq!(short.scroll, 0.0);
+    }
+
+    #[test]
+    fn compact_menu_states() {
+        use crate::settings::{Opt, SETTINGS, file};
+        let mut state = State {
+            path: Default::default(),
+            file: file::File::parse(""),
+            opts: SETTINGS.iter().map(|def| Opt {
+                def, wanted: None, running: None, queued: None, title: None, env: None,
+            }).collect(),
+            menu: Default::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        if std::env::var_os("COGNAC_CITY_PREVIEW_RU").is_some() {
+            larp_core::i18n::set_language(Some("ru"));
+        }
+        let all = tabs(&state).len();
+        for (width, height) in [(600,360), (1280,720), (2560,1440), (3840,2160)] {
+            let mut v = view(&mut state);
+            v.text = 1.4;
+            let (w,h,pixels) = compact::sidebar(&v,width,height).unwrap();
+            assert!(w<=width*2/5 && h<height && pixels.len()==(w*h) as usize);
+        }
+        act_on(&mut state, menu::MODE);
+        assert!(tabs(&state).len() < all);
+        act_on(&mut state, menu::MODE);
+        assert_eq!(tabs(&state).len(), all);
+        for reset in [true,false] {
+            for pick in [None,Some(1)] {
+                let mut v;
+                if pick.is_none() && !reset {
+                    v=view(&mut state);
+                    v.see=20;
+                } else {
+                    v=sample(reset);
+                }
+                v.choosing=pick;
+                let (w,h,px)=compact::sidebar(&v,1920,1080).unwrap();
+                assert_eq!((w,h),(576,1032));
+                assert_eq!(px[0][3],0);
+                assert_eq!(px.len(),(w*h) as usize);
+                assert!(px.iter().any(|p|p[3]==204));
+                if let Some(path)=std::env::var_os("COGNAC_SIDEBAR_SHOT").filter(|_|!reset && pick.is_none()) {
+                    let mut ppm=format!("P6\n{w} {h}\n255\n").into_bytes();
+                    for p in px { ppm.extend_from_slice(&p[..3]); }
+                    std::fs::write(path,ppm).unwrap();
+                }
+            }
+        }
     }
 
     #[test]

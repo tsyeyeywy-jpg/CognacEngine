@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "label": "Cognac City 1.4.0.3",
+  "features": [
+    "reflex",
+    "neural-rendering",
+    "city-nr-ngx",
+    "city-nr-compat",
+    "city-store",
+    "frame-warp",
+    "city-warp-direct",
+    "fg-dlss",
+    "city-streamline",
+    "city-ampere-fg",
+    "mfg-unlocker"
+  ]
+}

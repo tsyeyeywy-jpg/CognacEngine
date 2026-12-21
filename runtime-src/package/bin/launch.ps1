@@ -75,8 +75,7 @@ $env:COGNAC_FSR_PATH = Join-Path $bin 'fsr'
 $env:COGNAC_DS_TRIGGERS = '1'
 $env:COGNAC_PROMPTS = 'auto'
 $env:COGNAC_CITY_NATIVE_MATH = '1'
-# Optional: uncomment to enable MFGUnlocker (DLSS FG on RTX 30-series) or HDR10 output:
-# $env:COGNAC_MFG_UNLOCKER = '1'
+# DLSS FG is selected in Components. Optional HDR10 output:
 # $env:COGNAC_HDR = '1'
 
 $logs = Join-Path $here 'logs'
@@ -149,6 +148,8 @@ try {
         $env:COGNAC_DATA_DIR = Join-Path $here 'data'
         $configFile = Join-Path $here 'cognac-settings.json'
         $cfg = Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile | ConvertFrom-Json
+        # Cognac City 1.4.0.3 supports a compact F10 sidebar and a wide panel.
+        $env:COGNAC_MENU_LAYOUT = if ($cfg.PSObject.Properties['menu_layout'] -and $cfg.menu_layout -ceq 'wide') { 'wide' } else { 'compact' }
         $allowed = @{
             profile='metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
@@ -179,7 +180,15 @@ try {
         $SeriesS = ($cfg.console -eq 'series-s')
         if ($cfg.intro -eq '1') { $Intro = $true }
         $scale = $cfg.scale
-        $profileSwitches = @()
+        $profileSwitches = @('COGNAC_REQUEST_ULTIMATE=0','COGNAC_REQUEST_VICE_CITY=0','COGNAC_NEURAL_RENDERING=0',
+            'COGNAC_FRAME_WARP=0','COGNAC_FRAME_WARP_SHA256=','COGNAC_FG_BACKEND=','COGNAC_STREAMLINE_VERIFY=1')
+        # Keep older settings files valid. A launcher -Set or safe start still takes priority.
+        if ($cfg.PSObject.Properties['reflex'] -and $cfg.reflex -cin @('off','on','boost')) {
+            $profileSwitches += "COGNAC_REFLEX=$($cfg.reflex)"
+        }
+        if ($cfg.PSObject.Properties['neural'] -and $cfg.neural -ceq '1' -and $cfg.upscaler -ceq 'dlss') {
+            $profileSwitches += 'COGNAC_NEURAL_RENDERING=1'
+        }
         if ($cfg.profile -eq 'metro') {
             $profileSwitches += 'COGNAC_CITY_DETAIL=1'
         }
@@ -221,6 +230,55 @@ try {
         if ($value) { Set-Item -LiteralPath "env:$name" -Value $value }
         elseif (Test-Path -LiteralPath "env:$name") { Remove-Item -LiteralPath "env:$name" }
         $setHere += "$name=$value"
+    }
+    if ($env:COGNAC_SAFE_MODE -eq '1' -or $WarmCache) {
+        $env:COGNAC_REQUEST_ULTIMATE = '0'
+        $env:COGNAC_REQUEST_VICE_CITY = '0'
+    }
+    if ($env:COGNAC_SAFE_MODE -eq '1' -or $env:COGNAC_UPSCALER -ne 'dlss' -or $WarmCache) {
+        $env:COGNAC_NEURAL_RENDERING = '0'
+    }
+    if ($CognacMode) {
+        if ($env:COGNAC_SAFE_MODE -eq '1' -or $env:COGNAC_UPSCALER -ne 'dlss' -or $WarmCache -or
+                $env:COGNAC_FRAME_GENERATION -ne 'off' -or $env:COGNAC_FRAME_WARP_SHA256 -notmatch '^[a-fA-F0-9]{64}$') {
+            $env:COGNAC_FRAME_WARP = '0'
+        }
+        # Use the existing City extension interface. A stale user.env cannot enable an alternate provider.
+        Remove-Item Env:COGNAC_MFG_UNLOCKER_DLL -ErrorAction SilentlyContinue
+        $ampereRequested = $env:COGNAC_MFG_UNLOCKER -eq '1'
+        $env:COGNAC_MFG_UNLOCKER = '0'
+        if ($env:COGNAC_FRAME_GENERATION -eq '2x' -and $env:COGNAC_FRAME_GENERATOR -eq 'dlss') {
+            if ($env:COGNAC_SAFE_MODE -eq '1' -or $WarmCache) {
+                $env:COGNAC_FRAME_GENERATION = 'off'
+            } else {
+                $env:COGNAC_FG_BACKEND = 'streamline'
+                $env:COGNAC_STREAMLINE_DIR = Join-Path $bin 'streamline'
+                $env:COGNAC_STREAMLINE_VERIFY = '1'
+                if ($ampereRequested) {
+                    $extension = Join-Path $bin 'mfg/MFGUnlocker.dll'
+                    $expectedHash = 'AE31D1D40AD47C017E7A61C94B40EE828475EBC544BF4A84711C70B7FA46DB7C'
+                    $checkedHash = ''
+                    if (Test-Path -LiteralPath $extension -PathType Leaf) {
+                        $digest = [Security.Cryptography.SHA256]::Create()
+                        try {
+                            $stream = [IO.File]::OpenRead($extension)
+                            try { $checkedHash = [BitConverter]::ToString($digest.ComputeHash($stream)).Replace('-', '') }
+                            finally { $stream.Dispose() }
+                        } catch [IO.IOException] {
+                            Write-Warning 'Cannot read RTX 30 compatibility component.'
+                        } finally { $digest.Dispose() }
+                    }
+                    if ($checkedHash -eq $expectedHash) {
+                        $env:COGNAC_MFG_UNLOCKER_DLL = $extension
+                        $env:COGNAC_MFG_UNLOCKER = '1'
+                    } else {
+                        $env:COGNAC_FRAME_GENERATION = 'off'
+                        Remove-Item Env:COGNAC_FG_BACKEND -ErrorAction SilentlyContinue
+                        Write-Warning 'RTX 30 compatibility component missing or changed. Frame generation is off.'
+                    }
+                }
+            }
+        }
     }
     if ($WarmCache) {
         $env:COGNAC_PRELOAD = '1'

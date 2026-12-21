@@ -328,6 +328,14 @@ fn size(panel: &Panel, look: &Look) -> (u32, u32) {
     (width, height)
 }
 
+/// Keep the compact F10 sidebar clear of the middle of the picture. Larger
+/// panels (the wide layout, confirmation dialogs) remain centered.
+fn menu_position(w: u32, h: u32, pw: u32, ph: u32) -> (u32, u32) {
+    let free = w.saturating_sub(pw);
+    let x = if pw <= w * 2 / 5 { free.saturating_sub((h / 45).clamp(8, 48)) } else { free / 2 };
+    (x, h.saturating_sub(ph) / 2)
+}
+
 /// The largest whole scale at which the menu's panel fits the output, from
 /// one for each 1080 rows of it; 0 if it does not fit at 1.
 fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
@@ -1128,7 +1136,7 @@ mod copy {
             return None;
         }
         let (x, y) = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Middle => super::menu_position(width, height, f.Width, f.Height),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
         };
@@ -1169,7 +1177,7 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            _ => super::menu_position(width, height, f.Width, f.Height),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height), None)
             .then(|| buffer.clone())
@@ -1180,6 +1188,12 @@ mod copy {
 #[cfg(test)]
 mod tests {
     use super::{Band, Panel, Row, Span, Tone};
+    #[test]
+    fn compact_f10_is_right_aligned() {
+        assert_eq!(super::menu_position(1920,1080,614,885), (1282,97));
+        assert_eq!(super::menu_position(1920,1080,576,1032), (1320,24));
+        assert_eq!(super::menu_position(1920,1080,1440,810), (240,135));
+    }
 
     fn row(spans: &[(u16, &str)]) -> Row {
         Row {

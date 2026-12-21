@@ -345,7 +345,7 @@ const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
-const NGX_VERSION_API: u32 = 0x15;
+pub(crate) const NGX_VERSION_API: u32 = 0x15;
 const NGX_ENGINE_CUSTOM: i32 = 0;
 const NGX_FEATURE_SUPER_SAMPLING: i32 = 1;
 const DLSS_IS_HDR: i32 = 1 << 0;
@@ -823,7 +823,7 @@ fn load_core() -> Result<(usize, String), String> {
     Err(format!("no NGX core ({})", tried.join(", ")))
 }
 
-fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
+pub(crate) fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
     use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
     // SAFETY: a loaded module and a terminated name.
     match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
@@ -996,6 +996,8 @@ pub fn prepare() -> Result<String, String> {
     };
     // The model's folder, searched after the program's own (or `dlss\` beside `Cognac.exe`).
     let model = model_folder();
+    crate::nr::prepare(model.as_deref(), host);
+    crate::framewarp::prepare(model.as_deref(), host);
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
@@ -1332,6 +1334,7 @@ pub extern "system" fn destroy_context(context: *mut *mut c_void, _alloc: *const
     }
     // SAFETY: made by `create_context`; the title destroys it once.
     drop(unsafe { Box::from_raw(ctx.cast::<Context>()) });
+    crate::nr::clear();
     // SAFETY: the title's slot.
     unsafe { context.write(std::ptr::null_mut()) };
     tracing::debug!("upscaler: the title destroyed its FidelityFX context");
@@ -1936,6 +1939,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
+            if crate::nr::on() {
+                crate::nr::record(list, state, ngx, &crate::nr::Frame {
+                    output: out, depth, vectors, render, upscale, vectors_scale: scale,
+                    jitter, reset, depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
+                });
+            }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(

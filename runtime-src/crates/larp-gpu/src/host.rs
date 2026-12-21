@@ -17879,6 +17879,7 @@ impl Host {
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
@@ -17899,7 +17900,7 @@ impl Host {
         // the window's size and the planes are scaled up into it by the
         // layer ([`window_fit`]). Not under frame generation, which makes
         // its frames at the swap chain's size.
-        let (width, height) = if window_upscale_on() && !crate::slfg::live() && !crate::dlssfg::wanted_or_running() {
+        let (width, height) = if window_upscale_on() && !crate::slfg::live() && !crate::dlssfg::wanted_or_running() && !crate::framewarp::active() {
             let hwnd = p.hwnd.0 as isize;
             window_fit((width, height), client_size(hwnd), monitor_size(hwnd))
         } else {
@@ -17914,6 +17915,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -17987,6 +17989,22 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            // Direct Frame Warp runs on the first plane. HUD and overlay stay unwarped.
+            let warped = if crate::framewarp::active() && !streamline && !crate::dlssfg::wanted_or_running() {
+                match crate::dlssfg::take_for_framewarp().filter(|_| whole) {
+                    Some(input) => {
+                        let mut work = crate::framewarp::WarpWork::default();
+                        let result = crate::framewarp::record_warp(
+                            self, list, shown, [width, height], format, &input,
+                            &mut work,
+                        );
+                        let output = result.and_then(|_| work.output.clone());
+                        copy.hold(Box::new((input.depth, work)));
+                        output
+                    }
+                    None => { crate::framewarp::missed_present(); None }
+                }
+            } else { None };
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {
@@ -18005,7 +18023,7 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, warped.as_ref().unwrap_or(texture));
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -18487,6 +18505,16 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x10de && d.DedicatedVideoMemory > 0)
+    }
+
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: live graphics queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+    }
+
+    pub(crate) fn nr_adapter(&self) -> Option<DXGI_ADAPTER_DESC1> {
+        // SAFETY: live DXGI adapter, queried once only when NR is requested.
+        unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
     }
 
     /// Whether the active adapter is a native Windows NVIDIA Blackwell GPU

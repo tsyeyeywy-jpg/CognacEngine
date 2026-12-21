@@ -1,11 +1,15 @@
 //! XStore as an offline console answers it: the game's own licence is
-//! local and active (a full, owned game); the user owns no add-ons; what
+//! local and active (a full, owned game); add-ons require a current Store licence;
+//! what
 //! needs the store service (catalog, consumables, purchase and update
 //! pages, collection ids, update checks) fails with the documented store
 //! network error.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};
+
+mod addons;
+pub use addons::store_status;
 
 use super::xasync::{self, AsyncBlock, E_ILLEGAL_METHOD_CALL};
 use super::xgameruntime::{
@@ -141,24 +145,40 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+/// Only a selected durable with a matching live Store licence gets a handle.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
-    );
-    license_for(false, block)
+    let Some(id) = text(store_id).as_deref().and_then(addons::selected) else {
+        return license_for(false, block);
+    };
+    let valid = addons::active(id);
+    use std::io::Write;
+    static FIRST: [std::sync::Once; 2] = [std::sync::Once::new(), std::sync::Once::new()];
+    FIRST[id].call_once(|| {
+        let _ = writeln!(std::io::stdout(), "city-store     requested={id} valid={valid}");
+    });
+    tracing::info!(store_id = id, valid, "City Store: durable licence");
+    if !valid {
+        return license_for(false, block);
+    }
+    xasync::finished_with(
+        block,
+        (&raw const LICENSE_CALL).cast(),
+        Ok(xasync::bytes(handle(&addons::HANDLES[id]))),
+    )
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
 }
 extern "system" fn is_license_valid(_: This, license: Handle) -> bool {
-    license == handle(&VALID)
+    if license == handle(&VALID) {
+        return true;
+    }
+    addons::HANDLES.iter().position(|h| handle(h) == license).is_some_and(addons::active)
 }
 
 /// The game licence, as the public API lays it out.

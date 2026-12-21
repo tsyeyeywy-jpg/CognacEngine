@@ -157,6 +157,7 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
+        larp_gpu::framewarp::record_mouse_counts(dx, dy);
         CAM_DX.fetch_add(dx, Ordering::Relaxed);
         CAM_DY.fetch_add(dy, Ordering::Relaxed);
     }
@@ -164,6 +165,7 @@ pub fn add_motion(dx: i32, dy: i32) {
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
+    larp_gpu::framewarp::discard_mouse();
     CAM_DX.store(0, Ordering::Relaxed);
     CAM_DY.store(0, Ordering::Relaxed);
 }
@@ -200,8 +202,8 @@ pub fn camera_live() -> bool {
 /// asks within [`BLEND_US`]. Motion gathered while the camera was not asked
 /// for (menus, the map: [`not_asked`]) is dropped, so the view does not jump
 /// afterwards.
-fn take_motion(block: usize) -> (i32, i32) {
-    take_motion_at(block, now_us(), larp_gpu::frame::current())
+fn take_motion(block: usize, scale: [f32; 2]) -> (i32, i32) {
+    take_motion_at(block, now_us(), larp_gpu::frame::current(), scale)
 }
 
 /// Whether the motion gathered since the ask at `last_us` (0: none yet),
@@ -212,7 +214,7 @@ fn motion_dropped(last_us: u64, last_frame: u64, now: u64, frame: u64) -> bool {
 }
 
 /// [`take_motion`] at `now` (µs since [`START`]) with `frame` frames begun.
-fn take_motion_at(block: usize, now: u64, frame: u64) -> (i32, i32) {
+fn take_motion_at(block: usize, now: u64, frame: u64, scale: [f32; 2]) -> (i32, i32) {
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
     let last_frame = LAST_LOOK_FRAME.swap(frame, Ordering::Relaxed);
     let mut latch = BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -222,7 +224,14 @@ fn take_motion_at(block: usize, now: u64, frame: u64) -> (i32, i32) {
     }
     let dx = CAM_DX.swap(0, Ordering::AcqRel);
     let dy = CAM_DY.swap(0, Ordering::AcqRel);
-    let (dx, dy) = if motion_dropped(last, last_frame, now, frame) { (0, 0) } else { (dx, dy) };
+    let (dx, dy) = if motion_dropped(last, last_frame, now, frame) {
+        larp_gpu::framewarp::discard_mouse();
+        (0, 0)
+    } else {
+        // A second look camera reuses the latch above, not the newer input.
+        larp_gpu::framewarp::mark_input_consumed(scale);
+        (dx, dy)
+    };
     *latch = (block, now, dx, dy);
     (dx, dy)
 }
@@ -258,8 +267,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         asked(now_us());
         return;
     }
-    let (dx, dy) = take_motion(block as usize);
-    if dx == 0 && dy == 0 {
+    let warp = larp_gpu::framewarp::active();
+    let motion = (!warp).then(|| take_motion(block as usize, [0.0; 2]));
+    if motion == Some((0, 0)) {
         return;
     }
     let _ = std::panic::catch_unwind(|| {
@@ -275,6 +285,12 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             let sy = if zoom_y.is_finite() && (0.02..=2.0).contains(&zoom_y) { zoom_y } else { 1.0 };
             // Z up, right handed: the mouse right (+dx) turns clockwise
             // (-heading), the mouse up (-dy) raises the pitch.
+            let (dx, dy) = motion.unwrap_or_else(|| {
+                take_motion(block as usize, [sens * sx, if invert_y { sens * sy } else { -sens * sy }])
+            });
+            if dx == 0 && dy == 0 {
+                return;
+            }
             let dh = -(dx as f32) * sens * sx;
             let dp = if invert_y { dy as f32 } else { -(dy as f32) } * sens * sy;
             let heading_ptr = (block as *mut u8).cast::<f32>();

@@ -16,13 +16,13 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-RUNTIME_VERSION = '1.4.0.0'
-SOURCE = f'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v{RUNTIME_VERSION}/runtime-src'
+RUNTIME_VERSION = '1.4.0.3'
+SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src'
 SDL3_SHA256 = '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752'
 SDL3_DLL_SHA256 = '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
 SDL3_LICENSE_SHA256 = '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd'
 PACKAGE = (
-    'cognac-settings.json', 'cognac-runtime.json', 'Cognac.bat',
+    'cognac-settings.json', 'cognac-runtime.json', 'cognac-features.json', 'Cognac.bat',
     'series-s-city-clear.cmd', 'configure.cmd', 'bin/configure.ps1', 'bin/launch.ps1',
     'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini', 'tools/presets/settings-metro.ini',
 )
@@ -84,6 +84,8 @@ def main(launcher, sdl, launcher_sha256):
         f'Cognac City {RUNTIME_VERSION} | Windows x64\n\n'
         f'Select this runtime folder in Cognac Launcher {launcher_version} or newer.\n'
         'In Components, install Direct3D 12 Agility and NVIDIA DLSS (default) or AMD FidelityFX for FSR.\n'
+        'Optional DLSS Frame Generation 2x on RTX 30 uses the third-party MFG-Unlocker with Streamline.\n'
+        'Frame Warp and DLSS 5 require separate local models. Store add-ons require matching Store licenses.\n'
         'Select your own game directory and upscaler in Settings. No game files are included.\n'
         'For batch launches after installing dependencies, run configure.cmd then Cognac.bat.\n'
         'Keep your data directory when changing versions. Use a new folder for a fresh installation.\n'
