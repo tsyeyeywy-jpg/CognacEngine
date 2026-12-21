@@ -66,8 +66,13 @@ def base(ctx):
 
 def inspect(base_dir, key):
     item = CATALOG[key]
-    missing, changed = [], []
+    missing, changed, invalid = [], [], []
+    size = updated = 0
+    publishers = set()
+    expected = item.get("signer")
     for f in item["files"]:
+        if f.get("debug"):
+            continue
         path = within(base_dir, Path(item["folder"])/f["path"])
         if not path.is_file():
             missing.append(f["path"])
@@ -75,29 +80,395 @@ def inspect(base_dir, key):
             st = path.stat()
             token = (path, st.st_size, st.st_mtime_ns, st.st_ino)
             value = CACHE.get(token) or sha(path)
+            if len(CACHE)>256: CACHE.clear()
             CACHE[token] = value
+            size += st.st_size
+            updated = max(st.st_mtime, updated)
             if value != f["sha"]:
                 changed.append(f["path"])
+            elif expected and path.suffix.lower()==".dll":
+                mark = signed(path)
+                if mark["state"]!="valid" or mark["signer"]!=expected:
+                    invalid.append(f["path"])
+                    changed.append(f["path"])
+                else:
+                    publishers.add(mark["signer"])
+    good = not (missing or changed)
     return dict(id=key, title=item["title"], description=item["description"], folder=item["folder"],
-                optional=item["optional"], missing=missing, changed=changed, ok=not (missing or changed))
+                optional=item["optional"], missing=missing, changed=changed, ok=good, invalid=invalid,
+                version=item.get("version"), installed=item.get("version") if good else None,
+                size=size, updated=updated, signers=sorted(publishers), usage=item.get("usage"),
+                dependencies=item.get("dependencies",[]), url=(item.get("archive") or item["files"][0]).get("url"))
 
 
-def listing(ctx):
+SETUP_JOB = "component-setup"
+
+
+def runtime_info(ctx):
+    rt = ctx.module("runtimes")
+    return rt.cognac_info(ctx) if hasattr(rt, "cognac_info") else {}
+
+
+def generator(values):
+    choice = values.get("fg_gen", "auto")
+    if choice != "auto":
+        return choice
+    return "mvfg" if values.get("fg") in ("3x", "4x", "5x", "6x") else "fsr"
+
+
+def required(ctx, info=None):
+    values = (runtime_info(ctx) if info is None else info).get("values", {})
+    keys = ["agi", "sdl"]
+    up = values.get("upscaler")
+    if up in ("dlss", "fsr", "xess"):
+        keys.append(up)
+    if values.get("fg") not in (None, "off", "0"):
+        dep = {"dlss": "sl", "fsr": "fsr", "xess": "xess"}.get(generator(values))
+        if dep:
+            keys.append(dep)
+    if values.get("mfg_unlocker") == "1":
+        keys.append("mfg")
+    return resolve(keys)
+
+
+def supported_keys(info):
+    declared = set(info.get("features") or [])
+    up = set(info.get("upscalers", ("dlss", "fsr", "off")))
+    keys = {"agi", "sdl"} | up.intersection({"dlss", "fsr", "xess"})
+    if "2x" in info.get("fg", []):
+        keys.add("fsr")
+    for key, features in {"sl": {"fg-dlss", "streamline", "dlss_fg"}, "rr": {"ray_reconstruction", "ray-reconstruction"},
+                          "mfg": {"mfg-unlocker", "mfg_unlocker"}, "int8": {"dlss_int8", "dlss-int8"},
+                          "xess": {"xess"}}.items():
+        if features & declared:
+            keys.add(key)
+    return set(resolve(k for k in keys if k in CATALOG))
+
+
+def city_gpu(ctx, info):
+    if "city-streamline" not in info.get("features", ()):
+        return None
+    hw = ctx.module("hardware")
+    card = hw.adapter(ctx) if hasattr(hw, "adapter") else None
+    if not card or card.get("class_source") != "nvml" or not card.get("architecture"):
+        return "unknown"
+    return card.get("class") or "unknown"
+
+
+def ampere_fg(ctx, info):
+    return "city-ampere-fg" in info.get("features", ()) and city_gpu(ctx, info) == "rtx30"
+
+
+def switches(info, key):
+    values = info.get("values", {})
+    choices = info.get("choices", {})
+    result = []
+    if key in ("dlss", "fsr", "xess") and {key, "off"} <= set(choices.get("upscaler", [])):
+        result.append({"key": "upscaler", "label": "Масштабирование", "on": values.get("upscaler") == key})
+    if key == "fsr" and {"off", "2x"} <= set(choices.get("fg", [])) and "fsr" in choices.get("upscaler", []):
+        result.append({"key": "frames", "label": "Генерация 2×", "on": values.get("fg") == "2x" and generator(values) == "fsr"})
+    if key == "sl" and "dlss" in choices.get("fg_gen", []) and "2x" in choices.get("fg", []):
+        result.append({"key": "dlss_fg", "label": "Генерация DLSS", "on": generator(values) == "dlss"
+                       and values.get("fg", "off") != "off"})
+    if key == "mfg" and "1" in choices.get("mfg_unlocker", []):
+        result.append({"key": "mfg_unlocker", "label": "MFG", "on": values.get("mfg_unlocker") == "1"})
+    return result
+
+
+def toggle(ctx, body):
+    key = common.arg_str(body, "id", max_len=16)
+    control = common.arg_str(body, "control", max_len=16)
+    enabled = common.arg_bool(body, "enabled")
+    with operation(ctx):
+        rt = ctx.module("runtimes")
+        with rt._lock:
+            root = base(ctx)
+            if not root or str(root) != body.get("root"):
+                raise Error("Сборка изменилась. Обновите список.")
+            info = runtime_info(ctx)
+            if key in IMPORTS:
+                name = "frame_warp" if key == "latewarp" else "neural"
+                if control != name or IMPORTS[key]["feature"] not in info.get("features", []):
+                    raise Error("Эта сборка не поддерживает выбранный модуль.")
+                patch = {name: "0"}
+                if enabled:
+                    card = experimental(ctx, fresh=True)[name]
+                    if name == "neural" and card["backend"] != key:
+                        raise Error("Для выбранной видеокарты нужна другая модель.")
+                    if not card["ready"]:
+                        reason = next((c["text"] for c in card["checks"] if c["state"] == "warn"), card["state_text"])
+                        raise Error("Не удалось включить. " + reason)
+                    if not inspect(root, "dlss")["ok"]:
+                        raise Error("Сначала установите DLSS Super Resolution.")
+                    patch = {name: "1", "upscaler": "dlss"}
+                rt._ve_settings(ctx, patch)
+                invalidate(ctx)
+                return listing(ctx)
+            option = next((s for s in switches(info, key) if s["key"] == control), None)
+            if not option or key not in supported_keys(info):
+                raise Error("Эта сборка не поддерживает переключатель.")
+            values = info["values"]
+            if option["on"] != enabled:
+                coupled = key in ("sl", "mfg") and ampere_fg(ctx, info)
+                if enabled and any(not inspect(root, k)["ok"] for k in resolve(["mfg" if coupled else key])):
+                    raise Error("Сначала установите компонент и его зависимости.")
+                if control == "upscaler":
+                    patch = {"upscaler": key if enabled else "off"}
+                    if not enabled:
+                        patch["fg"] = "off"
+                elif coupled:
+                    patch = ({"fg": "2x", "fg_gen": "dlss", "upscaler": "dlss", "mfg_unlocker": "1"}
+                             if enabled else {"fg": "off", "fg_gen": "auto", "mfg_unlocker": "0"})
+                elif control == "dlss_fg":
+                    patch = {"fg": "2x", "fg_gen": "dlss", "upscaler": "dlss"} if enabled else {"fg": "off", "fg_gen": "auto"}
+                elif control == "mfg_unlocker":
+                    patch = {"mfg_unlocker": "1" if enabled else "0"}
+                else:
+                    patch = {"fg": "2x" if enabled else "off"}
+                    if enabled and values.get("upscaler") == "off":
+                        patch["upscaler"] = "fsr"
+                    if enabled and generator({**values, **patch}) != "fsr":
+                        patch["fg_gen"] = "fsr"
+                rt._ve_settings(ctx, patch)
+        invalidate(ctx)
+        return listing(ctx)
+
+
+def invalidate(ctx):
+    updates = ctx.module("updates")
+    if hasattr(updates, "_set_state"):
+        updates._set_state(components=None)
+
+
+def auto_enabled(ctx, root):
+    if root and hasattr(ctx, "read_json"):
+        settings = ctx.read_json("components-auto", {})
+        return isinstance(settings, dict) and settings.get(str(root)) is True
+    return False
+
+
+def library_path(ctx, key):
+    """A versioned installation outside the runtime search path. Never accept a location from a request."""
+    queue = getattr(ctx, "transfers", None)
+    if not queue:
+        return None
+    folder = Path(ctx.settings_dir) / "packages-v2" / "library"
+    digest = hashlib.sha256(json.dumps(CATALOG[key]["files"], sort_keys=True).encode()).hexdigest()
+    target = folder / key / digest[:20]
+    if target.resolve() != target.absolute() or not target.resolve().is_relative_to(Path(ctx.settings_dir).resolve()):
+        raise Error("Путь библиотеки компонентов недоступен.")
+    return target
+
+
+def stored(ctx, key):
+    folder = library_path(ctx, key)
+    if folder and folder.is_dir():
+        row = inspect(folder, key)
+        if row["ok"]:
+            return row
+    return None
+
+
+def library_install(ctx, key, files, packages):
+    """Publish only a fully staged package. Keep an altered earlier installation for manual recovery."""
+    target = library_path(ctx, key)
+    if not target:
+        raise Error("Хранилище пакетов недоступно.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    item = CATALOG[key]
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".stage-") as temp:
+        source = Path(temp) / "package"
+        source.mkdir()
+        for rel, staged in files:
+            dest = within(source, rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staged, dest)
+        # These supplementary notices come from the same SHA-256 checked SDK archive.
+        notices = {"int8": ("LICENSE.md",), "sl": ("license.txt", "3rd-party-licenses.md",
+            "bin/x64/nis.license.txt", "bin/x64/nvngx_dlss.license.txt", "bin/x64/reflex.license.txt")}
+        if key in notices:
+            digest = item["archive"]["digest"]
+            if sha(packages[digest]) != digest:
+                raise Error("Пакет изменён во время установки.")
+            with zipfile.ZipFile(packages[digest]) as z:
+                for name in notices[key]:
+                    if z.getinfo(name).file_size > 4 << 20:
+                        raise Error("Превышен размер файла лицензии.")
+                    within(source, Path(item["folder"]) / Path(name).name).write_bytes(z.read(name))
+        if not inspect(source, key)["ok"]:
+            raise Error("Проверка локальной библиотеки не пройдена.")
+        saved = None
+        if target.exists():
+            saved = target.with_name("backup-" + str(time.time_ns()))
+            target.rename(saved)
+        try:
+            source.rename(target)
+        except OSError:
+            if saved:
+                saved.rename(target)
+            raise
     CACHE.clear()
+
+
+def open_library(ctx, body):
+    key = common.arg_str(body, "id", max_len=16)
+    if key not in CATALOG or not stored(ctx, key):
+        raise Error("В библиотеке нет этого пакета.")
+    return ctx.open_folder(str(within(library_path(ctx, key), CATALOG[key]["folder"])))
+
+
+
+def cached(ctx, key):
+    queue = getattr(ctx, "transfers", None)
+    if queue is None:
+        return False
+    for spec in ctx.module("transfers").sources(CATALOG, [key]):
+        path = queue.path(spec)
+        if not path.is_file():
+            return False
+        st = path.stat()
+        token = (path, st.st_size, st.st_mtime_ns, st.st_ino)
+        if token not in CACHE:
+            if len(CACHE) > 256: CACHE.clear()
+            CACHE[token] = sha(path)
+        if CACHE[token] != spec["id"]:
+            return False
+    return True
+
+
+def resolve(keys):
+    order=[]
+    def visit(k,stack):
+        if k in order: return
+        if k in stack or k not in CATALOG: raise Error("Проверьте зависимости каталога.")
+        for dependency in CATALOG[k].get("dependencies",[]): visit(dependency,stack|{k})
+        order.append(k)
+    for k in keys: visit(k,set())
+    return order
+
+
+def listing(ctx, fresh=False):
+    if fresh:
+        CACHE.clear()
+        SIGNED.clear()
     root = base(ctx)
-    return {"root":str(root or ""), "catalog":[{"title":v["title"],"description":v["description"]} for v in CATALOG.values()], "items":[inspect(root, k) for k in CATALOG] if root else []}
+    items = []
+    if root:
+        info = runtime_info(ctx)
+        needs = required(ctx, info)
+        compatible = supported_keys(info)
+        gpu = city_gpu(ctx, info)
+        ampere = gpu == "rtx30" and "city-ampere-fg" in info.get("features", ())
+        if gpu and not ampere:
+            compatible.discard("mfg")
+        for key in CATALOG:
+            row = inspect(root, key)
+            lib = stored(ctx, key) if not row["ok"] else None
+            if lib:
+                row.update(library=True, library_size=lib["size"], library_updated=lib["updated"],
+                           signers=lib["signers"], installed=lib["installed"])
+            controls = switches(info, key)
+            if gpu and key == "sl" and controls:
+                row["title"] = "DLSS Frame Generation 2×"
+                log = this_pc(ctx)[0].get("log") or {}
+                last = (log.get("frame_generation") or {}).get("streamline") or {}
+                row["presented"] = last.get("presented")
+                row["usage"] = "Streamline " + row["version"]
+                if ampere:
+                    controls[0]["bundle"] = "mfg"
+                    row["usage"] += " · RTX 30 через MFG-Unlocker · эксперимент"
+                elif gpu not in ("rtx40", "rtx50"):
+                    controls[0]["blocked"] = "Для генерации DLSS требуется совместимая GeForce RTX 30, 40 или 50."
+            if gpu and key == "mfg":
+                row["description"] = "Сторонний модуль совместимости. При активации меняет идентификацию GPU для генерации. Использует отдельный кэш."
+                if ampere:
+                    row["usage"] = "Совместимость RTX 30 · включается вместе с генерацией DLSS"
+                    controls = []  # single control on the DLSS FG row, never a second independent switch
+            row.update(required=key in needs, compatible=key in compatible,
+                       switches=controls, cached=not row["ok"] and not lib and cached(ctx, key))
+            items.append(row)
+    jobs = ctx.jobs.list() if hasattr(ctx.jobs, "list") else []
+    job = next((j["id"] for j in jobs if j["name"] == SETUP_JOB and j["state"] == "running"), None)
+    return {"root": str(root or ""), "catalog": [{"title": v["title"], "description": v["description"]} for v in CATALOG.values()],
+            "items": items, "backup": last_backup(root) if root else None, "auto": auto_enabled(ctx, root),
+            "settings": {k: info.get("values", {}).get(k, "0") for k in ("neural", "frame_warp")} if root else {},
+            "setup_job": job, "queued": hasattr(ctx, "transfers")}
 
 
-def prepare(key, temp, source=None):
+def last_backup(root):
+    for folder in sorted(root.parent.glob("backup/components-*"),reverse=True):
+        if not re.fullmatch(r"components-\d+",folder.name) or folder.is_symlink(): continue
+        path=within(root.parent,folder/"transaction.json")
+        if path.is_file():
+            try:
+                tx=json.loads(path.read_text("utf8"))
+                if tx.get("state")=="installed":
+                    return dict(name=folder.name, keys=tx["keys"], time=tx["time"])
+            except (ValueError,OSError,KeyError,AttributeError): pass
+    return None
+
+
+def rollback(ctx,body):
+    with operation(ctx):
+        root=base(ctx)
+        last=last_backup(root) if root else None
+        if not last or last["name"]!=body.get("name"): raise Error("Обновите список резервных копий.")
+        folder=within(root.parent,"backup/"+last["name"])
+        meta=within(folder,"transaction.json")
+        tx=json.loads(meta.read_text("utf8"))
+        entries={str(Path(v["folder"])/f["path"]): (v,f) for v in CATALOG.values() for f in v["files"]}
+        with changing(ctx,root) as backup, staging(root) as tmp:
+            files=[]
+            removed=[]
+            for name,old in tx["previous"].items():
+                if name not in entries: raise Error("Неизвестный файл в копии.")
+                v,f=entries[name]
+                dst=within(root,name)
+                if not dst.is_file() or sha(dst)!=f["sha"]: raise Error("Файлы изменились после установки. Откат отменён.")
+                if old is None:
+                    removed.append((dst,within(backup,name)))
+                    continue
+                src=within(folder,name)
+                if sha(src)!=old: raise Error("Копия повреждена.")
+                if src.suffix.lower()==".dll" and old!=f["sha"]:
+                    mark=signed(src,True)
+                    if not v.get("signer") or mark["state"]!="valid" or mark["signer"]!=v["signer"]:
+                        raise Error("Предыдущая DLL не прошла проверку издателя. Копия сохранена.")
+                temp=Path(tmp)/str(len(files))
+                shutil.copy2(src,temp)
+                files.append((name,temp))
+            moved=[]
+            try:
+                for path,dest in removed:
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    os.replace(path,dest)
+                    moved.append((path,dest))
+                commit(root,files,backup)
+            except Exception:
+                for path,dest in reversed(moved): os.replace(dest,path)
+                raise
+            common.write_json_file(str(meta),dict(tx,state="rolled-back"))
+        invalidate(ctx)
+        return listing(ctx,True)
+
+
+def prepare(key, temp, source=None, packages=None):
+    def retrieve(url, path, digest):
+        if packages is None:
+            fetch(url,path,digest)
+        else:
+            shutil.copyfile(packages[digest],path)
+            if sha(path)!=digest: raise Error("Ошибка SHA-256 пакета.")
     item = CATALOG[key]
     archive = item["archive"]
     files = []
     with contextlib.ExitStack() as stack:
         if archive and not source:
             path = temp/"source.zip"
-            fetch(archive["url"], path, archive["digest"])
+            retrieve(archive["url"], path, archive["digest"])
             z = stack.enter_context(zipfile.ZipFile(path))
         for i, f in enumerate(item["files"]):
+            if f.get("debug"): continue
             out = temp/str(i)
             if source:
                 candidates = [within(source, f[k]) for k in ("path", "member") if k in f]
@@ -112,9 +483,14 @@ def prepare(key, temp, source=None):
                 with z.open(entry) as reader, out.open("xb") as writer:
                     shutil.copyfileobj(reader, writer)
             else:
-                fetch(f["url"], out, f["sha"])
+                retrieve(f["url"], out, f["sha"])
             if sha(out) != f["sha"]:
                 raise Error("Ошибка SHA-256 для " + f["path"])
+            if item.get("signer") and f["path"].lower().endswith(".dll"):
+                mark=authenticode.signature(out)
+                if mark["state"]!="valid" or mark["signer"]!=item["signer"]:
+                    raise Error("Не удалось подтвердить издателя "+f["path"]+": "+mark["detail"])
+                if authenticode.described(out)["machine"]!="x64": raise Error("Нужна библиотека x64.")
             files.append((Path(item["folder"])/f["path"], out))
     return files
 
@@ -145,14 +521,16 @@ def commit(root, files, backup):
 
 
 @contextlib.contextmanager
-def operation(ctx):
+def operation(ctx, job_id=None):
     if not ctx.can_run or ctx.isolated:
         raise Error("Установка недоступна в режиме просмотра.", status=409)
     if not LOCK.acquire(False):
         raise Error("Уже идёт установка.", status=409)
     try:
         ctx.require_no_game("установить обновления")
-        if ctx.jobs.running() or getattr(ctx, "update_pending", False):
+        busy = ctx.jobs.running() if job_id is None else any(
+            job["state"] == "running" and job["id"] != job_id for job in ctx.jobs.list())
+        if busy or getattr(ctx, "update_pending", False):
             raise Error("Дождитесь завершения операций лаунчера.")
         yield
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as err:
@@ -170,7 +548,9 @@ def changing(ctx, root, what="заменить компоненты"):
         raise Error("Сборка изменилась. Повторите проверку.")
     lock = within(root.parent,"logs/runtime.lock")
     lock.parent.mkdir(exist_ok=True)
-    with lock.open("ab"):
+    updates=ctx.module("updates")
+    guard=updates.runtime_lock(root.parent) if updates else lock.open("ab")
+    with guard:
         yield within(root.parent, "backup/components-"+str(time.time_ns()))
 
 
@@ -182,12 +562,285 @@ def staging(root):
     return tempfile.TemporaryDirectory(prefix=".ve-stage-", dir=root.parent)
 
 
+def known_folders(ctx, root):
+    """Only fixed library locations. No game folders, no drive-wide recursion, no arbitrary target paths."""
+    yield root
+    rt = ctx.module("runtimes")
+    if hasattr(rt, "load"):
+        for rec in rt.load(ctx)["runtimes"].values():
+            if isinstance(rec, dict) and rec.get("adapter") == "cognac-package" and rec.get("path"):
+                other = Path(rec["path"]) / "bin"
+                if other != root and other.is_absolute() and not str(other).startswith("\\\\") and other.is_dir():
+                    yield other
+    project = root.parent.parent
+    if project.parent != project and project.name.lower().startswith("cognac"):
+        for folder in sorted(project.parent.glob("LarpMoreBetter-*/bin"), reverse=True)[:4]:
+            if folder.is_dir() and folder.resolve() == folder:
+                yield folder
+
+
+def local_candidates(folders, key):
+    item = CATALOG[key]
+    for folder in folders:
+        for sub in ([item["folder"], "streamline"] if key == "dlss" else [item["folder"]]):
+            with contextlib.suppress(OSError, Error):
+                candidate = within(folder, sub)
+                if all(within(candidate, f["path"]).is_file() and
+                       (not f.get("bytes") or within(candidate, f["path"]).stat().st_size == f["bytes"])
+                       for f in item["files"] if not f.get("debug")):
+                    yield candidate
+
+
+def model_sources(ctx, root, key):
+    """Bounded lookup in explicit library, import and build locations. Never walk an entire drive."""
+    item = IMPORTS[key]
+    folders = list(known_folders(ctx, root))
+    folders += [root.parent / "components", root.parent.parent / "components"]
+    for name in ("APPDATA", "LOCALAPPDATA"):
+        if os.environ.get(name):
+            home = Path(os.environ[name])
+            folders.extend(home / "app.skuza.vodka" / suffix for suffix in ("bin", "runtime/bin", "components"))
+    for home in [Path.home() / "Downloads", root.parent.parent, root.parent.parent.parent]:
+        if home.parent != home or home.drive == root.drive:
+            folders.append(home / "openNR/build/compat-fp16-310.9.16")
+            if home.name.lower() == "downloads":
+                folders.extend([home, home / "Cognac", home / "openNR-main/build/compat-fp16-310.9.16"])
+    for folder in dict.fromkeys(folders):
+        if not folder.is_absolute() or str(folder).startswith("\\\\") or not folder.is_dir():
+            continue
+        for sub in dict.fromkeys([item["folder"], "dlss", "dlss-nr-compat", "streamline", "."]):
+            yield folder / sub / item["file"]
+    if item.get("system"):
+        path = lurking(Path(item["system"]), item["file"])
+        if path:
+            yield path
+    if key == "nr" and os.environ.get("ProgramData"):
+        path = lurking(Path(os.environ["ProgramData"]) / "NVIDIA/NGX/models/dlssnr", item["file"])
+        if path:
+            yield path
+
+
+def find_import(ctx, root, key, temp):
+    item = IMPORTS[key]
+    target = root / item["folder"] / item["file"]
+    rejected = []
+    for path in dict.fromkeys(model_sources(ctx, root, key)):
+        try:
+            if path == target or not path.is_file() or path.is_symlink() or path.resolve() != path.absolute():
+                continue
+            if item["size"] and path.stat().st_size != item["size"]:
+                continue
+            # The original and compat libraries share their filename. Skip the other model.
+            if item["sha"] and (path.stat().st_size > 1 << 30 or sha(path) != item["sha"]):
+                rejected.append(path.name)
+                continue
+            with tempfile.TemporaryDirectory(dir=temp) as candidate:
+                files, record = stage(key, Path(candidate), path)
+                rel, verified = files[0]
+                if item.get("signer") and item["sha"]:
+                    sig = signed(verified, fresh=True)
+                    if sig["state"] != "valid" or sig["signer"] != item["signer"]:
+                        rejected.append(path.name)
+                        continue
+                if item.get("accept") == "signature" and not judged(item, verified, path.name)[1].get("named"):
+                    rejected.append(path.name)
+                    continue
+                out = temp / item["file"]
+                os.replace(verified, out)
+                return [(rel, out)], record
+        except (Error, OSError):
+            rejected.append(path.name)
+    if rejected:
+        raise Error(f"{item['title']} · найденные копии не прошли проверку версии или подписи.")
+    return None
+
+
+def commit_packages(ctx, root, keys, files, replace=False):
+    if not files:
+        return
+    with changing(ctx, root) as backup:
+        previous = {}
+        for rel, src in files:
+            path = within(root, rel)
+            old = sha(path) if path.exists() else None
+            if old != sha(src):
+                if old is not None and not replace:
+                    raise Error("Изменённый файл сохранён без замены. Используйте «Восстановить» для " + str(rel))
+                previous[str(rel)] = old
+        if previous:
+            meta = str(backup / "transaction.json")
+            tx = dict(keys=keys, time=time.time(), previous=previous, state="pending")
+            common.write_json_file(meta, tx)
+            commit(root, files, backup)
+            common.write_json_file(meta, dict(tx, state="installed"))
+    invalidate(ctx)
+
+
+def auto_setup(ctx, root, scope, progress, repair=False):
+    """One background task. Prepare packages independently and commit the verified, complete groups together."""
+    with operation(ctx, progress.job_id):
+        if root != base(ctx):
+            raise Error("Активная сборка изменилась.")
+        info = runtime_info(ctx)
+        compatible = supported_keys(info)
+        required_now = set(required(ctx, info))
+        if scope == "all":
+            plan = resolve(CATALOG)
+        elif scope == "compatible":
+            plan = resolve(k for k in CATALOG if k in compatible)
+        elif scope == "missing":
+            plan = resolve(required_now)
+        else:
+            plan = resolve([scope]) if scope in compatible else [scope]
+        auto = scope in ("compatible", "all", "missing")
+        installable = compatible - ({"int8", "mfg"} - required_now if auto else set())
+        if auto and scope != "missing" and ampere_fg(ctx, info):
+            installable.add("mfg")
+        ready, installed, saved, errors = set(), [], [], []
+        local = list(known_folders(ctx, root))
+        with staging(root) as tmp:
+            queue, staged, pending = ctx.transfers, {}, {}
+            targets = {}
+            total = len(plan)
+            progress(0, total, "Поиск проверенных компонентов")
+            for key in plan:
+                progress.check()
+                row = inspect(root, key)
+                if row["ok"] and (auto or scope != key):
+                    ready.add(key)
+                    continue
+                if key not in installable and stored(ctx, key):
+                    continue
+                if row["changed"] and (auto or key != scope or not repair):
+                    errors.append(row["title"] + " · изменённые файлы пропущены")
+                    continue
+                dest = Path(tmp) / key
+                dest.mkdir()
+                targets[key] = dest
+                if key in installable:
+                    library = library_path(ctx, key)
+                    for source in local_candidates([library, *local], key):
+                        if source == root / CATALOG[key]["folder"]:
+                            continue
+                        try:
+                            staged[key] = prepare(key, dest, source)
+                            break
+                        except (OSError, Error):
+                            continue
+                if key not in staged:
+                    pending[key] = [queue.add(spec, 1 if key in installable else 0)
+                                    for spec in ctx.module("transfers").sources(CATALOG, [key])]
+            files = []
+            for done, key in enumerate(plan):
+                progress.check()
+                if key not in targets:
+                    continue
+                item = CATALOG[key]
+                try:
+                    if key not in staged:
+                        def report(value, size, speed, eta):
+                            status = f" · {min(100, int(value * 100 / size))}%" if size else ""
+                            progress(done, total, item["title"] + status)
+                        progress(done, total, item["title"])
+                        packages = {r["id"]: queue.wait(r, progress=report) for r in pending[key]}
+                        staged[key] = prepare(key, targets[key], packages=packages)
+                    if key not in installable:
+                        library_install(ctx, key, staged[key], packages)
+                        saved.append(key)
+                    elif all(dep in ready for dep in item.get("dependencies", [])):
+                        files.extend(staged[key])
+                        installed.append(key)
+                        ready.add(key)
+                    else:
+                        errors.append(item["title"] + " · нет проверенной зависимости")
+                except (Error, OSError, ValueError, KeyError, zipfile.BadZipFile) as err:
+                    errors.append(item["title"] + " · " + str(err)[:170])
+            progress(total, total, "Установка проверенных файлов")
+            # Verify again while about to write. The user may have switched builds or started a game.
+            if base(ctx) != root or not set(installed) <= supported_keys(runtime_info(ctx)):
+                raise Error("Сборка изменилась во время загрузки. Пакеты сохранены в кэше.")
+            for k in installed:
+                if any(dep not in installed and not inspect(root, dep)["ok"] for dep in CATALOG[k].get("dependencies", [])):
+                    raise Error("Зависимости изменились. Повторите установку.")
+            commit_packages(ctx, root, installed, files, replace=repair and not auto)
+            imported_keys, not_found = [], []
+            if scope in ("all", "compatible"):
+                features = set(info.get("features") or [])
+                candidates = []
+                if "frame-warp" in features or scope == "all":
+                    candidates.append("latewarp")
+                if "neural-rendering" in features:
+                    nr = experimental(ctx)["neural"].get("backend")
+                    if nr in ("nr", "nr-compat"):
+                        candidates.append(nr)
+                for key in candidates:
+                    if held(root, key)["state"] != "missing":
+                        continue
+                    try:
+                        folder = Path(tmp) / key
+                        folder.mkdir()
+                        found = find_import(ctx, root, key, folder)
+                        if not found:
+                            not_found.append(key)
+                        else:
+                            bundle, record = found
+                            with changing(ctx, root) as backup:
+                                if held(root, key)["state"] != "missing":
+                                    continue
+                                commit(root, bundle, backup)
+                                note(root, key, record)
+                            imported_keys.append(key)
+                    except (Error, OSError) as err:
+                        errors.append(str(err)[:170])
+            if errors:
+                raise Error("Установлено пакетов: " + str(len(installed)) + ". " + " · ".join(errors))
+            return dict(installed=installed, cached=saved, imported=imported_keys, not_found=not_found)
+
+
+def begin_setup(ctx, root, scope, repair=False):
+    if not hasattr(ctx, "transfers"):
+        raise Error("Очередь недоступна. Перезапустите лаунчер.", status=409)
+    ctx.require_no_game("установить компоненты")
+    return ctx.jobs.start(SETUP_JOB, lambda p: auto_setup(ctx, root, scope, p, repair), title="Установка компонентов")
+
+
+def setup(ctx, body):
+    if not ctx.can_run or ctx.isolated:
+        raise Error("Установка недоступна в режиме просмотра.", status=409)
+    root = base(ctx)
+    if not root or not root.is_dir() or str(root) != body.get("root"):
+        raise Error("Проверьте активную сборку и обновите список.", status=409)
+    scope = common.arg_str(body, "id", max_len=16)
+    if scope == "auto":
+        enabled = common.arg_bool(body, "enabled")
+        ctx.update_json("components-auto", {}, lambda old: {**(old if isinstance(old, dict) else {}), str(root): enabled})
+        return {"auto": enabled}
+    if scope not in (*CATALOG, "all", "compatible", "missing"):
+        raise Error("Неизвестный компонент.")
+    if scope in CATALOG and inspect(root, scope)["changed"] and body.get("repair") is not True:
+        raise Error("Подтвердите замену изменённого файла.")
+    return {"job": begin_setup(ctx, root, scope, body.get("repair") is True)}
+
+
+def on_queue_ready(ctx):
+    if not hasattr(ctx,"read_json") or not ctx.read_json("components-auto", {}):
+        return
+    root = base(ctx)
+    if auto_enabled(ctx, root) and root.is_dir() and not ctx.jobs.running():
+        try:
+            begin_setup(ctx, root, "compatible")
+        except Error as e:
+            ctx.bus.publish("transfer", {"kind": "warn", "text": str(e)})
+
+
 def install(ctx, body):
     key = common.arg_str(body,"id",max_len=16)
     with operation(ctx):
         root = base(ctx)
         if not root or not root.is_dir() or key not in (*CATALOG,"missing"):
             raise Error("Выберите установленную сборку Cognac.")
+        if key in ("xess", "rr", "sl", "int8", "mfg", "dlss", "fsr") and key not in supported_keys(runtime_info(ctx)):
+            raise Error("Эта сборка не поддерживает компонент. Доступна только загрузка в кэш.")
         source = None
         if body.get("import"):
             if key == "missing":
@@ -196,19 +849,25 @@ def install(ctx, body):
             if not folder:
                 return listing(ctx)
             source = Path(folder)
-        keys = [key]
-        if key == "missing":
-            keys = [r["id"] for r in listing(ctx)["items"] if r["missing"] and not r["changed"]]
+        need=required(ctx) if key=="missing" else resolve([key])
+        keys=[k for k in need if k==key or not inspect(root,k)["ok"]]
+        if key=="missing" and any(inspect(root,k)["changed"] for k in keys):
+            raise Error("Обнаружены изменённые файлы. Выберите восстановление нужной библиотеки отдельно.")
+        if source and len(keys)>1:
+            raise Error("Сначала установите зависимости: "+", ".join(keys[:-1]))
+        packages=None
+        if not source and hasattr(ctx,"transfers"):
+            jobs=[ctx.transfers.add(spec,1) for spec in ctx.module("transfers").sources(CATALOG,keys)]
+            packages={r["id"]:ctx.transfers.wait(r) for r in jobs}
         with staging(root) as tmp:
             files = []
             for k in keys:
                 stage = Path(tmp)/k
                 stage.mkdir()
-                files.extend(prepare(k, stage, source))
+                files.extend(prepare(k, stage, source, packages))
             if not files:
                 return listing(ctx)
-            with changing(ctx, root) as backup:
-                commit(root, files, backup)
+            commit_packages(ctx, root, keys, files, replace=key != "missing")
         return listing(ctx)
 
 
@@ -289,6 +948,48 @@ def signed(path, fresh=False):
             SIGNED.clear()
         SIGNED[token] = authenticode.signature(path)
     return SIGNED[token]
+
+
+def city_fg_ready(root, key):
+    """Validate the catalogue entry in the active bin, including every runtime dependency."""
+    return all(inspect(Path(root) / "bin", k)["ok"] for k in resolve([key]))
+
+
+def city_warp_hash(root, fresh=False):
+    """Use the launcher's NVIDIA signer check and bind it to the very bytes City will open."""
+    folder = Path(root) / "bin"
+    have = held(folder, "latewarp", fresh)
+    if have["state"] == "ok" and have["named"] and not (folder / IMPORTS["latewarp"]["file"]).exists():
+        return have["found"]
+    return None
+
+
+def city_neural_problem(root, card):
+    """Validate the model for the actual adapter. City repeats this check before use."""
+    if card.get("class") not in ("rtx30", "rtx40", "rtx50"):
+        return None
+    if card.get("class_source") != "nvml" or not card.get("architecture"):
+        return "Сначала определите архитектуру видеокарты в настройках ПК."
+    key = "nr" if card["class"] == "rtx50" else "nr-compat"
+    item = IMPORTS[key]
+    for fact_row in [system_fact(item), driver_fact(item, card.get("driver"))]:
+        if fact_row["state"] == "warn":
+            return fact_row["text"]
+    folder = Path(root) / "bin"
+    try:
+        file = within(folder, Path(item["folder"]) / item["file"])
+        if not file.is_file():
+            return None
+        if held(folder, key)["state"] != "ok":
+            return "Размер или SHA-256 модели DLSS 5 не совпадает с каталогом."
+        if key == "nr-compat":
+            return None
+        signature = signed(file)
+        if signature["state"] != "valid" or signature["signer"] != item["signer"]:
+            return "Подпись NVIDIA для модели DLSS 5 не подтверждена."
+    except (OSError, Error):
+        return "Проверка модели DLSS 5 не пройдена."
+    return None
 
 
 def signature_line(item, mark):
@@ -440,6 +1141,25 @@ def bring(ctx, body):
         root = base(ctx)
         if not root or not root.is_dir():
             raise Error("Выберите установленную сборку Cognac.")
+        if str(root) != body.get("root", str(root)):
+            raise Error("Сборка изменилась. Обновите список.")
+        if body.get("auto") is True:
+            if held(root, key)["state"] != "missing":
+                raise Error("Автопоиск не заменяет существующий файл.")
+            with staging(root) as tmp:
+                found = find_import(ctx, root, key, Path(tmp))
+                if not found:
+                    raise Error("Нет подходящей копии " + IMPORTS[key]["title"] +
+                                ". Проверены сборки, папка компонентов, загрузки и локальные модели. "
+                                "В открытом каталоге нет готовой DLL для скачивания.")
+                files, record = found
+                with changing(ctx, root) as backup:
+                    if held(root, key)["state"] != "missing":
+                        raise Error("Файл уже существует. Автопоиск не заменяет его.")
+                    commit(root, files, backup)
+                    note(root, key, record)
+            invalidate(ctx)
+            return dict(experimental(ctx), imported=key)
         chosen = ctx.pick_file(IMPORTS[key]["title"]+": "+IMPORTS[key]["file"], "",
                                (("Библиотеки DLL", "*.dll"), ("Все файлы", "*.*")))
         if not chosen:
@@ -463,10 +1183,14 @@ def remove(ctx, body):
         root = base(ctx)
         if not root or not root.is_dir():
             raise Error("Выберите установленную сборку Cognac.")
+        if str(root) != body.get("root", str(root)):
+            raise Error("Сборка изменилась. Обновите список.")
         rel = Path(IMPORTS[key]["folder"])/IMPORTS[key]["file"]
         target = within(root, rel)
         if not target.is_file():
             raise Error("Файл не установлен: удалять нечего.", status=404)
+        if runtime_info(ctx).get("values", {}).get("frame_warp" if key == "latewarp" else "neural") == "1":
+            raise Error("Сначала выключите функцию, затем удалите её библиотеку.")
         with changing(ctx, root, "удалить компонент") as backup:
             try:
                 (backup/rel).parent.mkdir(parents=True, exist_ok=True)
@@ -590,6 +1314,10 @@ def warp_card(root, pc, fresh=False, unknown=None):
     key = next(iter(of("frame-warp")))
     have = held(root, key, fresh) if root else dict(NOWHERE)
     library, usable = warp_library(root, key, have, fresh)
+    if "city-warp-direct" in ((pc.get("runtime") or {}).get("features") or []):
+        usable = bool(root and city_warp_hash(root))
+        if not usable:
+            library = fact("library", "Библиотека", "City требует проверенную библиотеку Frame Warp от NVIDIA в bin/dlss.", "warn")
     if library["state"] == "warn" and not usable and have["state"] in ("missing", "unknown") and not (declared and rtx):
         library["state"] = "note"               # nothing to fix where the feature cannot be used anyway
     pairs = "frame-warp-with-dlss-fg" in ((pc.get("runtime") or {}).get("features") or [])
@@ -675,6 +1403,14 @@ def neural_card(root, pc, fresh=False, unknown=None):
     the driver reports, never by the model number alone), what else that needs on this PC, and the matrix. No
     combination is called working unless components.json lists it as verified."""
     gpu, entries = pc.get("adapter") or {}, of("neural-rendering")
+    features = (pc.get("runtime") or {}).get("features") or []
+    city = "city-nr-ngx" in features
+    compat = city and "city-nr-compat" in features
+    if city:
+        entries = {"nr": dict(entries["nr"], tried_first=[], description=(
+            "Модель NVIDIA 310.9.16.0 для RTX 50. City проверяет её подпись и поддержку драйвером NGX."))}
+        if compat:
+            entries["nr-compat"] = dict(IMPORTS["nr-compat"], cards=["rtx30", "rtx40"])
     declared, runtime = declares(pc, "neural-rendering", "Neural Rendering", unknown)
     cls, model = gpu.get("class"), gpu.get("model") or gpu.get("name") or "Видеокарта"
     if cls in RTX and gpu.get("class_source") == "nvml" and gpu.get("architecture"):
@@ -699,7 +1435,7 @@ def neural_card(root, pc, fresh=False, unknown=None):
             id=ident, label=label, backend=key, first=first, current=ident == mine,
             backend_text=(item["title"]+" → bin\\"+item["folder"] + (
                 f". Если импортирован «{entries[first]['title']}» (bin\\{entries[first]['folder']}), рантайм сначала "
-                "пробует его." if first else "")) if item else "нет: нужна видеокарта GeForce RTX",
+                "пробует его." if first else "")) if item else "В City нет поддержки этой карты" if city else "нет: нужна видеокарта GeForce RTX",
             driver="—" if not item else item["driver"]+" или новее" if item["driver"] else "минимальная версия не задана",
             verified=bool(item) and ident in item["verified"],
             state_text="бэкенда нет" if not item else "проверено" if ident in item["verified"] else UNVERIFIED))
@@ -709,6 +1445,8 @@ def neural_card(root, pc, fresh=False, unknown=None):
     if key:
         checks += [system_fact(entries[key]), driver_fact(entries[key], gpu.get("driver")),
                    library_fact(entries[key], have[key], (entries[first]["title"], have[first]["state"]) if first else None)]
+    if city and not key:
+        checks.append(fact("model", "Модель City", "Нужна RTX 30, 40 или 50." if compat else "Нужна RTX 50.", "warn"))
     checks += [runtime, said(pc, "neural-rendering", "Neural Rendering")]
     warns = sum(c["state"] == "warn" for c in checks)
     ready = bool(key) and declared and not warns and have[key]["state"] == "ok"
@@ -716,6 +1454,12 @@ def neural_card(root, pc, fresh=False, unknown=None):
              ("note", "Нет данных") if unknown else ("note", "Нужна GeForce RTX") if mine == "other" else
              ("note", "Нет в активном рантайме") if not declared else ("warn", f"Проверить · {warns}") if warns else
              ("note", "Видеокарта не определена") if not key else ("note", "Сборка не выбрана"))
+    files = [row(k, have[k], "Для этой видеокарты" if k == key else "Рантайм пробует первым" if k == first else None,
+                 k == key) for k in entries]
+    if city:
+        for f in files:
+            f["description"] = entries[f["id"]]["description"] if f["id"] == "nr" else (
+                "Экспериментальная локальная сборка openNR для RTX 30 и 40. Нужен драйвер 610.88 или новее.")
     return dict(
         title="DLSS 5 Neural Rendering", declared=declared, ready=ready, current=mine, backend=key,
         state=state[0], state_text=state[1],
@@ -724,10 +1468,10 @@ def neural_card(root, pc, fresh=False, unknown=None):
                "проверяется и только потом ставится в свою папку сборки; прежний файл сохраняется в backup.",
                SIGNATURE],
         signature=SIGNATURE, checks=checks, matrix=matrix,
-        files=[row(k, have[k], "Для этой видеокарты" if k == key else "Рантайм пробует первым" if k == first else None,
-                   k == key) for k in entries],
+        files=files,
         cost="Расход видеопамяти и времени кадра: нет данных до замера.",
-        enable=SWITCH.format("DLSS 5 Neural Rendering"))
+        enable=("Выберите DLSS для масштабирования. Переключатель DLSS 5 доступен на этой странице и в графике."
+                if city else SWITCH.format("DLSS 5 Neural Rendering")))
 
 
 def experimental(ctx, fresh=False):
@@ -767,7 +1511,11 @@ def update(ctx, body):
 
 
 def routes(ctx):
-    return {("GET","/api/components/list"):lambda q: listing(ctx),
+    return {("GET","/api/components/list"):lambda q: listing(ctx,q.get("fresh")=="1"),
+            ("POST","/api/components/library"):lambda b: open_library(ctx,b),
+            ("POST","/api/components/setup"):lambda b: setup(ctx,b),
+            ("POST","/api/components/toggle"):lambda b: toggle(ctx,b),
+            ("POST","/api/components/rollback"):lambda b: rollback(ctx,b),
             ("POST","/api/components/install"):lambda b: install(ctx,b),
             ("POST","/api/components/open"):lambda b: folder(ctx,b),
             ("GET","/api/components/experimental"):lambda q: experimental(ctx,common.arg_bool(q,"refresh",False)),

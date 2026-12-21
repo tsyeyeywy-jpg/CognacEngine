@@ -11,7 +11,7 @@ the temp folder: nothing is started and nothing of the user's is read or written
 Also checked: without the WebView2 Runtime (its loader pointed at a folder that is not there) the program offers the
 browser way and ends when the answer is no.
 
-Checked: a window titled "Cognac" appears; the backend is a child of the window and was started with pipe.py; no
+Checked: a window titled "Cognac Engine" appears; the backend is a child of the window and was started with pipe.py; no
 process of the window's tree listens on a TCP port or holds a UDP endpoint; closing the window ends the backend with
 exit code 0 and leaves no process behind.
 """
@@ -73,10 +73,10 @@ class NativeWindow(unittest.TestCase):
                 self.assertIsNone(process.poll(), "the window ended by itself")
                 probe = json.loads(powershell(_PROBE, str(process.pid)))
                 names = [entry["name"].lower() for entry in probe["processes"]]
-                if probe["title"] == "Cognac" and "msedgewebview2.exe" in names and "python.exe" in names:
+                if probe["title"] == "Cognac Engine" and "msedgewebview2.exe" in names and "python.exe" in names:
                     break
             self.assertIsNotNone(probe)
-            self.assertEqual(probe["title"], "Cognac")
+            self.assertEqual(probe["title"], "Cognac Engine")
             backend = [entry for entry in probe["processes"] if entry["name"].lower() == "python.exe"]
             self.assertEqual(len(backend), 1)
             self.assertIn("pipe.py", backend[0]["line"])

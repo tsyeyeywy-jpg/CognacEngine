@@ -48,6 +48,7 @@
 #include <vector>
 
 #include "WebView2.h"
+#include "WebView2EnvironmentOptions.h"
 #include "probe.h"
 #include "resource.h"
 
@@ -57,7 +58,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"CognacLauncherWindow";
-constexpr wchar_t kTitle[] = L"Cognac";
+constexpr wchar_t kTitle[] = L"Cognac Engine";
 constexpr wchar_t kOrigin[] = L"https://cognac.app";
 constexpr wchar_t kMutexName[] = L"Local\\CognacLauncher.SingleInstance";
 constexpr size_t kMaxPath = 4096;
@@ -692,7 +693,7 @@ void App::OnController(ICoreWebView2Controller* controller) {
         settings->put_IsWebMessageEnabled(TRUE);
     }
     ComPtr<ICoreWebView2Controller2> colored;
-    if (SUCCEEDED(controller_.As(&colored)) && colored) colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 23, 18, 14});
+    if (SUCCEEDED(controller_.As(&colored)) && colored) colored->put_DefaultBackgroundColor(COREWEBVIEW2_COLOR{255, 17, 20, 25});
 
     const std::wstring filter = std::wstring(kOrigin) + L"/*";
     webview_->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
@@ -761,8 +762,13 @@ void App::OnController(ICoreWebView2Controller* controller) {
 void App::CreateWebView() {
     std::wstring data = LocalAppData() + L"\\Cognac\\WebView2";
     SHCreateDirectoryExW(nullptr, data.c_str(), nullptr);
+    // The window serves local resources over the pipe. Network tasks belong to the backend.
+    auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+    if (options) options->put_AdditionalBrowserArguments(
+        L"--disable-background-networking --disable-quic --dns-prefetch-disable --disable-sync "
+        L"--disable-component-update --no-first-run");
     HRESULT started = CreateCoreWebView2EnvironmentWithOptions(
-        nullptr, data.c_str(), nullptr,
+        nullptr, data.c_str(), options.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
             [this](HRESULT result, ICoreWebView2Environment* environment) -> HRESULT {
                 if (FAILED(result) || !environment) {
@@ -818,8 +824,8 @@ LRESULT App::Handle(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_GETMINMAXINFO: {
         auto info = reinterpret_cast<MINMAXINFO*>(lparam);
         const UINT dpi = GetDpiForWindow(window);
-        info->ptMinTrackSize.x = MulDiv(900, dpi, 96);
-        info->ptMinTrackSize.y = MulDiv(600, dpi, 96);
+        info->ptMinTrackSize.x = MulDiv(740, dpi, 96);
+        info->ptMinTrackSize.y = MulDiv(500, dpi, 96);
         return 0;
     }
     case WM_APP_READY:
@@ -900,15 +906,15 @@ int App::Run(HINSTANCE instance, int show, const std::vector<std::wstring>& pass
     cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_COGNAC));
     cls.hIconSm = cls.hIcon;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    cls.hbrBackground = CreateSolidBrush(RGB(23, 18, 14));
+    cls.hbrBackground = CreateSolidBrush(RGB(17, 20, 25));
     cls.lpszClassName = kWindowClass;
     RegisterClassExW(&cls);
 
     const UINT dpi = GetDpiForSystem();
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int width = std::min<int>(MulDiv(1320, dpi, 96), work.right - work.left);
-    const int height = std::min<int>(MulDiv(860, dpi, 96), work.bottom - work.top);
+    const int width = std::min<int>(MulDiv(1140, dpi, 96), work.right - work.left);
+    const int height = std::min<int>(MulDiv(754, dpi, 96), work.bottom - work.top);
     const int left = work.left + (work.right - work.left - width) / 2;
     const int top = work.top + (work.bottom - work.top - height) / 2;
     if (!CreateWindowExW(0, kWindowClass, kTitle, WS_OVERLAPPEDWINDOW, left, top, width, height, nullptr, nullptr, instance, this)) {

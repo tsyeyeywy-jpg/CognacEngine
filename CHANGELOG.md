@@ -1,5 +1,18 @@
 # Изменения Cognac
 
+## Launcher 1.6.0 · City 1.4.0.3
+
+[Скачать сборку для Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.0/Cognac-1.6.0-with-runtime-1.4.0.3-win64.zip) · [Инструкция](https://github.com/tsyeyeywy-jpg/CognacEngine/blob/v1.6.0/docs/cognac_1.6.md) · [Исходный код City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src)
+
+- Компактное меню F10, новый обзор, девять цветовых тем и настраиваемые кнопки.
+- Автоустановка совместимых компонентов с проверкой файлов и восстановлением.
+- В «Компонентах» появился переключатель DLSS Frame Generation 2× для RTX 30 через Streamline и сторонний MFG-Unlocker 1.7.3. Режим экспериментальный, по умолчанию выключен. Результат последнего запуска отображается под переключателем.
+- Для DLSS 5 на RTX 30/40 нужен локальный openNR, для RTX 50 нужна модель NVIDIA. Для Reflex 2 Frame Warp требуется отдельная библиотека NVIDIA. Автопоиск проверит доступные файлы. Модели не входят в архивы.
+- Выбор Ultimate Edition и набора «Вайс-Сити» запрашивает лицензии при запуске. Вне соответствующего пакета Microsoft Store активация недоступна.
+- В игре новые эффекты не проверены. Используйте безопасный запуск при проблемах.
+
+Для первой установки скачайте архив с пометкой with-runtime. В portable и setup входит только лаунчер. Сохраните папки data и saves при обновлении вручную.
+
 ## Launcher 1.5.0 · Runtime 1.5.0.0
 
 Стабильный выпуск [v1.5.0](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v1.5.0) содержит лаунчер 1.5.0 и

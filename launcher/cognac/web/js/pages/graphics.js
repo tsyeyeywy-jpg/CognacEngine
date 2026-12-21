@@ -37,7 +37,12 @@ export default {
     const ve = await import("../cognac.js");
     const box = h("div");
     if (await ve.options(box, ctx)) {
-      el.append(ui.pageHeader({title:"Графика",subtitle:"Cognac · настройки применятся при следующем запуске"}), box);
+      const device=h("span",{class:"device-caption"});
+      el.append(ui.pageHeader({title:"Графика",subtitle:"Изменения вступят в силу при следующем запуске.",actions:[device]}),box);
+      api.get("/api/runner/preflight",null,{signal:ctx.signal}).then(report=>{
+        const gpu=report.facts?.gpus?.[0]?.name;
+        if(gpu)device.replaceChildren(ui.icon("gpu"),gpu);
+      }).catch(()=>{});
       return;
     }
     let schema = null;

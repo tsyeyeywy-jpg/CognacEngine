@@ -86,8 +86,8 @@ SIGNATURE_NAME = "update-manifest.sig"
 KEYS_FILE = HERE / "update_keys.json"
 SETTINGS_FILE = "updates"
 CACHE_FILE = "updates-cache"
-CHANNELS = ("stable", "experimental")
-DEFAULTS = {"auto": True, "channel": "stable", "interval_min": 45, "snoozed": {}, "pending_runtime": None}
+CHANNELS = ("stable", "beta", "nightly", "experimental")
+DEFAULTS = {"auto": True, "prefetch": False, "channel": "stable", "interval_min": 45, "snoozed": {}, "pending_runtime": None}
 FIRST_CHECK_DELAY = 8.0           # seconds after the start: the launcher's window is up by then
 NETWORK_TIMEOUT = 12.0
 ATTEMPTS = 3
@@ -511,6 +511,7 @@ def load_settings(ctx) -> dict:
     if isinstance(data, dict):
         if isinstance(data.get("auto"), bool):
             out["auto"] = data["auto"]
+        out["prefetch"]=data.get("prefetch") is True
         if data.get("channel") in CHANNELS:
             out["channel"] = data["channel"]
         if isinstance(data.get("interval_min"), int) and 30 <= data["interval_min"] <= 60:
@@ -530,6 +531,8 @@ def save_settings(ctx, body: dict) -> dict:
 
     def change(data):
         data = data if isinstance(data, dict) else {}
+        if "prefetch" in body:
+            data["prefetch"]=common.arg_bool(body,"prefetch")
         if "auto" in body:
             data["auto"] = common.arg_bool(body, "auto")
         if "channel" in body:
@@ -624,6 +627,10 @@ def _fetch_manifest(manifest_url: str, signature_url: str, keys: list[dict]) -> 
     return read_manifest(raw, text, keys), raw, text
 
 
+def accepts(channel, manifest):
+    return manifest["channel"]==channel or (channel=="experimental" and manifest["channel"]=="stable")
+
+
 def find_manifest(ctx, channel: str, cache: dict) -> dict:
     """The newest verified manifest of `channel` (experimental includes pre-releases). Raises Offline, UpdateError."""
     keys = trusted_keys(ctx)
@@ -640,7 +647,7 @@ def find_manifest(ctx, channel: str, cache: dict) -> dict:
     errors = []
     if releases is not None:
         for release in releases:
-            if release["prerelease"] and channel != "experimental":
+            if release["prerelease"] and channel=="stable":
                 continue
             if not release.get("manifest") or not release.get("signature"):
                 continue    # a release of launcher 1.3.0 or older: no signed manifest, never installed from here
@@ -649,7 +656,7 @@ def find_manifest(ctx, channel: str, cache: dict) -> dict:
             except UpdateError as err:
                 errors.append(f"{release['tag']}: {err}")
                 continue
-            if manifest["channel"] == "experimental" and channel != "experimental":
+            if not accepts(channel,manifest):
                 continue
             cache["manifest_raw"] = base64.b64encode(raw).decode()
             cache["manifest_sig"] = sig
@@ -659,7 +666,10 @@ def find_manifest(ctx, channel: str, cache: dict) -> dict:
             raise UpdateError(errors[0])
         raise UpdateError(Msg('No Cognac release with a signed update manifest was found.'))
     # The API's limit: the latest stable release's manifest, by its permanent address (not the API).
+    if channel not in ("stable","experimental"):
+        raise UpdateError("Лимит GitHub. Повторите проверку выбранного канала позже.")
     manifest, raw, sig = _fetch_manifest(LATEST_DOWNLOAD + MANIFEST_NAME, LATEST_DOWNLOAD + SIGNATURE_NAME, keys)
+    if not accepts(channel,manifest): raise UpdateError("Канал манифеста не совпадает.")
     cache["manifest_raw"] = base64.b64encode(raw).decode()
     cache["manifest_sig"] = sig
     cache["manifest_channel"] = channel
@@ -672,8 +682,8 @@ def cached_manifest(ctx, channel: str) -> dict | None:
     if cache.get("manifest_channel") != channel or not cache.get("manifest_raw"):
         return None
     try:
-        return read_manifest(base64.b64decode(cache["manifest_raw"]), str(cache.get("manifest_sig", "")),
-                             trusted_keys(ctx))
+        manifest=read_manifest(base64.b64decode(cache["manifest_raw"]), str(cache.get("manifest_sig", "")),trusted_keys(ctx))
+        return manifest if accepts(channel,manifest) else None
     except (UpdateError, ValueError, binascii.Error):
         return None
 
@@ -830,9 +840,9 @@ def _components_summary(ctx, fresh: bool = False) -> dict:
         listing = module.listing(ctx)
     except Exception:
         return {"available": False}
-    items = listing.get("items") or []
+    items = [r for r in listing.get("items") or [] if r.get("required",not r.get("optional"))]
     summary = {"available": bool(items), "ok": sum(1 for i in items if i.get("ok")), "total": len(items),
-               "missing": [i["id"] for i in items if i.get("missing") and not i.get("optional")],
+               "missing": [i["id"] for i in items if i.get("missing")],
                "changed": [i["id"] for i in items if i.get("changed")],
                "catalog_sha256": sha256_file(HERE / "components.json") if (HERE / "components.json").is_file()
                else None}
@@ -889,7 +899,7 @@ def status(ctx) -> dict:
     key = f"{launcher.get('latest')}+{rt.get('latest')}"
     snoozed = key in settings["snoozed"]
     last = _read_last_result(ctx)
-    return {"settings": {k: settings[k] for k in ("auto", "channel", "interval_min")},
+    return {"settings": {k: settings[k] for k in ("auto", "prefetch", "channel", "interval_min")},
             "checking": bool(state.get("checking")), "checked": state.get("checked") or _cache(ctx).get("checked"),
             "next_check": state.get("next_check"), "error": state.get("error"), "offline": bool(state.get("offline")),
             "rate_limited_until": state.get("rate_limited_until"),
@@ -1267,6 +1277,14 @@ def _wait_for(title: str | None) -> str:
     return tr('The update has to wait, because this is still running: {0}. Wait for it to end or cancel it.', title or "—")
 
 
+def managed_download(ctx, url, dest, size, sha256, progress=None, limit=RUNTIME_LIMIT):
+    if not hasattr(ctx,"transfers"):
+        return download(url,dest,size,sha256,progress,limit=limit)
+    spec=ctx.module("transfers").release(dict(url=url,size=size,sha256=sha256,name=url.rsplit("/",1)[-1]),limit)
+    job=ctx.transfers.add(spec,1)
+    ctx.transfers.wait(job,dest,progress)
+
+
 def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
     """Downloads and checks the launcher archive, then starts update_worker.py and asks the launcher to end."""
     lm = manifest["launcher"]
@@ -1278,6 +1296,8 @@ def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
     if not getattr(ctx, "update_exit", None):
         raise UpdateError(Msg('The launcher cannot restart itself in this mode.'))
     root = app_root(ctx).resolve()
+    if (root / ".cognac-update.jsonl").exists():
+        raise UpdateError("Предыдущее обновление не завершено. Закройте лаунчер и выполните восстановление из docs/cognac_1.6.md.")
     asset = lm["asset"]
     require_space(Path(tempfile.gettempdir()), asset["size"] + (120 << 20))
     require_space(root, asset["size"] * 3)
@@ -1285,7 +1305,7 @@ def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
     try:
         archive = worker / "release.zip"
         progress("download", 0, asset["size"])
-        download(asset["url"], archive, asset["size"], asset["sha256"],
+        managed_download(ctx,asset["url"], archive, asset["size"], asset["sha256"],
                  lambda d, t, s, e: progress("download", d, t, s, e), limit=LAUNCHER_LIMIT)
         progress("verify", None, None)
         _worker_module().inspect_release(archive, asset["sha256"], lm["version"])
@@ -1357,7 +1377,7 @@ def _runtime_job(ctx, manifest: dict, root: Path, consent: bool, progress, regis
         require_space(folder, asset["size"])
         archive = folder / asset["name"]
         report("download", 0, asset["size"])
-        download(asset["url"], archive, asset["size"], asset["sha256"],
+        managed_download(ctx,asset["url"], archive, asset["size"], asset["sha256"],
                  lambda d, t, s, e: report("download", d, t, s, e))
         report("verify", None, None)
         inspect_runtime_archive(archive, rm["version"])
@@ -1432,7 +1452,7 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
             folder = Path(tempfile.mkdtemp(prefix="CognacRuntime-"))
             try:
                 archive = folder / rm["asset"]["name"]
-                download(rm["asset"]["url"], archive, rm["asset"]["size"], rm["asset"]["sha256"],
+                managed_download(ctx,rm["asset"]["url"], archive, rm["asset"]["size"], rm["asset"]["sha256"],
                          lambda d, t, s, e: report("download", d, t, s, e))
                 ctx.require_no_game(tr('repair the runtime'))
                 found = repair_runtime(root, archive, rm["version"])
@@ -1478,7 +1498,13 @@ def _loop(ctx) -> None:
         settings = load_settings(ctx)
         if settings["auto"] and ctx.can_run and not ctx.isolated:
             try:
-                check(ctx)
+                status_now=check(ctx)
+                if settings["prefetch"] and hasattr(ctx,"transfers") and not status_now.get("error"):
+                    manifest=cached_manifest(ctx,settings["channel"]) or {}
+                    for key,cap in (("launcher",LAUNCHER_LIMIT),("runtime",RUNTIME_LIMIT)):
+                        if manifest.get(key) and status_now[key].get("available"):
+                            spec=ctx.module("transfers").release(manifest[key]["asset"],cap)
+                            if spec["id"] not in ctx.transfers.rows: ctx.transfers.add(spec)
             except Exception:
                 traceback.print_exc()
         wait = settings["interval_min"] * 60 + random.uniform(-180, 180)

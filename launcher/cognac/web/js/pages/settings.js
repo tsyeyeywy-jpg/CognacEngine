@@ -29,39 +29,7 @@ const FOLDER_TEXT = {
 
 const SCALE_LABEL = (value) => `${Math.round(value * 100)} %`;
 
-/**
- * The colours of every accent, read from tokens.css itself: the tokens live on <html data-accent>, so each accent is
- * put there for a moment (no paint happens in between) with transitions off, and put back.
- */
-function accentColours(ids) {
-  const root = document.documentElement;
-  const accent = root.dataset.accent;
-  const motion = root.dataset.motion;
-  const read = () => getComputedStyle(root);
-  const colours = {};
-  root.dataset.motion = "off";
-  read().getPropertyValue("--t-1");
-  try {
-    for (const id of ids) {
-      root.dataset.accent = id;
-      const style = read();
-      colours[id] = ["--grad-a-rgb", "--grad-b-rgb", "--grad-c-rgb"].map((name) => style.getPropertyValue(name).trim());
-    }
-  } finally {
-    if (accent) {
-      root.dataset.accent = accent;
-    } else {
-      delete root.dataset.accent;
-    }
-    read().getPropertyValue("--accent-rgb");
-    if (motion) {
-      root.dataset.motion = motion;
-    } else {
-      delete root.dataset.motion;
-    }
-  }
-  return colours;
-}
+import { editTheme } from "../theme.js";
 
 export default {
   id: "settings",
@@ -275,82 +243,6 @@ export default {
       showPicture();
     }
 
-    function accentPicker() {
-      const ids = prefs.accents.map((a) => a.id);
-      const colours = accentColours(ids);
-      let saved = prefs.prefs.accent;
-      const group = h("div", { class: "swatches", role: "radiogroup", "aria-label": t("Accent color") });
-      const items = prefs.accents.map((accent) => {
-        const [a, b, c] = colours[accent.id] || [];
-        const item = h("button", {
-          type: "button", role: "radio", class: "swatch", title: accent.name, "aria-label": accent.name,
-          dataset: { accent: accent.id },
-          style: { "--sw-a": a ? `rgb(${a})` : null, "--sw-b": b ? `rgb(${b})` : null, "--sw-c": c ? `rgb(${c})` : null },
-        }, h("span", { class: "swatch__dot", "aria-hidden": "true" }, ui.icon("check", { class: "swatch__check" })),
-        h("span", { class: "swatch__name" }, accent.name));
-        item.addEventListener("pointerenter", () => ctx.applyAppearance({ accent: accent.id }));
-        item.addEventListener("pointerleave", () => ctx.applyAppearance({ accent: saved }));
-        item.addEventListener("click", () => choose(accent.id));
-        group.append(item);
-        return item;
-      });
-
-      function paint() {
-        items.forEach((item) => {
-          const on = item.dataset.accent === saved;
-          item.setAttribute("aria-checked", on ? "true" : "false");
-          item.tabIndex = on ? 0 : -1;
-        });
-        const name = prefs.accents.find((a) => a.id === saved);
-        current.textContent = name ? name.name : "";
-      }
-
-      async function choose(id) {
-        if (id === saved) {
-          return;
-        }
-        const before = saved;
-        saved = id;
-        paint();
-        ctx.applyAppearance({ accent: id });
-        try {
-          await setPrefs({ accent: id });
-        } catch (err) {
-          saved = before;
-          paint();
-          ctx.applyAppearance({ accent: before });
-          ui.report(err);
-        }
-      }
-
-      group.addEventListener("keydown", (event) => {
-        const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
-        if (!step && event.key !== "Home" && event.key !== "End") {
-          return;
-        }
-        event.preventDefault();
-        const at = Math.max(0, ids.indexOf(saved));
-        const next = event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1
-          : (at + step + ids.length) % ids.length;
-        items[next].focus();
-        choose(ids[next]);
-      });
-
-      const current = h("span", { class: "swatches__current" });
-      paint();
-      group.setValue = (id) => {
-        saved = id;
-        paint();
-      };
-      parts.accent = group;
-      return ui.card({
-        title: t("Accent color"),
-        subtitle: t("Hover over a color to try it on; a click saves it."),
-        icon: "palette",
-        actions: current,
-      }, group);
-    }
-
     function backgroundThumb(id) {
       if (id === "banner") {
         return h("img", { class: "bg-thumb__img", src: "/img/banner.svg", alt: "", draggable: "false" });
@@ -551,9 +443,6 @@ export default {
     function showPrefs(next) {
       prefs = next;
       shownPrefs = JSON.stringify(next);
-      if (parts.accent) {
-        parts.accent.setValue(next.prefs.accent);
-      }
       if (parts.backgrounds) {
         parts.backgrounds.setValue(next.prefs.background);
       }
@@ -701,7 +590,8 @@ export default {
             + t("only in the Windows dialog."),
         }, ui.card({ icon: "folder", title: t("Game, data and mods") }, parts.folderBody)),
         ui.section({ title: t("Appearance"), actions: reset },
-          accentPicker(),
+          ui.card({icon:"palette",title:"Тема и кнопки",subtitle:"Палитра, цвет акцента, форма и заливка кнопок",
+            actions:ui.button({label:"Настроить",icon:"palette",onClick:()=>editTheme(api,ctx.refresh)})}),
           ui.grid({ min: "34rem" }, backgroundPicker(), interfaceCard())),
         ui.section({ title: t("Behaviour and language") },
           ui.grid({ min: "34rem" }, behaviourCard(), languageCard())),

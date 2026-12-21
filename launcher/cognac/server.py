@@ -642,7 +642,7 @@ def browsers() -> list[str]:
 def window_command(exe: str, url: str, profile: str) -> list[str]:
     """The command that shows `url` as an application window with a browser profile of its own: no extensions, its
     own window placement, and the browser's own background traffic (updates, sync, reports) asked to stay off."""
-    return [exe, f"--app={url}", "--window-size=1500,940", f"--user-data-dir={profile}", "--no-first-run",
+    return [exe, f"--app={url}", "--window-size=1140,754", f"--user-data-dir={profile}", "--no-first-run",
             "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
             "--disable-component-update", "--disable-default-apps", "--disable-domain-reliability", "--no-pings",
             "--hide-crash-restore-bubble"]

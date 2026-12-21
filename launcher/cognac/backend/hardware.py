@@ -1926,7 +1926,11 @@ def routes(ctx) -> dict:
     def get_latest(_query: dict) -> dict:
         return {"sample": latest()}
 
-    return {("GET", "/api/hardware/facts"): get_facts,
+    lab=common.load_by_path("cognac_presentmon",os.path.join(os.path.dirname(__file__),"presentmon.py"))
+    return {("GET", "/api/hardware/presentmon"):lambda q:lab.history(ctx),
+            ("POST", "/api/hardware/presentmon/export"):lambda body:lab.export_json(ctx,body),
+            ("POST", "/api/hardware/presentmon"):lambda body:lab.import_csv(ctx,body),
+            ("GET", "/api/hardware/facts"): get_facts,
             ("GET", "/api/hardware/history"): get_history,
             ("GET", "/api/hardware/processes"): get_processes,
             ("GET", "/api/hardware/warnings"): get_warnings,

@@ -586,7 +586,7 @@ html[data-background="image"] .app-bg__glow {
 }
 
 /* Under 1100px: icons only. The labels stay for a screen reader and show as tooltips (title). */
-@media (max-width: 1099.98px) {
+@media (max-width: 869.98px) {
   .rail__brand {
     justify-content: center;
     padding-left: 0;

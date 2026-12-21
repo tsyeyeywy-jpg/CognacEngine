@@ -467,6 +467,11 @@ def parse_log(text: str | None) -> dict | None:
         out["frame_generation"][match.group("who").lower()] = {
             "available": match.group("state").lower() == "available", "max": int(most.group(1)) if most else None,
             "text": why[:300]}
+    events = re.findall(r"^city-dlss-fg[ \t]+(presented-extra|no-extra)[ \t]*\r?$", text, re.M)
+    if events:
+        out["frame_generation"]["streamline"] = {
+            "presented": events[-1] == "presented-extra", "available": events[-1] == "presented-extra",
+            "max": None, "text": events[-1]}
     out["feature_states"] = {}
     for name, pattern in (("frame-warp", r"^(?:frame warp|warp)\s+(.*)$"), ("neural-rendering", r"^(?:neural|dlss nr)\s+(.*)$")):
         lines = re.findall(pattern, text, re.I | re.M)

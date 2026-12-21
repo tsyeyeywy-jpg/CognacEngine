@@ -12,19 +12,25 @@
       {
         "path": "D3D12Core.dll",
         "member": "build/native/bin/x64/D3D12Core.dll",
-        "sha": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0"
+        "sha": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0",
+        "bytes": 4874024
       },
       {
         "path": "d3d12SDKLayers.dll",
         "member": "build/native/bin/x64/d3d12SDKLayers.dll",
-        "sha": "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d"
+        "sha": "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d",
+        "debug": true
       },
       {
         "path": "LICENSE.txt",
         "member": "LICENSE.txt",
         "sha": "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af"
       }
-    ]
+    ],
+    "version": "1.620.2",
+    "dependencies": [],
+    "signer": "Microsoft Corporation",
+    "usage": "Графическое ядро DirectX 12"
   },
   "sdl": {
     "title": "SDL3 3.4.20",
@@ -39,14 +45,19 @@
       {
         "path": "SDL3.dll",
         "member": "SDL3.dll",
-        "sha": "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40"
+        "sha": "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40",
+        "bytes": 2848768
       },
       {
         "path": "SDL3-LICENSE.txt",
         "member": "LICENSE.txt",
         "sha": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"
       }
-    ]
+    ],
+    "version": "3.4.20",
+    "dependencies": [],
+    "signer": null,
+    "usage": "Ввод и контроллеры"
   },
   "dlss": {
     "title": "NVIDIA DLSS 310.9.16",
@@ -58,9 +69,16 @@
       {
         "path": "nvngx_dlss.dll",
         "sha": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
-        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+        "bytes": 58956912
       }
-    ]
+    ],
+    "version": "310.9.16",
+    "dependencies": [
+      "agi"
+    ],
+    "signer": "NVIDIA Corporation",
+    "usage": "DLSS · видеокарты GeForce RTX"
   },
   "rr": {
     "title": "NVIDIA DLSS Ray Reconstruction 310.9.16",
@@ -72,9 +90,16 @@
       {
         "path": "nvngx_dlssd.dll",
         "sha": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
-        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssd.dll"
+        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+        "bytes": 48343664
       }
-    ]
+    ],
+    "version": "310.9.16",
+    "dependencies": [
+      "dlss"
+    ],
+    "signer": "NVIDIA Corporation",
+    "usage": "Нужна поддержка реконструкции лучей"
   },
   "int8": {
     "title": "DLSS INT8 Accelerator 0.4.3-bugfix2",
@@ -141,7 +166,13 @@
         "member": "dlssg_sm86.ini",
         "sha": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830"
       }
-    ]
+    ],
+    "version": "0.4.3-bugfix2",
+    "dependencies": [
+      "dlss"
+    ],
+    "signer": null,
+    "usage": "Сторонний модуль, вне автоподбора"
   },
   "fsr": {
     "title": "AMD FidelityFX 2.4.0",
@@ -153,19 +184,28 @@
       {
         "path": "amd_fidelityfx_framegeneration_dx12.dll",
         "sha": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
-        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll"
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
+        "bytes": 29679376
       },
       {
         "path": "amd_fidelityfx_loader_dx12.dll",
         "sha": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
-        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll"
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+        "bytes": 39184
       },
       {
         "path": "amd_fidelityfx_upscaler_dx12.dll",
         "sha": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace",
-        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll"
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+        "bytes": 57664272
       }
-    ]
+    ],
+    "version": "2.4.0",
+    "dependencies": [
+      "agi"
+    ],
+    "signer": "Advanced Micro Devices",
+    "usage": "FSR · масштабирование или генерация кадров"
   },
   "xess": {
     "title": "Intel XeSS 3.0.2",
@@ -180,24 +220,33 @@
       {
         "path": "libxess.dll",
         "member": "bin/libxess.dll",
-        "sha": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"
+        "sha": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+        "bytes": 77795704
       },
       {
         "path": "libxell.dll",
         "member": "bin/libxell.dll",
-        "sha": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"
+        "sha": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+        "bytes": 415368
       },
       {
         "path": "libxess_fg.dll",
         "member": "bin/libxess_fg.dll",
-        "sha": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"
+        "sha": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+        "bytes": 22957432
       },
       {
         "path": "LICENSE.txt",
         "member": "LICENSE.txt",
         "sha": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"
       }
-    ]
+    ],
+    "version": "3.0.2",
+    "dependencies": [
+      "agi"
+    ],
+    "signer": "Intel Corporation",
+    "usage": "Только при поддержке XeSS"
   },
   "sl": {
     "title": "NVIDIA Streamline 2.14.16",
@@ -212,34 +261,46 @@
       {
         "path": "sl.interposer.dll",
         "member": "bin/x64/sl.interposer.dll",
-        "sha": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
+        "sha": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+        "bytes": 652928
       },
       {
         "path": "sl.common.dll",
         "member": "bin/x64/sl.common.dll",
-        "sha": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
+        "sha": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+        "bytes": 843904
       },
       {
         "path": "sl.dlss_g.dll",
         "member": "bin/x64/sl.dlss_g.dll",
-        "sha": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
+        "sha": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+        "bytes": 637056
       },
       {
         "path": "sl.reflex.dll",
         "member": "bin/x64/sl.reflex.dll",
-        "sha": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
+        "sha": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+        "bytes": 388736
       },
       {
         "path": "sl.pcl.dll",
         "member": "bin/x64/sl.pcl.dll",
-        "sha": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
+        "sha": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+        "bytes": 360064
       },
       {
         "path": "nvngx_dlssg.dll",
         "member": "bin/x64/nvngx_dlssg.dll",
-        "sha": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+        "sha": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+        "bytes": 7506544
       }
-    ]
+    ],
+    "version": "2.14.16",
+    "dependencies": [
+      "dlss"
+    ],
+    "signer": "NVIDIA Corporation",
+    "usage": "Только при поддержке Streamline"
   },
   "mfg": {
     "title": "Universal MFG-Unlocker 1.7.3",
@@ -256,7 +317,13 @@
         "member": "MFGUnlocker.dll",
         "sha": "ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c"
       }
-    ]
+    ],
+    "version": "1.7.3",
+    "dependencies": [
+      "sl"
+    ],
+    "signer": null,
+    "usage": "Сторонний модуль, вне автоподбора"
   },
   "import-only": {
     "nr": {
@@ -268,8 +335,14 @@
       "size": 266424944,
       "signer": "NVIDIA Corporation",
       "version": "310.9.16.0",
-      "cards": ["rtx50"],
-      "tried_first": ["rtx20", "rtx30", "rtx40"],
+      "cards": [
+        "rtx50"
+      ],
+      "tried_first": [
+        "rtx20",
+        "rtx30",
+        "rtx40"
+      ],
       "verified": [],
       "driver": "610.88",
       "native_windows": true,
@@ -285,7 +358,11 @@
       "size": null,
       "signer": null,
       "version": "compat-fp16-310.9.16",
-      "cards": ["rtx20", "rtx30", "rtx40"],
+      "cards": [
+        "rtx20",
+        "rtx30",
+        "rtx40"
+      ],
       "verified": [],
       "driver": "610.88",
       "native_windows": true,
@@ -302,12 +379,32 @@
       "size": null,
       "limit": 536870912,
       "signer": "NVIDIA Corporation",
-      "markers": ["latewarp", "late warp", "framewarp", "frame warp", "reflex"],
-      "others": ["Deep Learning SuperSampling", "Ray Reconstruction", "DLSS-G", "Streamline"],
-      "looked": ["dlss", ".", "streamline"],
+      "markers": [
+        "latewarp",
+        "late warp",
+        "framewarp",
+        "frame warp",
+        "reflex"
+      ],
+      "others": [
+        "Deep Learning SuperSampling",
+        "Ray Reconstruction",
+        "DLSS-G",
+        "Streamline"
+      ],
+      "looked": [
+        "dlss",
+        ".",
+        "streamline"
+      ],
       "system": "C:\\ProgramData\\NVIDIA\\NGX\\models\\latewarp",
       "version": null,
-      "cards": ["rtx20", "rtx30", "rtx40", "rtx50"],
+      "cards": [
+        "rtx20",
+        "rtx30",
+        "rtx40",
+        "rtx50"
+      ],
       "verified": [],
       "driver": null,
       "native_windows": false,

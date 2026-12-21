@@ -48,7 +48,7 @@ common = _common()
 ApiError = common.ApiError
 Msg, tr, pl = common.Msg, common.tr, common.pl
 
-VERSION = "1.2.1"
+VERSION = common.VERSION
 PREFS_FILE = "appearance"
 
 ACCENTS = ("cognac", "violet", "pink", "cyan", "green", "orange", "gold", "red", "blue")
@@ -62,7 +62,15 @@ BANNER_URL = "/img/banner.svg"          # ART's own drawing, served from web/img
 PICTURE_URL = "/media/appearance/background"
 UI_SCALES = (0.9, 1.0, 1.1, 1.25, 1.5)  # the shell accepts 0.8..1.5 (--ui-scale)
 
+STYLE_CHOICES = {
+    "theme": ("copper", "graphite", "ocean", "forest", "ember", "vice", "amethyst", "black", "wine"),
+    "button_shape": ("soft", "square", "pill"),
+    "button_fill": ("solid", "outline", "tint"),
+}
+COLOUR_KEYS = ("custom_color", "button_color")
 DEFAULTS: dict = {
+    **{key: choices[0] for key, choices in STYLE_CHOICES.items()},
+    "custom_color": "", "button_color": "",
     "accent": "cognac",
     "motion": "on",
     "background": "banner",
@@ -106,6 +114,12 @@ def normalise(data: object) -> dict:
     prefs = dict(DEFAULTS)
     if not isinstance(data, dict):
         return prefs
+    for key, choices in STYLE_CHOICES.items():
+        if data.get(key) in choices:
+            prefs[key] = data[key]
+    for key in COLOUR_KEYS:
+        if isinstance(data.get(key), str) and re.fullmatch(r"#[0-9a-fA-F]{6}", data[key]):
+            prefs[key] = data[key].lower()
     if data.get("accent") in ACCENTS:
         prefs["accent"] = data["accent"]
     motion = data.get("motion")
@@ -209,7 +223,8 @@ def look(prefs: dict) -> dict:
             background = "glow"
     return {"accent": prefs["accent"], "motion": prefs["motion"], "background": background, "background_url": url,
             "ui_scale": prefs["ui_scale"], "compact": prefs["compact"], "notify_shaders": prefs["notify_shaders"],
-            "background_choice": choice}
+            "background_choice": choice,
+            **{k: prefs.get(k, DEFAULTS[k]) for k in (*STYLE_CHOICES, *COLOUR_KEYS)}}
 
 
 def _picture_info(prefs: dict) -> dict:
@@ -244,6 +259,16 @@ def set_prefs(ctx, body: dict) -> dict:
     changes: dict = {}
     if "accent" in body:
         changes["accent"] = common.arg_choice(body, "accent", ACCENTS)
+        changes["custom_color"] = ""
+    for key, choices in STYLE_CHOICES.items():
+        if key in body:
+            changes[key] = common.arg_choice(body, key, choices)
+    for key in COLOUR_KEYS:
+        if key in body:
+            value = common.arg_str(body, key, max_len=7)
+            if value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                raise ApiError("Введите цвет в формате #RRGGBB.")
+            changes[key] = value.lower()
     if "motion" in body:
         value = body.get("motion")
         changes["motion"] = ("on" if value else "off") if isinstance(value, bool) \
@@ -813,9 +838,107 @@ def stop(ctx) -> None:
 
 # ---------------------------------------------------------------- the module's shape
 
+def edition_id(ultimate, vice):
+    return ("ultimate" if ultimate else "standard") + ("-vice" if vice else "")
+
+
+def store_options(ctx):
+    rt = ctx.module("runtimes") if hasattr(ctx, "module") else None
+    info = rt.cognac_info(ctx) if hasattr(rt, "cognac_info") else {}
+    enabled = "city-store" in info.get("features", [])
+    requests = ctx.read_json("city-store", {})
+    requests = requests if isinstance(requests, dict) else {}
+    identity = False
+    if enabled and os.name == "nt":
+        try:
+            length = ctypes.c_uint32(0)
+            query = ctypes.windll.kernel32.GetCurrentPackageFullName
+            identity = query(ctypes.byref(length), None) == 122 and 0 < length.value < 512
+        except (AttributeError, OSError):
+            pass
+    return dict(available=enabled, root=info.get("root", ""), identity=bool(identity),
+                ultimateEdition=requests.get("ultimateEdition") is True,
+                viceCityPack=requests.get("viceCityPack") is True)
+
+
+def edition_data(ctx):
+    raw = ctx.read_json("edition-profiles", {})
+    raw = raw if isinstance(raw, dict) else {}
+    paths = raw.get("folders")
+    allowed = {edition_id(a, b) for a in (False, True) for b in (False, True)}
+    folders = {k: p for k, p in paths.items() if k in allowed and isinstance(p, str) and os.path.isabs(p)
+               and not p.startswith("\\\\") and len(p) < 1024 and "\x00" not in p} if isinstance(paths, dict) else {}
+    current = ctx.game_dir()
+    if "standard" not in folders and current and not raw:
+        folders["standard"] = current
+    return dict(ultimateEdition=raw.get("ultimateEdition") is True, viceCityPack=raw.get("viceCityPack") is True,
+                folders=folders, current=current, store=store_options(ctx))
+
+
+def editions(ctx, body=None):
+    """The labels address local installation folders. Never change game contents or ownership."""
+    with _lock:
+        prefs = edition_data(ctx)
+        if body is None:
+            return prefs
+        if not ctx.can_run or ctx.isolated:
+            raise ApiError("Профили установок недоступны в режиме просмотра.", status=409)
+        ctx.require_no_game("сменить профиль установки")
+        ultimate = common.arg_bool(body, "ultimateEdition")
+        vice = common.arg_bool(body, "viceCityPack")
+        action = common.arg_choice(body, "action", ("select", "pick", "current", "unbind", "store"))
+        if action == "store":
+            store = prefs["store"]
+            if not store["available"] or store["root"] != body.get("root"):
+                raise ApiError("Выберите City с поддержкой Microsoft Store и повторите проверку.", status=409)
+            ctx.write_json("city-store", dict(ultimateEdition=ultimate, viceCityPack=vice))
+            ctx.changed()
+            return edition_data(ctx)
+        paths = prefs["folders"]
+        key = edition_id(ultimate, vice)
+        current = prefs["current"]
+        path = paths.get(key)
+        if action == "pick":
+            path = ctx.pick_folder("Папка установленной игры для профиля", path or current or os.path.expanduser("~"))
+            if not path:
+                return dict(prefs, cancelled=True)
+        elif action == "current":
+            if not current: raise ApiError("Папка игры пока не выбрана.")
+            path = current
+        elif action == "unbind":
+            paths.pop(key, None)
+            path = None
+        # An unassigned label is just a preference. Choosing it never changes the current launch path.
+        if path:
+            if path.startswith("\\\\"):
+                raise ApiError("Выберите локальную папку игры.")
+            path = os.path.abspath(path)
+            problem = game_dir_problem(ctx.core, path)
+            if problem:
+                raise ApiError(problem)
+            paths[key] = path
+        ctx.require_no_game("сменить профиль установки")
+        if ctx.game_dir() != current:
+            raise ApiError("Папка игры изменилась. Откройте список заново.", status=409)
+        changed = path and os.path.normcase(path) != os.path.normcase(current)
+        if changed:
+            ctx.update_settings(game_dir=path)
+        try:
+            ctx.write_json("edition-profiles", dict(ultimateEdition=ultimate, viceCityPack=vice, folders=paths))
+        except OSError:
+            if changed:
+                ctx.update_settings(game_dir=current)
+            raise
+        ctx.changed()
+        return edition_data(ctx)
+
+
+
 def routes(ctx) -> dict:
     """(METHOD, "/api/appearance/<action>") -> handler(body: dict) -> dict. GET handlers get the query as the dict."""
     return {
+        ("GET", "/api/appearance/editions"): lambda query: editions(ctx),
+        ("POST", "/api/appearance/editions"): lambda body: editions(ctx, body),
         ("GET", "/api/appearance/prefs"): lambda _query: prefs_answer(ctx),
         ("POST", "/api/appearance/set"): lambda body: set_prefs(ctx, body),
         ("POST", "/api/appearance/reset"): lambda body: _confirmed_reset(ctx, body),

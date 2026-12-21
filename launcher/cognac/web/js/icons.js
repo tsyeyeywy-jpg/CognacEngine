@@ -12,6 +12,9 @@
 const NS = "http://www.w3.org/2000/svg";
 
 export const ICONS = {
+  engine: '<path fill="currentColor" stroke="none" d="M22.1 6.3 18.7 8.3A7.4 7.4 0 1 0 18.7 15.7L22.1 17.7A11.35 11.35 0 1 1 22.1 6.3Z"/><path fill="currentColor" opacity=".65" stroke="none" d="M16.9 9.5 13.7 11.35A1.8 1.8 0 1 0 13.7 12.65L16.9 14.5A5.5 5.5 0 1 1 16.9 9.5Z"/><path fill="currentColor" stroke="none" d="m20.7 9.3 2.6 2.7-2.6 2.7-2.6-2.7Z"/>',
+  dashboard:'<rect x="3" y="3" width="7" height="10" rx="1.6"/><rect x="14" y="3" width="7" height="6" rx="1.6"/><rect x="3" y="17" width="7" height="4" rx="1.6"/><rect x="14" y="13" width="7" height="8" rx="1.6"/>',
+  density:'<path d="M3 5h18M3 12h18M3 19h18"/><path stroke-width="4" d="M8 5h1m6 7h1m-9 7h1"/>',
   // ---- the run
   play: '<path d="M7.5 4.8v14.4L19 12z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',

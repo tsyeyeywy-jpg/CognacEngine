@@ -35,7 +35,7 @@ import threading
 import time
 import traceback
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 APP_NAME = "Cognac Launcher"
 HERE = os.path.dirname(os.path.abspath(__file__))          # launcher/cognac/backend
 ROOT = os.path.dirname(HERE)                               # launcher/cognac
@@ -43,7 +43,7 @@ REPO = os.path.dirname(os.path.dirname(ROOT))              # the checkout
 WINDOWS = os.name == "nt"
 # The backend modules, in the order they are loaded and started.
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "tuning", "updates")
+           "appearance", "components", "tuning", "transfers", "updates")
 LOG_LINES = 4000            # lines of output kept for a page that opens later (GET /api/log)
 LOG_LINE_CHARS = 4000       # a longer line of output is cut
 JOBS_KEPT = 60              # finished jobs whose result can still be fetched

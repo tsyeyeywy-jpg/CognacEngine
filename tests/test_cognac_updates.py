@@ -259,7 +259,7 @@ class Manifest(unittest.TestCase):
                 u.validate_manifest(data)
 
     def test_rules_of_the_whole(self):
-        for change in ({"format": 2}, {"product": "Other"}, {"channel": "nightly"}, {"tag": "v 1"},
+        for change in ({"format": 2}, {"product": "Other"}, {"channel": "unknown"}, {"tag": "v 1"},
                        {"launcher": None, "runtime": None}):
             data = dict(manifest_for(), **change)
             with self.subTest(change=change), self.assertRaises(u.UpdateError):
@@ -404,7 +404,7 @@ class Check(unittest.TestCase):
             ctx = Ctx(root, self.keys)
             ctx.jobs = SimpleNamespace(running=lambda name=None: False)
             s = u.save_settings(ctx, {"auto": False, "channel": "experimental", "interval_min": 30})
-            self.assertEqual(s["settings"], {"auto": False, "channel": "experimental", "interval_min": 30})
+            self.assertEqual(s["settings"], {"auto": False, "prefetch": False, "channel": "experimental", "interval_min": 30})
             with self.assertRaises(u.ApiError):
                 u.save_settings(ctx, {"interval_min": 5})
             u.snooze(ctx, {"key": "1.4.1+None", "hours": 24})

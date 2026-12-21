@@ -144,7 +144,54 @@ def unpack(file, stage, sha, version):
     return files
 
 
-def apply(root, stage, files, backup):
+JOURNAL = ".cognac-update.jsonl"
+
+
+def record(path, entry, mode="a"):
+    with path.open(mode, encoding="utf8", newline="\n") as file:
+        file.write(json.dumps(entry)+"\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def recover(root):
+    """Offline recovery. Validate every affected path and both hashes before touching any files."""
+    root = Path(root).resolve(strict=True)
+    journal = root / JOURNAL
+    if journal.resolve() != journal or journal.stat().st_size > 16 << 20:
+        raise ValueError("Unexpected journal path or size")
+    if game_running() or any(Path(p) == program(root) for p in process_paths()):
+        raise RuntimeError("Close the launcher and game before recovery")
+    lines = journal.read_bytes().split(b"\n")[:-1]  # torn tail never reached os.replace
+    info = json.loads(lines[0])
+    name = info["backup"]
+    if not re.fullmatch(r"launcher-(?:[0-9.]+|unknown)-\d{8}-\d{6}", name):
+        raise ValueError("Unexpected backup")
+    if not wait_pid(info["pid"], 0):
+        raise RuntimeError("Update still running")
+    backup = root / "backup" / name
+    if backup.resolve() != backup or not backup.is_dir():
+        raise ValueError("Missing backup")
+    done = []
+    for line in lines[1:]:
+        rel, before, after = json.loads(line)
+        if not safe(rel) or rel.split("/")[0] not in FORMER_TOP:
+            raise ValueError("Unexpected recovery path")
+        dst, old = root / rel, backup / rel
+        if dst.resolve() != dst or old.resolve() != old:
+            raise ValueError("Unexpected link")
+        now = digest(dst) if dst.exists() else None
+        if now == before:
+            continue
+        if now != after or (before is not None and digest(old) != before):
+            raise ValueError("Files changed since the update: " + rel)
+        done.append((dst, old if before is not None else None))
+    restore(done)
+    journal.unlink()
+    return len(done)
+
+
+def apply(root, stage, files, backup, journal=None):
     """Moves the staged files into root; returns [(path, kept copy or None)] for restore(). Restores and raises on
     any failure."""
     done = []
@@ -161,6 +208,8 @@ def apply(root, stage, files, backup):
                 old = backup / name
                 old.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(dst, old)
+            if journal:
+                record(journal, [name, digest(old) if old else None, digest(stage / name)])
             for attempt in range(80):
                 try:
                     os.replace(stage / name, dst)
@@ -172,6 +221,7 @@ def apply(root, stage, files, backup):
             done.append((dst, old))
     except Exception:
         restore(done)
+        if journal: journal.unlink(missing_ok=True)
         raise
     return done
 
@@ -190,7 +240,7 @@ def listed_files(root):
     return listed
 
 
-def retire(root, former, files, backup, done):
+def retire(root, former, files, backup, done, journal=None):
     """Moves files of the former package that the new one does not have into the backup: only those its checksum list
     names and that still have the listed contents, so nothing a user added or changed goes. Appends to `done`."""
     for name, h in sorted(former.items()):
@@ -201,6 +251,8 @@ def retire(root, former, files, backup, done):
         old.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.copy2(path, old)
+            if journal:
+                record(journal, [name, h, None])
             path.unlink()
         except OSError:
             continue        # still open somewhere: an old file left behind does no harm
@@ -225,6 +277,7 @@ def restore(done):
                     dst.unlink(missing_ok=True)
                 break
             except PermissionError:
+                if attempt == 39: raise
                 time.sleep(.25)
 
 
@@ -356,9 +409,13 @@ def main(root, pid, sha, version, *flags):
         files = unpack(Path(__file__).with_name("release.zip"), stage, sha, version)
         backup = root / "backup" / f"launcher-{old_version}-{stamp}"
         backup.mkdir(parents=True, exist_ok=True)
-        done = apply(root, stage, files, backup)
-        retire(root, former, set(files), backup, done)
+        journal = root / JOURNAL
+        if backup.resolve() != backup: raise ValueError("Unexpected link in backup path")
+        record(journal, dict(backup=backup.name, pid=os.getpid()), "x")
+        done = apply(root, stage, files, backup, journal)
+        retire(root, former, set(files), backup, done, journal)
     if not health_check:
+        journal.unlink()
         write_result(root, {"ok": True, "from": old_version, "to": version, "rolled_back": False})
         subprocess.Popen([str(program(root))], cwd=root)
         trim_backups(root)
@@ -366,16 +423,22 @@ def main(root, pid, sha, version, *flags):
     token = secrets.token_hex(8)
     health = root / f".ve-update-health-{token}.json"
     env = dict(os.environ, COGNAC_UPDATE_HEALTH=str(health))
-    process = subprocess.Popen([str(program(root))], cwd=root, env=env)
-    healthy = wait_healthy(process, health, version)
+    process = None
+    try:
+        process = subprocess.Popen([str(program(root))], cwd=root, env=env)
+        healthy = wait_healthy(process, health, version)
+    except OSError:
+        healthy = False
     health.unlink(missing_ok=True)
     if healthy:
+        journal.unlink()
         write_result(root, {"ok": True, "from": old_version, "to": version, "rolled_back": False})
         trim_backups(root)
         return
-    end_tree(process)
+    if process is not None: end_tree(process)
     time.sleep(1.0)
     restore(done)
+    journal.unlink()
     write_result(root, {"ok": False, "from": old_version, "to": version, "rolled_back": True,
                         "error": f"Launcher {version} did not start; version {old_version} was put back."})
     subprocess.Popen([str(program(root))], cwd=root)
@@ -384,6 +447,9 @@ def main(root, pid, sha, version, *flags):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--recover":
+        print("Restored files:", recover(sys.argv[2]))
+        sys.exit(0)
     try:
         main(*sys.argv[1:])
     except Exception:

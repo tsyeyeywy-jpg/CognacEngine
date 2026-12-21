@@ -194,7 +194,7 @@ export default {
 
     // ---------------------------------------------------------------- hero
 
-    const art = h("img", { class: "home-hero__art", src: "/img/banner.svg", alt: "", decoding: "async" });
+
     const summaryEl = h("p", { class: "home-hero__summary" });
     const playBtn = ui.button({ label: t("PLAY"), icon: "play", kind: "primary", size: "xl",
       class: "home-hero__play", onClick: () => play(false) });
@@ -230,12 +230,8 @@ export default {
       picker(t("Console profile"), consoleSelect),
       picker(t("PC profile"), profileSelect));
     const hero = h("section", { class: "home-hero", "aria-labelledby": "home-title" },
-      art,
-      h("div", { class: "home-hero__scrim", "aria-hidden": "true" }),
       h("div", { class: "home-hero__content" },
-        h("img", { class: "home-hero__wordmark", src: "/img/wordmark.svg", alt: "COGNAC", decoding: "async" }),
-        h("p", { class: "home-hero__eyebrow" }, "Grand Theft Auto VI · Xbox Series S/X"),
-        h("h1", { class: "home-hero__title", id: "home-title" }, t("Launch your copy of the game")),
+        h("h1", { class: "home-hero__title", id: "home-title" }, "Сеанс"),
         summaryEl,
         h("p", { class: "home-hero__note home-hero__unofficial" },
           t("Unofficial project: COGNAC is not affiliated with or endorsed by the game's publisher.")),
@@ -243,22 +239,6 @@ export default {
           h("div", { class: "home-hero__primary" }, playBtn, stopBtn), settingsBtn, pickers),
         pickerNote,
         h("div", { class: "home-hero__secondary" }, prepareBtn, goodBtn, graphicsBtn)));
-
-    function applyArt() {
-      const look = obj(model.state.appearance);
-      const url = look.background === "image" && typeof look.background_url === "string"
-        && /^\/[A-Za-z0-9/_.?=&%-]*$/.test(look.background_url) ? look.background_url : "/img/banner.svg";
-      if (art.getAttribute("src") !== url) {
-        art.src = url;
-      }
-      hero.classList.toggle("home-hero--photo", url !== "/img/banner.svg");
-    }
-    art.addEventListener("error", () => {
-      if (art.getAttribute("src") !== "/img/banner.svg") {
-        art.src = "/img/banner.svg";
-        hero.classList.remove("home-hero--photo");
-      }
-    });
 
     // ---------------------------------------------------------------- banners above the stages
 
@@ -1211,7 +1191,7 @@ export default {
         model.status = runnerSlice().status;
         renderLive();
       }
-      applyArt();
+
       renderPickers();
       renderBanners();
       schedulePreflight();
@@ -1235,7 +1215,7 @@ export default {
 
     // ---------------------------------------------------------------- first paint
 
-    applyArt();
+
     renderHero();
     renderPickers();
     renderBanners();

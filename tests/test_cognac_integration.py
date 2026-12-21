@@ -46,7 +46,7 @@ COGNAC = os.path.join(REPO, "launcher", "cognac")
 WEB = os.path.join(COGNAC, "web")
 SERVER = os.path.join(COGNAC, "server.py")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "tuning", "updates")
+           "appearance", "components", "tuning", "transfers", "updates")
 PAGES = ("home", "install", "components", "system", "tuning", "graphics", "shaders", "controls", "mods", "saves", "monitor",
          "logs", "tools", "storage", "settings", "about")
 WINDOWS = os.name == "nt"
@@ -290,7 +290,9 @@ class PageFiles(unittest.TestCase):
         # A title is the English text of the code, t("Play"), that web/js/i18n.js shows in Russian.
         pages = re.findall(r'\{ id: "([a-z]+)", title: t\("[^"]+"\), icon: "[a-z-]+", order: \d+ \}', app)
         self.assertEqual(tuple(pages), PAGES)
-        self.assertIn("import(`./pages/${page.id}.js`)", app)
+        self.assertIn("import('./pages/' + file + '.js')", app)
+        for page in ("overview","transfers","health","releases"):
+            self.assertEqual(self.launcher.raw("GET", f"/js/pages/{page}.js")[0], 200)
         for page in pages:
             with self.subTest(page=page):
                 script = os.path.join(WEB, "js", "pages", page + ".js")
@@ -581,6 +583,8 @@ class Sweep(unittest.TestCase):
             c("GET", "/api/maintenance/cleanup", {"kind": kind})
         c("GET", "/api/maintenance/cleanup", {"kind": "saves"}, expect=400)
         c("GET", "/api/appearance/prefs")
+        c("GET", "/api/appearance/editions")
+        c("POST", "/api/appearance/editions", {"ultimateEdition":True, "viceCityPack":True,"action":"select"}, expect=409)
         folders = c("GET", "/api/appearance/folders")
         self.assertTrue(folders["game_dir"]["ok"])
         c("GET", "/api/appearance/about")
@@ -633,6 +637,17 @@ class Sweep(unittest.TestCase):
         self.assertEqual(played["would_run"][1:], command[1:])
         self.assertTrue(os.path.isabs(played["would_run"][0]), played["would_run"][0])
         self.assertEqual(os.path.basename(played["would_run"][0]).lower(), "powershell.exe")
+        self.assertEqual(c("GET","/api/hardware/presentmon")["items"],[])
+        c("POST","/api/hardware/presentmon",{},expect=409)
+        c("POST","/api/hardware/presentmon/export",{},expect=409)
+        self.assertTrue(c("GET","/api/transfers/queue")["disabled"])
+        c("POST","/api/transfers/queue",{"action":"rate","rate":512},expect=400)
+        c("GET","/api/runtimes/profiles")
+        c("POST","/api/runtimes/profiles",{})
+        c("POST","/api/components/library",{"id":"xess"},expect=400)
+        c("POST","/api/components/setup",{"id":"all"},expect=409)
+        c("POST","/api/components/toggle",{"id":"dlss","control":"upscaler","enabled":True},expect=409)
+        c("POST","/api/components/rollback",{},expect=409)
         self.assertEqual(c("GET", "/api/components/list")["items"], [])
         self.assertTrue(c("GET", "/api/components/version")["preview"])
         c("POST", "/api/components/open", {"id":"sdl"}, expect=400)

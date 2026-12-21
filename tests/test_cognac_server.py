@@ -43,7 +43,7 @@ WEB = os.path.join(COGNAC, "web")
 PAGES = ("home", "install", "components", "system", "tuning", "graphics", "shaders", "controls", "mods", "saves", "monitor",
          "logs", "tools", "storage", "settings", "about")
 MODULES = ("install", "runtimes", "config", "hardware", "runner", "controls", "library", "maintenance", "shaders",
-           "appearance", "components", "tuning", "updates")
+           "appearance", "components", "tuning", "transfers", "updates")
 
 
 def _load(name: str, path: str):

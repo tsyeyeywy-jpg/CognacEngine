@@ -554,6 +554,9 @@ def main(argv: list[str]) -> int:
     if os.name != "nt":
         print(json.dumps({"probe_version": PROBE_VERSION, "error": 'Windows only'}))
         return 0
+    # A broken driver DLL must return an error instead of opening a modal OS dialog in the worker.
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.SetErrorMode(kernel.GetErrorMode() | 0x0001 | 0x0002 | 0x8000)
     data = probe(with_d3d12="--no-d3d12" not in argv)
     # ASCII only: a pipe has the system's code page (cp1251), and a monitor's name may not be in it.
     sys.stdout.write(json.dumps(data))

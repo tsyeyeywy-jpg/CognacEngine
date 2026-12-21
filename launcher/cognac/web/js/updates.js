@@ -514,8 +514,11 @@ export function updateCentre(el, ctx) {
       h("div", { class: "ve-row ve-update__settings" },
         ui.toggle({ checked: s.settings.auto, label: t("Check automatically"),
           onChange: (on) => setting({ auto: on }) }),
+        ui.toggle({checked:s.settings.prefetch,label:"Загружать в кэш",onChange:on=>setting({prefetch:on})}),
         ui.select({ value: s.settings.channel, options: [
           { value: "stable", label: t("Stable releases") },
+          { value: "beta", label: "Beta" },
+          { value: "nightly", label: "Nightly" },
           { value: "experimental", label: t("Experimental releases") },
         ], onChange: (value) => setting({ channel: value }) }),
         ui.select({ value: String(s.settings.interval_min), options: [30, 45, 60].map((m) => (

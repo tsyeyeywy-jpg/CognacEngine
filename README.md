@@ -1,5 +1,7 @@
 # CognacEngine
 
+**Cognac Launcher 1.6.0 и City 1.4.0.3** · В разделе «Компоненты» можно включить экспериментальную генерацию DLSS 2× на RTX 30. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src).
+
 Лаунчер и графический рантайм для Windows x64. Раньше проект назывался VictoriaEngine: это он же, под новым именем.
 
 A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same project, new name.

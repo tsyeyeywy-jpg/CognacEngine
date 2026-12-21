@@ -411,6 +411,40 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
         if out[key]["available"]:
             out[key].update(available=False, reason=text)
 
+    # City chooses a single model for the selected architecture. Keep older signed-only builds strict.
+    if "city-nr-ngx" in declared:
+        compat = "city-nr-compat" in declared and cls in ("rtx30", "rtx40")
+        folder = "dlss-nr-compat" if compat else "dlss"
+        reason = None
+        if not compat and cls != "rtx50":
+            reason = ("Для City нужна GeForce RTX 30, 40 или 50 с определённой архитектурой."
+                      if "city-nr-compat" in declared else "Для DLSS 5 в этой версии City нужна GeForce RTX 50.")
+        elif context.get("city_nr_problem"):
+            reason = context["city_nr_problem"]
+        elif settings.get("upscaler", "dlss") != "dlss":
+            reason = "Сначала выберите DLSS в разделе «Апскейлинг и кадры»."
+        elif root and not os.path.isfile(os.path.join(root, "bin", folder, "nvngx_dlssnr.dll")):
+            reason = ("Для RTX 30/40 нужна локальная сборка openNR. Запустите автопоиск в компонентах."
+                      if compat else "Нет подписанной модели NVIDIA для RTX 50. Запустите автопоиск в компонентах.")
+        if reason:
+            out["neural"].update(available=False, reason=reason)
+
+    if "city-warp-direct" in declared:
+        if context.get("city_warp_ready") is False:
+            refuse_row("frame_warp", "Установите проверенную библиотеку Frame Warp в компонентах.")
+        elif settings.get("upscaler", "dlss") != "dlss":
+            refuse_row("frame_warp", "Для Frame Warp в City выберите масштабирование DLSS.")
+    if "city-streamline" in declared and root:
+        ampere = cls == "rtx30" and "city-ampere-fg" in declared and "mfg-unlocker" in declared
+        if not ampere and cls not in ("rtx40", "rtx50"):
+            refuse("fg_gen", "dlss", "Для генерации DLSS выберите совместимую GeForce RTX 30, 40 или 50.")
+        elif context.get("city_sl_ready") is False:
+            refuse("fg_gen", "dlss", "Установите Streamline на странице «Компоненты».")
+        if not ampere:
+            refuse_row("mfg_unlocker", "В City этот режим совместимости предназначен для RTX 30.")
+        elif context.get("city_mfg_ready") is False:
+            refuse_row("mfg_unlocker", "Установите проверенный комплект для RTX 30 в компонентах.")
+
     # The card (when it is known): Reflex is NVIDIA's, Frame Warp and DLSS frame generation need an RTX card.
     if vendor and vendor != "nvidia":
         for value in ("on", "boost"):
@@ -574,6 +608,11 @@ def emitted(settings: dict, declared, safe: bool = False, root: str | None = Non
                 value = row["default"]
             elif need and need not in declared:
                 notes.append(f"{key}={value} не передан: рантайм не объявляет «{need}».")
+                value = row["default"]
+            elif key == "neural" and "city-nr-ngx" in declared and (
+                    settings.get("upscaler", "dlss") != "dlss" or (root and "city-nr-compat" not in declared
+                    and not os.path.isfile(os.path.join(root, "bin", "dlss", "nvngx_dlssnr.dll")))):
+                notes.append("DLSS 5 в City требует DLSS Super Resolution и подходящую модель.")
                 value = row["default"]
             elif not has_file(root, row):
                 notes.append(f"{key}={value} не передан: нет файла "

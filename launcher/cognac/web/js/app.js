@@ -7,6 +7,8 @@
 // A page module is `export default { id, title, icon, order, mount(el, ctx) { ...; return () => cleanup } }`.
 // One that does not load (a syntax error, a missing file) shows its error in its own place; the others go on.
 
+import { editTheme, renderStyle } from "./theme.js";
+import { desktop, recordNotice } from "./desktop.js";
 import api, { connectEvents } from "./api.js";
 import * as ui from "./ui.js";
 import fmt from "./format.js";
@@ -17,6 +19,9 @@ const { h } = ui;
 
 /** The pages, in the order of the rail; a module's own title/icon/order win, these stand in when it fails. */
 export const PAGES = [
+  {id:"health", title:"Диагностика", icon:"shield-check", order:67},
+  {id:"transfers", title:"Загрузки", icon:"download", order:69},
+  {id:"releases", title:"Обновления", icon:"refresh", order:71},
   { id: "home", title: t("Play"), icon: "play", order: 10 },
   { id: "install", title: t("Installation"), icon: "package", order: 14 },
   { id: "components", title: t("Components"), icon: "package", order: 15 },
@@ -40,7 +45,7 @@ const APP_TITLE = "Cognac Launcher";
 export const ACCENTS = ["cognac", "violet", "pink", "cyan", "green", "orange", "gold", "red", "blue"];
 export const BACKGROUNDS = ["glow", "dusk", "plain", "image"];
 const MODULE_NAMES = {
-  components: t("Components"), runtimes: t("runtimes"),
+  transfers: t("Downloads"), components: t("Components"), runtimes: t("runtimes"),
   install: t("installation and folders"), config: t("graphics and launch command"), hardware: t("PC information"),
   runner: t("game launch"), controls: t("controls"), library: t("mods and saves"), maintenance: t("tools and storage"), shaders: t("Shaders"),
   appearance: t("appearance"), updates: t("updates"), tuning: t("settings picker"),
@@ -175,6 +180,7 @@ export function applyAppearance(look) {
   if (ACCENTS.includes(look.accent)) {
     root.dataset.accent = look.accent;
   }
+  renderStyle(look);
   if (look.motion === "on" || look.motion === "off") {
     root.dataset.motion = look.motion;
   } else if (typeof look.motion === "boolean") {
@@ -183,11 +189,13 @@ export function applyAppearance(look) {
   const image = document.querySelector(".app-bg__image");
   const url = typeof look.background_url === "string" && /^\/[A-Za-z0-9/_.?=&%-]*$/.test(look.background_url)
     ? look.background_url : null;
-  if (BACKGROUNDS.includes(look.background)) {
+  if (look.background_choice==="banner") {
+    root.dataset.background="studio";
+  } else if (BACKGROUNDS.includes(look.background)) {
     root.dataset.background = look.background === "image" && !url ? "glow" : look.background;
   }
   if (image && "background_url" in look) {
-    image.style.backgroundImage = url ? `url("${url}")` : "";
+    image.style.backgroundImage = url && look.background_choice!=="banner" ? `url("${url}")` : "";
   }
   const scale = Number(look.ui_scale);
   if (Number.isFinite(scale) && scale >= 0.8 && scale <= 1.5) {
@@ -201,33 +209,40 @@ function buildFrame() {
   dom.nav = h("nav", { class: "nav", "aria-label": t("Launcher sections") });
   dom.statusText = h("span", { class: "rail__status-text" });
   dom.status = h("div", { class: "rail__status", role: "status" }, h("span", { class: "rail__dot" }), dom.statusText);
-  dom.version = h("div", { class: "rail__version" });
+  dom.version = h("button", { type:"button", class:"rail__version", title:"Обновления и версии",
+    "aria-label":"Обновления и версии", onclick:()=>go("releases") });
   dom.rail = h("aside", { class: "rail", "aria-label": APP_TITLE },
     h("a", { class: "rail__brand", href: `#/${DEFAULT_PAGE}`, "aria-label": t`${APP_TITLE}: home` },
-      h("img", { class: "rail__mark", src: "/img/logo.svg", alt: "", width: "40", height: "40" }),
-      h("span", { class: "rail__name" },
-        h("span", { class: "rail__word" }, "COGNAC"),
-        h("span", { class: "rail__sub" }, "Launcher"))),
+      icon("engine",{class:"rail__mark"}),
+      h("span",{class:"rail__name"},h("strong",{},"Cognac"),h("span",{},"Engine"))),
     dom.nav,
     h("div", { class: "rail__foot" }, dom.status, dom.version));
   dom.banners = h("div", { class: "banners", "aria-live": "polite" });
   dom.notices = h("div", { class: "banners", "aria-live": "polite" });
   dom.host = h("div", { class: "page-host" });
   dom.main = h("main", { class: "main", id: "main", tabindex: "-1" }, dom.banners, dom.notices, dom.host);
-  document.getElementById("app").replaceChildren(dom.rail, dom.main);
+  dom.bar = desktop({shell, go, on, renderNav, markNav, theme:()=>editTheme(api,refresh)});
+  document.getElementById("app").replaceChildren(dom.rail, dom.bar, dom.main);
 }
 
+const extended = new Set(["system","install","logs","tools","shaders","storage","about"]);
 function renderNav() {
   dom.nav.replaceChildren();
   dom.navItems = new Map();
-  const entries = [...shell.pages.values()].sort((a, b) => a.order - b.order);
-  let footStarted = false;
-  for (const entry of entries) {
-    if (!footStarted && entry.order >= FOOT_FROM) {
-      footStarted = true;
-      dom.nav.append(h("div", { class: "nav__gap", "aria-hidden": "true" }), h("div", { class: "nav__rule",
-        "aria-hidden": "true" }));
-    }
+  const full = document.documentElement.dataset.mode === "full";
+  const groups = [
+    ["Игра", ["home","graphics","controls","tuning","mods","saves"]],
+    ["Система", ["components","monitor","health","transfers","releases"]],
+    ["Инструменты", ["system","shaders","install","logs","tools","storage"]],
+    ["", ["settings","about"]]
+  ];
+  for (const [name,ids] of groups) {
+    const visible = ids.filter(id=>full||!extended.has(id)||id===shell.current?.id);
+    if (!visible.length) continue;
+    dom.nav.append(name ? h("div",{class:"nav-section"},name) : h("div",{class:"nav__gap"}));
+    for (const id of visible) {
+      const entry = shell.pages.get(id);
+      if (!entry) continue;
     const badgeEl = h("span", { class: "nav__badge", hidden: true });
     const item = h("a", { class: "nav__item", href: `#/${entry.id}`, title: entry.title, "data-page": entry.id },
       icon(entry.icon), h("span", { class: "nav__label" }, entry.title), badgeEl);
@@ -236,10 +251,14 @@ function renderNav() {
     });
     dom.navItems.set(entry.id, { item, badgeEl });
     dom.nav.append(item);
+    }
   }
 }
 
 function markNav(id) {
+  if (!dom.navItems.has(id) || (document.documentElement.dataset.mode !== "full" &&
+      [...dom.navItems.keys()].some(other=>other!==id && extended.has(other)))) renderNav();
+  dom.bar.querySelector(".crumb").textContent=shell.pages.get(id)?.title || "";
   for (const [pageId, { item }] of dom.navItems) {
     if (pageId === id) {
       item.setAttribute("aria-current", "page");
@@ -314,7 +333,7 @@ function renderVersion() {
   }
   const app = (shell.state && shell.state.app) || {};
   dom.version.replaceChildren(h("span", {}, t`Version ${app.version || fmt.DASH}`),
-    app.repo_commit ? h("span", { class: "mono", title: t("Repository commit") }, app.repo_commit) : null);
+    app.repo_commit ? h("span", { class: "mono", title: t("Repository commit") }, app.repo_commit) : "",icon("chevron-right"));
 }
 
 // ------------------------------------------------------------------ banners
@@ -426,6 +445,7 @@ function leave(el) {
 
 /** A short note in the corner. kind: info | ok | warn | bad. Returns a function that takes it away. */
 export function toast(textValue, kind = "info", options = {}) {
+  if(typeof textValue==="string") recordNotice(textValue,kind);
   const tone = TOAST_ICONS[kind] ? kind : "info";
   let timer = 0;
   const el = h("div", { class: "toast", "data-kind": tone, role: tone === "bad" ? "alert" : "status" },
@@ -683,7 +703,7 @@ function go(pageId, rest = []) {
 
 function route() {
   const { id, rest } = parseHash();
-  if (shell.current && shell.current.id === id) {
+  if (shell.current && shell.current.id === id && id !== "home") {
     shell.current.rest = rest;
     emit("route", { page: id, rest });
     shell.userNav = false;
@@ -790,7 +810,16 @@ async function show(id, rest) {
     el.append(...pageError(entry, t("The page did not load"), entry.error));
   } else {
     try {
-      let cleanup = entry.module.mount(el, scope.ctx);
+      let mounted;
+      if (!entry.module) {
+        const file = id==="home" && (!rest.length || rest[0]==="editions") ? "overview" : id;
+        const mod = await import('./pages/' + file + '.js');
+        if (scope.ctx.signal.aborted) return;
+        if (id !== "home") entry.module=mod.default;
+        if (file==="overview") el.classList.add("page-overview");
+        mounted=mod.default;
+      }
+      let cleanup = (entry.module || mounted).mount(el, scope.ctx);
       if (cleanup && typeof cleanup.then === "function") {
         cleanup = await cleanup;
       }
@@ -802,6 +831,7 @@ async function show(id, rest) {
         }
       }
     } catch (err) {
+      if (scope.ctx.signal.aborted) return;
       console.error(err);
       if (shell.current && shell.current.scope === scope) {
         el.replaceChildren(...pageError(entry, t("The page did not open"), err));
@@ -818,34 +848,10 @@ async function show(id, rest) {
 }
 
 async function loadPages() {
-  const results = await Promise.allSettled(PAGES.map((page) => import(`./pages/${page.id}.js`)));
-  PAGES.forEach((page, index) => {
-    const result = results[index];
-    const entry = { ...page, module: null, error: null };
-    if (result.status === "rejected") {
-      entry.error = t`module pages/${page.id}.js did not load: ${message(result.reason)}`;
-    } else {
-      const mod = result.value && result.value.default;
-      if (!mod || typeof mod.mount !== "function") {
-        entry.error = t`pages/${page.id}.js has no export default { mount(el, ctx) }`;
-      } else {
-        entry.module = mod;
-        if (typeof mod.title === "string" && mod.title) {
-          entry.title = mod.title;
-        }
-        if (typeof mod.icon === "string" && mod.icon) {
-          entry.icon = mod.icon;
-        }
-        if (Number.isFinite(mod.order)) {
-          entry.order = mod.order;
-        }
-        if (mod.id !== page.id) {
-          console.warn(`pages/${page.id}.js says id "${mod.id}"`);
-        }
-      }
-    }
-    shell.pages.set(page.id, entry);
-  });
+  const titles={home:"Обзор",monitor:"Мониторинг",system:"Оборудование",tuning:"Подбор настроек",settings:"Настройки",install:"Установка",storage:"Хранилище",about:"О программе"};
+  for(const page of PAGES) shell.pages.set(page.id, {...page,
+    title: lang==="ru" ? titles[page.id] || page.title : page.title,
+    icon:page.id==="home"?"dashboard":page.icon, module:null, error:null});
 }
 
 // ------------------------------------------------------------------ boot
@@ -894,7 +900,6 @@ async function boot() {
     // What must be said before a start and after a run (a chosen upscaler whose library is missing, a start that
     // failed with an experimental feature on): on every page, asked again whenever the state was.
     shell.notices = () => m.notices(dom.notices, api, ui, (page) => go(page));
-    shell.notices();
   }).catch(ui.report);
   renderNav();
   applyState();

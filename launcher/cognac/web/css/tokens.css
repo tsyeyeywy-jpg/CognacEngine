@@ -232,7 +232,7 @@ html[data-accent="blue"] {
 }
 
 /* Under 1100px the rail keeps its icons only. */
-@media (max-width: 1099.98px) {
+@media (max-width: 869.98px) {
   :root {
     --rail-w: var(--rail-w-min);
     --gutter: 1rem;

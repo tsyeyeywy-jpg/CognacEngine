@@ -136,7 +136,7 @@ def main(argv=None) -> int:
     ap.add_argument("--runtime", type=Path)
     ap.add_argument("--bundle", type=Path)
     ap.add_argument("--bridge", type=Path, help="the archive launcher 1.3.0 updates itself from")
-    ap.add_argument("--channel", choices=("stable", "experimental"), default="stable")
+    ap.add_argument("--channel", choices=("stable", "experimental", "beta", "nightly"), default="stable")
     ap.add_argument("--changes-en")
     ap.add_argument("--changes-ru")
     ap.add_argument("--min-launcher-update", default="1.3.0")

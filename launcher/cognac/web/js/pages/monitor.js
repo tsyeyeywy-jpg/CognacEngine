@@ -274,6 +274,9 @@ export default {
       actions: [spanControl, pauseButton, resumeButton, exportButton],
     }));
 
+    const lab=h("div");
+    el.append(lab);
+    import("../lab.js").then(m=>m.lab(lab,ctx)).catch(ui.report);
     // ------------------------------------------------------------ the game now
 
     const statusSlot = h("div", { class: "monitor-game__status" });

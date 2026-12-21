@@ -1354,8 +1354,8 @@ _VE_BASE_KEYS = tuple(_VE_DEFAULTS)
 
 # The optional switches (backend/features.py OPTIONAL): each off by default and optional in the file, so a settings
 # file of before them reads, and starts, exactly as it did.
-_VE_DEFAULTS = {**_VE_DEFAULTS, **features.defaults()}
-_VE_ALLOWED = {**_VE_ALLOWED, **features.allowed()}
+_VE_DEFAULTS = {**_VE_DEFAULTS, **features.defaults(), "menu_layout":"compact"}
+_VE_ALLOWED = {**_VE_ALLOWED, **features.allowed(), "menu_layout":["compact","wide"]}
 SETTINGS_FILE = "cognac-settings.json"
 # A profile whose options file a package may lack (an older package): offered only where the file is.
 _VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini"}
@@ -1405,6 +1405,8 @@ def _ve_choices(root) -> dict:
     it does not list, as "Invalid Cognac setting: sharp" for 0.8), and a profile whose options file the package
     lacks left out. Nothing outside these lists is offered, saved, recommended or applied for that package."""
     choices = features.base_choices(_VE_ALLOWED, _ve_script(root))
+    if "COGNAC_MENU_LAYOUT" not in (_ve_script(root) or ""):
+        choices["menu_layout"] = []
     choices["profile"] = [p for p in choices["profile"] if p not in _VE_PROFILE_FILES
                           or os.path.isfile(os.path.join(root, "tools", "presets", _VE_PROFILE_FILES[p]))]
     return choices
@@ -1497,6 +1499,19 @@ def _ve_context(ctx, root) -> dict:
             traceback.print_exc()
             card = {}
         context.update({"class": card.get("class"), "vendor": card.get("vendor")})
+        if "city-nr-ngx" in _ve_declared(root) and card.get("class") in ("rtx30", "rtx40", "rtx50"):
+            check = getattr(ctx.module("components"), "city_neural_problem", None)
+            if callable(check):
+                context["city_nr_problem"] = check(root, card)
+    declared = _ve_declared(root)
+    if "city-warp-direct" in declared or "city-streamline" in declared:
+        component = ctx.module("components") if hasattr(ctx, "module") else None
+        if component:
+            if "city-warp-direct" in declared:
+                context["city_warp_ready"] = bool(component.city_warp_hash(root))
+            if "city-streamline" in declared:
+                context["city_sl_ready"] = component.city_fg_ready(root, "sl")
+                context["city_mfg_ready"] = component.city_fg_ready(root, "mfg")
     return context
 
 
@@ -1597,6 +1612,19 @@ def _ve_settings(ctx, patch=None, force=False):
                 extras = features.profile_extras(patch["profile"], declared, previous)
                 current.update({k: v for k, v in extras.items() if k not in patch})
             current.update(patch)
+            if "city-ampere-fg" in declared:
+                if patch.get("mfg_unlocker") == "0" and current["fg_gen"] == "dlss" and context["class"] == "rtx30":
+                    current.update(fg="off", fg_gen="auto")
+                elif patch.get("mfg_unlocker") == "1" and context["class"] == "rtx30":
+                    current.update(fg="2x", fg_gen="dlss", upscaler="dlss")
+                if current["fg_gen"] != "dlss" or current["fg"] == "off" or current["upscaler"] == "off":
+                    current["mfg_unlocker"] = "0"
+                    if current["fg_gen"] == "dlss":
+                        current["fg_gen"] = "auto"
+            if "city-nr-ngx" in declared and current["upscaler"] != "dlss" and "neural" not in patch:
+                current["neural"] = "0"
+            if "city-warp-direct" in declared and current["upscaler"] != "dlss" and "frame_warp" not in patch:
+                current["frame_warp"] = "0"
             if "profile" in patch and patch["profile"] != previous and "sharp" not in patch:
                 sharp = _ve_profile_sharp(current, choices, previous)
                 if sharp is not None:
@@ -1615,7 +1643,17 @@ def _ve_settings(ctx, patch=None, force=False):
             # What the file holds besides: keys this launcher does not know, and values it does not list (a hand
             # edit), stay as they are until the player changes that very key. Nothing is replaced silently.
             kept = {k: v for k, v in file["refused"].items() if k not in patch}
-            common.write_json_file(file["path"], {**file["extra"], **_ve_kept(current, declared), **kept})
+            output={**file["extra"], **_ve_kept(current, declared), **kept}
+            if file["state"]=="ok" and output!={**file["raw"],**file["extra"],**file["refused"]}:
+                backup=os.path.join(root,"backup","profiles")
+                if not os.path.realpath(backup).startswith(os.path.realpath(root)+os.sep):
+                    raise ApiError("Неверный путь резервной копии.")
+                os.makedirs(backup,exist_ok=True)
+                with open(file["path"],"rb") as src, open(os.path.join(backup,str(time.time_ns())+".json"),"xb") as out:
+                    shutil.copyfileobj(src,out)
+                    out.flush()
+                    os.fsync(out.fileno())
+            common.write_json_file(file["path"], output)
             file = _ve_file(root)
             current = _ve_values(file["raw"], declared)
         refused = [{"key": k, "value": v if isinstance(v, (str, int, float, bool)) or v is None else str(v)[:80],
@@ -1638,6 +1676,39 @@ def _ve_settings(ctx, patch=None, force=False):
                 "experimental_on": [key for key in features.EXPERIMENTAL_MAIN if features.on(current, key)],
                 "file": {"state": file["state"], "why": file["why"], "refused": refused, "name": SETTINGS_FILE},
                 "profile_notes": notes, "base_keys": list(_VE_BASE_KEYS)}
+
+
+def _profile_history(ctx, body=None):
+    """Read only this runtime's snapshots. Restores use the normal settings validator."""
+    with _lock:
+        data=_ve_settings(ctx)
+        if not data.get("active"):
+            return {"items":[]}
+        folder=os.path.join(data["root"],"backup","profiles")
+        if not os.path.isdir(folder) or os.path.normcase(os.path.realpath(folder))!=os.path.normcase(os.path.abspath(folder)):
+            return {"items":[]}
+        items=[]
+        for name in sorted(os.listdir(folder),reverse=True):
+            if not re.fullmatch(r"\d{16,20}\.json",name): continue
+            path=os.path.join(folder,name)
+            if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path)>1<<20: continue
+            if body is not None and name!=body.get("id"): continue
+            try:
+                with open(path,encoding="utf-8-sig") as f: old=json.load(f)
+            except (ValueError,OSError): continue
+            if not isinstance(old,dict): continue
+            valid={k:v for k,v in old.items() if k in data["choices"] and v in data["choices"][k]}
+            prior=_ve_values(valid,data["features"])
+            diff={k:v for k,v in prior.items() if data["values"].get(k)!=v and v in data["choices"][k]
+                  and (k not in old or k in valid)}
+            if body is not None:
+                if not diff: raise ApiError("Этот профиль уже выбран.")
+                if body.get("diff")!=diff: raise ApiError("Настройки изменились. Откройте историю заново.")
+                return _ve_settings(ctx,diff)
+            items.append(dict(id=name,time=int(name[:-5])/1e9,diff=diff,profile=prior["profile"]))
+            if len(items)>=40: break
+        if body is not None: raise ApiError("Копия не найдена.")
+        return {"items":items}
 
 
 def _ve_reset(ctx, body):
@@ -2021,9 +2092,41 @@ class CognacRuntime:
         if safe and features.script_safe(script_text):
             args.append("-SafeMode")            # the script leaves the experimental rows out itself, lines too
         words, notes = features.set_words(raw, declared, script_text, safe=bool(safe), root=root)
+        requests = {}
+        if "city-warp-direct" in declared and cfg["frame_warp"] == "1" and not (safe or prepare):
+            module = ctx.module("components") if hasattr(ctx, "module") else None
+            verified = module.city_warp_hash(root, fresh=True) if module else None
+            if verified and cfg["upscaler"] == "dlss" and cfg["fg"] == "off":
+                requests["COGNAC_FRAME_WARP_SHA256"] = verified
+            else:
+                requests["COGNAC_FRAME_WARP"] = "0"
+                notes.append("Frame Warp отключён. Проверьте модель, DLSS и генерацию кадров.")
+        if "city-streamline" in declared:
+            requests["COGNAC_MFG_UNLOCKER"] = "0"
+            if cfg["fg_gen"] == "dlss" and cfg["fg"] != "off":
+                module = ctx.module("components") if hasattr(ctx, "module") else None
+                gpu = module.city_gpu(ctx, {"features": declared}) if module else None
+                compat = (gpu == "rtx30" and "city-ampere-fg" in declared and "mfg-unlocker" in declared
+                          and cfg["mfg_unlocker"] == "1")
+                if (safe or prepare or not (compat or gpu in ("rtx40", "rtx50")) or
+                        not module.city_fg_ready(root, "mfg" if compat else "sl")):
+                    requests["COGNAC_FRAME_GENERATION"] = "off"
+                    notes.append("Генерация DLSS отключена для этого запуска. Проверьте видеокарту и компоненты.")
+                else:
+                    requests["COGNAC_FG_BACKEND"] = "streamline"
+                    requests["COGNAC_MFG_UNLOCKER"] = "1" if compat else "0"
+        if "city-store" in declared:
+            prefs = ctx.read_json("city-store", {}) if hasattr(ctx, "read_json") else {}
+            for key, name in (("ultimateEdition", "ULTIMATE"), ("viceCityPack", "VICE_CITY")):
+                enabled = not (safe or prepare) and isinstance(prefs, dict) and prefs.get(key) is True
+                requests["COGNAC_REQUEST_" + name] = "1" if enabled else "0"
+        if requests:
+            words = [w for w in words if w.partition("=")[0] not in requests]
+            words.extend(name + "=" + value for name, value in requests.items())
         if words:
             args += ["-Set", ",".join(words)]
         expected = features.predict(raw, declared, bool(safe), root)
+        expected["env"].update(requests)
         return {"argv": args, "cwd": root, "env": {}, "dropped": [], "notes": notes,
                 "starter": self.SCRIPT, "describe": self.describe(record, safe, expected), "set": words,
                 "expected": expected}
@@ -2848,6 +2951,8 @@ def _open(ctx, body: dict) -> dict:
 def routes(ctx) -> dict:
     """(METHOD, "/api/runtimes/<action>") -> handler(body) -> dict."""
     return {
+        ("GET", "/api/runtimes/profiles"): lambda q: _profile_history(ctx),
+        ("POST", "/api/runtimes/profiles"): lambda body: _profile_history(ctx,body),
         ("GET", "/api/runtimes/cognac"): lambda q: _ve_settings(ctx),
         ("POST", "/api/runtimes/cognac"): lambda body: _ve_settings(ctx, body),
         ("POST", "/api/runtimes/cognac/reset"): lambda body: _ve_reset(ctx, body),
