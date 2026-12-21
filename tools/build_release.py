@@ -166,7 +166,9 @@ def native_window(out_exe: str, host: str | None, nupkg: str | None, sdk: str | 
             raise SystemExit("give the native window: --host CognacLauncher.exe, or --webview2-nupkg / --webview2-sdk to build it")
         script = os.path.join(REPO, "launcher", "native", "host", "build.ps1")
         build = os.path.join(REPO, "launcher", "native", "host", "build")
-        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", build, "-Version", ver]
+        # pwsh exports its own PSModulePath. Prefer the same shell for the SDK hash check.
+        shell = shutil.which("pwsh.exe") or "powershell.exe"
+        command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Out", build, "-Version", ver]
         command += ["-Nupkg", os.path.abspath(nupkg)] if nupkg else ["-WebView2Sdk", os.path.abspath(sdk)]
         done = subprocess.run(command, capture_output=True, text=True, errors="replace")
         host = os.path.join(build, "CognacLauncher.exe")

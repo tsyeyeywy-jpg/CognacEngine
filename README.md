@@ -1,6 +1,6 @@
 # CognacEngine
 
-**Cognac Launcher 1.6.0 и City 1.4.0.3** · В разделе «Компоненты» можно включить экспериментальную генерацию DLSS 2× на RTX 30. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src).
+**Cognac Launcher 1.6.1 и City 1.4.0.3** · Автоустановка DLSS 5 и Frame Warp, уведомления о новых версиях из GitHub Releases. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src).
 
 Лаунчер и графический рантайм для Windows x64. Раньше проект назывался VictoriaEngine: это он же, под новым именем.
 
@@ -14,8 +14,7 @@ A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same
 2. Распакуйте архив в новую папку и откройте `CognacLauncher.exe`. Это обычное окно Windows: адрес `127.0.0.1` и
    браузер больше не нужны.
 3. В «Настройках» укажите папку своей игры. Вложенный рантайм лаунчер найдёт сам.
-4. Откройте «Компоненты» и установите Direct3D 12 Agility и библиотеку апскейлера. По умолчанию выбран NVIDIA DLSS;
-   для FSR выберите его в настройках и установите AMD FidelityFX.
+4. Дождитесь установки нужных файлов. По умолчанию выбран NVIDIA DLSS. В «Компонентах» можно выбрать FSR или нажать «Установить и включить» у DLSS 5 или Frame Warp.
 5. Страница «Подбор настроек» читает видеокарту, процессор, память и экран вашего ПК и предлагает профиль именно для
    него.
 

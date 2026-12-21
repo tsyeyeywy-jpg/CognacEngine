@@ -13,8 +13,8 @@
 import { t, lang } from "./i18n.js";
 import fmt from "./format.js";
 
-const FIRST_LOOK_MS = 12000;        // the backend's first check starts 8 s after the launcher
-const LOOK_MS = 10 * 60 * 1000;     // the page asks the backend (no network) this often
+const FIRST_LOOK_MS = 6500;         // fallback if the event stream is still connecting
+const LOOK_MS = 2 * 60 * 1000;     // the page asks the backend (no network) this often
 const JOB_MS = 400;
 const SNOOZE_HOURS = 24;
 
@@ -24,7 +24,7 @@ const listeners = new Set();
 /** The release's list of changes in the interface's language. */
 function changesOf(release) {
   const changes = (release && release.changes) || {};
-  const list = (lang === "ru" && Array.isArray(changes.ru) && changes.ru.length) ? changes.ru : changes.en;
+  const list = lang === "ru" && changes.ru?.length ? changes.ru : changes.en?.length ? changes.en : changes.ru;
   return Array.isArray(list) ? list : [];
 }
 
@@ -41,7 +41,7 @@ function kindText(kind) {
 function updateTarget(s) {
   const launcher = s.launcher.available && s.launcher.can_update;
   const runtime = s.runtime.available && s.runtime.compatible && (s.runtime.kind === "official" || s.runtime.kind === "local");
-  if (launcher && (runtime || (s.runtime.available && !s.runtime.compatible))) {
+  if (launcher && (runtime || (s.runtime.available && s.runtime.kind !== "missing" && !s.runtime.compatible))) {
     return "all";
   }
   if (launcher) {
@@ -235,49 +235,62 @@ function notify() {
   }
 }
 
+function actionText(s, what) {
+  if (what === "runtime") return "Обновить City до " + s.runtime.latest;
+  return "Обновить до " + s.launcher.latest;
+}
+
+export function announcement(s) {
+  if (s.launcher?.available) return "Вышло обновление Cognac " + s.launcher.latest;
+  if (s.runtime?.available && s.runtime.kind !== "missing") return "Вышло обновление City " + s.runtime.latest;
+  return "";
+}
+
 /** The banner: shown when something newer is installable and the user has not put it off. */
 function drawBanner(main, api, ui, s) {
   const { h } = ui;
-  main.querySelector(".ve-update:not(.ve-former, .ve-update-result)")?.remove();
+  const previous = main.querySelector(".release-prompt");
+  if (previous?.dataset.running === "true") return previous;
   const what = updateTarget(s);
-  const relevant = s.launcher.available || (s.runtime.available && s.runtime.kind !== "missing");
-  if (!relevant || s.snoozed || s.busy) {
+  const title = announcement(s);
+  if (!title || s.snoozed || s.busy || !s.release) {
+    previous?.remove();
     return null;
   }
-  const changes = changesOf(s.release);
+  const identity = JSON.stringify([s.snooze_key,what,s.launcher.current,s.runtime.current,s.runtime.kind,s.keys]);
+  if (previous?.dataset.identity === identity) return previous;
+  previous?.remove();
   const size = downloadSize(s, what || "all");
   const body = h("div", { class: "ve-update__body" });
-  const panel = h("section", { class: "ve-panel ve-update", role: "status" },
-    h("div", { class: "ve-copy" },
-      h("strong", {}, t("Cognac update available")),
-      versionsBlock(h, s),
-      h("small", {}, [size ? t`Download ${fmt.bytes(size)}` : null,
-        s.release && s.release.released ? t`released ${fmt.day(Date.parse(s.release.released) / 1000)}` : null,
-        t("SHA-256 and signature are checked before installing")].filter(Boolean).join(" · ")),
-      changes.length ? h("ul", { class: "ve-changes" }, changes.slice(0, 4).map((line) => h("li", {}, line))) : null,
-      notices(h, s, what)),
-    body);
+  const detail = [s.launcher.available ? "Лаунчер " + s.launcher.current + " → " + s.launcher.latest : "",
+    s.runtime.available && s.runtime.kind !== "missing" ? "City " + (s.runtime.current || "—") + " → " + s.runtime.latest : "",
+    size ? fmt.bytes(size) : "", what && what !== "runtime" ? "С перезапуском" : ""].filter(Boolean).join(" · ");
+  const panel = h("section", { class: "ve-panel ve-update release-prompt", role: "status" },
+    h("div", {class:"release-copy"}, h("strong", {}, title), h("small", {}, detail), notices(h, s, what)),body);
+  panel.dataset.identity = identity;
   const actions = h("div", { class: "ve-update__actions" },
-    ui.button({ label: t("What's new"), size: "s", onClick: () => whatsNew(ui, s) }),
-    ui.button({ label: t("Later"), size: "s", onClick: async () => {
-      panel.remove();
+    ui.button({ label: "Что нового", size: "s", onClick: () => whatsNew(ui, s) }),
+    ui.button({ label: "Позже", size: "s", onClick: async () => {
       try {
         await api.post("/api/updates/snooze", { key: s.snooze_key, hours: SNOOZE_HOURS });
-      } catch {
-        // put off for this page only
+        panel.remove();
+      } catch (e) {
+        body.textContent=e.message;
       }
     } }),
-    what && s.keys ? ui.button({ label: what === "runtime" ? t("Update the runtime") : t("Update and restart"),
+    what && s.keys ? ui.button({ label: actionText(s, what),
       kind: "primary", onClick: async () => {
         actions.hidden = true;
+        panel.dataset.running = "true";
         try {
           const job = await runUpdate(api, ui, body, s, what);
-          if (!job) {
-            actions.hidden = false;
-          }
+          if (!job || job.state !== "done") actions.hidden = false;
+          else if (what === "runtime") panel.remove();
         } catch (err) {
           actions.hidden = false;
           body.replaceChildren(h("small", { class: "ve-flag warn" }, err.message || String(err)));
+        } finally {
+          panel.dataset.running = "false";
         }
       } }) : null);
   panel.append(actions);
@@ -384,7 +397,7 @@ async function formerCard(main, api, ui) {
 }
 
 /** The banner's loop (app.js calls it once at start; the Components page with manual=true to check now). */
-export async function autoUpdate(main, api, ui, manual = false) {
+export async function autoUpdate(main, api, ui, manual = false, on = null) {
   const look = async (check) => {
     let s;
     try {
@@ -411,6 +424,12 @@ export async function autoUpdate(main, api, ui, manual = false) {
     return null;
   }
   looking = true;
+  const present = s => {
+    drawBanner(main, api, ui, s);
+    notify();
+  };
+  if (on) on("updates", present);
+  window.addEventListener("ce:release-status", e => present(e.detail));
   formerCard(main, api, ui);
   setTimeout(function again() {
     look(false).finally(() => setTimeout(again, LOOK_MS));
@@ -461,8 +480,9 @@ export function updateCentre(el, ctx) {
 
   async function setting(change) {
     try {
-      await api.post("/api/updates/settings", change);
-      load();
+      current = await api.post("/api/updates/settings", change);
+      window.dispatchEvent(new CustomEvent("ce:release-status",{detail:current}));
+      draw(current);
     } catch (err) {
       message.textContent = err.message || String(err);
     }
@@ -478,11 +498,11 @@ export function updateCentre(el, ctx) {
     const what = updateTarget(s);
     const buttons = [
       ui.button({ label: t("Check for updates"), size: "s", disabled: s.checking || busy, onClick: check }),
-      what ? ui.button({ label: t("Update all"), kind: "primary", size: "s", disabled: busy || !s.keys,
+      what ? ui.button({ label: actionText(s,what), kind: "primary", size: "s", disabled: busy || !s.keys,
         onClick: () => act(what === "launcher" ? "launcher" : what === "runtime" ? "runtime" : "all") }) : null,
-      L.available && L.can_update ? ui.button({ label: t("Launcher only"), size: "s", disabled: busy || !s.keys,
+      what === "all" && L.available && L.can_update ? ui.button({ label: t("Launcher only"), size: "s", disabled: busy || !s.keys,
         onClick: () => act("launcher") }) : null,
-      R.available && R.compatible && R.kind !== "missing" ? ui.button({ label: t("Runtime only"), size: "s",
+      what === "all" && R.available && R.compatible && R.kind !== "missing" ? ui.button({ label: t("Runtime only"), size: "s",
         disabled: busy || !s.keys, onClick: () => act("runtime") }) : null,
       R.can_install && R.latest ? ui.button({ label: t("Install the runtime"), size: "s", disabled: busy || !s.keys,
         onClick: () => act("install-runtime") }) : null,
@@ -497,9 +517,9 @@ export function updateCentre(el, ctx) {
       : s.checking ? t("checking…")
       : t`checked ${ago(s.checked)}`;
     box.replaceChildren(...nodes(
-      h("div", { class: "ve-head" }, h("strong", {}, t("Updates")), h("small", {}, status)),
+      h("div", { class: "ve-head" }, h("strong", {}, announcement(s) || t("Updates")), h("small", {}, status)),
       row(t("Launcher"), L.available ? t`${L.current} → ${L.latest}` : L.current,
-        L.available ? h("small", {}, fmt.bytes(L.size)) : h("small", {}, t("up to date"))),
+        L.available ? h("small", {}, fmt.bytes(L.size)) : h("small", {}, L.latest ? t("up to date") : "Ожидание проверки")),
       row(t("Runtime"), R.available && R.latest ? t`${R.current || "—"} → ${R.latest}` : (R.current || t("not installed")),
         h("small", {}, kindText(R.kind) + (R.path ? " · " + R.path : ""))),
       s.components && s.components.available ? row(t("Components"),
@@ -512,9 +532,9 @@ export function updateCentre(el, ctx) {
       h("div", { class: "ve-update__actions" }, buttons),
       work,
       h("div", { class: "ve-row ve-update__settings" },
-        ui.toggle({ checked: s.settings.auto, label: t("Check automatically"),
+        ui.toggle({ checked: s.settings.auto, label: "Проверять при запуске и далее",
           onChange: (on) => setting({ auto: on }) }),
-        ui.toggle({checked:s.settings.prefetch,label:"Загружать в кэш",onChange:on=>setting({prefetch:on})}),
+        ui.toggle({checked:s.settings.prefetch,label:"Скачивать заранее",onChange:on=>setting({prefetch:on})}),
         ui.select({ value: s.settings.channel, options: [
           { value: "stable", label: t("Stable releases") },
           { value: "beta", label: "Beta" },

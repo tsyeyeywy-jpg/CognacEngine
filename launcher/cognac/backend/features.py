@@ -424,8 +424,8 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
         elif settings.get("upscaler", "dlss") != "dlss":
             reason = "Сначала выберите DLSS в разделе «Апскейлинг и кадры»."
         elif root and not os.path.isfile(os.path.join(root, "bin", folder, "nvngx_dlssnr.dll")):
-            reason = ("Для RTX 30/40 нужна локальная сборка openNR. Запустите автопоиск в компонентах."
-                      if compat else "Нет подписанной модели NVIDIA для RTX 50. Запустите автопоиск в компонентах.")
+            reason = ("Для RTX 30/40 нужна сборка openNR. В «Компонентах» нажмите «Установить и включить»."
+                      if compat else "Нет подписанной модели NVIDIA для RTX 50. Нажмите «Установить и включить» в «Компонентах».")
         if reason:
             out["neural"].update(available=False, reason=reason)
 

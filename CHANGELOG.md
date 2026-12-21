@@ -1,5 +1,17 @@
 # Изменения Cognac
 
+## Launcher 1.6.1 · City 1.4.0.3
+
+[Скачать полную сборку для Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.1/Cognac-1.6.1-with-runtime-1.4.0.3-win64.zip) · [Инструкция](https://github.com/tsyeyeywy-jpg/CognacEngine/blob/v1.6.1/docs/cognac_1.6.md) · [Исходный код City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src)
+
+- «Установить и включить» теперь загружает DLSS 5 для RTX 30, 40 и 50. Вручную искать DLL не нужно.
+- Исправлена проверка библиотеки Reflex 2 Frame Warp. В City этот режим работает без генерации кадров.
+- При запуске устанавливаются недостающие файлы профиля. Автоустановку можно выключить в «Компонентах».
+- Уведомления с GitHub показывают новую версию, размер загрузки, список изменений и кнопку обновления. Можно отложить напоминание на сутки.
+- Исправлено распознавание City 1.4.0.3 при проверке обновлений. Версия самой City не изменилась.
+
+Для первой установки скачайте полный архив with-runtime. Установщик и portable содержат лаунчер. Дополнительные модели загружаются отдельно, эффекты включаются по вашему выбору.
+
 ## Launcher 1.6.0 · City 1.4.0.3
 
 [Скачать сборку для Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.0/Cognac-1.6.0-with-runtime-1.4.0.3-win64.zip) · [Инструкция](https://github.com/tsyeyeywy-jpg/CognacEngine/blob/v1.6.0/docs/cognac_1.6.md) · [Исходный код City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src)

@@ -322,7 +322,7 @@ class Imported(unittest.TestCase):
     """DLSS 5 Neural Rendering: the player imports a file he already has (NVIDIA's library or an openNR build may not
     be redistributed, so nothing is downloaded). Small made-up files stand for the pinned ones."""
 
-    def test_the_shipped_pins_and_no_address_to_download_from(self):
+    def test_manual_import_pins_are_separate_from_verified_downloads(self):
         nvidia,compat,warp=c.IMPORTS["nr"],c.IMPORTS["nr-compat"],c.IMPORTS["latewarp"]
         self.assertEqual(list(c.IMPORTS),["nr","nr-compat","latewarp"])
         self.assertEqual((nvidia["folder"],nvidia["file"],nvidia["size"],nvidia["version"],nvidia["sha"]),
@@ -1094,7 +1094,7 @@ class Cards(unittest.TestCase):
             (root/"dlss/nvngx_latewarp.dll").write_bytes(WARP)              # the library is there
             card=self.card(pc(),root,"frame_warp")
             self.assertEqual((card["title"],card["download"],card["declared"],card["ready"],card["state"],card["state_text"]),
-                             ("Reflex 2 Frame Warp",False,True,True,"ok","Можно включить"))
+                             ("Reflex 2 Frame Warp",True,True,True,"ok","Можно включить"))
             self.assertEqual([(f["id"],f["state"]) for f in card["checks"]],
                              [("runtime","ok"),("gpu","ok"),("library","ok"),("fps","note"),("pairs","note"),("log","note")])
             self.assertIn("«frame-warp»",card["checks"][0]["text"])
@@ -1103,9 +1103,7 @@ class Cards(unittest.TestCase):
             for words in ("«Графика»","Экспериментальные функции","Reflex 2 Frame Warp","ничего не включает"):
                 self.assertIn(words,card["enable"])                             # where the switch is: not on this card
             facts=" ".join(card["facts"])
-            for words in ("nvngx_latewarp.dll (NGX, функция 15)","в прежнем рантайме Cognac Frame Warp нет",
-                          "NVIDIA не опубликовала SDK Reflex 2","Cognac её не скачивает",
-                          "с играми, в которых есть Reflex 2"):
+            for words in ("nvngx_latewarp.dll (NGX, функция 15)", "Автоустановка", "SHA-256", "подпись NVIDIA"):
                 self.assertIn(words,facts)
             self.assertNotIn("реализует её сам",facts)                         # the first brief was wrong about that
             for words in ("VODKA v0.7.4","tomk134/vodka-fw","Build 21","GPL-3.0-or-later"):
@@ -1131,7 +1129,7 @@ class Cards(unittest.TestCase):
                 self.assertIn(words,card["checks"][0]["text"])
                 self.assertNotIn("можно включить",card["enable"])
                 self.assertIn("«Графика»",card["enable"])
-                self.assertEqual(card["download"],False)
+                self.assertTrue(card["download"])
             # declared, but the card is no GeForce RTX; any RTX generation will do, however it was told
             card=self.card(pc("radeon","vendor",None,None,"Radeon RX 7800 XT","amd"),root,"frame_warp")
             self.assertEqual((card["declared"],card["ready"],card["state_text"],card["files"][0]["tag"]),
@@ -1176,7 +1174,7 @@ class Cards(unittest.TestCase):
             card=self.card(pc(),root,"frame_warp")
             self.assertEqual((card["ready"],card["state"],card["state_text"],card["checks"][2]["state"],card["files"][0]["state"]),
                              (False,"warn","Проверить · 1","warn","missing"))
-            self.assertIn("Импортируйте её из игры с Reflex 2",card["checks"][2]["text"])
+            self.assertIn("Установить и включить",card["checks"][2]["text"])
             self.assertNotIn("можно включить",card["enable"])
             card=self.card(pc(features=()),root,"frame_warp")
             self.assertEqual((card["state"],card["state_text"],card["checks"][2]["state"]),("note","Нет в активном рантайме","note"))
@@ -1200,6 +1198,75 @@ class Cards(unittest.TestCase):
             with self.assertRaises(c.Error) as stopped:
                 table["POST","/api/components/import"]({"id":"nosuch"})
             self.assertEqual(stopped.exception.status,404)
+
+
+class ModelDownloads(unittest.TestCase):
+    def test_packages_have_independent_pins_and_fixed_sources(self):
+        self.assertEqual(set(c.MODEL_PACKAGES), set(c.IMPORTS))
+        for k in c.MODEL_PACKAGES:
+            spec = c.model_spec(k)
+            self.assertTrue(spec["url"].startswith("https://github.com/"))
+            self.assertRegex(spec["id"], "^[a-f0-9]{64}$")
+            self.assertNotEqual(spec["id"], c.IMPORTS[k]["sha"])
+            self.assertGreater(spec["size"], 0)
+
+    def test_automatic_archive_verifies_outer_and_inner_file_without_a_picker(self):
+        with tempfile.TemporaryDirectory() as tmp, pinned("nr-compat", GOOD):
+            root = package(Path(tmp)/"city")
+            dest = root / "dlss-nr-compat/nvngx_dlssnr.dll"
+            cache = Path(tmp)/"test.pkg"
+            queue = SimpleNamespace(add=lambda spec, priority: spec, wait=lambda job,progress=None:cache)
+            ctx = launcher(root, transfers=queue)
+            entry = c.MODEL_PACKAGES["nr-compat"]
+            with mock.patch.object(c, "model_sources",return_value=[]), mock.patch.dict(entry, unpacked=len(GOOD)):
+                for mode in ("corrupt", "wrong_file", "wrong_model", "valid"):
+                    with zipfile.ZipFile(cache,"w") as z:
+                        z.writestr("../other.dll" if mode=="wrong_file" else dest.name,
+                                   b"x"*len(GOOD) if mode=="wrong_model" else GOOD)
+                    entry.update(digest="0"*64 if mode=="corrupt" else c.sha(cache), size=cache.stat().st_size)
+                    with c.staging(root) as folder:
+                        if mode=="valid":
+                            self.assertTrue(c.install_model(ctx,root,"nr-compat",Path(folder)))
+                            self.assertEqual(dest.read_bytes(),GOOD)
+                        else:
+                            with self.assertRaises(c.Error):
+                                c.install_model(ctx,root,"nr-compat",Path(folder))
+                            self.assertFalse(dest.exists())
+                self.assertFalse(ctx.asked)
+                self.assertEqual(staged(root),[])
+
+    def test_auto_setup_never_replaces_a_changed_model_without_consent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=package(Path(tmp)/"city")
+            model=root/"dlss-nr-compat/nvngx_dlssnr.dll"
+            model.parent.mkdir()
+            model.write_bytes(GOOD)
+            with c.staging(root) as folder,self.assertRaises(c.Error):
+                c.install_model(launcher(root),root,"nr-compat",Path(folder))
+            self.assertEqual(model.read_bytes(),GOOD)
+
+    def test_startup_fetches_only_models_of_enabled_features(self):
+        info={"features":["frame-warp","neural-rendering"],"values":{"neural":"1"}}
+        cards={"neural":{"backend":"nr-compat"},"frame_warp":{"files":[{"mine":True}]}}
+        with mock.patch.object(c,"experimental",return_value=cards):
+            self.assertEqual(c.model_plan(None,info,"missing"),["nr-compat"])
+            self.assertEqual(c.model_plan(None,info,"all"),["nr-compat","latewarp"])
+            cards["neural"]["backend"]="nr"
+            self.assertEqual(c.model_plan(None,info,"compatible"),["nr","latewarp"])
+            info["values"]={}
+            self.assertEqual(c.model_plan(None,info,"missing"),[])
+
+    def test_city_warp_checks_active_bin_exactly_once(self):
+        with tempfile.TemporaryDirectory() as tmp, trust():
+            root=package(Path(tmp)/"city")
+            path=root/"dlss/nvngx_latewarp.dll"
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(WARP)
+            system=pc()
+            system["runtime"]["features"]=["city-warp-direct","frame-warp"]
+            self.assertTrue(c.warp_card(root,system)["ready"])
+            (root/"nvngx_latewarp.dll").write_bytes(WARP)
+            self.assertFalse(c.warp_card(root,system)["ready"])
 
 
 if __name__ == "__main__":

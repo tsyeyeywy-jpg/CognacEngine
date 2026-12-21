@@ -719,6 +719,17 @@ class InstallTheRuntime(unittest.TestCase):
         with mock.patch.dict(u._state, {"manifest": manifest}):
             return u.status(ctx)["runtime"]
 
+    def test_versioned_city_label_is_stable_but_next_is_foreign(self):
+        with folder() as root:
+            (root/"cognac-runtime.json").write_text(json.dumps({"runtime":"Cognac","version":"1.4.0.3"}))
+            label=root/"cognac-features.json"
+            label.write_text(json.dumps({"label":"Cognac City 1.4.0.3"}))
+            self.assertIsNone(u.runtime_line(root))
+            self.assertEqual(u.runtime_info(root)["kind"],"local")
+            for foreign in ("Cognac Next", "Cognac City 1.4.0.3 test", "Cognac City 1.4.0.4"):
+                label.write_text(json.dumps({"label":foreign}))
+                self.assertEqual(u.runtime_info(root)["kind"],"foreign")
+
     def test_into_the_launcher_only_archive(self):
         # tools/build_release.py puts runtime\\README.txt into the archive without a runtime: an empty place.
         with folder() as base:

@@ -74,6 +74,14 @@ kbd{font:500 .675rem var(--font-body);border:1px solid var(--line-strong);paddin
 .ve-flag,.ve-tag{font-weight:500;font-size:.74rem;padding:.19rem .56rem}
 .ve-flag:before{height:.32rem;width:.32rem}
 .ve-update{margin:.8rem var(--gutter) 0}
+.main .release-prompt{position:sticky;top:.5rem;z-index:6;align-items:center;gap:.65rem 1rem;flex-shrink:0;
+  background:var(--panel-solid);border-left:3px solid var(--accent);box-shadow:0 6px 24px #0002;padding:.88rem 1rem}
+.release-copy{display:grid;gap:.24rem;flex:1 1 17rem;min-width:0;overflow-wrap:anywhere}
+.release-copy strong{color:var(--accent-text);font-size:1.04rem}
+.release-prompt .ve-update__body:empty,.release-prompt .ve-update__actions[hidden]{display:none}
+.release-prompt .ve-update__body:not(:empty){flex-basis:100%}
+.release-prompt .ve-update__actions{gap:.45rem;margin:0;align-items:center}
+@media(max-height:560px){.main .release-prompt{position:static}}
 .home-hero{min-height:0;background:var(--panel);border-radius:var(--r-l)}
 .home-hero__content{padding:1rem;max-width:none}
 .home-hero__title{font-size:1.45rem}

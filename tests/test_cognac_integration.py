@@ -655,7 +655,8 @@ class Sweep(unittest.TestCase):
         c("POST", "/api/components/update", {}, expect=409)
         extra = c("GET", "/api/components/experimental")
         self.assertEqual(extra["root"], "")                                    # no Cognac package is active here
-        self.assertFalse(extra["frame_warp"]["download"])
+        self.assertTrue(extra["frame_warp"]["download"])
+        self.assertTrue(all(row["download_size"] > 0 for row in extra["neural"]["files"]))
         self.assertEqual({row["state_text"] for row in extra["neural"]["matrix"] if row["backend"]}, {"не проверено"})
         self.assertEqual({item["state"] for item in extra["neural"]["files"]}, {"unknown"})
         # the library of Frame Warp is imported like those of Neural Rendering (taken by its Authenticode signature)

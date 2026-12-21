@@ -18,11 +18,28 @@ import zipfile
 common = sys.modules["cognac_common"]
 Error = common.ApiError
 CATALOG = json.loads(Path(__file__).with_name("components.json").read_text(encoding="utf8"))
-# Files Cognac may not redistribute (components.json "import-only"): there is no source to download them from, the
-# player imports a copy he already has. It is accepted by its pinned SHA-256 (and size) alone; an entry of which no
-# hash is known ("accept": "signature") by its Authenticode signature, as Windows judges it (authenticode.py). Not
-# downloads.
+# Manual imports keep their own acceptance rules. Downloads require an additional
+# pin on the exact container. No URLs or file names come from a request or saved queue.
 IMPORTS = CATALOG.pop("import-only")
+MODEL_PACKAGES = {
+    "nr-compat": dict(source="RankFTW/rhi-repo/releases/download/dlssnr-310.9.16/nvngx_dlssnr_310.9.16.zip",
+                      digest="dbeb1f2790b5c621887db99b1a56ac8bd5cb35207e8c074cbb806710f7460cab",
+                      size=192378839, unpacked=276162560),
+    "nr": dict(source="RankFTW/rhi-repo/releases/download/dlssnr-310.9.16-nvidia/nvngx_dlssnr_310.9.16-nvidia.zip",
+               digest="5277355f0578d36f2a25413d8c7ff4c6f9966cea5bad714305f23b20173e09f6",
+               size=184678049, unpacked=266424944),
+    "latewarp": dict(source="skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll",
+                     digest="4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
+                     size=931952),
+}
+
+
+def model_spec(key):
+    package = MODEL_PACKAGES[key]
+    return dict(url="https://github.com/" + package["source"], id=package["digest"],
+                title=IMPORTS[key]["title"], limit=package["size"], size=package["size"])
+
+
 authenticode = common.load_by_path("cognac_authenticode", str(Path(__file__).with_name("authenticode.py")))
 REPO = "tsyeyeywy-jpg/CognacEngine"
 LOCK = threading.Lock()
@@ -175,11 +192,11 @@ def switches(info, key):
     return result
 
 
-def toggle(ctx, body):
+def toggle(ctx, body, job_id=None):
     key = common.arg_str(body, "id", max_len=16)
     control = common.arg_str(body, "control", max_len=16)
     enabled = common.arg_bool(body, "enabled")
-    with operation(ctx):
+    with operation(ctx, job_id):
         rt = ctx.module("runtimes")
         with rt._lock:
             root = base(ctx)
@@ -201,6 +218,10 @@ def toggle(ctx, body):
                     if not inspect(root, "dlss")["ok"]:
                         raise Error("Сначала установите DLSS Super Resolution.")
                     patch = {name: "1", "upscaler": "dlss"}
+                    if name == "frame_warp" and "city-warp-direct" in info["features"]:
+                        patch["fg"] = "off"
+                        if "mfg_unlocker" in info.get("choices", {}):
+                            patch["mfg_unlocker"] = "0"
                 rt._ve_settings(ctx, patch)
                 invalidate(ctx)
                 return listing(ctx)
@@ -229,6 +250,11 @@ def toggle(ctx, body):
                         patch["upscaler"] = "fsr"
                     if enabled and generator({**values, **patch}) != "fsr":
                         patch["fg_gen"] = "fsr"
+                if "city-warp-direct" in info.get("features", []):
+                    if patch.get("fg", "off") != "off" or patch.get("upscaler", "dlss") != "dlss":
+                        patch["frame_warp"] = "0"
+                    if patch.get("upscaler", "dlss") != "dlss":
+                        patch["neural"] = "0"
                 rt._ve_settings(ctx, patch)
         invalidate(ctx)
         return listing(ctx)
@@ -243,7 +269,9 @@ def invalidate(ctx):
 def auto_enabled(ctx, root):
     if root and hasattr(ctx, "read_json"):
         settings = ctx.read_json("components-auto", {})
-        return isinstance(settings, dict) and settings.get(str(root)) is True
+        # On a fresh City install fetch only required packages. Respect an explicit opt-out.
+        return (isinstance(settings, dict) and
+                settings.get(str(root), (root.parent / "cognac-runtime.json").is_file()) is True)
     return False
 
 
@@ -655,6 +683,83 @@ def find_import(ctx, root, key, temp):
     return None
 
 
+def obtain_model(ctx, root, key, temp, report=None):
+    """Prefer verified local copies. Recheck the cached package and extracted file independently."""
+    try:
+        local = find_import(ctx, root, key, temp)
+    except Error:
+        local = None  # A wrong version in Downloads must not block a verified download.
+    if local:
+        return local
+    if not hasattr(ctx, "transfers"):
+        raise Error("Для автоматической установки перезапустите лаунчер с очередью загрузок.")
+    item, spec = IMPORTS[key], model_spec(key)
+    task = ctx.transfers.add(spec, 1)
+    package = ctx.transfers.wait(task, progress=report)
+    if package.stat().st_size != spec["size"] or sha(package) != spec["id"]:
+        raise Error("Пакет изменился. Повторите загрузку.")
+    raw = temp / "input"
+    raw.mkdir()
+    source = raw / item["file"]
+    expected = MODEL_PACKAGES[key].get("unpacked")
+    if expected:
+        with zipfile.ZipFile(package) as archive:
+            entries = archive.infolist()
+            if len(entries) != 1 or entries[0].filename != source.name or entries[0].file_size != expected:
+                raise Error("Неверный состав архива модели.")
+            with archive.open(entries[0]) as stream, source.open("xb") as output:
+                shutil.copyfileobj(stream, output, 1 << 20)
+    else:
+        shutil.copyfile(package, source)
+    files, record = stage(key, temp, source)
+    target = files[0][1]
+    if record:
+        if record["sha"] != spec["id"] or not judged(item, target)[1]["named"]:
+            raise Error("Не удалось подтвердить версию Frame Warp.")
+    elif item.get("signer"):
+        sig = signed(target, fresh=True)
+        if sig["state"] != "valid" or sig["signer"] != item["signer"]:
+            raise Error("Не удалось подтвердить подпись NVIDIA.")
+    return files, record
+
+
+def model_plan(ctx, info, scope):
+    if scope in IMPORTS:
+        return [scope]
+    if scope not in ("all", "compatible", "missing"):
+        return []
+    features = set(info.get("features") or [])
+    values = info.get("values", {})
+    want_nr = "neural-rendering" in features and (scope != "missing" or values.get("neural") == "1")
+    want_warp = "frame-warp" in features and (scope != "missing" or values.get("frame_warp") == "1")
+    if not (want_nr or want_warp):
+        return []
+    cards = experimental(ctx)
+    keys = []
+    if want_nr and cards["neural"].get("backend") in ("nr", "nr-compat"):
+        keys.append(cards["neural"]["backend"])
+    if want_warp and cards["frame_warp"]["files"][0]["mine"]:
+        keys.append("latewarp")
+    return keys
+
+
+def install_model(ctx, root, key, temp, report=None, repair=False):
+    before = held(root, key, fresh=True)
+    if before["state"] == "ok":
+        return False
+    if before["state"] != "missing" and not (repair and before["state"] == "changed"):
+        raise Error("Файл изменён. Выберите «Восстановить» в строке модуля.")
+    files, record = obtain_model(ctx, root, key, temp, report)
+    with changing(ctx, root) as backup:
+        now = held(root, key, fresh=True)
+        if (now["state"], now["found"]) != (before["state"], before["found"]):
+            raise Error("Файл изменился во время загрузки. Повторите проверку.")
+        commit(root, files, backup)
+        note(root, key, record)
+    invalidate(ctx)
+    return True
+
+
 def commit_packages(ctx, root, keys, files, replace=False):
     if not files:
         return
@@ -684,7 +789,10 @@ def auto_setup(ctx, root, scope, progress, repair=False):
         info = runtime_info(ctx)
         compatible = supported_keys(info)
         required_now = set(required(ctx, info))
-        if scope == "all":
+        models = model_plan(ctx, info, scope)
+        if scope in IMPORTS:
+            plan = resolve(["agi", "sdl", "dlss"]) if "dlss" in compatible else []
+        elif scope == "all":
             plan = resolve(CATALOG)
         elif scope == "compatible":
             plan = resolve(k for k in CATALOG if k in compatible)
@@ -701,7 +809,7 @@ def auto_setup(ctx, root, scope, progress, repair=False):
         with staging(root) as tmp:
             queue, staged, pending = ctx.transfers, {}, {}
             targets = {}
-            total = len(plan)
+            total = len(plan) + len(models)
             progress(0, total, "Поиск проверенных компонентов")
             for key in plan:
                 progress.check()
@@ -755,7 +863,7 @@ def auto_setup(ctx, root, scope, progress, repair=False):
                         errors.append(item["title"] + " · нет проверенной зависимости")
                 except (Error, OSError, ValueError, KeyError, zipfile.BadZipFile) as err:
                     errors.append(item["title"] + " · " + str(err)[:170])
-            progress(total, total, "Установка проверенных файлов")
+            progress(len(plan), total, "Установка проверенных файлов")
             # Verify again while about to write. The user may have switched builds or started a game.
             if base(ctx) != root or not set(installed) <= supported_keys(runtime_info(ctx)):
                 raise Error("Сборка изменилась во время загрузки. Пакеты сохранены в кэше.")
@@ -763,45 +871,42 @@ def auto_setup(ctx, root, scope, progress, repair=False):
                 if any(dep not in installed and not inspect(root, dep)["ok"] for dep in CATALOG[k].get("dependencies", [])):
                     raise Error("Зависимости изменились. Повторите установку.")
             commit_packages(ctx, root, installed, files, replace=repair and not auto)
-            imported_keys, not_found = [], []
-            if scope in ("all", "compatible"):
-                features = set(info.get("features") or [])
-                candidates = []
-                if "frame-warp" in features or scope == "all":
-                    candidates.append("latewarp")
-                if "neural-rendering" in features:
-                    nr = experimental(ctx)["neural"].get("backend")
-                    if nr in ("nr", "nr-compat"):
-                        candidates.append(nr)
-                for key in candidates:
-                    if held(root, key)["state"] != "missing":
-                        continue
-                    try:
-                        folder = Path(tmp) / key
-                        folder.mkdir()
-                        found = find_import(ctx, root, key, folder)
-                        if not found:
-                            not_found.append(key)
-                        else:
-                            bundle, record = found
-                            with changing(ctx, root) as backup:
-                                if held(root, key)["state"] != "missing":
-                                    continue
-                                commit(root, bundle, backup)
-                                note(root, key, record)
-                            imported_keys.append(key)
-                    except (Error, OSError) as err:
-                        errors.append(str(err)[:170])
+            imported_keys = []
+            for index, key in enumerate(models, len(plan)):
+                progress.check()
+                title = IMPORTS[key]["title"]
+                progress(index, total, "Проверяем " + title)
+
+                def model_progress(value, size, speed, eta):
+                    progress.check()
+                    pct = int(value * 100 / size) if size else 0
+                    progress(index, total, f"{title} · {pct}% · {value / 1048576:.1f} МБ")
+                try:
+                    folder = Path(tmp) / key
+                    folder.mkdir()
+                    if install_model(ctx, root, key, folder, model_progress, repair and key == scope):
+                        imported_keys.append(key)
+                except (Error, OSError, ValueError, zipfile.BadZipFile) as err:
+                    errors.append(title + " · " + str(err)[:170])
+            progress(total, total, "Проверка завершена")
             if errors:
-                raise Error("Установлено пакетов: " + str(len(installed)) + ". " + " · ".join(errors))
-            return dict(installed=installed, cached=saved, imported=imported_keys, not_found=not_found)
+                raise Error("Установлено пакетов: " + str(len(installed) + len(imported_keys)) + ". " + " · ".join(errors))
+            return dict(installed=installed, cached=saved, imported=imported_keys, not_found=[])
 
 
-def begin_setup(ctx, root, scope, repair=False):
+def begin_setup(ctx, root, scope, repair=False, enable=False):
     if not hasattr(ctx, "transfers"):
         raise Error("Очередь недоступна. Перезапустите лаунчер.", status=409)
     ctx.require_no_game("установить компоненты")
-    return ctx.jobs.start(SETUP_JOB, lambda p: auto_setup(ctx, root, scope, p, repair), title="Установка компонентов")
+    def run(p):
+        result = auto_setup(ctx, root, scope, p, repair)
+        if enable:
+            p.check()
+            control = "frame_warp" if scope == "latewarp" else "neural"
+            toggle(ctx, dict(id=scope, root=str(root), control=control, enabled=True), p.job_id)
+            result["enabled"] = control
+        return result
+    return ctx.jobs.start(SETUP_JOB, run, title="Установка компонентов")
 
 
 def setup(ctx, body):
@@ -815,22 +920,30 @@ def setup(ctx, body):
         enabled = common.arg_bool(body, "enabled")
         ctx.update_json("components-auto", {}, lambda old: {**(old if isinstance(old, dict) else {}), str(root): enabled})
         return {"auto": enabled}
-    if scope not in (*CATALOG, "all", "compatible", "missing"):
+    if scope not in (*CATALOG, *IMPORTS, "all", "compatible", "missing"):
         raise Error("Неизвестный компонент.")
     if scope in CATALOG and inspect(root, scope)["changed"] and body.get("repair") is not True:
         raise Error("Подтвердите замену изменённого файла.")
-    return {"job": begin_setup(ctx, root, scope, body.get("repair") is True)}
+    return {"job": begin_setup(ctx, root, scope, body.get("repair") is True,
+                               scope in IMPORTS and body.get("enable") is True)}
 
 
 def on_queue_ready(ctx):
-    if not hasattr(ctx,"read_json") or not ctx.read_json("components-auto", {}):
+    if not hasattr(ctx, "read_json"):
         return
     root = base(ctx)
-    if auto_enabled(ctx, root) and root.is_dir() and not ctx.jobs.running():
-        try:
-            begin_setup(ctx, root, "compatible")
-        except Error as e:
-            ctx.bus.publish("transfer", {"kind": "warn", "text": str(e)})
+    if not (root and root.is_dir() and auto_enabled(ctx, root)) or ctx.jobs.running():
+        return
+    try:
+        info = runtime_info(ctx)
+        if not info or not (root.parent / "cognac-runtime.json").is_file():
+            return
+        needed = required(ctx, info)
+        if (any(inspect(root, key)["missing"] for key in needed if key in supported_keys(info))
+                or any(held(root, key)["state"] == "missing" for key in model_plan(ctx, info, "missing"))):
+            begin_setup(ctx, root, "missing")
+    except (Error, OSError) as e:
+        ctx.bus.publish("transfer", {"kind": "warn", "text": str(e)})
 
 
 def install(ctx, body):
@@ -879,8 +992,7 @@ def folder(ctx, body):
     return ctx.open_folder(str(within(root, CATALOG[key]["folder"] if key else "")))
 
 
-# ---- The experimental features (backend/features.py "frame-warp", "neural-rendering"): each needs a file Cognac may
-# not redistribute, imported from the player's own copy (IMPORTS). Nothing is switched on here.
+# Optional rendering models use pinned downloads or verified manual imports.
 RTX = ("rtx20", "rtx30", "rtx40", "rtx50")
 NR_ROWS = (("rtx50", "GeForce RTX 50"), ("rtx40", "GeForce RTX 40"), ("rtx30", "GeForce RTX 30"),
            ("rtx20", "GeForce RTX 20"), ("other", "Другие видеокарты"))
@@ -1133,7 +1245,7 @@ def stage(key, temp, source):
 
 def bring(ctx, body):
     """Import of a file the player already has: picked in the system's dialog, staged, checked, then put in its
-    folder with a backup of what it replaces (commit). The launcher downloads none of these files."""
+    folder with a backup of what it replaces (commit). Automatic mode also supports pinned downloads."""
     key = common.arg_str(body,"id",max_len=16)
     if key not in IMPORTS:
         raise Error("Такого компонента для импорта нет.", status=404)
@@ -1144,21 +1256,8 @@ def bring(ctx, body):
         if str(root) != body.get("root", str(root)):
             raise Error("Сборка изменилась. Обновите список.")
         if body.get("auto") is True:
-            if held(root, key)["state"] != "missing":
-                raise Error("Автопоиск не заменяет существующий файл.")
             with staging(root) as tmp:
-                found = find_import(ctx, root, key, Path(tmp))
-                if not found:
-                    raise Error("Нет подходящей копии " + IMPORTS[key]["title"] +
-                                ". Проверены сборки, папка компонентов, загрузки и локальные модели. "
-                                "В открытом каталоге нет готовой DLL для скачивания.")
-                files, record = found
-                with changing(ctx, root) as backup:
-                    if held(root, key)["state"] != "missing":
-                        raise Error("Файл уже существует. Автопоиск не заменяет его.")
-                    commit(root, files, backup)
-                    note(root, key, record)
-            invalidate(ctx)
+                install_model(ctx, root, key, Path(tmp))
             return dict(experimental(ctx), imported=key)
         chosen = ctx.pick_file(IMPORTS[key]["title"]+": "+IMPORTS[key]["file"], "",
                                (("Библиотеки DLL", "*.dll"), ("Все файлы", "*.*")))
@@ -1215,6 +1314,7 @@ def row(key, have, tag=None, mine=None):
     spec = path + (f" · {spaced(item['size'])} байт" if item["size"] else "") + (
         " · SHA-256 " + item["sha"] if item["sha"] else f" · по подписи Authenticode «{item['signer']}»")
     return dict(id=key, title=item["title"], description=item["description"], note=item["note"],
+                download_size=MODEL_PACKAGES[key]["size"],
                 version=item["version"], path=path, sha=item["sha"], size=item["size"], spec=spec, tag=tag,
                 mine=bool(tag) if mine is None else mine, **have)
 
@@ -1286,8 +1386,7 @@ def warp_library(root, key, have, fresh=False):
         places.append((f"в папке моделей NGX драйвера NVIDIA: {models}", why, found["named"]))
     if not places:
         return fact("library", "Библиотека", ("" if root else "Сборка Cognac не выбрана. ") + f"{item['file']} нет ни "
-                    "в сборке, ни в папке моделей NGX драйвера NVIDIA. Импортируйте её из игры с Reflex 2 кнопкой "
-                    "«Импорт» в её строке.", "warn" if root else "note"), False
+                    "в сборке, ни в папке моделей NGX драйвера NVIDIA. Нажмите «Установить и включить».", "warn" if root else "note"), False
     (where, why, named), more = places[0], "; ".join(p[0] for p in places[1:])
     text = f"Найдена {where}. " + (
         f"Но этот файл рантайму не подойдёт: {why}." if why else
@@ -1297,7 +1396,7 @@ def warp_library(root, key, have, fresh=False):
 
 
 def warp_card(root, pc, fresh=False, unknown=None):
-    """Reflex 2 Frame Warp: what it is, the NVIDIA library it needs (imported, never downloaded), whether the active
+    """Reflex 2 Frame Warp: what it is, the NVIDIA library it needs, whether the active
     runtime declares it and the card fits. Nothing is switched on here."""
     gpu = pc.get("adapter") or {}
     declared, runtime = declares(pc, "frame-warp", "Frame Warp", unknown)
@@ -1315,7 +1414,7 @@ def warp_card(root, pc, fresh=False, unknown=None):
     have = held(root, key, fresh) if root else dict(NOWHERE)
     library, usable = warp_library(root, key, have, fresh)
     if "city-warp-direct" in ((pc.get("runtime") or {}).get("features") or []):
-        usable = bool(root and city_warp_hash(root))
+        usable = bool(root and city_warp_hash(root.parent))
         if not usable:
             library = fact("library", "Библиотека", "City требует проверенную библиотеку Frame Warp от NVIDIA в bin/dlss.", "warn")
     if library["state"] == "warn" and not usable and have["state"] in ("missing", "unknown") and not (declared and rtx):
@@ -1337,12 +1436,9 @@ def warp_card(root, pc, fresh=False, unknown=None):
              ("note", "Видеокарта не определена") if not rtx else ("warn", f"Проверить · {warns}") if warns else
              ("note", "Сборка не выбрана"))
     return dict(
-        title="Reflex 2 Frame Warp", download=False, declared=declared, ready=ready, state=state[0], state_text=state[1],
-        facts=["Frame Warp сдвигает готовый кадр по последнему положению камеры. В Cognac Next его выполняет "
-               "библиотека NVIDIA nvngx_latewarp.dll (NGX, функция 15); в прежнем рантайме Cognac Frame Warp нет.",
-               "NVIDIA не опубликовала SDK Reflex 2 и не выкладывает эту библиотеку отдельно, поэтому Cognac её не "
-               "скачивает: скачать её неоткуда. Она поставляется с играми, в которых есть Reflex 2: импортируйте "
-               "свой экземпляр."],
+        title="Reflex 2 Frame Warp", download=True, declared=declared, ready=ready, state=state[0], state_text=state[1],
+        facts=["В City и Next библиотека nvngx_latewarp.dll (NGX, функция 15) корректирует готовый кадр по положению камеры.",
+               "Автоустановка проверяет SHA-256 и подпись NVIDIA. Также можно выбрать свой файл вручную."],
         files=[row(key, have, "Для вашей RTX можно установить" if rtx else None)], checks=checks,
         enable=(("Видеокарта, рантайм и библиотека на месте: Frame Warp можно включить. " if library["state"] == "ok" else
                  "Видеокарта и рантайм подходят, файл с подписью NVIDIA на месте: Frame Warp можно включить, хотя "
@@ -1386,11 +1482,11 @@ def library_fact(item, have, first=None):
     if have["state"] == "ok":
         return fact("library", "Библиотека", f"{path}: {item['version']}, SHA-256 совпал с закреплённым." + tail, "ok")
     if have["state"] == "missing":
-        return fact("library", "Библиотека", path + ": файла нет. Импортируйте его кнопкой «Импорт» в его строке."
+        return fact("library", "Библиотека", path + ": файла нет. Нажмите «Установить и включить»."
                     + tail, "warn")
     if have["state"] == "changed":
         return fact("library", "Библиотека", f"{path}: другой файл (SHA-256 начинается с {have['found'][:16]}…, а не с "
-                    f"{item['sha'][:16]}…). Его версия лаунчеру неизвестна: импортируйте закреплённый файл." + tail,
+                    f"{item['sha'][:16]}…). Его версия лаунчеру неизвестна. Нажмите «Восстановить»." + tail,
                     "warn")
     if have["state"] == "link":
         return fact("library", "Библиотека", path + ": на этом месте ссылка, или путь ведёт за пределы сборки. По "
@@ -1459,14 +1555,12 @@ def neural_card(root, pc, fresh=False, unknown=None):
     if city:
         for f in files:
             f["description"] = entries[f["id"]]["description"] if f["id"] == "nr" else (
-                "Экспериментальная локальная сборка openNR для RTX 30 и 40. Нужен драйвер 610.88 или новее.")
+                "Экспериментальная сборка openNR для RTX 30 и 40. Нужен драйвер 610.88 или новее.")
     return dict(
         title="DLSS 5 Neural Rendering", declared=declared, ready=ready, current=mine, backend=key,
         state=state[0], state_text=state[1],
-        facts=["Cognac не скачивает и не распространяет эти файлы: распространять нельзя ни библиотеку NVIDIA, ни "
-               "сборку openNR. Импортируется файл, который у вас уже есть: он копируется во временную папку, "
-               "проверяется и только потом ставится в свою папку сборки; прежний файл сохраняется в backup.",
-               SIGNATURE],
+        facts=["Модель подбирается по архитектуре видеокарты. Лаунчер проверяет локальные файлы, "
+               "затем при необходимости загружает пакет и сверяет его SHA-256.", SIGNATURE],
         signature=SIGNATURE, checks=checks, matrix=matrix,
         files=files,
         cost="Расход видеопамяти и времени кадра: нет данных до замера.",

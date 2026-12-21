@@ -249,6 +249,8 @@ def start(ctx):
     if not ctx.can_run or ctx.isolated: return
     c, u = ctx.module("components"), ctx.module("updates")
     allowed = list(sources(c.CATALOG, c.CATALOG)) if c else []
+    if c and hasattr(c, "model_spec"):
+        allowed.extend(c.model_spec(k) for k in c.MODEL_PACKAGES)
     if u:
         manifest = u.cached_manifest(ctx,u.load_settings(ctx)["channel"]) or {}
         for name,limit in (("launcher",u.LAUNCHER_LIMIT),("runtime",u.RUNTIME_LIMIT)):

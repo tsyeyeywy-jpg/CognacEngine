@@ -347,7 +347,7 @@
       "driver": "610.88",
       "native_windows": true,
       "description": "Оригинальная библиотека NVIDIA nvngx_dlssnr.dll версии 310.9.16.0, для GeForce RTX 50. На RTX 20, 30 и 40 рантайм сначала пробует её, если она импортирована, иначе берёт сборку openNR. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
-      "note": "Распространять этот файл нельзя: Cognac его не скачивает, импортируйте свой экземпляр. Принимается по размеру и SHA-256; подпись Authenticode показана рядом."
+      "note": "Автоустановка из пакета RankFTW/rhi-repo. Проверяются размер, SHA-256 архива и модели, а также подпись NVIDIA."
     },
     "nr-compat": {
       "feature": "neural-rendering",
@@ -367,7 +367,7 @@
       "driver": "610.88",
       "native_windows": true,
       "description": "Совместимая сборка nvngx_dlssnr.dll для GeForce RTX 20, 30 и 40. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
-      "note": "openNR (github.com/clshortfuse/openNR, лицензия MIT, © 2026 Carlos Lopez Jr.) — исходный код без готовых файлов: он пересобирает совместимую DLL из вашей собственной библиотеки NVIDIA 310.9.16.0. Коммит 57ca170cb836f549f0e64544f282d535666b0f7d, профиль compat-fp16-310.9.16; для сборки нужны Visual Studio 2022, CMake 3.23 или новее и инструменты CUDA 13.4. Готовую DLL никто не распространяет: Cognac принимает только сборку с эталонным SHA-256. Подписи Authenticode у такой сборки нет по её природе."
+      "note": "Готовая сборка из RankFTW/rhi-repo. SHA-256 архива и эталонная сумма openNR проверяются до установки. Библиотека без подписи Authenticode. Исходники openNR — github.com/clshortfuse/openNR, MIT, © 2026 Carlos Lopez Jr., 57ca170cb836f549f0e64544f282d535666b0f7d, профиль compat-fp16-310.9.16. Visual Studio 2022, CMake 3.23 и CUDA 13.4 для установки готовой версии не нужны."
     },
     "latewarp": {
       "feature": "frame-warp",
@@ -409,7 +409,7 @@
       "driver": null,
       "native_windows": false,
       "description": "Библиотека NVIDIA NGX, которая выполняет Frame Warp (функция 15). Подходит любой GeForce RTX.",
-      "note": "Поставляется с играми, в которых есть Reflex 2; отдельно NVIDIA её не публикует, поэтому закреплённого SHA-256 нет. Принимается по подписи Authenticode: действительная подпись «NVIDIA Corporation», 64-разрядная DLL, не другая библиотека NGX."
+      "note": "Версия 310.7 из skuza-oss/vodka-runtimes. При загрузке проверяются SHA-256, разрядность, название продукта и подпись NVIDIA. Для своего файла обязательна действительная подпись NVIDIA."
     }
   }
 }

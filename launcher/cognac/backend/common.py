@@ -35,7 +35,7 @@ import threading
 import time
 import traceback
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 APP_NAME = "Cognac Launcher"
 HERE = os.path.dirname(os.path.abspath(__file__))          # launcher/cognac/backend
 ROOT = os.path.dirname(HERE)                               # launcher/cognac

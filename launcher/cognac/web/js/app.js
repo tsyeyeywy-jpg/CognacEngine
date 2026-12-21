@@ -896,7 +896,7 @@ async function boot() {
   shell.state = state;
   buildFrame();
   import("./cognac.js").then((m) => {
-    m.autoUpdate(dom.main, api, ui);
+    m.autoUpdate(dom.main, api, ui, false, on);
     // What must be said before a start and after a run (a chosen upscaler whose library is missing, a start that
     // failed with an experimental feature on): on every page, asked again whenever the state was.
     shell.notices = () => m.notices(dom.notices, api, ui, (page) => go(page));

@@ -15,7 +15,7 @@ export default {
       if(updateControls)await updateControls();
       else updateControls=await switches(nvidia,ctx,["reflex"],true);
     }
-    let watching=null,data,working=false;
+    let watching=null,data,working=false,adapterAttempt=0,adapterTimer;
     const more=h("section",{class:"ve-panel model-list"},
       h("div",{class:"ve-head"},h("strong",{},"Дополнительные модули"),checked),extra);
     const refresh=button({label:"Проверить",icon:"refresh",size:"s",onClick:()=>load(true)});
@@ -42,24 +42,29 @@ export default {
       if(result.setup_job&&!watching)watch(result.setup_job).catch(ui.report);
       else if(fresh&&!working)tell("Проверено в "+new Date().toLocaleTimeString("ru-RU"));
     }
-    async function watch(job){
+    async function watch(job,inline){
       if(watching)return;
       watching=job;lock(true);
       try{
         const result=await ctx.trackJob(job,row=>{
           if(signal.aborted||row.state!=="running")return;
           tell(row.text||"Подготовка пакетов…");
+          if(inline)inline.textContent=row.text||"Подготовка пакетов…";
           if(row.total){progress.hidden=false;progress.value=(row.done||0)/row.total;}
         });
         if(signal.aborted)return;
         if(result.state!=="done"){
-          tell(result.error||"Установка отменена.",true);
+          const error=result.error||"Установка отменена.";
+          tell(error,true);
+          if(inline){inline.textContent=error;inline.classList.add("warn");}
+          ctx.toast(error,"bad");
         }else{
           const r=result.result||{},n=(r.installed?.length||0)+(r.imported?.length||0),saved=r.cached?.length||0;
           const text=[n?"Установлено · "+n:"",saved?"В библиотеку · "+saved:""].filter(Boolean).join("    /    ")||"Все файлы уже проверены";
-          const missing=(r.not_found||[]).map(id=>({"latewarp":"Frame Warp","nr":"DLSS 5","nr-compat":"openNR"})[id]);
-          tell(text+(missing.length?" · Нет локальной копии "+missing.join(", "):""),!!missing.length);
-          ctx.toast(missing.length?"Проверка завершена":text,missing.length?"info":"ok");
+          const ready=r.enabled?(r.enabled==="neural"?"DLSS 5":"Frame Warp")+" · включено для следующего запуска":text;
+          tell(ready);
+          if(inline)inline.textContent=ready;
+          ctx.toast(ready,"ok");
         }
         await load();
         await ctx.refresh();
@@ -104,7 +109,7 @@ export default {
     async function startup(enabled){
       await api.post("/api/components/setup",{id:"auto",root:data.root,enabled});
       data.auto=enabled;
-      tell(enabled?"При запуске лаунчер установит недостающие совместимые пакеты.":"Автоустановка при запуске выключена.");
+      tell(enabled?"При запуске лаунчер установит недостающие файлы выбранного профиля.":"Автоустановка нужных файлов выключена.");
     }
     function open(id){return api.post("/api/components/open",{id});}
     function draw(next){
@@ -124,17 +129,17 @@ export default {
       const optional=items.filter(x=>!x.compatible);
       const need=supported.filter(x=>!x.ok&&!x.changed.length);
       const ready=supported.filter(x=>x.ok).length;
-      const count=need.length+optional.filter(x=>!x.ok&&!x.library&&!x.changed.length).length;
+
       const titles=Object.fromEntries(items.map(x=>[x.id,x.title]));
       const quick=(label,icon,onClick)=>button({size:"s",label,icon,onClick});
       const setup=h("section",{class:"ve-panel package-setup"},
         h("div",{class:"ve-head"},
           h("div",{class:"ve-copy"},h("strong",{},"Готово для сборки · "+ready+" из "+supported.length),
-            h("small",{},"Совместимые пакеты устанавливаются в сборку. Остальные хранятся в отдельной библиотеке.")),
-          button({label:count?"Установить всё":"Найти модули",kind:"primary",size:"s",icon:count?"download":"search",
+            h("small",{},"Включая модули для вашей видеокарты. Прочие пакеты сохраняются в библиотеку.")),
+          button({label:"Установить всё",kind:"primary",size:"s",icon:"download",
             disabled:unavailable,onClick:()=>install("all")})),
         h("div",{class:"setup-options"},
-          ui.toggle({label:"Автоустановка при запуске",checked:data.auto,disabled:unavailable,onChange:startup}),
+          ui.toggle({label:"Автоустановка нужных файлов",checked:data.auto,disabled:unavailable,onChange:startup}),
           need.length?button({label:"Только для сборки",size:"s",kind:"ghost",disabled:unavailable,onClick:()=>install("compatible")}):null,
           button({label:"Папка",kind:"ghost",icon:"folder",size:"s",onClick:()=>open("")})));
       if(unavailable)setup.append(h("p",{class:"muted"},disabled?"Просмотр без установки и изменения настроек.":"Перезапустите лаунчер для запуска очереди."));
@@ -201,8 +206,7 @@ export default {
         }}}));
     }
 
-    // The installer can stage a local copy even when the current runtime cannot use it.
-    // Only a separate, validated settings change may enable the selected GPU backend.
+    // The setup job can also enable the model after rechecking the active adapter.
     const told={frame_warp:h("small",{"aria-live":"polite"}),neural:h("small",{"aria-live":"polite"})};
     const flag=(state,text)=>h("span",{class:"ve-flag "+(state==="ok"?"":state==="warn"?"warn":"note")},text);
     const line=(label,text,...tail)=>h("div",{class:"ve-row"},h("div",{class:"ve-copy"},h("strong",label),h("small",text)),tail);
@@ -213,13 +217,29 @@ export default {
       const result=await api.get("/api/components/experimental",again?{refresh:1}:null,{signal:ctx.signal});
       if(signal.aborted||result.root!==data.root)return;
       drawExtra(result);
+      clearTimeout(adapterTimer);
+      if(!result.neural.current && adapterAttempt++ < 4){
+        adapterTimer=setTimeout(()=>{
+          if(!signal.aborted&&!working)load().catch(ui.report);
+        },1200);
+      }
       if(again){say("frame_warp","");say("neural","");checked.textContent="Проверено в "+new Date().toLocaleTimeString("ru-RU");}
     }
     async function apply(name,file,action,enabled=false){
       if(working)return;
       const root=data.root;
+      if(enabled&&name==="frame_warp"&&data.items.some(x=>x.switches?.some(s=>s.on&&["frames","dlss_fg"].includes(s.key)))&&
+        !await ui.confirm({title:"Включить Frame Warp?",text:"City отключит генерацию кадров. Эти режимы нельзя использовать вместе.",confirmLabel:"Включить"})){await load();return;}
+      if(action==="repair"&&!await ui.confirm({title:"Восстановить модуль?",text:"Текущий файл сохранится в резервной копии.",items:[file.path],confirmLabel:"Восстановить"}))return;
       if(action==="delete"&&!await ui.confirm({title:"Убрать модуль?",text:"Файл переместится в резервную копию сборки.",items:[file.path],danger:true,confirmLabel:"Убрать"}))return;
       try{
+        if(action==="auto"||action==="repair"){
+          lock(true);
+          say(name,"Проверка файлов и подготовка загрузки…");
+          const {job}=await api.post("/api/components/setup",{root,id:file.id,repair:action==="repair",enable:enabled});
+          await watch(job,told[name]);
+          return;
+        }
         if(enabled){
           const dlss=data.items.find(x=>x.id==="dlss");
           if(!dlss?.ok&&(!dlss||!await install("dlss",dlss)))return;
@@ -230,8 +250,8 @@ export default {
           await api.post("/api/components/remove",{root,id:file.id,confirm:true});
           say(name,"Файл перенесён в резервную копию.");
         }else if(action!=="toggle"){
-          say(name,action==="auto"?"Ищем и проверяем локальную копию…":"Выберите библиотеку в открывшемся окне.");
-          const r=await api.post("/api/components/import",{root,id:file.id,auto:action==="auto"});
+          say(name,"Выберите библиотеку в открывшемся окне.");
+          const r=await api.post("/api/components/import",{root,id:file.id});
           if(r.cancelled){say(name,"");return;}
           say(name,"Файл установлен и проверен.");
         }
@@ -250,7 +270,7 @@ export default {
       function model(name){
         const card=result[name],warp=name==="frame_warp";
         const file=card.files.find(f=>f.mine)||card.files[0];
-        const on=settings[name]==="1",suitable=card.declared&&(warp||card.backend===file.id);
+        const on=settings[name]==="1",suitable=card.declared&&(warp?file.mine:card.backend===file.id);
         const missing=file.state==="missing"&&!card.ready;
         const action=(f,label,mode,enable=false)=>button({size:"s",label,
           ariaLabel:label+" · "+f.title,icon:mode==="auto"?"download":mode==="delete"?"undo":"folder",
@@ -258,7 +278,8 @@ export default {
           onClick:()=>apply(name,f,mode,enable)});
         const hint=!card.declared?"Эта сборка позволяет установить файл. Для включения нужна поддержка в движке.":
           !suitable?"Нет совместимой модели для выбранной видеокарты.":
-          missing?(warp?"Требует DLSS без генерации кадров и локальную библиотеку NVIDIA.":file.id==="nr-compat"?"RTX 30 / 40 · экспериментальная сборка openNR":"RTX 50 · модель NVIDIA 310.9.16.0"):
+          missing?(warp?"NVIDIA 310.7 · без генерации кадров":file.id==="nr-compat"?"RTX 30 / 40 · openNR · эксперимент":"RTX 50 · NVIDIA 310.9.16.0")+
+            " · "+(file.download_size/1048576).toLocaleString("ru-RU",{maximumFractionDigits:1})+" МБ":
           card.ready?(on?"Выбран для следующего запуска":"Включение выберет масштабирование DLSS."):
           card.checks.find(x=>x.state==="warn")?.text||card.state_text;
         const moreInfo=h("details",{class:"extras model-details"},h("summary",{},"Проверка и файлы"),
@@ -267,7 +288,7 @@ export default {
               h("small",{class:"mono selectable"},f.spec),f.why?h("small",{class:"ve-missing"},f.why):null,
               f.lines.map(x=>h("small",{},x)),h("small",{},f.note)),
             h("div",{class:"ve-actions"},
-              f.state==="missing"?action(f,"Автоустановка","auto"):null,
+              f.state==="missing"?action(f,"Автоустановка","auto"):f.state==="changed"?action(f,"Восстановить","repair"):null,
               action(f,f.state==="missing"?"Свой файл":"Заменить","manual"),
               ["ok","changed"].includes(f.state)?action(f,"Убрать","delete"):null))),
           card.checks.map(fact),warp?line("Источник",card.credit):ui.table({dense:true,caption:"Совместимость DLSS 5",rows:card.matrix,
@@ -281,8 +302,9 @@ export default {
           h("div",{class:"package-main"},
             h("div",{class:"ve-copy model-copy"},h("strong",{},card.title),h("small",{},hint),told[name]),
             h("div",{class:"package-actions"},
-              missing?action(file,suitable?"Установить и включить":"Установить","auto",suitable):
-                flag(card.ready?"ok":"note",card.ready?"Проверено":file.state==="ok"?"Установлен":"Проверить"),
+              missing&&suitable?action(file,"Установить и включить","auto",true):
+                missing?flag("note",pc.adapter?"Недоступно":"Проверка ПК") :
+                file.state==="changed"?action(file,"Восстановить","repair",suitable):flag(card.ready?"ok":"note",card.ready?"Проверено":file.state==="ok"?"Установлен":"Проверить"),
               h("label",{class:"component-switch"},h("span",{},on?"Вкл":"Выкл"),sw))),moreInfo);
       }
       extra.replaceChildren(...[pc.fixture?line("Оборудование",pc.fixture):null,model("neural"),model("frame_warp")].filter(Boolean));

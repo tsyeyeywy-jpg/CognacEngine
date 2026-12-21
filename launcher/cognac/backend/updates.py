@@ -88,7 +88,7 @@ SETTINGS_FILE = "updates"
 CACHE_FILE = "updates-cache"
 CHANNELS = ("stable", "beta", "nightly", "experimental")
 DEFAULTS = {"auto": True, "prefetch": False, "channel": "stable", "interval_min": 45, "snoozed": {}, "pending_runtime": None}
-FIRST_CHECK_DELAY = 8.0           # seconds after the start: the launcher's window is up by then
+FIRST_CHECK_DELAY = 3.0           # seconds after the start: the launcher's window is up by then
 NETWORK_TIMEOUT = 12.0
 ATTEMPTS = 3
 MANIFEST_LIMIT = 256 << 10
@@ -103,6 +103,8 @@ HEALTH_SECONDS = 120
 # Built-in identities of published runtime executables, by version: an installed runtime whose
 # bin\Cognac.exe has one of these hashes is an official build (a manifest adds its own known_builds).
 KNOWN_RUNTIME_BUILDS = {
+    "1.4.0.3": "ea6e72d24e17a4ecb44504811ba1ab98a16e7ff736507265fdb5a5804965df89",
+    "1.4.0.0": "94ad294b7a4fdb47ebf05319073549c7acb82110f4cf33dd13103f7660718904",
     "1.3.1.5": "783827acd7fcc43d9f940bf34c74ed3e1b7b9eed624ea9b3c4392f373a2fcca7",
 }
 # What a runtime update installs at most and never touches: the user's own files and folders.
@@ -119,6 +121,7 @@ _check_lock = threading.Lock()
 _state_lock = threading.Lock()
 _install_lock = threading.Lock()
 _stop = threading.Event()
+_recheck = threading.Event()
 _thread: threading.Thread | None = None
 _state: dict = {}
 _hash_cache: dict = {}
@@ -545,6 +548,8 @@ def save_settings(ctx, body: dict) -> dict:
     if "channel" in body:
         with _state_lock:
             _state.pop("manifest", None)
+    if {"auto", "channel", "interval_min", "prefetch"} & body.keys():
+        _recheck.set()
     return status(ctx)
 
 
@@ -721,8 +726,8 @@ def check(ctx, manual: bool = False) -> dict:
                    manifest=manifest if manifest is not None else _state.get("manifest"),
                    rate_limited_until=cache.get("rate_limited_until"))
         result = status(ctx)
-        if result.get("launcher", {}).get("available") or result.get("runtime", {}).get("available"):
-            ctx.bus.publish("updates", result)
+        # The window may be on any page. Also clear stale announcements when the channel changes.
+        ctx.bus.publish("updates", result)
         return result
     finally:
         _set_state(checking=False)
@@ -754,6 +759,10 @@ def runtime_line(root: Path) -> str | None:
         return None
     label = data.get("label") if isinstance(data, dict) else None
     label = label.strip()[:60] if isinstance(label, str) else ""
+    # The stable City package labels itself for the selector. Do not mistake that label for a fork.
+    version = runtime_version(root)
+    if version and label == "Cognac City " + version:
+        return None
     return label if label and label.casefold() != "cognac" else None
 
 
@@ -1492,9 +1501,9 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
 # ---------------------------------------------------------------- the thread
 
 def _loop(ctx) -> None:
-    if _stop.wait(FIRST_CHECK_DELAY):
-        return
+    _recheck.wait(FIRST_CHECK_DELAY)
     while not _stop.is_set():
+        _recheck.clear()
         settings = load_settings(ctx)
         if settings["auto"] and ctx.can_run and not ctx.isolated:
             try:
@@ -1509,13 +1518,15 @@ def _loop(ctx) -> None:
                 traceback.print_exc()
         wait = settings["interval_min"] * 60 + random.uniform(-180, 180)
         _set_state(next_check=time.time() + wait if settings["auto"] else None)
-        if _stop.wait(max(60.0, wait)):
+        if _stop.is_set():
             return
+        _recheck.wait(max(60.0, wait))
 
 
 def start(ctx) -> None:
     global _thread
     _stop.clear()
+    _recheck.clear()
     if not ctx.can_run or ctx.isolated:
         return
     _thread = threading.Thread(target=_loop, args=(ctx,), name="cognac-updates", daemon=True)
@@ -1524,6 +1535,7 @@ def start(ctx) -> None:
 
 def stop(ctx) -> None:
     _stop.set()
+    _recheck.set()
     thread = _thread
     if thread is not None and thread.is_alive() and thread is not threading.current_thread():
         thread.join(timeout=2.0)

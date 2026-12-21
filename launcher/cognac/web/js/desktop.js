@@ -1,5 +1,6 @@
 import {h,icon,button,modal} from "./ui.js";
 import {labels} from "./cognac.js";
+import {announcement} from "./updates.js";
 
 const read=(key,def)=>{try{return JSON.parse(localStorage.getItem("ce."+key))??def;}catch{return def;}};
 function keep(key,value){try{localStorage.setItem("ce."+key,JSON.stringify(value));}catch{/* Private session */}}
@@ -40,9 +41,15 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
       if(!notices.length)body.append(h("p",{class:"muted"},"Новых уведомлений нет."));
       else body.append(button({label:"Очистить историю",size:"s",onClick:()=>{notices=[];keep("events",[]);draw();}}));
     }
-    draw();modal({title:"Уведомления",body,actions:[{label:"Закрыть",value:true}]}).open();
+    draw();modal({title:"Уведомления",body,actions:[{label:"Обновления",value:"releases"},{label:"Закрыть",value:true}]}).open()
+      .then(action=>{if(action==="releases")go("releases");});
   }},icon("bell"),bellCount);
-  on("updates",s=>{if(s.launcher?.available||s.runtime?.available)recordNotice("Доступно обновление Cognac. Откройте «Обновления».");});
+  let previousRelease="";
+  on("updates",s=>{
+    const title=announcement(s);
+    if(title&&!s.snoozed&&!s.busy&&title!==previousRelease)recordNotice(title);
+    previousRelease=title;
+  });
   on("job",v=>{if(["done","error","failed"].includes(v.state))recordNotice((v.title||"Задание")+" · "+(v.error||"Завершено"),v.state==="done"?"ok":"bad");});
   on("transfer",v=>recordNotice(v.text,v.kind));
   const extra=[
