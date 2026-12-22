@@ -1347,7 +1347,7 @@ class ForkPackage(Adapter):
 
 # Settings are shared with the standalone starter. Never accept a path or a command from the page.
 _VE_DEFAULTS = {'profile': 'clear', 'console': 'series-s', 'output': '1920x1080', 'scale': '0.667', 'mode': 'borderless', 'hdr': '0', 'vsync': '0', 'tearing': '1', 'cap': '60', 'pacing': '0', 'upscaler': 'dlss', 'preset': 'K', 'sharp': '0.4', 'fg': 'off', 'af': '16x', 'controls': 'auto', 'prompts': 'auto', 'triggers': '1', 'mods': '1', 'intro': '0', 'mips': '2048', 'warm': '1'}
-_VE_ALLOWED = {'profile': ['metro', 'metro-plus', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.667', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6', '0.8', '1'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
+_VE_ALLOWED = {'profile': ['metro', 'metro-plus', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.667', '0.75', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6', '0.8', '1'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
 # The 22 keys every Cognac package has had since 1.3.1.5 (bin\launch.ps1 refuses a file without one of them).
 _VE_BASE_KEYS = tuple(_VE_DEFAULTS)
 
@@ -1356,9 +1356,12 @@ _VE_BASE_KEYS = tuple(_VE_DEFAULTS)
 # file of before them reads, and starts, exactly as it did.
 _VE_DEFAULTS = {**_VE_DEFAULTS, **features.defaults(), "menu_layout":"compact"}
 _VE_ALLOWED = {**_VE_ALLOWED, **features.allowed(), "menu_layout":["compact","wide"]}
+_VE_ALLOWED["profile"][:0] = [*features.FULL_POOL, "street"]
+_VE_ALLOWED["mips"].insert(0, "256")
 SETTINGS_FILE = "cognac-settings.json"
 # A profile whose options file a package may lack (an older package): offered only where the file is.
-_VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini"}
+_VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini", "street": "settings-street.ini",
+                     **{profile: features.PRESET_FILES[profile] for profile in features.FULL_POOL}}
 
 
 # What choosing a profile sets besides its preset file (bin/launch.ps1 picks the file): real engine switches only,
@@ -1371,6 +1374,15 @@ _VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metr
 # sharpness is 1 where its RCAS filter comes on (RCAS 1 is about NIS 0.4: features.SHARP_NOTE), else Metro's 0.4:
 # _ve_profile_sharp.
 _VE_PROFILE_SETS = {
+    "series-x-performance": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
+                             "af": "16x", "pacing": "1", "fg": "off", "mips": "1024"},
+    "1440p-balanced": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
+                       "af": "16x", "pacing": "1", "fg": "off", "mips": "1024"},
+    "1440p-quality": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
+                      "af": "16x", "pacing": "1", "fg": "off", "mips": "1536"},
+    "street": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.4",
+               "af": "8x", "pacing": "0", "vsync": "0", "tearing": "1", "fg": "off", "mips": "256",
+               "warm": "1", "frame_warp": "0", "neural": "0", "detail": "0"},
     "metro": {"scale": "0.667", "preset": "K", "sharp": "0.4", "af": "16x", "pacing": "0"},
     "metro-plus": {"scale": "0.667", "preset": "K", "sharp": "0.4", "af": "16x", "pacing": "0"},
     "clear": {"scale": "0.667", "cap": "60", "pacing": "0"},
@@ -1663,7 +1675,17 @@ def _ve_settings(ctx, patch=None, force=False):
             missing = features.profile_missing("metro-plus", declared)
             notes["metro-plus"] = features.METRO_PLUS_NOTE + (
                 " Активный рантайм не объявляет: " + ", ".join(missing) + " — эти строки он пропустит." if missing else "")
+        # The game's own scaler ("off") silently renders at two thirds.
+        # Native rendering needs a working provider at 1.0, including after a reset.
+        providers = []
+        if context.get("class") in _machine().RTX_CLASSES or (not context.get("class") and current["upscaler"] == "dlss"):
+            providers.append(("dlss", ("dlss", "nvngx_dlss.dll")))
+        providers.append(("fsr", ("fsr", "amd_fidelityfx_loader_dx12.dll")))
+        available = [name for name, rel in providers if name in choices["upscaler"]
+                     and _ve_library(ctx, root, name, rel) == "ok"]
+        scaler = current["upscaler"] if current["upscaler"] in available else next(iter(available), None)
         return {"active":True, "values":current, "defaults":_VE_DEFAULTS, "choices":choices,
+                "preset_scaler": scaler,
                 "game":ctx.game_dir(), "root":root, "features": declared,
                 "features_file": {"state": declared_file["state"], "label": declared_file["label"],
                                   "experimental": declared_file["experimental"]},

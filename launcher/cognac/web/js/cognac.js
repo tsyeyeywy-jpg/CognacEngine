@@ -14,7 +14,7 @@ const groups = [
   ["Дополнительно", ["mips","warm"], null]
 ];
 export const labels = {
-  menu_layout:["Меню F10","Компактная панель справа. Q и E меняют вкладку, стрелки меняют значение. В City с версии 1.4.0.2 клавиша G или L3 переключает базовые и все настройки."],
+  menu_layout:["Меню F10","Компактная панель справа. Tab или Q и E меняют вкладку. Стрелки меняют значение. В City 1.4.0.4 клавиша M переключает Simple и Advanced. Также работают G и L3."],
   profile:["Профиль графики","Metro сохраняет масштаб 0,667 и фильтрацию 16×, снижает нагрузку от теней, воды и света; резкость — та, что выбрана ниже. В «Качестве» действуют стандартные эффекты игры."],
   console:["Профиль консоли","Series S использует меньше памяти. Series X повышает нагрузку."],
   mode:["Окно игры","Разворачивать на весь экран или открывать в отдельном окне."],
@@ -25,19 +25,19 @@ export const labels = {
   cap:["Лимит FPS","Верхняя граница частоты кадров: это цель, а не замер. 25 FPS соответствует 40 мс на кадр."],
   pacing:["Равномерная подача кадров","После задержки движок не пытается догнать пропущенный кадр."],
   af:["Фильтрация текстур","Чёткость дорог и фасадов, видимых под углом."],
-  upscaler:["Масштабирование","DLSS — для видеокарт GeForce RTX; FSR работает на любой карте. При отключении используется метод игры."],
+  upscaler:["Масштабирование","При отключении игра рендерит в ⅔ размера по каждой оси. Для полного разрешения выберите «Нативное»."],
   scale:["Масштаб рендера","Чем больше доля, тем больше деталей и нагрузка на GPU."],
   sharp:["Резкость","Слишком высокая резкость усиливает рябь мелких деталей."],
   preset:["Модель DLSS","K используется по умолчанию."],
   controls:["Устройство ввода","Выбор между клавиатурой и геймпадом."],
   prompts:["Подсказки кнопок","Вид подсказок в игре."],
   triggers:["Адаптивные триггеры","Для совместимых контроллеров DualSense."],
-  mods:["Моды","Загрузка модов рантайма при старте игры."],
+  mods:["Моды","Загружать моды при запуске игры. Если установлен Cognac Trainer, F4 открывает меню одиночной игры."],
   intro:["Заставка","Показывать вступительное видео."],
   mips:["Кэш текстур, МиБ","Верхний предел для сохранённых уровней детализации текстур."],
   warm:["Прогрев по индексу","Повторное использование списка известных пайплайнов."]
 };
-const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
+const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X","series-x-performance":"Series X Performance","1440p-balanced":"1440p Balanced","1440p-quality":"1440p Quality",street:"Город · 7 ГиБ",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
   clear:"City Clear",quality:"Качество",balanced:"Баланс",
   performance:"Производительность",stable25:"Стабильные 25 FPS",city:"City (прежний)",classic:"Classic (прежний)",
   windowed:"В окне",borderless:"Без рамки",auto:"Авто",mnk:"Клавиатура",pad:"Геймпад",
@@ -185,6 +185,11 @@ export async function options(el,ctx) {
     await dialog.open();
   };
   const presets=[
+    ["Series X Performance",{profile:"series-x-performance",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1024",texture_detail:"0",pacing:"1",fg:"off"},"Рендер 1080p. Меньше нагрузка на видеокарту: полные текстуры, лёгкие тени и свет."],
+    ["1440p Balanced",{profile:"1440p-balanced",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1024",texture_detail:"0",pacing:"1",fg:"off"},"Рендер 1080p. Свет, тени и отражения уровня Series X, чёткие материалы."],
+    ["1440p Quality",{profile:"1440p-quality",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1536",texture_detail:"0",pacing:"1",fg:"off"},"Трассировка теней, свет и отражения выше Series X. Для сцен и скриншотов: RTX 3060 не держит 25 FPS в городе."],
+    ["Город · 1080p",{profile:"street",console:"series-x",scale:"0.75",cap:"40",af:"8x",pacing:"0",vsync:"0",mips:"256",texture_detail:"1",fg:"off",frame_warp:"0",neural:"0",warm:"1"},"Рендер 1080p при выводе 1440p, меньше деталей вдали. Полный пул подгрузки игры: без мерцания текстур."],
+    ["Нативное",{profile:"street",console:"series-x",scale:"1",cap:"40",af:"8x",pacing:"0",vsync:"0",mips:"256",texture_detail:"1",fg:"off",frame_warp:"0",neural:"0",warm:"1"},"Полное разрешение со сглаживанием, без увеличения изображения и генерации кадров. Нагрузка на GPU выше."],
     ["Макс. FPS",{profile:"performance",scale:"0.42",cap:"120",af:"8x",pacing:"0",vsync:"0"},"Меньше пикселей, ниже чёткость. Лимит 120 FPS."],
     ["Скорость",{profile:"performance",scale:"0.5",cap:"60",af:"8x",pacing:"0"},"Рендер в половинном разрешении по каждой оси."],
     ["Баланс",{profile:"balanced",scale:"0.58",cap:"60",af:"16x",pacing:"0"},"Умеренная нагрузка, фильтрация 16×."],
@@ -192,18 +197,21 @@ export async function options(el,ctx) {
     ["Ультра",{profile:"quality",scale:"1",cap:"60",af:"16x",mips:"2560",pacing:"0"},"Полное разрешение. Повышенная нагрузка на GPU и память."],
   ];
   const presetBar=h("div",{class:"profile-presets","aria-label":"Быстрый выбор профиля"});
-  const symbols=["bolt","gauge","sliders","image","sparkles"];
+  const symbols=["bolt","gauge","sparkles","activity","monitor","bolt","gauge","sliders","image","sparkles"];
   function drawPresets(){
     const choices=presets.filter(([,patch])=>Object.entries(patch).every(([k,v])=>data.choices[k]?.includes(v)));
-    const selected=choices.find(([,patch])=>Object.entries(patch).every(([k,v])=>data.values[k]===v));
+    const selected=data.values.upscaler===data.preset_scaler && choices.find(([,patch])=>Object.entries(patch).every(([k,v])=>data.values[k]===v));
     presetBar.replaceChildren(...choices.map(preset=>{
       const [name,patch,hint]=preset,i=presets.indexOf(preset);
-      const spec=Math.round(Number(patch.scale)*100)+"% · до "+patch.cap+" FPS";
+      const spec=patch.scale==="1" && data.preset_scaler==="dlss" ? "100% · DLAA" : Math.round(Number(patch.scale)*100)+"% · до "+patch.cap+" FPS";
       return h("button",{type:"button",title:hint,"aria-label":name,
-      disabled:data.values.upscaler==="off","aria-pressed":selected?.[0]===name,onclick:()=>save(patch)},
+      "aria-pressed":selected?.[0]===name,onclick:()=>{
+        if(!data.preset_scaler) return ctx.toast("Установите DLSS или FSR в разделе «Компоненты», чтобы применять масштаб профиля.","warn");
+        return save({...patch,upscaler:data.preset_scaler});
+      }},
         ui.icon(symbols[i]),h("span",{},h("strong",{},name),h("small",{},spec)));
     }),
-      h("small",{},data.values.upscaler==="off"?"Для профилей выберите DLSS или FSR":selected?"":"Свой профиль"));
+      h("small",{},data.values.profile==="street"?"Рендер 1080p · Полный пул подгрузки игры · Снижена детализация вдали":selected?"":"Свой профиль"));
   }
   // «Сбросить вкладку»: only what differs, said before anything is written (it used to write 1920x1080 at once).
   const reset=async()=>{

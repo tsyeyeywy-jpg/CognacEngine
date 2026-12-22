@@ -151,10 +151,15 @@ OPTIONAL = (
          "experimental", env="COGNAC_FRAME_WARP_MAX_DEG", emit="always", needs=("frame-warp",),
          with_key="frame_warp", experimental=True, number=(1.0, 4.0)),
     _row("neural", "flag", ("0", "1"), "0", "DLSS 5 Neural Rendering",
-         "Экспериментально. Расход видеопамяти и времени кадра: нет данных до замера. Нужна библиотека "
-         "nvngx_dlssnr.dll (импорт на странице «Компоненты»).",
+         "Экспериментально: нейросеть меняет свет и материалы готового кадра и снижает FPS. Нужны DLSS и библиотека "
+         "nvngx_dlssnr.dll (страница «Компоненты»). С генерацией кадров не работает.",
          "experimental", env="COGNAC_NEURAL_RENDERING", needs=("neural-rendering",), experimental=True,
          files=("dlss\\nvngx_dlssnr.dll", "dlss-nr-compat\\nvngx_dlssnr.dll")),
+    _row("neural_scale", "choice", ("25", "50", "75", "100"), "25", "DLSS 5: разрешение модели",
+         "Доля каждой стороны кадра, с которой работает нейросеть. Каждый шаг вверх заметно снижает FPS: начните "
+         "с 25%. Замеры времени и видеопамяти — на странице «Компоненты».",
+         "experimental", env="COGNAC_NEURAL_SCALE", emit="always", needs=("neural-scale",), with_key="neural",
+         experimental=True),
     _row("async_compute", "flag", ("0", "1"), "0", "Асинхронный compute (опыт)",
          "Видеокарта выполняет часть вычислений игры одновременно с графикой. Может поднять FPS, когда упор в "
          "видеокарту; на процессоре становится 5 потоков записи вместо 8. Не проверено в игре, по умолчанию "
@@ -206,6 +211,7 @@ FEATURES = {
     "fg-mvfg": "генератор MVFG", "mfg-unlocker": "поддержка MFG-Unlocker", "reflex": "NVIDIA Reflex",
     "frame-warp": "Reflex 2 Frame Warp", "frame-warp-with-dlss-fg": "Frame Warp вместе с DLSS Frame Generation",
     "frame-warp-with-mvfg-fg": "Frame Warp вместе с MVFG", "neural-rendering": "DLSS 5 Neural Rendering",
+    "neural-scale": "выбор разрешения модели DLSS 5",
     "weather-fix": "исправление застрявшей погоды", "rain-fix": "исправление застрявшей погоды",
     "weather": "выбор погоды", "time-of-day": "выбор времени суток", "game-clock": "часы игрового времени",
     "sharpener-rcas": "фильтр резкости RCAS", "dlss-reactive-mask": "маска реактивности для DLSS",
@@ -219,6 +225,7 @@ NO_FEATURE = {"weather": "В этом рантайме нет выбора по�
 VALUE_NAMES = {
     "fg": {"off": "Выкл", "2x": "2×", "3x": "3×", "4x": "4×", "5x": "5×", "6x": "6×"},
     "fg_gen": {"auto": "Авто", "fsr": "FSR", "dlss": "DLSS Frame Generation", "mvfg": "MVFG"},
+    "neural_scale": {"25": "25% · быстрее всего", "50": "50%", "75": "75%", "100": "100% · очень медленно"},
     "reflex": {"preset": "Как в профиле", "off": "Выкл", "on": "Вкл", "boost": "Вкл + Boost"},
     "texture_detail": {"0": "Полные", "1": "На уровень ниже", "2": "На два уровня ниже"},
     "upscaler_sharpener": {"nis": "NIS", "rcas": "RCAS"},
@@ -256,12 +263,15 @@ BASE = (
 BASE_KEYS = tuple(key for key, _env, _fn in BASE)
 BASE_ENV = {key: env for key, env, _fn in BASE}
 # What a profile picks besides the variables: the title's options file (tools\presets).
-PRESET_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini",
+PRESET_FILES = {"series-x-performance": "settings-series-x-performance.ini",
+                "1440p-balanced": "settings-1440p-balanced.ini", "1440p-quality": "settings-1440p-quality.ini",
+                "street": "settings-street.ini", "metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini",
                 "quality": "settings-city-clear.ini", "classic": "settings-city-clear.ini"}
 DEFAULT_PRESET = "settings-city-v2.ini"
 # What a profile turns on besides its options file, as the launcher sets it when the profile is chosen (only the
 # keys the active runtime declares; the options file of metro-plus holds the same lines, so the script agrees).
-PROFILE_EXTRAS = {"metro-plus": {"upscaler_sharpener": "rcas", "dlss_reactive_mask": "on", "anisotropy_all": "on",
+PROFILE_EXTRAS = {"street": {"texture_detail": "1"},
+                  "metro-plus": {"upscaler_sharpener": "rcas", "dlss_reactive_mask": "on", "anisotropy_all": "on",
                                  "texture_pace": "on", "pipeline_prewarm": "1024", "fast_shaders": "1"}}
 METRO_PLUS_LINES = ("object_detail_distance = 1",)     # the title's own value (metro lowers it to 0.75)
 # The two sharpening filters read the same number differently. Measured by the picture package (how much fine
@@ -272,9 +282,11 @@ SHARP_NOTE = "У двух фильтров резкости разная шка�
 SHARP_FOR_RCAS = {"0.4": "1", "0.3": "0.8", "0.2": "0.5"}      # the NIS value held -> the RCAS value offered
 SHARP_FOR_NIS = {"1": "0.4", "0.8": "0.3"}                     # the RCAS value held -> the NIS value offered
 SHARP_MEASURED = {("0.4", "1"), ("1", "0.4")}
+# The profiles of 1.4.0.8 and later, each with an options file of its own and, as "street", the title's whole stream pool.
+FULL_POOL = ("series-x-performance", "1440p-balanced", "1440p-quality")
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
-NEWER_VALUES = {"sharp": ("0.8", "1"), "profile": ("metro-plus",)}
+NEWER_VALUES = {"sharp": ("0.8", "1"), "profile": ("metro-plus", "street", *FULL_POOL), "mips": ("256",)}
 METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки и обычной дальностью деталей. "
                    "Строки картинки можно переключать прямо в игре (F10), чтобы сравнить; анизотропия всех поверхностей "
                    "меняется только после перезапуска.")
@@ -708,6 +720,8 @@ def preset_file(settings: dict) -> str:
 def arguments(settings: dict) -> list[str]:
     """What the settings put on Cognac.exe's command line (bin\\launch.ps1): the console and the intro."""
     out = ["--console", "series-s"] if settings.get("console", "series-s") == "series-s" else []
+    if settings.get("profile") in ("street", *FULL_POOL):
+        out += ["--card-budget", "9216"]
     return out + ["--"] + ([] if settings.get("intro") == "1" else ["-skipToIIS"])
 
 

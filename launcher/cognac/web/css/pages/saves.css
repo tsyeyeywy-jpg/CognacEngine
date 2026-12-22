@@ -82,3 +82,27 @@
 .page-saves-dialog .mono {
   overflow-wrap: anywhere;
 }
+
+.page-saves-dialog .saves-import-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+.saves-import-row .saves-name { display: grid; gap: var(--s-1); overflow-wrap: anywhere; }
+.saves-import-row .saves-name__sub { color: var(--text-3); font-size: var(--text-xs); }
+
+.saves-builds { display: grid; gap: var(--s-2); justify-items: start; }
+.saves-builds .saves-build {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  padding: var(--s-3) 0;
+  border-bottom: 1px solid var(--line);
+}
+.saves-build .saves-name { display: grid; gap: var(--s-1); overflow-wrap: anywhere; }
+.saves-build .saves-name__sub { color: var(--text-3); font-size: var(--text-xs); }

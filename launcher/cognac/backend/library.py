@@ -35,9 +35,11 @@ installed, changed or checked here).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import os
 import re
+import secrets
 import stat
 import sys
 import threading
@@ -531,6 +533,63 @@ def _save_paths(ctx):
     return tool, data, tool.saves_root(data), tool.backups_dir(data)
 
 
+# Where another build keeps its saves, from the folder it was unpacked to.
+_BUILD_SAVES = ("runtime/data/7952987A/saves", "data/7952987A/saves", "7952987A/saves")
+_BUILD_LIMIT = 12
+
+
+def build_places(ctx) -> list[str]:
+    """The folders whose direct subfolders may be other builds: beside this one, the roots of the PC's drives and the
+    usual places of an unpacked archive. Looked at one level deep, never searched. Nothing in a preview."""
+    if not ctx.can_run or ctx.isolated:
+        return []
+    home = os.path.expanduser("~")
+    places = [os.path.dirname(os.path.abspath(ctx.repo))]
+    places += [f"{letter}:\\" for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ"
+               if os.name == "nt" and _fixed_drive(f"{letter}:\\")]
+    places += [os.path.join(place, "Games") for place in list(places)]
+    places += [os.path.join(home, name) for name in ("Downloads", "Desktop", "Documents")]
+    return list(dict.fromkeys(os.path.normpath(p) for p in places if os.path.isdir(p)))
+
+
+def _fixed_drive(root: str) -> bool:
+    import ctypes
+    return ctypes.windll.kernel32.GetDriveTypeW(root) == 3      # DRIVE_FIXED: no network share, no empty card reader
+
+
+def find_builds(ctx, tool, root: str) -> list[dict]:
+    """Other builds on this PC with saves this runtime can take, newest save first: {folder, source, slots, saved}.
+    A build whose saves cannot be read is left out here; choosing its folder by hand says why."""
+    own, found = os.path.normcase(os.path.realpath(root)), {}
+    for place in build_places(ctx):
+        try:
+            with os.scandir(place) as entries:
+                folders = [e.path for e in entries if not e.name.startswith("$") and e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for folder in folders:
+            direct = ("saves",) if os.path.basename(folder).upper() == "7952987A" else _BUILD_SAVES
+            for relative in direct:
+                source = os.path.join(folder, *relative.split("/"))
+                if not os.path.isdir(source):
+                    continue
+                with contextlib.suppress(OSError):      # a folder of Windows' own may refuse to be resolved
+                    key = os.path.normcase(os.path.realpath(source))
+                    if key != own:
+                        found.setdefault(key, (folder, source))
+    builds = []
+    for folder, source in found.values():
+        try:
+            slots = tool.read_transfers(source).values()
+        except (tool.SaveError, OSError):
+            continue
+        story = [s for s in slots if s.name.startswith("SARC")]
+        if story:
+            builds.append({"folder": folder, "source": source, "slots": len(story),
+                           "saved": max(s.saved for s in story)})
+    return sorted(builds, key=lambda b: -b["saved"])[:_BUILD_LIMIT]
+
+
 def _scan(tool, root: str) -> list:
     try:
         return tool.scan(root)
@@ -907,6 +966,71 @@ def routes(ctx) -> dict:
     def mods_guide(query):
         return read_doc(ctx, common.arg_choice(query, "doc", tuple(DOCS), "lua"))
 
+    # The browser receives a short-lived key, never permission to read arbitrary
+    # paths. Re-read the selected files before committing and compare both sides.
+    preview = None
+    builds: dict[str, dict] = {}
+
+    def saves_builds(_query):
+        nonlocal builds
+        tool, _, root, _ = _save_paths(ctx)
+        builds = {secrets.token_urlsafe(12): b for b in find_builds(ctx, tool, root)}
+        return {"builds": [{"id": key, "name": os.path.basename(b["folder"]) or b["folder"], "folder": b["folder"],
+                            "slots": b["slots"], "saved": b["saved"]} for key, b in builds.items()]}
+
+    def transfer(body, *, apply=False):
+        nonlocal preview
+        tool, _, root, backups = _save_paths(ctx)
+        action = Msg("import saves")
+        _refuse_while_running(ctx, action)
+        if not apply:
+            kind = common.arg_choice(body, "kind", ("folder", "file", "build"))
+            if kind == "build":
+                chosen = builds.get(common.arg_str(body, "id", max_len=40))
+                if chosen is None:
+                    raise ApiError(Msg("This build is no longer in the list. Search again."), status=404)
+            source = (chosen["source"] if kind == "build" else
+                      ctx.pick_folder(Msg("Choose a build or saves folder"), os.path.dirname(root))
+                      if kind == "folder" else
+                      ctx.pick_file(Msg("Choose a save ZIP or manifest"), os.path.expanduser("~"),
+                                    ((Msg("Saves"), "*.zip manifest 0 1"), (Msg("All files"), "*.*"))))
+            if not source:
+                return {"cancelled": True}
+        with _saves_exclusive():
+            _refuse_while_running(ctx, action)
+            if apply:
+                if (not preview or body.get("token") != preview["token"] or root != preview["root"]
+                        or time.monotonic() > preview["until"]):
+                    raise ApiError(Msg("Choose the source again to refresh the preview."), status=409)
+                source = preview["source"]
+                names = body.get("names")
+                if (body.get("confirm") is not True or not isinstance(names, list) or not names
+                        or any(not isinstance(n, str) or n not in preview["digests"] for n in names)
+                        or len(set(names)) != len(names)):
+                    raise ApiError(Msg("Select saves and confirm the import."))
+            try:
+                slots = tool.read_transfers(source)
+                digests = {n: hashlib.sha256(s.data + s.header + s.display.encode()).digest() for n, s in slots.items()}
+                if not apply:
+                    targets = tool.transfer_targets(root, slots)
+                    preview = dict(token=secrets.token_urlsafe(24), root=root, source=source, digests=digests,
+                                   targets=targets, until=time.monotonic() + 600)
+                    return {"token": preview["token"], "source": source, "slots": [
+                        {"name": s.name, "title": s.title, "saved": s.saved, "size": len(s.data) + len(s.header),
+                         "replaces": bool(targets[s.name][0])}
+                        for s in sorted(slots.values(), key=lambda s: (not s.name.startswith("SARC"), -s.saved))]}
+                if any(digests.get(n) != preview["digests"][n] for n in names):
+                    raise ApiError(Msg("The save changed while being read. Choose it again."), status=409)
+                _refuse_while_running(ctx, action)
+                before = tool.install_transfers(root, backups, [slots[n] for n in names], preview["targets"])
+                preview = None
+            except tool.SaveError as err:
+                raise ApiError(Msg(str(err)), status=409) from None
+            except OSError as err:
+                raise ApiError(tr("Cannot transfer saves. {0}", _os_error(err)), status=409) from None
+        ctx.changed("library")
+        return {"imported": names, "backup": os.path.basename(before)}
+
     def saves_backup(body):
         return start_backup(ctx, common.arg_str(body, "id", "", max_len=600))
 
@@ -965,6 +1089,9 @@ def routes(ctx) -> dict:
         ("POST", "/api/library/saves/delete"): saves_delete,
         ("POST", "/api/library/saves/export"): saves_export,
         ("POST", "/api/library/saves/import"): saves_import,
+        ("GET", "/api/library/saves/builds"): saves_builds,
+        ("POST", "/api/library/saves/preview"): transfer,
+        ("POST", "/api/library/saves/transfer"): lambda body: transfer(body, apply=True),
         ("POST", "/api/library/saves/open"): saves_open,
     }
 

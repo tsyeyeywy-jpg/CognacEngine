@@ -57,6 +57,7 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
     ["Оформление","settings","palette","цвет тема кнопки палитра внешний вид","theme"],
     ["Издания","home","package","ultimate edition vice city pack вайс сити набор","editions"],
     ["История настроек","graphics","history","сброс отмена вернуть восстановить","history"],
+    ["Импорт сохранений","saves","upload","сейвы из другой сборки папка zip прогресс перенос"],
     ["Сеанс и история запусков","home","clock","запустить остановить","session"],
     ["Проверка библиотек","components","shield-check","fsr dlss sdl directx d3d12 agility компоненты"],
     ["Тесты PresentMon","monitor","activity","csv производительность fps фризы"],
@@ -64,7 +65,7 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
   function palette(){
     const commands=[...shell.pages.values()].map(p=>[p.title,p.id,p.icon,""]).concat(extra);
     if(shell.state.runtimes?.active?.adapter==="cognac-package"){
-      for(const [id,[name,info]] of Object.entries(labels))if(id!=="menu_layout"||["1.4.0.1","1.4.0.2","1.4.0.3"].includes(shell.state.runtimes.active.version))commands.push([name,"graphics","sliders",id+" "+info,id]);
+      for(const [id,[name,info]] of Object.entries(labels))if(id!=="menu_layout"||["1.4.0.1","1.4.0.2","1.4.0.3","1.4.0.4"].includes(shell.state.runtimes.active.version))commands.push([name,"graphics","sliders",id+" "+info,id]);
     }
     const dlg=h("dialog",{class:"palette-panel","aria-label":"Поиск настроек и разделов"});
     const input=h("input",{placeholder:"Настройка, раздел или действие",type:"search","aria-label":"Поиск",autocomplete:"off"});

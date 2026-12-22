@@ -2,6 +2,23 @@
 // Generated from the translation catalog; a key ending in \u0004<n> is the n-th Russian wording of the
 // same English text, a key starting with \u0001 holds the three Russian forms of a counted word.
 export default {
+"Import saves": "Импорт сохранений",
+"Looking for other builds…": "Ищу другие сборки…",
+"No other builds with saves found. Choose a folder or a ZIP.": "Других сборок с сохранениями не найдено. Выберите папку или ZIP.",
+"Could not search for builds. Choose a folder or a ZIP.": "Не удалось найти сборки. Выберите папку или ZIP.",
+"Story saves: {0}": "Сохранений: {0}",
+"Choose saves": "Выбрать сохранения",
+"Search again": "Искать снова",
+"From folder": "Из папки",
+"ZIP or file": "ZIP или файл",
+"Choose another installation, a saves folder, a slot or a ZIP. Review slots before copying.": "Укажите папку другой сборки, saves, отдельный слот или ZIP. Выберите сохранения перед переносом.",
+"Player profile": "Профиль игрока",
+"Game settings": "Настройки игры",
+"New slot": "Новый слот",
+"Import selected": "Перенести выбранные",
+"Existing slots will be backed up before replacement.": "Перед заменой лаунчер создаст резервную копию выбранных слотов.",
+"Only selected saves will be copied.": "Лаунчер скопирует только выбранные сохранения.",
+"Imported saves: {0}": "Перенесено — {0}",
   "Components": "Компоненты",
 "\u0001Lua mod|Lua mods": "Lua-мода|Lua-модов|Lua-модов",
 "\u0001core|cores": "ядро|ядра|ядер",

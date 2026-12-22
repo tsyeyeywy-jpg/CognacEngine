@@ -364,7 +364,7 @@ export default {
     await load(false);
     try {
       const mod = await import("../cognac.js");
-      drawSwitches = await mod.switches(switchBox, ctx, ["fg", "fg_gen", "mfg_unlocker", "frame_warp", "frame_warp_deg", "neural"]);
+      drawSwitches = await mod.switches(switchBox, ctx, ["fg", "fg_gen", "mfg_unlocker", "frame_warp", "frame_warp_deg", "neural", "neural_scale"]);
     } catch (err) {
       ui.report(err);
     }

@@ -53,7 +53,7 @@ OUTPUT_NAMES = {"1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K", "
 # keeps its own size): {size: the nearest one there is}. The pages offer it no more; a settings file of before that
 # holds it still starts, and the player is told.
 NEAREST_OUTPUT = {"1600x900": "1920x1080"}
-SCALES = ("0.333", "0.375", "0.42", "0.45", "0.5", "0.58", "0.667", "1")
+SCALES = ("0.333", "0.375", "0.42", "0.45", "0.5", "0.58", "0.667", "0.75", "1")
 CAPS = (25, 30, 40, 60, 120)
 GOALS = ("smooth", "balance", "quality")
 GOAL_NAMES = {"smooth": "Плавность", "balance": "Баланс", "quality": "Качество"}
@@ -84,7 +84,8 @@ TIERS = (
 # The general conservative profile of an adapter nothing is known of.
 GENERAL = {"1920x1080": ("performance", "0.5", "512", "1"), "2560x1440": ("performance", "0.42", "512", "1"),
            "3840x2160": ("performance", "0.333", "512", "2")}
-PROFILE_NAMES = {"metro": "Город · Metro", "clear": "City Clear", "quality": "Качество", "balanced": "Баланс",
+PROFILE_NAMES = {"series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
+                 "1440p-quality": "1440p Quality", "street": "Город · 7 ГиБ", "metro": "Город · Metro", "clear": "City Clear", "quality": "Качество", "balanced": "Баланс",
                  "performance": "Производительность", "stable25": "Стабильные 25 FPS", "city": "City (прежний)",
                  "classic": "Classic (прежний)"}
 TEXTURE_NAMES = {"0": "полные", "1": "на уровень ниже", "2": "на два уровня ниже"}

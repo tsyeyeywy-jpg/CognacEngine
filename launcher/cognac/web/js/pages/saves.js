@@ -288,7 +288,74 @@ export default {
 
     // ---- the page
 
-    const backupAll = ui.button({ label: t("Back up all"), icon: "archive", kind: "primary",
+    async function importSaves(kind, id) {
+      const plan = await api.post("/api/library/saves/preview", id ? { kind, id } : { kind });
+      if (plan.cancelled) return;
+      const message = h("div", { "aria-live": "polite" });
+      const choices = plan.slots.map((slot) => {
+        const story = slot.name.startsWith("SARC");
+        const title = story ? slot.title || slot.name
+          : slot.name === "Player" ? t("Player profile") : t("Game settings");
+        const check = ui.toggle({ checked: story && !slot.replaces, ariaLabel: title, onChange: update });
+        const info = [slot.name, slot.saved ? fmt.date(slot.saved) : "", fmt.bytes(slot.size)].filter(Boolean);
+        const row = h("div", { class: "saves-import-row" },
+          check, h("div", { class: "saves-name" }, h("strong", {}, title),
+            h("span", { class: "saves-name__sub" }, info.join(" · "))),
+          slot.replaces ? ui.badge(t("Replace"), "warn") : ui.badge(t("New slot"), "ok"));
+        return { slot, check, row };
+      });
+      const selected = () => choices.filter((entry) => entry.check.getValue());
+      function update() {
+        const rows = selected();
+        submit.setDisabled(!rows.length || running);
+        message.replaceChildren(rows.some(({slot}) => slot.replaces)
+          ? ui.banner({ kind: "warn", text: t("Existing slots will be backed up before replacement.") })
+          : h("span", { class: "muted" }, t("Only selected saves will be copied.")));
+      }
+      const dialog = ui.modal({
+        title: t("Import saves"), icon: "upload", class: "page-saves-dialog",
+        body: [mono(plan.source), h("div", {}, choices.map(({row}) => row)), message],
+        actions: [{ label: t("Cancel", 1), kind: "ghost", value: false },
+          { label: t("Import selected"), icon: "upload", kind: "primary", value: true }],
+      });
+      const submit = dialog.el.querySelector(".modal__footer button:last-child");
+      update();
+      if (!await dialog.open()) return;
+      const result = await api.post("/api/library/saves/transfer", {
+        token: plan.token, names: selected().map(({slot}) => slot.name), confirm: true,
+      });
+      ctx.toast(t`Imported saves: ${result.imported.join(", ")}`, "ok");
+      if (result.backup) ctx.toast(t`Backup: ${result.backup}`, "info", {timeout: 8000});
+      await load();
+    }
+
+    const importFolder = ui.button({ label: t("From folder"), icon: "folder-open", kind: "primary",
+      onClick: () => importSaves("folder") });
+    const importZip = ui.button({ label: t("ZIP or file"), icon: "upload", onClick: () => importSaves("file") });
+    // Other builds on this PC, found by the launcher in the usual places. The page only knows a build's short id.
+    const buildsHost = h("div", { class: "saves-builds", "aria-live": "polite" });
+    let buildButtons = [];
+    async function findBuilds() {
+      const note = (text) => h("span", { class: "muted" }, text);
+      buildButtons = [];
+      buildsHost.replaceChildren(note(t("Looking for other builds…")));
+      try {
+        const { builds } = await api.get("/api/library/saves/builds");
+        const again = ui.button({ label: t("Search again"), icon: "refresh", kind: "ghost", size: "s", onClick: findBuilds });
+        buildsHost.replaceChildren(...(builds.length ? builds.map((build) => {
+          const choose = ui.button({ label: t("Choose saves"), icon: "upload", size: "s", disabled: running,
+            onClick: () => importSaves("build", build.id) });
+          buildButtons.push(choose);
+          const info = [t`Story saves: ${build.slots}`, build.saved ? fmt.date(build.saved) : "", build.folder];
+          return h("div", { class: "saves-build" },
+            h("div", { class: "saves-name" }, h("strong", {}, build.name),
+              h("span", { class: "saves-name__sub" }, info.filter(Boolean).join(" · "))), choose);
+        }) : [note(t("No other builds with saves found. Choose a folder or a ZIP."))]), again);
+      } catch {
+        buildsHost.replaceChildren(note(t("Could not search for builds. Choose a folder or a ZIP.")));
+      }
+    }
+    const backupAll = ui.button({ label: t("Back up all"), icon: "archive",
       onClick: () => backup("") });
     el.append(ui.pageHeader({
       title: t("Saves"),
@@ -367,6 +434,9 @@ export default {
 
     el.append(
       runningHost,
+      ui.section({ title: t("Import saves"),
+        description: t("Choose another installation, a saves folder, a slot or a ZIP. Review slots before copying."),
+        actions: [importFolder, importZip] }, buildsHost),
       ui.grid({ min: "13rem", class: "saves-stats" }, statCount, statSize, statNewest, statBackups),
       ui.section({
         title: t("Saves"),
@@ -396,6 +466,9 @@ export default {
             + t("export and import are not available. Close the game — the buttons will come back by themselves."),
       })] : []));
       backupAll.setDisabled(running || !(data && data.containers.length));
+      importFolder.setDisabled(running);
+      importZip.setDisabled(running);
+      buildButtons.forEach((button) => button.setDisabled(running));
       backupAll.title = running ? whyNot() : "";
     }
 
@@ -504,6 +577,7 @@ export default {
 
     renderRunning();
     load();
+    findBuilds();
     return () => {};
   },
 };

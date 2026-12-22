@@ -1,6 +1,6 @@
 # CognacEngine
 
-**Cognac Launcher 1.6.1 и City 1.4.0.3** · Автоустановка DLSS 5 и Frame Warp, уведомления о новых версиях из GitHub Releases. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src).
+**Cognac Launcher 1.6.2 и City 1.4.1.2** · Автоустановка DLSS 5 и Frame Warp, уведомления о новых версиях из GitHub Releases. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.1.2/runtime-src).
 
 Лаунчер и графический рантайм для Windows x64. Раньше проект назывался VictoriaEngine: это он же, под новым именем.
 

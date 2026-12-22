@@ -1,5 +1,17 @@
 # Изменения Cognac
 
+## Launcher 1.6.2 · City 1.4.1.2
+
+[Скачать полную сборку для Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.2/Cognac-1.6.2-with-runtime-1.4.1.2-win64.zip) · [Исходный код City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.1.2/runtime-src)
+
+- Меню F9 переделано: пять видов, датчики видеокарты, график кадров. Исправлена ошибка, из-за которой панель не появлялась.
+- F9 срабатывает и на бегу, когда зажат Shift. Shift+F9 меняет вид, Ctrl+F9 переключает полный и мини, Alt+F9 позволяет двигать панель мышью.
+- Новые профили Series X Performance, 1440p Balanced и 1440p Quality.
+- DLSS 5 считается реже, пока FPS низкий, и идёт отдельно от основного кадра.
+- Меньше длинных кадров: память загрузки готовится заранее, ожидание шейдера ограничено.
+- Когда свободной оперативной памяти мало, кэш шейдеров NVIDIA возвращается Windows. На тестовом ПК освободилось около 3,4 ГБ.
+- Лаунчер показывает новые профили и улучшенную страницу сохранений.
+
 ## Launcher 1.6.1 · City 1.4.0.3
 
 [Скачать полную сборку для Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.1/Cognac-1.6.1-with-runtime-1.4.0.3-win64.zip) · [Инструкция](https://github.com/tsyeyeywy-jpg/CognacEngine/blob/v1.6.1/docs/cognac_1.6.md) · [Исходный код City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src)

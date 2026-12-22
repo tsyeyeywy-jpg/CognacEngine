@@ -1012,6 +1012,10 @@ LOG_WORDS = (("not there: switched off", "функция была выключе
              ("available: asked for", "функцию включали, и при запуске всё нужное для неё нашлось", "note"),
              ("available: initialised", "функцию включали, рантайм её создал", "note"),
              ("available: working", "функция работала", "note"))
+# Refusals whose cause is known, by the words of the runtime's line: what to tell the player beside the line itself.
+LOG_CAUSES = (("opennr init failed (0xbad00002)",
+               "Причина: рантайм City до 1.4.0.5 вызывал библиотеку так, что она отказывала на любой RTX 30/40. "
+               "Файлы целы, переустановка не нужна."),)
 RECORD = "backup/components-imports.json"       # under the runtime: what was imported for the entries without a pin
 SIGNED = {}                                     # a file as it looks -> authenticode.signature of it
 
@@ -1342,7 +1346,13 @@ def said(pc, feature, name):
     if line:
         known = next((w for w in LOG_WORDS if str(line).casefold().startswith(w[0])), None)
         if known:
-            return fact("log", "Последний запуск", f"Журнал{day}: {known[1]}. Строка рантайма: {line}", known[2])
+            cause = next((" " + text for words, text in LOG_CAUSES if words in str(line).casefold()), "")
+            # A runtime that declares the scale calls openNR the way it asks: such a refusal is an older build's.
+            old = cause and "neural-scale" in ((pc.get("runtime") or {}).get("features") or ())
+            if old:
+                cause += " В установленной версии это исправлено: запустите игру ещё раз."
+            return fact("log", "Последний запуск", f"Журнал{day}: {known[1]}.{cause} Строка рантайма: {line}",
+                        "note" if old else known[2])
         return fact("log", "Последний запуск", f"Журнал{day}, строка рантайма: {line}",
                     "warn" if re.search(r"\bnot there\b", str(line), re.I) else "note")
     if log:
@@ -1563,7 +1573,9 @@ def neural_card(root, pc, fresh=False, unknown=None):
                "затем при необходимости загружает пакет и сверяет его SHA-256.", SIGNATURE],
         signature=SIGNATURE, checks=checks, matrix=matrix,
         files=files,
-        cost="Расход видеопамяти и времени кадра: нет данных до замера.",
+        cost=("Замер на RTX 3060, вывод 2560×1440: 6 мс на кадр при разрешении модели 25%, 16 мс при 50%, "
+              "52 мс при 100%; видеопамять 210–490 МБ." if "neural-scale" in features else
+              "Расход видеопамяти и времени кадра: нет данных до замера."),
         enable=("Выберите DLSS для масштабирования. Переключатель DLSS 5 доступен на этой странице и в графике."
                 if city else SWITCH.format("DLSS 5 Neural Rendering")))
 

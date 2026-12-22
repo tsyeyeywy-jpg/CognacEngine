@@ -379,7 +379,7 @@ html[data-theme] .profile-editor{background:none;border:none;padding:0}
 .profile-editor>.ve-head{padding:.33rem 0 .72rem;align-items:center;gap:.62rem}
 .profile-editor>.ve-head strong{font-size:.96rem;flex-basis:auto}
 .profile-editor>.ve-head .ve-flag{font-size:.7rem}
-.profile-editor>.profile-presets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:stretch;gap:.68rem;margin-bottom:1rem;padding:0;border:0}
+.profile-editor>.profile-presets{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5rem,1fr));align-items:stretch;gap:.68rem;margin-bottom:1rem;padding:0;border:0}
 .profile-editor>.profile-presets button{
   display:flex;align-items:flex-start;flex-direction:column;justify-content:space-between;gap:.65rem;text-align:left;
   background:var(--panel);padding:.86rem .9rem .8rem;border:1px solid var(--line);color:var(--text);position:relative;

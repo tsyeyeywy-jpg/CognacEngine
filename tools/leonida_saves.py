@@ -20,8 +20,11 @@ import os
 import re
 import shutil
 import struct
+import tempfile
 import time
 import zipfile
+import zlib
+from pathlib import Path
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -348,6 +351,198 @@ def import_blob(root: str, backup_folder: str, c: Container, blob: Blob, source:
         raise SaveError("The file is empty.")
     saved = backup(root, backup_folder, [c], label="before-import")
     return _write_version(c, {blob.index: data}, c.name, c.display), saved
+
+
+# ---------------------------------------------------------------- complete saves from another installation
+
+# xuser::XUID and the service configuration used by this title. A foreign
+# user/config path from a backup must never choose the destination.
+CITY_USER = "0009000000000001"
+CITY_CONFIG = "00000000-0000-0000-0000-00007952987a"
+_IMPORT_BYTES = 64 << 20
+_BLOB_NAMES = ("Save Game Data", "Save Game Header")
+
+
+@dataclass
+class Transfer:
+    name: str
+    display: str
+    title: str
+    saved: int
+    data: bytes
+    header: bytes
+
+
+def _source_files(source: Path):
+    """Read only save components. Never extract paths supplied by an archive."""
+    remaining = _IMPORT_BYTES
+    groups = {}
+
+    def add(parts, size, opener):
+        nonlocal remaining
+        leaf = parts[-1]
+        if leaf not in ("0", "1", MANIFEST, "blobs"):
+            return
+        files = groups.setdefault(parts[:-1], {})
+        limit = min(remaining, _IMPORT_BYTES if leaf in ("0", "1") else 65536)
+        if leaf in files or not 0 < size <= limit or len(groups) > 512:
+            raise SaveError("Invalid or oversized save set. Select a single slot folder.")
+        with opener() as stream:
+            raw = stream.read(size + 1)
+        if len(raw) != size:
+            raise SaveError("The save changed while being read. Choose it again.")
+        files[leaf] = raw
+        remaining -= size
+
+    if source.is_file() and source.suffix.lower() == ".zip":
+        if source.stat().st_size > 128 << 20:
+            raise SaveError("Choose a save ZIP up to 128 MB or select an unpacked folder.")
+        with zipfile.ZipFile(source) as archive:
+            if len(archive.filelist) > 8192:
+                raise SaveError("Invalid or oversized save set. Select a single slot folder.")
+            for entry in archive.infolist():
+                parts = tuple(entry.filename.rstrip("/").split("/"))
+                if any(not s or s in (".", "..") or ":" in s or "\\" in s for s in parts):
+                    raise SaveError("Invalid path inside the ZIP.")
+                if not entry.is_dir():
+                    add(parts, entry.file_size, lambda: archive.open(entry))
+        return groups
+
+    if source.is_file():
+        if source.name not in ("0", "1", MANIFEST, "blobs"):
+            raise SaveError("Select a ZIP or a file from a complete save folder.")
+        source = source.parent
+    # Resolve common package layouts directly, without walking a whole install.
+    for prefix in ("runtime/data/7952987A/saves", "data/7952987A/saves", "7952987A/saves", "saves"):
+        if (source / prefix).is_dir():
+            source = source / prefix
+            break
+    pending = [(source, ())]
+    budget = 4096
+    while pending:
+        folder, prefix = pending.pop()
+        if folder.is_symlink() or os.path.isjunction(folder):
+            continue
+        for item in folder.iterdir():
+            budget -= 1
+            if budget < 0:
+                raise SaveError("Select the saves folder or a single slot folder.")
+            if item.is_symlink() or os.path.isjunction(item):
+                continue
+            parts = (*prefix, item.name)
+            if item.is_dir() and len(parts) <= 4 and not item.name.endswith(".new"):
+                pending.append((item, parts))
+            elif item.name in ("0", "1", MANIFEST, "blobs") and item.is_file():
+                add(parts, item.stat().st_size, lambda: item.open("rb"))
+    return groups
+
+
+def read_transfers(source: str) -> dict[str, Transfer]:
+    """Select the latest version per container, preserving the ASAV and header together."""
+    try:
+        groups = _source_files(Path(source))
+    except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error, NotImplementedError) as err:
+        raise SaveError("Cannot read this ZIP. Check it or select an unpacked folder.") from err
+    newest = {}
+    for parts, files in groups.items():
+        v = version_number(parts[-1]) if parts and len(parts[-1]) <= 21 else None
+        parent = parts[:-1] if v else parts
+        if parent not in newest or newest[parent][0] < (v or 0):
+            newest[parent] = (v or 0, files)
+    found = {}
+    for _, files in newest.values():
+        if MANIFEST in files:
+            names = parse_manifest(files[MANIFEST])
+            if not names or sorted(names[2:]) != sorted(_BLOB_NAMES):
+                continue
+            name, display = names[:2]
+            data, header = (files.get(str(names[2:].index(b)), b"") for b in _BLOB_NAMES)
+        else:
+            data, header = files.get("0", b""), files.get("1", b"")
+            name = display = data[0x128:0x160].split(b"\0")[0].decode("ascii", "replace")
+        if not re.fullmatch(r"SARC[0-9]{4}|Player|SettingsProfileSettings", name):
+            continue
+        if (len(data) < 0x170 or data[:4] != b"ASAV" or len(header) != 296
+                or files.get("blobs", b"\x02\0\0\0") != b"\x02\0\0\0"
+                or data[0x128:0x160].split(b"\0")[0] != name.encode("ascii")
+                or struct.unpack_from("<I", header, 4)[0] != len(data) or header[16:24] != data[32:40]):
+            raise SaveError("Incomplete save or mismatched header. Select the original slot folder.")
+        if name in found:
+            raise SaveError("Multiple copies of a slot found. Select a single profile or slot.")
+        title = data[0x28:0x128].decode("utf-16-le", "replace").split("\0")[0]
+        found[name] = Transfer(name, display, title, int.from_bytes(data[32:40], "little"), data, header)
+    if not found:
+        raise SaveError("No compatible saves found. Choose a build, saves folder, slot or ZIP.")
+    return found
+
+
+def transfer_targets(root: str, names):
+    """Return the current local versions, including incomplete ones, for conflict detection."""
+    base = Path(root) / CITY_USER / CITY_CONFIG
+    result = {}
+    for name in names:
+        dest = base / container_dir_name(name)
+        for parent in (Path(root), base.parent, base, dest):
+            if parent.is_symlink() or os.path.isjunction(parent):
+                raise SaveError("Cannot import into a linked save folder.")
+        if not dest.exists():
+            result[name] = (0, ())
+            continue
+        versions = []
+        for item in dest.iterdir():
+            n = version_number(item.name)
+            if n:
+                if n >= 2**64-1 or item.is_symlink() or os.path.isjunction(item) or not item.is_dir():
+                    raise SaveError("Invalid local save version.")
+                versions.append(n)
+        if not versions:
+            raise SaveError("Invalid local save version.")
+        v = max(versions)
+        stamp = []
+        for item in (dest / f"v{v}").iterdir():
+            st = item.stat()
+            stamp.append((item.name, st.st_size, st.st_mtime_ns))
+        result[name] = (v, tuple(sorted(stamp)))
+    return result
+
+
+def install_transfers(root: str, backups: str, saves: list[Transfer], expected: dict) -> str:
+    """Publish complete, higher local versions only. Roll back a partial batch."""
+    targets = transfer_targets(root, [s.name for s in saves])
+    if any(expected.get(k) != v for k, v in targets.items()):
+        raise SaveError("Local saves changed. Choose the source again.")
+    base = Path(root) / CITY_USER / CITY_CONFIG
+    replacing = [Container(CITY_USER, CITY_CONFIG, container_dir_name(name), str(base / container_dir_name(name)))
+                 for name, (v, _) in targets.items() if v]
+    before = backup(root, backups, replacing, label="before-import") if replacing else ""
+    base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".import-", dir=Path(root).parent) as tmp:
+        prepared = []
+        for i, save in enumerate(saves):
+            old = targets[save.name][0]
+            dest = base / container_dir_name(save.name)
+            staged = Path(tmp) / str(i)
+            staged.mkdir()
+            version = f"v{old+1}"
+            vdir = staged / version
+            vdir.mkdir()
+            (vdir / "0").write_bytes(save.data)
+            (vdir / "1").write_bytes(save.header)
+            (vdir / "blobs").write_bytes(struct.pack("<I", 2))
+            (vdir / MANIFEST).write_bytes(build_manifest(save.name, save.display, list(_BLOB_NAMES)))
+            prepared.append((vdir, dest / version) if old else (staged, dest))
+        if targets != transfer_targets(root, targets):
+            raise SaveError("Local saves changed. Choose the source again.")
+        moved = []
+        try:
+            for src, dst in prepared:
+                os.rename(src, dst)
+                moved.append((src, dst))
+        except OSError:
+            for src, dst in reversed(moved):
+                os.rename(dst, src)
+            raise
+    return before
 
 
 # ---------------------------------------------------------------- looking at bytes
