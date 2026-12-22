@@ -1,6 +1,6 @@
 # Cognac City launch entry point. The launcher supplies -GameDirectory.
-# The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap and the
-# stream budget from options.ini, both in the package's folder, at each launch. The shader cache, the
+# The game's folder is read from game-dir.txt (configure.cmd writes it), the frame-rate cap, the
+# stream budget and the card's memory budget from options.ini, both in the package's folder, at each launch. The shader cache, the
 # game's saves and settings, and the log stay there too: cache\, data\, logs\play.log (written anew at
 # each launch).
 # -Set NAME=VALUE[,NAME=VALUE...]: switches for this start only, set after user.env and user.ps1 (so they win),
@@ -43,7 +43,7 @@ if (-not (Test-Path $title)) { throw "no game at ${title}: run configure.cmd aga
 
 # options.ini: `key = value` lines, `;` starts a comment. A key left out keeps the value below.
 $ini = Join-Path $here 'options.ini'
-$opt = @{ frame_rate = '60'; stream_budget = 'default' }
+$opt = @{ frame_rate = '60'; stream_budget = 'default'; card_budget = 'default' }
 if (Test-Path $ini) {
     foreach ($line in Get-Content $ini) {
         $t = ($line -replace '[;#].*$', '').Trim()
@@ -60,6 +60,9 @@ if ($opt['frame_rate'] -notin '30', '40', '60') {
 if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
 }
+if ($opt['card_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
+    throw "${ini}: card_budget is default or a number of MB (as 7168), not $($opt['card_budget'])"
+}
 
 # Only these switches: none taken over from the shell this is started in.
 Get-ChildItem env: | Where-Object { $_.Name -match '^(COGNAC|VICTORIA|LARP)_' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
@@ -75,6 +78,8 @@ $env:COGNAC_FSR_PATH = Join-Path $bin 'fsr'
 $env:COGNAC_DS_TRIGGERS = '1'
 $env:COGNAC_PROMPTS = 'auto'
 $env:COGNAC_CITY_NATIVE_MATH = '1'
+# A frame of a quarter second and more says in data\stalls.log what the layer's threads waited for (64 a run at most).
+$env:COGNAC_HITCH_MS = '250'
 # DLSS FG is selected in Components. Optional HDR10 output:
 # $env:COGNAC_HDR = '1'
 
@@ -148,15 +153,15 @@ try {
         $env:COGNAC_DATA_DIR = Join-Path $here 'data'
         $configFile = Join-Path $here 'cognac-settings.json'
         $cfg = Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile | ConvertFrom-Json
-        # Cognac City 1.4.0.3 supports a compact F10 sidebar and a wide panel.
+        # Cognac City 1.4.1.0 supports a compact F10 sidebar and a wide panel.
         $env:COGNAC_MENU_LAYOUT = if ($cfg.PSObject.Properties['menu_layout'] -and $cfg.menu_layout -ceq 'wide') { 'wide' } else { 'compact' }
         $allowed = @{
-            profile='metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
-            scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
+            profile='series-x-performance|1440p-balanced|1440p-quality|street|metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
+            scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|0.75|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
             sharp='0|0.2|0.3|0.4|0.5|0.6'; fg='off|2x'; af='8x|16x'
             controls='auto|mnk|pad'; prompts='auto|keys|xbox|playstation'; triggers='0|1'; mods='0|1'; intro='0|1'
-            mips='512|1024|1536|2048|2560'; warm='0|1'
+            mips='256|512|1024|1536|2048|2560'; warm='0|1'
         }
         foreach ($key in $allowed.Keys) {
             if ($cfg.$key -isnot [string] -or $cfg.$key -cnotin $allowed[$key].Split('|')) { throw "Invalid Cognac setting: $key" }
@@ -166,7 +171,14 @@ try {
         # lowers those for frame time and keeps full textures (City Clear, Balanced, Performance, Stable 25, City).
         # The render scale, frame cap and pacing come from cognac-settings.json (the launcher sets them with a profile).
         $cityPreset = $cfg.profile -notin @('quality', 'classic')
-        $presetName = if ($cfg.profile -eq 'metro') {
+        # 1.4.0.8: a profile of its own file each. Series X Performance, 1440p Balanced and 1440p Quality share the
+        # full stream pool and the card budget below.
+        $ownPreset = $cfg.profile -cin @('series-x-performance', '1440p-balanced', '1440p-quality')
+        $presetName = if ($ownPreset) {
+            "settings-$($cfg.profile).ini"
+        } elseif ($cfg.profile -eq 'street') {
+            'settings-street.ini'
+        } elseif ($cfg.profile -eq 'metro') {
             'settings-metro.ini'
         } elseif ($cityPreset) {
             'settings-city-v2.ini'
@@ -177,9 +189,24 @@ try {
         $profile = Join-Path $env:COGNAC_DATA_DIR '7952987A/settings-ab.ini'
         New-Item -ItemType Directory -Force (Split-Path -Parent $profile) | Out-Null
         Copy-Item -LiteralPath $preset -Destination $profile
-        $SeriesS = ($cfg.console -eq 'series-s')
+        # The city build always runs as an Xbox Series X, whatever console an older settings file names.
+        $SeriesS = $false
         if ($cfg.intro -eq '1') { $Intro = $true }
         $scale = $cfg.scale
+        $textureDetail = if ($cfg.profile -eq 'street') { '1' } else { '0' }
+        if ($cfg.texture_detail -cin @('0','1','2')) { $textureDetail = $cfg.texture_detail }
+        if ($ownPreset -or $cfg.profile -eq 'street') {
+            # 2026-12-21: a 2200 MB stream pool (the title's own is 3977 MB) refused tens of millions
+            # of loads a minute: textures jumped between detail levels (flicker), the title's thread
+            # spun on the retries and its prestream deadlock check ended
+            # the game. The title's own pool stays; the card budget leaves room for it.
+            # 1.4.0.8: 8 GB of the card's memory. The budget bounds caches only; the title's pool is not cut.
+            if ($opt.card_budget -eq 'default' -or [int]$opt.card_budget -ne 8192) { $opt.card_budget = '8192' }
+            if ($opt.stream_budget -ne 'default' -and [int]$opt.stream_budget -lt 3977) { $opt.stream_budget = 'default' }
+            # 2026-12-22: STREAM_GIVE_UP=1, STREAM_WARM_MB=256 and WC_WARM_MB=64 are gone from here. They gave
+            # the streamed memory back to Windows after each texture, and each reuse took a page fault for every
+            # 4 KiB: the stalls of up to 30000 faults a frame. The runtime sizes both by the PC's memory.
+        }
         $profileSwitches = @('COGNAC_REQUEST_ULTIMATE=0','COGNAC_REQUEST_VICE_CITY=0','COGNAC_NEURAL_RENDERING=0',
             'COGNAC_FRAME_WARP=0','COGNAC_FRAME_WARP_SHA256=','COGNAC_FG_BACKEND=','COGNAC_STREAMLINE_VERIFY=1')
         # Keep older settings files valid. A launcher -Set or safe start still takes priority.
@@ -188,6 +215,8 @@ try {
         }
         if ($cfg.PSObject.Properties['neural'] -and $cfg.neural -ceq '1' -and $cfg.upscaler -ceq 'dlss') {
             $profileSwitches += 'COGNAC_NEURAL_RENDERING=1'
+            $neuralScale = if ($cfg.PSObject.Properties['neural_scale'] -and $cfg.neural_scale -cin @('25','50','75','100')) { $cfg.neural_scale } else { '25' }
+            $profileSwitches += "COGNAC_NEURAL_SCALE=$neuralScale"
         }
         if ($cfg.profile -eq 'metro') {
             $profileSwitches += 'COGNAC_CITY_DETAIL=1'
@@ -206,10 +235,15 @@ try {
         $opt['frame_rate'] = $cfg.cap
         $profileSwitches += @(
             'COGNAC_CITY_FPS=ab', "COGNAC_RESOLUTION=$($cfg.output)", "COGNAC_UPSCALER=$($cfg.upscaler)",
-            "COGNAC_UPSCALER_SCALE=$scale", "COGNAC_DLSS_PRESET=$($cfg.preset)", 'COGNAC_TEXTURE_DETAIL=0',
+            "COGNAC_UPSCALER_SCALE=$scale", "COGNAC_DLSS_PRESET=$($cfg.preset)", "COGNAC_TEXTURE_DETAIL=$textureDetail",
             "COGNAC_ANISOTROPY=$($cfg.af)", "COGNAC_SHARPENING=$($cfg.sharp)", "COGNAC_FRAME_GENERATION=$($cfg.fg)",
             "COGNAC_DISPLAY_MODE=$($cfg.mode)", "COGNAC_FRAME_RATE=$($cfg.cap)", "COGNAC_KEPT_MIPS_MB=$($cfg.mips)",
-            "COGNAC_WARM_MANIFEST=$($cfg.warm)", "COGNAC_DS_TRIGGERS=$($cfg.triggers)", "COGNAC_PROMPTS=$($cfg.prompts)"
+            "COGNAC_WARM_MANIFEST=$($cfg.warm)", "COGNAC_DS_TRIGGERS=$($cfg.triggers)", "COGNAC_PROMPTS=$($cfg.prompts)",
+            # What F9 calls the profile. The console beside it is the runtime's own word.
+            "COGNAC_PROFILE_NAME=$($cfg.profile)",
+            # 1.4.1.0: a pipeline the driver still makes holds a frame 120 ms at the most, not 0.9 s;
+            # its draws are left out until it is there. -Set COGNAC_PIPELINE_CAP=0 waits in full again.
+            'COGNAC_PIPELINE_CAP=1'
         )
         if ($cfg.hdr -eq '1') { $profileSwitches += 'COGNAC_HDR=1' }
         if ($cfg.controls -ne 'auto') { $profileSwitches += "COGNAC_CONTROLS=$($cfg.controls)" }
@@ -290,8 +324,9 @@ try {
     if ($Label -and $Label -notmatch '^[A-Za-z0-9_.-]{1,40}$') { throw "-Label: letters, digits, _ . - only (at most 40): $Label" }
     $started = Get-Date
     $args_ = @('run', "`"$title`"", '--execute')
-    if ($SeriesS) { $args_ += @('--console', 'series-s') }
+    $args_ += @('--console', $(if ($SeriesS) { 'series-s' } else { 'series-x' }))
     if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
+    if ($opt['card_budget'] -ne 'default') { $args_ += @('--card-budget', $opt['card_budget']) }
     $args_ += '--'
     if (-not $Intro) { $args_ += '-skipToIIS' }
     # Display the build name in the same console used by the batch launchers.
@@ -300,7 +335,7 @@ try {
     if (Test-Path -LiteralPath $buildFile) { $buildName = Get-Content -LiteralPath $buildFile -TotalCount 1 }
     Write-Host "===== $buildName ====="
     Write-Host "game: $title, as an Xbox Series $(if ($SeriesS) { 'S' } else { 'X' })"
-    Write-Host "Runtime: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget'])"
+    Write-Host "Runtime: $($opt['frame_rate']) frames a second, stream budget $($opt['stream_budget']), card budget $($opt['card_budget'])"
     Write-Host "cache: $($env:COGNAC_CACHE_DIR)"
     Write-Host "log:  $log"
     if ($Launcher) {
@@ -321,15 +356,30 @@ try {
         } finally {
             $ErrorActionPreference = 'Stop'
         }
-        if ($heap -match 'in no profile, shader heap not set') {
-            Write-Host 'NVIDIA: Cognac.exe has no shader heap profile yet; asking Windows for administrator rights to set 2048 MiB once.'
-            try {
-                $nv = Start-Process -FilePath $cognacExe -ArgumentList 'nv-profile', '--mb', '2048', '--driver-cache', 'off' `
-                    -Verb RunAs -Wait -PassThru
-                Write-Host "nv-profile exit $($nv.ExitCode)"
-            } catch {
-                Write-Warning "NVIDIA shader heap not set ($($_.Exception.Message)). In an administrator PowerShell: & '$cognacExe' nv-profile --mb 2048"
+        # The driver's shader cache stays on, up to 4 GiB: NVIDIA's pipeline blobs do not carry compiled mesh shaders,
+        # and with that cache off (as this script set it before) each was compiled again in play, a freeze of
+        # 0.1-4 s. A profile that has it off is asked about once; a refusal is remembered in nv-driver-cache.asked
+        # (delete it to be asked again), and the game then keeps those shaders in memory instead.
+        $noProfile = $heap -match 'in no profile, shader heap not set'
+        $cacheAsked = Join-Path $here 'nv-driver-cache.asked'
+        $cacheOff = $heap -match "(?m)^Cognac\.exe: profile .*the driver's own shader cache off" -and
+            -not (Test-Path -LiteralPath $cacheAsked)
+        if ($noProfile -or $cacheOff) {
+            if ($noProfile) {
+                Write-Host 'NVIDIA: Cognac.exe has no shader heap profile yet; asking Windows for administrator rights to set 2048 MiB once.'
+            } else {
+                Write-Host 'NVIDIA: the driver shader cache is off for Cognac.exe, which freezes the game; asking Windows for administrator rights to turn it on once.'
             }
+            $nvArgs = 'nv-profile', '--mb', '2048', '--driver-cache', 'on', '--disk-cache-mb', '4096'
+            $nvDone = $false
+            try {
+                $nv = Start-Process -FilePath $cognacExe -ArgumentList $nvArgs -Verb RunAs -Wait -PassThru
+                Write-Host "nv-profile exit $($nv.ExitCode)"
+                $nvDone = $nv.ExitCode -eq 0
+            } catch {
+                Write-Warning "NVIDIA profile not set ($($_.Exception.Message)). In an administrator PowerShell: & '$cognacExe' $($nvArgs -join ' ')"
+            }
+            if ($cacheOff -and -not $nvDone) { New-Item -ItemType File -Force -Path $cacheAsked | Out-Null }
         }
     }
     $p = Start-Process -FilePath $cognacExe -ArgumentList $args_ -NoNewWindow -PassThru `

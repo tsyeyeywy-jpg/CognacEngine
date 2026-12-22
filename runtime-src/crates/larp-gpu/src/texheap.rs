@@ -76,8 +76,13 @@ unsafe extern "C" {
 }
 
 /// The size of a heap of the pools': textures of up to this are cut from
-/// such heaps (the allocator's own default size for its heaps).
-pub(crate) const BLOCK: u64 = 64 << 20;
+/// such heaps. Half the allocator's own default: a heap goes back only once
+/// its last texture has gone, and in a city run 0.75 to 1.2 GB of the 64 MB
+/// heaps stood free around textures that stayed. A 4096x4096 texture of a
+/// byte a texel takes 22 MB with its levels and has a heap of its own size:
+/// in the runs of 22 December the 32 MB heaps stood with 516 and 540 MB free
+/// of 2.5 GB, and few textures are over 16.
+pub(crate) const BLOCK: u64 = 16 << 20;
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator(*mut c_void);

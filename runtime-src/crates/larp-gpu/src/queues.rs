@@ -181,6 +181,7 @@ pub(crate) const SEND_EVENT_TEXTURES: usize = 1;
 pub(crate) const SEND_MIP_HANDLES: usize = 2;
 pub(crate) const SEND_OBJECT_TEXTURES: usize = 3;
 pub(crate) const SEND_COPIES: usize = 4;
+#[cfg(feature = "diagnostics")]
 pub(crate) const SEND_TILES: usize = 5;
 
 /// Diagnostics, since the last report, per host queue: of its

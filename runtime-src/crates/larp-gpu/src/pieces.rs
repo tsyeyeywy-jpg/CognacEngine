@@ -130,7 +130,7 @@ const UNITS: u32 = ((LARGE - TAIL) / UNIT) as u32;
 const OWN: u64 = LARGE / 2;
 /// The bytes of a large buffer that get their memory together: large enough
 /// that the pieces made and released each frame map and unmap few of them
-/// (a mapping is an operation on the graphics queue, which the copy queue
+/// (a mapping is an operation on the tile queue, which the copy queue
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;

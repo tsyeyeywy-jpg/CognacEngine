@@ -32,6 +32,7 @@ pub const RESET: u32 = 0x400;
 pub const RESET_ALL: u32 = 0x800;
 /// Switch between tested settings and all pages in the sidebar (G / L3).
 pub const MODE: u32 = 0x1000;
+pub const BUNDLE: u32 = 0x2000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -552,6 +553,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         }
         _ => {}
     }
+    if act == 0 && s.menu.review.is_none() && super::look::refresh_due(s, now) {
+        super::look::show(s);
+    }
     if act != 0 {
         act_on(s, act);
         if s.menu.open {
@@ -563,6 +567,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
 
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.look.leave();
     s.menu.review = None;
     s.menu.look.choosing = None;
     super::set_menu_open(false);
@@ -930,6 +935,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         }
         w @ (When::Now | When::Reset) => {
             opt.queued = Some(to);
+            if w == When::Reset {
+                super::resets().asked = Some(std::time::Instant::now());
+            }
             QUEUED.store(true, std::sync::atomic::Ordering::Release);
             if w == When::Now {
                 "at once"

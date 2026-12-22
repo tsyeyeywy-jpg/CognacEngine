@@ -375,6 +375,11 @@ pub unsafe fn know_image(base: usize) {
     BASE.store(base, Ordering::Release);
 }
 
+/// [`playing`], where the image is known; `None` for another build.
+pub fn play_state() -> Option<bool> {
+    (BASE.load(Ordering::Acquire) != 0).then(playing)
+}
+
 /// The title is in play: no front end, pause or map.
 pub fn playing() -> bool {
     let base = BASE.load(Ordering::Acquire);

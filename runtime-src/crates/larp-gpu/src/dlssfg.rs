@@ -828,6 +828,8 @@ struct Inputs {
     vectors_at_output: bool,
     camera: Option<Camera>,
     consumed: crate::framewarp::ConsumedInput,
+    /// Which dispatch it was, counted from one.
+    serial: u64,
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
@@ -932,7 +934,7 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::framewarp::wants_inputs() {
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::framewarp::wants_inputs() && !crate::nr::wanted() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -962,6 +964,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     }
     list.hold(Box::new(copies.clone()));
     COPIED.fetch_add(1, Relaxed);
+    // (COPIED starts again at each report.)
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
     let inputs = Inputs {
         copies,
         render: d.render,
@@ -976,6 +980,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
         consumed: crate::framewarp::snapshot_consumed(),
+        serial: SERIAL.fetch_add(1, Relaxed) + 1,
     };
     if crate::framewarp::active() {
         let view = inputs.camera.as_ref().filter(|_| !inputs.reset).and_then(|c| View::of(c, &inputs));
@@ -991,6 +996,45 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     }
     pending.push((key, inputs));
     PENDING_ANY.store(true, Relaxed);
+}
+
+/// What neural rendering (`crate::nr`) reads of the frame the title presents next.
+pub(crate) struct NrInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    /// The part of the depth texture the frame uses.
+    pub(crate) render: [u32; 2],
+    /// The part of the motion vector texture the frame uses.
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    /// Which dispatch they are of ([`Inputs::serial`]).
+    pub(crate) serial: u64,
+    /// The share of the copies, kept until the list that names them has run.
+    pub(crate) hold: Box<dyn std::any::Any + Send>,
+}
+
+/// The inputs of the last frame submitted, for neural rendering, which runs
+/// ahead of Frame Warp at the same present: left for it where it is on, and
+/// taken where nothing else will (a reset is not counted twice).
+pub(crate) fn peek_for_nr() -> Option<NrInputs> {
+    let mut submitted = held(&SUBMITTED);
+    let inputs = submitted.as_ref().map(|i| NrInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        render: i.render,
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        serial: i.serial,
+        hold: Box::new(i.copies.clone()),
+    });
+    if !crate::framewarp::active() {
+        *submitted = None;
+    }
+    inputs
 }
 
 pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
@@ -1645,6 +1689,7 @@ impl Presenting {
                         crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
                     }
                 }
+                crate::overlay::monitor::output(format, size[0], size[1]);
                 if crate::overlay::shown() {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);

@@ -51,7 +51,7 @@ mod shows;
 pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
-mod nr;
+pub mod nr;
 pub mod dlssfg;
 pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.

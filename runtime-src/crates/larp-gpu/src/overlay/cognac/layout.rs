@@ -176,8 +176,8 @@ impl Paint<'_> {
         self.split(561.0, ("Shader build time", &work_time(p.translation_ms), TEXT),
                    ("In-play PSO build", &work_time(p.psos_ms), TEXT));
 
-        self.heading(583.0, "STUTTER DIAGNOSTICS");
-        self.split(602.0, ("Stutters", &t.stutters.to_string(), count_color(t.stutters)),
+        self.heading(583.0, "FRAME TIMING");
+        self.split(602.0, ("Over threshold", &t.stutters.to_string(), TEXT),
                    ("Severe", &t.severe.to_string(), if t.severe > 0 { HOT } else { TEXT }));
         let last = t.last_stall.map(|(us, _)| us as f32 / 1000.0);
         let longest = (t.longest_stall > 0).then_some(t.longest_stall as f32 / 1000.0);

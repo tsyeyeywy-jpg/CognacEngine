@@ -998,9 +998,16 @@ pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 
 /// Whether this run keeps its pipelines' blobs in a folder on disk (not off,
 /// and not only in process): then the host driver's own shader cache holds
-/// nothing a later run needs (`crate::drivercache`).
+/// nothing a later run needs but NVIDIA's compiled mesh shaders
+/// (`crate::drivercache`).
 pub(crate) fn blobs_kept_on_disk() -> bool {
     blobs::entries_dir().is_some()
+}
+/// The launch read the host driver's profile: whether the driver's own shader
+/// disk cache is on for this program. It alone keeps a mesh shader compiled
+/// once its pipeline is released (`make::mark_mesh_representatives`).
+pub fn driver_cache_is(on: bool) {
+    make::driver_cache_is(on);
 }
 mod created;
 pub(crate) mod host;

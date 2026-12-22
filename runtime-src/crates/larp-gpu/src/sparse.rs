@@ -6,7 +6,7 @@
 //! whole size, and card memory is mapped into it chunk by chunk, a chunk a whole number of
 //! 64 KiB tiles (`ID3D12CommandQueue::UpdateTileMappings`, whose ranges count "in tiles (not
 //! bytes)"; a reserved resource may "have tiles from multiple heaps"). The memory of a chunk is
-//! a piece of a heap of `crate::heaps` (kind `Card`, [`crate::heaps::Tiles`]), counted in the
+//! a piece of a heap of `crate::heaps` ([`crate::heaps::Tiles`]), counted in the
 //! memory account (`crate::hostmem`, the pool of the buffer's [`Class`]) while the chunk holds
 //! it and back in the heaps when it does not. A buffer's layout is row-major, reserved or not, so its bytes
 //! are where a whole buffer's are.
@@ -35,27 +35,28 @@
 //! with no user, so with no structure that lies in it.
 //!
 //! The queue operations ([`send`], from `Host::submit` beside the layer's other sends, ahead of
-//! the submission's lists and under the submission lock): every taken chunk is mapped, on the
-//! graphics queue, the send marked so that every compute submission from here on goes behind
-//! it; every chunk to be unmapped is mapped to NULL there, behind every compute flight in the
-//! air, and its piece goes back once the submission has finished (`crate::host::retire`). All
-//! of a buffer's mappings go to the one queue, so they run in the order they were decided. A
-//! span taken while a list is recorded has its chunks mapped at the start of the next
-//! submission, whichever it is, ahead of that submission's lists; the list is submitted then or
-//! later, behind the mapping in the graphics queue's order or by the compute queue's wait for
-//! the sends.
+//! the submission's lists and under the submission lock) go to a queue of their own, the tile
+//! queue (`Host::tiles_send`). On the graphics queue each `UpdateTileMappings` left the card idle
+//! until the system had changed its page tables, with the work behind it long sent: 0.13 to
+//! 0.2 ms a call on an RTX 3060, 1.4 ms ahead of each of seven or eight submissions a frame, some
+//! 11 ms of a 70 ms frame. Beside it they run while the card draws earlier work. The graphics
+//! queue waits for the tile queue's fence behind them, most often reached by then, and the send is
+//! marked so that every compute submission from here on goes behind that wait.
+//!
+//! All mappings go to the one queue, so they run in the order they were decided. A span taken
+//! while a list is recorded has its chunks mapped at the start of the next submission, whichever
+//! it is, ahead of that submission's lists. A chunk to be unmapped is mapped to NULL only once
+//! every submission sent up to when it was found idle has finished ([`gone`]): nothing on the
+//! tile queue waits for the card. One used again by then stays. Its piece goes back once the
+//! submission that sent the unmapping has finished (`crate::host::retire`), which ran behind it.
 //!
 //! The pieces' buffers ([`Class::Geometry`]) are written from the copy queue (a piece's bytes
-//! going up, `Host::pieces_send`), which nothing above orders against the graphics queue. So
-//! every send that maps a chunk of theirs is followed by a signal of a fence of its own on the
-//! graphics queue (`Host::geometry_tiles_sent`), and the copy queue waits for it before the
-//! copies of that submission or any later one (`Host::copies_behind_tiles`): a copy into a
-//! piece runs with the piece's chunks mapped. An unmapping needs no such wait: a chunk is
-//! unmapped only when no piece holds it, and one a piece takes after that is mapped anew, behind
-//! the unmapping on the same queue. A copy queued for a piece released since
-//! may run with its chunk unmapped, and is dropped there: such a buffer is reserved only from
-//! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
-//! rounded up past a piece's end may reach a chunk with no memory).
+//! going up, `Host::pieces_send`): it waits for the tile queue's fence too before the copies of
+//! that submission or any later one (`Host::copies_behind_tiles`), and no longer for the graphics
+//! queue. A copy queued for a piece released since may run with its chunk unmapped, and is
+//! dropped there: such a buffer is reserved only from tier 2, where "writes to NULL mappings are
+//! discarded" and reads of them give zeros (a read rounded up past a piece's end may reach a
+//! chunk with no memory).
 //!
 //! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
 //! structure's record, a range of the positions' pool, what a top level holds or what a heap
@@ -167,13 +168,31 @@ struct Registry {
     to_map: BTreeSet<(u64, u32)>,
     idle: VecDeque<(u64, u64, u32)>,
     dead: Vec<u64>,
+    /// What is to be mapped to NULL once the submission numbered first has finished: by then the
+    /// card has run everything sent before it was found idle or ended.
+    going: VecDeque<(u64, Going)>,
+}
+
+/// What waits for the card before it is mapped to NULL ([`send`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Going {
+    /// Chunk `.2` of buffer `.1`, idle since `.0`.
+    Chunk(u64, u64, u32),
+    /// Every mapped chunk of a buffer that ended.
+    Buffer(u64),
+}
+
+/// Takes from the front of `going` what waits for a submission up to `finished`.
+fn gone(going: &mut VecDeque<(u64, Going)>, finished: u64) -> Vec<Going> {
+    let n = going.iter().take_while(|(after, _)| *after <= finished).count();
+    going.drain(..n).map(|(_, what)| what).collect()
 }
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Registry {}
 
 static SPARSE: Mutex<Registry> =
-    Mutex::new(Registry { buffers: BTreeMap::new(), next: 0, to_map: BTreeSet::new(), idle: VecDeque::new(), dead: Vec::new() });
+    Mutex::new(Registry { buffers: BTreeMap::new(), next: 0, to_map: BTreeSet::new(), idle: VecDeque::new(), dead: Vec::new(), going: VecDeque::new() });
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     SPARSE.lock().unwrap_or_else(|e| e.into_inner())
@@ -362,7 +381,7 @@ impl Sparse {
                 k.idle_at = None;
                 continue;
             }
-            match crate::heaps::tiles(&host.device, crate::heaps::Kind::Card, self.class.pool(), self.chunk) {
+            match crate::heaps::tiles(&host.device, self.class.pool(), self.chunk) {
                 Some(tiles) => {
                     entry.chunks.insert(c, Chunk { users: 1, tiles, mapped: false, idle_at: None });
                     to_map.insert((self.id, c));
@@ -479,13 +498,11 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     let now = crate::host::now_us();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
-    // Whether a chunk of the pieces' buffers is among those mapped (module comment).
-    let mut geometry = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
     {
         let mut r = registry();
-        let Registry { buffers, to_map, idle, dead, .. } = &mut *r;
+        let Registry { buffers, to_map, idle, dead, going, .. } = &mut *r;
         for (id, c) in std::mem::take(to_map) {
             let Some(e) = buffers.get_mut(&id) else { continue };
             let Some(k) = e.chunks.get_mut(&c) else { continue };
@@ -493,7 +510,6 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             k.mapped = true;
-            geometry |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
             maps.push(Op {
                 resource: e.resource.clone(),
@@ -504,48 +520,58 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
+        // Found idle or ended now: unmapped once every submission up to the one being prepared has
+        // finished. The tile queue runs beside the queues that use the chunks, so the card must be
+        // done with them first, and a wait there would hold up the mappings sent after it.
+        let started = crate::host::started();
         while let Some(&(at, id, c)) = idle.front() {
             if at + IDLE_US > now {
                 break;
             }
             idle.pop_front();
-            let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
-            if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
-                continue;
-            }
-            let Some(k) = e.chunks.remove(&c) else { continue };
-            let tiles = (e.chunk / TILE) as u32;
-            unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
-            back.push(k.tiles);
-            let class = e.class as usize;
-            MAPPED[class].fetch_sub(1, Ordering::Relaxed);
-            UNMAPS[class].fetch_add(1, Ordering::Relaxed);
-            HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+            going.push_back((started, Going::Chunk(at, id, c)));
         }
-        for id in std::mem::take(dead) {
-            let Some(e) = buffers.remove(&id) else { continue };
-            let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
-            for (c, k) in e.chunks {
-                unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
-                back.push(k.tiles);
-                MAPPED[class].fetch_sub(1, Ordering::Relaxed);
-                UNMAPS[class].fetch_add(1, Ordering::Relaxed);
-                HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+        going.extend(std::mem::take(dead).into_iter().map(|id| (started, Going::Buffer(id))));
+        for what in gone(going, crate::host::finished()) {
+            match what {
+                Going::Chunk(at, id, c) => {
+                    let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
+                    // Used again since: it stays, and stands idle anew when that use ends.
+                    if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
+                        continue;
+                    }
+                    let Some(k) = e.chunks.remove(&c) else { continue };
+                    let tiles = (e.chunk / TILE) as u32;
+                    unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
+                    back.push(k.tiles);
+                    let class = e.class as usize;
+                    MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                    UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                    HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+                }
+                Going::Buffer(id) => {
+                    let Some(e) = buffers.remove(&id) else { continue };
+                    let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
+                    for (c, k) in e.chunks {
+                        unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
+                        back.push(k.tiles);
+                        MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                        UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                        HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+                    }
+                    RESERVED[class].fetch_sub(e.width, Ordering::Relaxed);
+                    BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
+                    ended.push(e.resource);
+                }
             }
-            RESERVED[class].fetch_sub(e.width, Ordering::Relaxed);
-            BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
-            ended.push(e.resource);
         }
-        PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
+        PENDING.store(!to_map.is_empty() || !idle.is_empty() || !going.is_empty(), Ordering::Release);
     }
-    if !unmaps.is_empty() {
-        host.tiles_send(true, |queue| update(queue, &mut unmaps));
-    }
-    if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps));
-    }
-    if geometry {
-        host.geometry_tiles_sent();
+    if !unmaps.is_empty() || !maps.is_empty() {
+        host.tiles_send(|queue| {
+            update(queue, &mut unmaps);
+            update(queue, &mut maps);
+        });
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
@@ -628,7 +654,19 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{round_up_to_chunk, span_chunks};
+    use super::{Going, gone, round_up_to_chunk, span_chunks};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn nothing_is_unmapped_before_the_card_is_done_with_it() {
+        let (a, b, c) = (Going::Chunk(1, 2, 3), Going::Buffer(4), Going::Chunk(5, 6, 7));
+        let mut going = VecDeque::from([(10, a), (10, b), (12, c)]);
+        assert!(gone(&mut going, 9).is_empty());
+        assert_eq!(gone(&mut going, 11), [a, b]);
+        assert!(gone(&mut going, 11).is_empty());
+        assert_eq!(gone(&mut going, 12), [c]);
+        assert!(going.is_empty());
+    }
 
     #[test]
     fn rounds_nonempty_width_without_overflow() {
@@ -651,5 +689,104 @@ mod span_tests {
     fn overflowing_span_end_saturates_at_buffer_end() {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
+    }
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    /// Chunks mapped on the tile queue hold what the graphics queue writes right behind the
+    /// mapping, chunks of both kinds of heap; one left idle is unmapped once the card is done
+    /// with it, its neighbour keeps its bytes, and taken again it holds what is written anew.
+    #[test]
+    #[ignore = "requires a D3D12 device with tiled resources tier 2"]
+    fn what_is_written_behind_a_mapping_is_there() {
+        let host = crate::host::host().expect("a D3D12 host");
+        for (chunk, class) in [(4 << 20, Class::Geometry), (TILE, Class::Structures)] {
+            let n = 24u64;
+            let sparse = Sparse::new(n * chunk, chunk, D3D12_RESOURCE_STATE_COMMON, class).expect("a reserved buffer");
+            let mut spans: Vec<Option<Span>> = (0..n).map(|_| None).collect();
+            for round in 0..n {
+                spans[round as usize] = Some(sparse.span(round * chunk, chunk).expect("a chunk"));
+                send(host);
+                assert_eq!(through(host, &sparse, round * chunk + chunk - 256, round as u32 + 1), round as u32 + 1);
+            }
+            // The odd ones go, and are unmapped after their time by the sends that follow.
+            let mapped = || MAPPED[class as usize].load(Ordering::Relaxed);
+            assert_eq!(mapped(), n);
+            for span in spans.iter_mut().skip(1).step_by(2) {
+                *span = None;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(IDLE_US + 100_000));
+            for _ in 0..4 {
+                send(host);
+                assert_eq!(read(host, &sparse, chunk - 256), 1, "a chunk in use lost its bytes");
+            }
+            assert_eq!(mapped(), n / 2, "the idle chunks were not unmapped");
+            for round in (1..n).step_by(2) {
+                spans[round as usize] = Some(sparse.span(round * chunk, chunk).expect("a chunk"));
+                send(host);
+                assert_eq!(through(host, &sparse, round * chunk, 1000 + round as u32), 1000 + round as u32);
+                assert_eq!(read(host, &sparse, round * chunk - 256), round as u32, "the chunk before lost its bytes");
+            }
+        }
+    }
+
+    /// `value` written at `at` by the card, and read back by the list after it.
+    fn through(host: &crate::host::Host, sparse: &Sparse, at: u64, value: u32) -> u32 {
+        let (src, data) = host.upload_buffer(crate::hostmem::Pool::Upload, 256).expect("upload buffer");
+        // SAFETY: the upload buffer is mapped and holds 256 bytes.
+        unsafe { data.cast::<u32>().write_unaligned(value) };
+        let list = host.new_list().unwrap();
+        // SAFETY: an open list; both buffers are live and hold the bytes there.
+        unsafe { list.list.CopyBufferRegion(sparse.resource(), at, &src, 0, 256) };
+        list.close();
+        host.execute(&[&list]);
+        let got = read(host, sparse, at);
+        list.release();
+        got
+    }
+
+    /// The word at `at`, read by the card.
+    fn read(host: &crate::host::Host, sparse: &Sparse, at: u64) -> u32 {
+        let mut back: Option<ID3D12Resource> = None;
+        // SAFETY: a readback buffer on the live device.
+        unsafe {
+            host.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                        Width: 256,
+                        Height: 1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                        ..Default::default()
+                    },
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                    &mut back,
+                )
+                .unwrap();
+        }
+        let back = back.unwrap();
+        let list = host.new_list().unwrap();
+        // SAFETY: an open list; both buffers are live and hold the bytes there.
+        unsafe { list.list.CopyBufferRegion(&back, 0, sparse.resource(), at, 256) };
+        list.close();
+        host.execute(&[&list]);
+        list.release();
+        let mut mapped = std::ptr::null_mut();
+        // SAFETY: the copy has run; the mapping holds a word.
+        unsafe {
+            back.Map(0, None, Some(&mut mapped)).unwrap();
+            let word = mapped.cast::<u32>().read_unaligned();
+            back.Unmap(0, None);
+            word
+        }
     }
 }

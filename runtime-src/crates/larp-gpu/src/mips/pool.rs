@@ -13,8 +13,12 @@
 //! the same size class, zeroed in place over the read's length: the read sees
 //! exactly what a new zeroed block gives (a stream that ends short of its
 //! destination leaves zeros, never the bytes of an earlier read), without
-//! the page faults. The kept blocks are let go when the PC runs short of
-//! memory or of commit, and the cap bounds what they hold.
+//! the page faults. The cap bounds what the kept blocks hold; it is a third
+//! while the PC is short of memory or of commit, and none only when it is all
+//! but out ([`cap_with`]). Letting every block go at 2 GiB free made the
+//! shortage worse: on a 32 GB PC with 1 to 1.9 GB free through a whole run, 9
+//! reads in 10 made their block anew, 25,000 of them, 30 GB faulted in and
+//! zeroed on the title's thread for the 128 MiB that were not kept.
 //!
 //! `COGNAC_MIP_POOL_MB` sets the cap in MiB (default [`DEFAULT_CAP_MB`]); 0
 //! keeps nothing, the earlier behaviour.
@@ -30,13 +34,13 @@ pub(super) const MIN: usize = 256 << 10;
 /// Larger blocks are made and freed each time.
 pub(super) const MAX: usize = 32 << 20;
 /// What the kept blocks may hold together by default.
-const DEFAULT_CAP_MB: usize = 128;
+const DEFAULT_CAP_MB: usize = 192;
 /// Alignment of every block (a cache line).
 const ALIGN: usize = 64;
-/// Kept blocks are let go, and none kept, while the PC has less physical
-/// memory available than this, or less commit left.
-const LOW_PHYSICAL: u64 = 2 << 30;
-const LOW_COMMIT: u64 = 2 << 30;
+/// With less physical memory available than this, or less commit left, a
+/// third of the cap is kept; with less than [`OUT`] of either, nothing.
+const LOW: u64 = 1 << 30;
+const OUT: u64 = 192 << 20;
 /// How long a reading of the PC's memory stands.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
@@ -61,6 +65,37 @@ struct Kept {
 
 /// The kept blocks (one for the process; the tests make their own).
 struct Pool(Mutex<Kept>);
+
+impl Kept {
+    /// A block of the class, out of the pool.
+    fn pop(&mut self, class: usize) -> Option<usize> {
+        let blocks = self.free.get_mut(&class)?;
+        let at = blocks.pop()?;
+        if blocks.is_empty() {
+            self.free.remove(&class);
+        }
+        self.bytes -= class;
+        Some(at)
+    }
+
+    /// Blocks out of the pool until `room` more bytes fit under `cap`, of the
+    /// class that holds the most each time: what the reads ask for changes
+    /// with the place, and blocks of the last one's sizes would hold the cap.
+    fn make_room(&mut self, room: usize, cap: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        while self.bytes + room > cap {
+            let Some(class) = self.free.iter().max_by_key(|(class, blocks)| **class * blocks.len()).map(|(&class, _)| class)
+            else {
+                break;
+            };
+            match self.pop(class) {
+                Some(at) => out.push((at, class)),
+                None => break,
+            }
+        }
+        out
+    }
+}
 
 impl Pool {
     const fn new() -> Pool {
@@ -117,16 +152,11 @@ fn take_with(pool: &Pool, len: usize, cap: usize) -> (*mut u8, usize) {
     if cap != 0 && (MIN..=MAX).contains(&len) {
         let found = {
             let mut kept = pool.lock();
-            let at = kept.free.get_mut(&size).and_then(Vec::pop);
-            if at.is_some() {
-                kept.bytes -= size;
-                if kept.free.get(&size).is_some_and(Vec::is_empty) {
-                    kept.free.remove(&size);
-                }
-            }
-            at
+            // Of its class, or the next larger one kept, up to twice it.
+            let class = kept.free.range(size..=size * 2).next().map(|(&class, _)| class);
+            class.and_then(|class| Some((kept.pop(class)?, class)))
         };
-        if let Some(at) = found {
+        if let Some((at, size)) = found {
             FROM_POOL.fetch_add(1, Relaxed);
             let at = at as *mut u8;
             // SAFETY: a block of `size >= len` bytes this module made and no
@@ -152,24 +182,28 @@ fn take_with(pool: &Pool, len: usize, cap: usize) -> (*mut u8, usize) {
 /// any more.
 pub(super) unsafe fn give(at: *mut u8, size: usize) {
     // SAFETY: the caller's.
-    unsafe { give_with(&KEPT, at, size, cap(), memory_short()) }
+    unsafe { give_with(&KEPT, at, size, cap_with(cap(), memory())) }
 }
 
-unsafe fn give_with(pool: &Pool, at: *mut u8, size: usize, cap: usize, short: bool) {
-    if cap != 0 && (MIN..=MAX).contains(&size) && class(size) == size {
-        if short {
-            let_go_all(pool);
-        } else {
+unsafe fn give_with(pool: &Pool, at: *mut u8, size: usize, cap: usize) {
+    if cap == 0 {
+        let_go_all(pool);
+    } else if (MIN..=MAX).contains(&size) && size <= cap && class(size) == size {
+        let out = {
             let mut kept = pool.lock();
-            if kept.bytes + size <= cap {
-                kept.bytes += size;
-                kept.free.entry(size).or_default().push(at as usize);
-                PEAK.fetch_max(kept.bytes as u64, Relaxed);
-                KEPT_ON_FREE.fetch_add(1, Relaxed);
-                return;
-            }
+            let out = kept.make_room(size, cap);
+            kept.bytes += size;
+            kept.free.entry(size).or_default().push(at as usize);
+            PEAK.fetch_max(kept.bytes as u64, Relaxed);
+            out
+        };
+        KEPT_ON_FREE.fetch_add(1, Relaxed);
+        for (at, size) in out {
             OVER_CAP.fetch_add(1, Relaxed);
+            // SAFETY: as in `let_go_all`.
+            unsafe { dealloc(at as *mut u8, layout(size)) };
         }
+        return;
     }
     // SAFETY: made by `take` with this size (the caller's).
     unsafe { dealloc(at, layout(size)) };
@@ -192,19 +226,19 @@ fn let_go_all(pool: &Pool) {
     }
 }
 
-/// Whether the PC is short of physical memory or of commit, read at most
-/// once every [`LOOK_EVERY`].
-fn memory_short() -> bool {
-    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+/// The PC's memory ([`read_memory`]), read at most once every [`LOOK_EVERY`].
+fn memory() -> Option<(u64, u64)> {
+    type Reading = (Instant, Option<(u64, u64)>);
+    static LAST: Mutex<Option<Reading>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, short)) = *last
+    if let Some((at, memory)) = *last
         && at.elapsed() < LOOK_EVERY
     {
-        return short;
+        return memory;
     }
-    let short = short_of(read_memory());
-    *last = Some((Instant::now(), short));
-    short
+    let memory = read_memory();
+    *last = Some((Instant::now(), memory));
+    memory
 }
 
 /// Available physical memory and commit left, in bytes.
@@ -218,8 +252,14 @@ fn read_memory() -> Option<(u64, u64)> {
     ok.then_some((m.ullAvailPhys, m.ullAvailPageFile))
 }
 
-fn short_of(memory: Option<(u64, u64)>) -> bool {
-    memory.is_some_and(|(physical, commit)| physical < LOW_PHYSICAL || commit < LOW_COMMIT)
+/// What the kept blocks may hold of `cap` with this much physical memory
+/// available and commit left.
+fn cap_with(cap: usize, memory: Option<(u64, u64)>) -> usize {
+    match memory.map(|(physical, commit)| physical.min(commit)) {
+        Some(left) if left < OUT => 0,
+        Some(left) if left < LOW => cap / 3,
+        _ => cap,
+    }
 }
 
 /// The pool's line beside the mip handles' (`super::line`), once a minute
@@ -296,7 +336,7 @@ mod tests {
         // SAFETY: `size >= len` bytes of a live block.
         unsafe { std::ptr::write_bytes(a, 0xAB, size) };
         // SAFETY: from `take_with`, no longer used.
-        unsafe { give_with(&pool, a, size, cap, false) };
+        unsafe { give_with(&pool, a, size, cap) };
         // A shorter read of the same class gets the same block, zeroed over
         // its length: nothing of the earlier read shows through.
         let shorter = len - 4096;
@@ -307,7 +347,7 @@ mod tests {
         let bytes = unsafe { std::slice::from_raw_parts(b, shorter) };
         assert!(bytes.iter().all(|&x| x == 0), "a kept block is zero over the read's length");
         // SAFETY: as above.
-        unsafe { give_with(&pool, b, size_b, cap, false) };
+        unsafe { give_with(&pool, b, size_b, cap) };
         reset(&pool);
     }
 
@@ -319,13 +359,13 @@ mod tests {
         let blocks: Vec<_> = (0..3).map(|_| take_with(&pool, len, cap)).collect();
         for &(at, size) in &blocks {
             // SAFETY: from `take_with`, no longer used.
-            unsafe { give_with(&pool, at, size, cap, false) };
+            unsafe { give_with(&pool, at, size, cap) };
         }
-        assert_eq!(pool.lock().bytes, cap, "two kept, the third freed");
-        // Short of memory: every kept block goes, and the freed one too.
+        assert_eq!(pool.lock().bytes, cap, "two kept, one freed");
+        // All but out of memory: every kept block goes, and the freed one too.
         let (at, size) = take_with(&pool, len, cap);
         // SAFETY: as above.
-        unsafe { give_with(&pool, at, size, cap, true) };
+        unsafe { give_with(&pool, at, size, 0) };
         assert_eq!(pool.lock().bytes, 0);
         assert!(pool.lock().free.is_empty());
         // The pool off (cap 0): made zeroed, freed on give.
@@ -333,7 +373,7 @@ mod tests {
         // SAFETY: `len` bytes of a live block.
         assert!(unsafe { std::slice::from_raw_parts(at, len) }.iter().all(|&x| x == 0));
         // SAFETY: as above.
-        unsafe { give_with(&pool, at, size, 0, false) };
+        unsafe { give_with(&pool, at, size, 0) };
         assert_eq!(pool.lock().bytes, 0);
         reset(&pool);
     }
@@ -346,7 +386,7 @@ mod tests {
             let (at, size) = take_with(&pool, len, cap);
             assert_eq!(size, len.max(1));
             // SAFETY: from `take_with`, no longer used.
-            unsafe { give_with(&pool, at, size, cap, false) };
+            unsafe { give_with(&pool, at, size, cap) };
             assert_eq!(pool.lock().bytes, 0, "{len}");
         }
         reset(&pool);
@@ -375,7 +415,7 @@ mod tests {
             assert_eq!(ats.len(), sizes.len());
             for (at, size) in held {
                 // SAFETY: from `take_with`, no longer used.
-                unsafe { give_with(&pool, at, size, cap, false) };
+                unsafe { give_with(&pool, at, size, cap) };
             }
         }
         assert!(pool.lock().bytes <= cap);
@@ -400,7 +440,7 @@ mod tests {
                         std::thread::yield_now();
                         assert!(bytes.iter().step_by(4096).all(|&x| x == t + 1), "another thread wrote this block");
                         // SAFETY: from `take_with`, no longer used.
-                        unsafe { give_with(pool, at, size, cap, false) };
+                        unsafe { give_with(pool, at, size, cap) };
                     }
                 });
             }
@@ -410,10 +450,38 @@ mod tests {
     }
 
     #[test]
-    fn memory_is_short_below_either_floor() {
-        assert!(!short_of(None));
-        assert!(!short_of(Some((8 << 30, 20 << 30))));
-        assert!(short_of(Some((LOW_PHYSICAL - 1, 20 << 30))));
-        assert!(short_of(Some((8 << 30, LOW_COMMIT - 1))));
+    fn a_short_pc_keeps_a_third_and_one_all_but_out_nothing() {
+        let of = |physical, commit| cap_with(192 << 20, Some((physical, commit)));
+        assert_eq!(cap_with(192 << 20, None), 192 << 20);
+        assert_eq!(of(8 << 30, 20 << 30), 192 << 20);
+        // What a 32 GB PC had free through a whole run.
+        assert_eq!(of(1300 << 20, 2 << 30), 192 << 20);
+        assert_eq!(of(1300 << 20, 400 << 20), 64 << 20);
+        assert_eq!(of(LOW - 1, 20 << 30), 64 << 20);
+        assert_eq!(of(8 << 30, OUT - 1), 0);
+    }
+
+    #[test]
+    fn a_larger_kept_block_serves_a_read_and_the_sizes_of_the_last_place_make_room() {
+        let pool = Pool::new();
+        let cap = 8 << 20;
+        let held: Vec<_> = (0..4).map(|_| take_with(&pool, 2 << 20, cap)).collect();
+        for (at, size) in held {
+            // SAFETY: from `take_with`, no longer used.
+            unsafe { give_with(&pool, at, size, cap) };
+        }
+        assert_eq!(pool.lock().bytes, cap);
+        // Up to twice the size asked for, and given back as what it is.
+        let (at, size) = take_with(&pool, 1200 << 10, cap);
+        assert_eq!(size, 2 << 20);
+        // SAFETY: as above.
+        unsafe { give_with(&pool, at, size, cap) };
+        let (at, size) = take_with(&pool, 600 << 10, cap);
+        assert!(size < 1 << 20, "not one three times as large");
+        // SAFETY: as above.
+        unsafe { give_with(&pool, at, size, cap) };
+        assert!(pool.lock().free.contains_key(&size), "the block just used is kept, an older one went");
+        assert!(pool.lock().bytes <= cap);
+        reset(&pool);
     }
 }

@@ -35,6 +35,9 @@ pub enum Target {
     Reflex,
     /// AMD Radeon Anti-Lag 2 (`larp_gpu::antilag`): 0 off, 1 on.
     AntiLag2,
+    /// Neural rendering of the finished picture (`larp_gpu::nr::ask`): 0 off,
+    /// 1 on, 2 on but aside while the title is slow.
+    NeuralRendering,
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
@@ -121,6 +124,7 @@ impl Target {
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::AntiLag2 => Some("off"),
+            Target::NeuralRendering => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -143,6 +147,7 @@ impl Target {
             Target::UpscalerScale
             | Target::Reflex
             | Target::AntiLag2
+            | Target::NeuralRendering
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -444,7 +449,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        about: "Sharpening of the upscaled picture: FSR's own under FSR, RCAS's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -593,6 +598,17 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("COGNAC_ANTILAG2"),
+    },
+    Setting {
+        key: "neural_rendering",
+        page: Page::Picture,
+        label: "Neural rendering (DLSS 5)",
+        about: "The model's light and detail over the finished picture. Auto lets go of it, softly, while the title runs under 24 frames a second, and takes it up again when there is room. GeForce RTX, in a session started with it on.",
+        target: Target::NeuralRendering,
+        choices: &[c("off", 0.0), c("on", 1.0), c("auto", 2.0)],
+        when: When::Now,
+        // `COGNAC_NEURAL_RENDERING` starts a session with the model or without.
+        env: None,
     },
     Setting {
         key: "texture_detail",
@@ -890,7 +906,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
-    untested("texture_level_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    untested("texture_level_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
 
 #[cfg(test)]

@@ -19,7 +19,12 @@
 //! the process whole, and one PC's files for Cognac.exe had grown to 8 and 4 GiB: about 8 GB of
 //! that PC's 32 held twice, read back from the disk under memory pressure while a pipeline was
 //! made (`larp_gpu`'s `drivercache` says so in `play.log`). Off, a load from a blob costs about
-//! 4 ms more; a pipeline with no blob yet is compiled once, as with a cold cache, and kept by larp.
+//! 4 ms more for a vertex and pixel shader pipeline.
+//!
+//! Mesh pipelines are another matter: NVIDIA's blob does not carry the compiled mesh stage, and with
+//! the cache off every load compiles it again (22 to 136 ms by the shader's size, on the draw thread
+//! in play; 1.2 to 3.6 ms with the cache on). The title draws its world with them, so leave the cache
+//! on and bound it with `--disk-cache-mb` instead.
 
 use std::ffi::c_void;
 
@@ -345,15 +350,18 @@ impl Drs {
         self.application(exe)?.map(|a| Ok((a.profile, self.profile_name(a.profile)?))).transpose()
     }
 
-    fn report_heap(&self, exe: &str, label: Option<&str>) -> Result<(Option<u32>, bool)> {
+    fn report_heap(&self, exe: &str, label: Option<&str>) -> Result<(Option<u32>, bool, bool)> {
         let (app, same_profile) = effective_application(exe, |key| self.application(key))?;
         // A basename status row may be used to verify --mb, but never for a different profile.
         let label = label.unwrap_or_else(|| if same_profile { exe.rsplit('\\').next().unwrap_or(exe) } else { exe });
+        // The driver's shader cache is on where no profile says otherwise.
+        let mut driver_cache = true;
         let bytes = if let Some(app) = app {
             let name = self.profile_name(app.profile)?;
             let bytes = self.heap(app.profile)?;
             let cache = self.dword_at(app.profile, DISK_CACHE_SETTING)?;
             let on = self.dword_at(app.profile, SHADER_CACHE_SETTING)?;
+            driver_cache = driver_cache_on(on.map(|o| o.0));
             println!(
                 "{label}: profile \"{name}\", matched application \"{}\" (lookup \"{exe}\"), shader heap {}, shader disk cache {}{}, {}{}",
                 app.name,
@@ -380,7 +388,7 @@ impl Drs {
         if !same_profile {
             eprintln!("{label}: the basename lookup did not identify the same profile. `nv-profile --mb` uses basenames; check the application's path in NVIDIA Profile Inspector instead.");
         }
-        Ok((bytes.map(|b| b >> 20), same_profile))
+        Ok((bytes.map(|b| b >> 20), same_profile, driver_cache))
     }
 
     fn profile_name(&self, handle: Handle) -> Result<String> {
@@ -497,6 +505,12 @@ fn describe_cache(value: Option<u32>) -> String {
     }
 }
 
+/// Whether the driver's shader disk cache is on, given [`SHADER_CACHE_SETTING`] as read: only a
+/// 0 turns it off.
+fn driver_cache_on(value: Option<u32>) -> bool {
+    value != Some(0)
+}
+
 /// The driver's shader disk cache switch ([`SHADER_CACHE_SETTING`]) as read.
 fn describe_driver_cache(value: Option<u32>) -> &'static str {
     match value {
@@ -546,9 +560,10 @@ pub fn status(extra: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Effective heap in MiB (unset means driver default), and whether a basename write targets it.
+/// Effective heap in MiB (unset means driver default), whether a basename write targets it, and
+/// whether the driver's own shader cache is on.
 /// An unavailable driver or failed lookup is unknown, not the 512 MiB default.
-pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool)> {
+pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool, bool)> {
     let drs = Drs::open().ok()?;
     match exe.and_then(|key| drs.report_heap(&key, Some("nvidia         effective application"))) {
         Ok(read) => Some(read),
@@ -646,6 +661,13 @@ pub fn remove() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_driver_cache_is_off_only_where_a_profile_says_so() {
+        assert!(driver_cache_on(None));
+        assert!(driver_cache_on(Some(1)));
+        assert!(!driver_cache_on(Some(0)));
+    }
 
     #[test]
     fn the_disk_cache_limit_is_between_the_drivers_default_and_100_gib() {

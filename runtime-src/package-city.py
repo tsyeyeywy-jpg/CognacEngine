@@ -16,8 +16,8 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-RUNTIME_VERSION = '1.4.0.3'
-SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.0.3/runtime-src'
+RUNTIME_VERSION = '1.4.1.2'
+SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.1.2/runtime-src'
 SDL3_SHA256 = '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752'
 SDL3_DLL_SHA256 = '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
 SDL3_LICENSE_SHA256 = '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd'
@@ -25,6 +25,8 @@ PACKAGE = (
     'cognac-settings.json', 'cognac-runtime.json', 'cognac-features.json', 'Cognac.bat',
     'series-s-city-clear.cmd', 'configure.cmd', 'bin/configure.ps1', 'bin/launch.ps1',
     'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini', 'tools/presets/settings-metro.ini',
+    'tools/presets/settings-street.ini', 'tools/presets/settings-series-x-performance.ini',
+    'tools/presets/settings-1440p-balanced.ini', 'tools/presets/settings-1440p-quality.ini',
 )
 
 
@@ -74,6 +76,8 @@ def main(launcher, sdl, launcher_sha256):
     rt = {name: (ROOT / 'package' / name).read_bytes() for name in PACKAGE}
     exe = (ROOT / 'target/release/Cognac.exe').read_bytes()
     rt['bin/Cognac.exe'] = exe
+    rt['Inter-LICENSE.txt'] = (ROOT / 'crates/larp-hle/assets/fonts/Inter-LICENSE.txt').read_bytes()
+    rt['F9-FONTS-LICENSE.txt'] = (ROOT / 'crates/larp-gpu/assets/fonts/OFL.txt').read_bytes()
     rt['LICENSE.txt'] = (ROOT / 'LICENSE').read_bytes()
     rt['BUILD.txt'] = (
         f'Cognac v{RUNTIME_VERSION} - City\n'

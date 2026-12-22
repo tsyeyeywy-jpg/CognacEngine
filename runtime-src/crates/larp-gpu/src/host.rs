@@ -101,10 +101,12 @@ pub(crate) struct Host {
     /// Per host queue, the value of `copy_fence` it was told to wait for
     /// last, or found reached ([`Host::behind_copies`]).
     copy_waited: Mutex<[u64; 2]>,
-    /// Signalled on the graphics queue behind each send that maps chunks
-    /// of the pieces' buffers ([`Host::geometry_tiles_sent`]): the last
-    /// value signalled, and the value the copy queue was told to wait for
-    /// last ([`Host::copies_behind_tiles`]). Both under the submission lock.
+    /// The tile queue: mappings of reserved buffers, run beside the host
+    /// queues ([`Host::tiles_send`]); its fence, signalled behind each
+    /// send, the last value signalled, and the value the copy queue was
+    /// told to wait for last ([`Host::copies_behind_tiles`]). All under the
+    /// submission lock.
+    tile_queue: ID3D12CommandQueue,
     tiles_fence: ID3D12Fence,
     tiles_sent: std::sync::atomic::AtomicU64,
     tiles_waited: std::sync::atomic::AtomicU64,
@@ -3344,6 +3346,10 @@ fn create() -> windows::core::Result<Host> {
             ..Default::default()
         })?;
         let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let tile_queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+            Type: D3D12_COMMAND_LIST_TYPE_COPY,
+            ..Default::default()
+        })?;
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
@@ -3466,6 +3472,7 @@ fn create() -> windows::core::Result<Host> {
             copy_fence,
             copy_sent: std::sync::atomic::AtomicU64::new(0),
             copy_waited: Mutex::new([0; 2]),
+            tile_queue,
             tiles_fence,
             tiles_sent: std::sync::atomic::AtomicU64::new(0),
             tiles_waited: std::sync::atomic::AtomicU64::new(0),
@@ -9014,7 +9021,7 @@ impl Host {
     /// ([`Host::behind_copies`]).
     ///
     /// A piece's memory is a chunk of a reserved buffer, mapped on the
-    /// graphics queue (`crate::sparse`): the mappings of every chunk taken
+    /// tile queue (`crate::sparse`): the mappings of every chunk taken
     /// so far go out first here, which holds those of every copy taken (a
     /// piece takes its chunks before its bytes are queued), and the copy
     /// queue goes behind them ([`Host::copies_behind_tiles`]).
@@ -11011,62 +11018,39 @@ impl Host {
         }
     }
 
-    /// Tile mappings of reserved buffers (`crate::sparse`) go to the
-    /// graphics queue ahead of the submission's lists: `send` puts them on
-    /// the queue it is given. With `unmaps` (mappings taken out) the queue
-    /// goes behind every copy-queue write sent so far and every compute
-    /// flight ([`Host::behind_copies`], [`Host::graphics_send`]): a list
-    /// that holds nothing of the tiles may still read or write them there.
-    /// New mappings need no wait: nothing sent before them reaches their
-    /// tiles. Either way the send is marked, so that every compute submission
-    /// from here on goes behind it ([`Host::sends_signal`]).
-    pub(crate) fn tiles_send(&self, unmaps: bool, send: impl FnOnce(&ID3D12CommandQueue)) {
-        Self::send_tile_mappings(
-            unmaps,
-            || self.behind_copies(crate::queues::GRAPHICS),
-            || self.graphics_send(crate::queues::SEND_TILES, |_| false),
-            || self.sends_made.store(true, Ordering::Relaxed),
-            || crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS])),
-        );
-    }
-
-    fn send_tile_mappings(
-        unmaps: bool,
-        wait_for_copies: impl FnOnce(),
-        order_graphics_send: impl FnOnce(),
-        mark_graphics_send: impl FnOnce(),
-        send: impl FnOnce(),
-    ) {
-        if unmaps {
-            wait_for_copies();
-            order_graphics_send();
-        } else {
-            mark_graphics_send();
-        }
-        send();
-    }
-
-    /// A send mapped chunks of the pieces' buffers on the graphics queue
-    /// (`crate::sparse::send`, under the submission lock): a fence of
-    /// their own is signalled behind them there, for the copy queue
-    /// ([`Host::copies_behind_tiles`]). The queues' own fences are left to
-    /// the submissions.
-    pub(crate) fn geometry_tiles_sent(&self) {
+    /// Tile mappings of reserved buffers (`crate::sparse`) go to the tile
+    /// queue ahead of the submission's lists, under the submission lock:
+    /// `send` puts them on the queue it is given. Its fence is signalled
+    /// behind them and the graphics queue waits for it; the send is marked,
+    /// so that every compute submission from here on goes behind that wait
+    /// ([`Host::sends_signal`]). The tile queue waits for nothing: what is
+    /// taken out is what the card is done with.
+    pub(crate) fn tiles_send(&self, send: impl FnOnce(&ID3D12CommandQueue)) {
+        self.sends_made.store(true, Ordering::Relaxed);
         let value = self.tiles_sent.load(Ordering::Relaxed) + 1;
-        // SAFETY: our queue and a fence of ours.
-        if let Err(e) = unsafe { self.queues[crate::queues::GRAPHICS].Signal(&self.tiles_fence, value) } {
-            fail(format_args!("the tile mappings' fence could not be signalled on the graphics queue ({e})"));
+        let ordered = crate::submitzones::host(|| {
+            send(&self.tile_queue);
+            // SAFETY: our queues and a fence of ours, whose signal is on the
+            // tile queue before the wait is on the graphics queue.
+            unsafe {
+                self.tile_queue
+                    .Signal(&self.tiles_fence, value)
+                    .and_then(|()| self.queues[crate::queues::GRAPHICS].Wait(&self.tiles_fence, value))
+            }
+        });
+        if let Err(e) = ordered {
+            fail(format_args!("the graphics queue could not be put behind the tile mappings ({e})"));
         }
         self.tiles_sent.store(value, Ordering::Relaxed);
     }
 
     /// The copy queue runs nothing sent to it from here on before the
-    /// graphics queue has mapped every chunk of the pieces' buffers whose
+    /// tile queue has mapped every chunk of the pieces' buffers whose
     /// mapping was sent to it so far: a wait on the copy queue for the mappings' fence,
     /// unless it waits for that much already or the fence has reached it.
     /// Under the submission lock, as the sends are. No queue waits for
     /// what is sent after its own wait: the fence's signal is on the
-    /// graphics queue before this wait is on the copy queue, and a host
+    /// tile queue before this wait is on the copy queue, and a host
     /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
     /// signal the copy queue got before or gets behind this.
     fn copies_behind_tiles(&self) {
@@ -11080,7 +11064,7 @@ impl Host {
             return;
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
-        // on the graphics queue.
+        // on the tile queue.
         if let Err(e) = unsafe { self.copy_queue.Wait(&self.tiles_fence, value) } {
             fail(format_args!("the copy queue could not be told to wait for the tile mappings ({e})"));
         }
@@ -11311,6 +11295,27 @@ impl Host {
         }
         self.card_sent(crate::queues::GRAPHICS);
         Ok(())
+    }
+
+    /// [`Host::run_own`] for a list that reads the picture the title presents
+    /// (`crate::nr`): the graphics queue goes behind every compute flight in
+    /// the air first, and it counts as a send of the layer's, so that later
+    /// compute submissions go behind it. Under the submission lock.
+    /// `behind`: a fence of the caller's own queue the list reads the work of.
+    pub(crate) fn run_own_over_picture(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        behind: Option<(&ID3D12Fence, u64)>,
+        fence: &ID3D12Fence,
+        value: u64,
+    ) -> windows::core::Result<()> {
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        self.graphics_send(crate::queues::SEND_COPIES, |_| false);
+        if let Some((fence, value)) = behind {
+            // SAFETY: our queue and a fence whose signal is already queued.
+            unsafe { self.queues[crate::queues::GRAPHICS].Wait(fence, value)? };
+        }
+        self.run_own(list, fence, value)
     }
 
     /// Sends `list`, a closed list of ours (the present's copy), as a
@@ -17945,6 +17950,11 @@ impl Host {
                 }
             }
         }
+        // DLSS 5: a texture of ours takes the picture's place from here on.
+        let title = shown;
+        let enhanced = crate::nr::present(self, shown, [own.0, own.1]);
+        let shown = enhanced.as_deref().unwrap_or(shown);
+        let texture = &shown.texture;
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
@@ -17985,6 +17995,9 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
+            if let Some(scene) = &enhanced {
+                copy.hold(Box::new(scene.clone()));
+            }
             let list = &copy.list;
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
@@ -18044,6 +18057,7 @@ impl Host {
                     }
                 })
                 .flatten();
+            crate::overlay::monitor::output(format, width, height);
             let overlay_shown = crate::overlay::shown();
             let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
             if let Some((before, after)) = to_overlay {
@@ -18066,7 +18080,7 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
-                    let textures = std::iter::once(std::ptr::from_ref(shown) as usize)
+                    let textures = std::iter::once(std::ptr::from_ref(title) as usize)
                         .chain(over.iter().map(|plane| std::ptr::from_ref(plane.0) as usize));
                     let flown = self.execute_own(copy, textures);
                     p.ahead[i].1 = flown;
@@ -18315,6 +18329,17 @@ fn title_window() -> Option<HWND> {
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The window the picture is shown in, once there is one.
+pub(crate) fn shown_window() -> Option<HWND> {
+    let hwnd = HWND(SHOWN_IN.load(Ordering::Acquire) as *mut _);
+    (!hwnd.0.is_null()).then_some(hwnd)
+}
+
+/// Whether a present waits for the screen's refresh, and whether it may tear.
+pub(crate) fn present_mode() -> (bool, bool) {
+    (std::env::var("COGNAC_VSYNC").as_deref() == Ok("1"), TEARING.load(Ordering::Relaxed))
+}
 
 /// Client-area dimensions (`[width, height]`) of the window the swap chain presents into.
 pub(crate) fn shown_client_size() -> Option<[u32; 2]> {
@@ -19781,30 +19806,6 @@ mod borderless_tests {
 mod lazy_touch_and_submit_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
-
-    #[test]
-    fn sparse_tile_mappings_wait_only_before_unmaps() {
-        let operations = |unmaps| {
-            let calls = std::cell::RefCell::new(Vec::new());
-            let record = |name| calls.borrow_mut().push(name);
-            Host::send_tile_mappings(
-                unmaps,
-                || record("wait for copies"),
-                || record("order graphics after compute"),
-                || record("mark graphics send"),
-                || record("update tile mappings"),
-            );
-            calls.into_inner()
-        };
-        assert_eq!(
-            operations(true),
-            ["wait for copies", "order graphics after compute", "update tile mappings"]
-        );
-        assert_eq!(
-            operations(false),
-            ["mark graphics send", "update tile mappings"]
-        );
-    }
 
     fn linear_push_declared(out: &mut Vec<(usize, Vec<(usize, usize)>)>, key: usize, range: (usize, usize)) {
         match out.iter_mut().find(|(k, _)| *k == key) {

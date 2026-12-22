@@ -2412,15 +2412,17 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Opt-in on NVIDIA via `COGNAC_HOST_FLOAT=1` (or bitmask `1..7`);
-/// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
+/// bit 2: med3 clamp). `COGNAC_HOST_FLOAT` (`0`, `1` for all, or a bitmask) decides where it
+/// is set; otherwise all are on with the native 16-bit forms ([`native_half_enabled`]) and off
+/// without. Checked on an RTX 3060 (driver 610.88) over all 2^32 floats: its maximum and
+/// minimum order -0 below +0 and give the number beside a NaN, as the console's do.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
         return bits & 0b111;
     }
-    static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let bits = *ASKED.get_or_init(|| {
+    static ASKED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
         std::env::var("COGNAC_HOST_FLOAT").ok().and_then(|v| {
             let s = v.trim();
             if s == "0" || s.eq_ignore_ascii_case("off") {
@@ -2430,8 +2432,9 @@ pub fn host_float_bits() -> u32 {
             } else {
                 s.parse::<u32>().ok().map(|b| b & 0b111)
             }
-        }).unwrap_or(0)
+        })
     });
+    let bits = asked.unwrap_or(if native_half_enabled() { 0b111 } else { 0 });
     resolve_host_float_bits(bits, host_nvidia())
 }
 
@@ -2450,18 +2453,6 @@ pub fn set_native_half(enabled: bool) {
 
 pub fn native_half_enabled() -> bool {
     host_nvidia() && NATIVE_HALF.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-// Full container hashes of the city profile. Keep every untested
-// permutation on its existing lowering, including other stages.
-fn native_city_math() -> bool {
-    native_half_enabled() && matches!(super::by_hash::current_hash(),
-            0x3b8e20bfbc47af72 | 0x2fe078146e7045ff | 0xa53a7977fe762268 | 0x59b1ba494f18c894 | 0x19acd330dacc8f32
-            | 0x87df99711607dd60 | 0x2af15279e972b948 | 0xd4f7cbbbf181e452 | 0x4b3d2c8f7a15e7a1
-            | 0x5a51983c7d66607b | 0x64ea0f3428db6a24 | 0x48e74d16cbfa45e3 | 0x2dc364df5d3278b8
-            | 0xfb93cb23cbe58dc0 | 0xe71c92f2a86c8760 | 0x674e860f9713b8ce | 0xdbbc6ccc56963935
-            | 0x0a2ea81ca59d6510
-        )
 }
 
 /// Whether the host GPU is NVIDIA's; see [`set_host_nvidia`].
@@ -5377,7 +5368,7 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
         // NVIDIA native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
-        if host_float_bits() & 1 != 0 || native_city_math() {
+        if host_float_bits() & 1 != 0 {
             return r;
         }
         // A constant with any bit of its magnitude set: never one of two zeros, so the
@@ -5549,24 +5540,19 @@ impl<'a> Lower<'a> {
         if super::shader_fast() & super::FAST_F16 == 0 {
             return self.f16_bit_method(f, rtz);
         }
-        // Only the conversion changes for this second set. Preserve
-        // signed zero handling in min/max and the legacy multiply path.
-        if native_city_math() || (native_half_enabled() && matches!(super::by_hash::current_hash(),
-            0x47ec43235084505f | 0x573d1857e903fab5 | 0x60aa3af524b8e3d4 |
-            0x659fe9cae59dbd88 | 0xa6e15c9b7799fbf5 | 0xb0e293b1b8fa5a77 |
-            0xf8425d3c03df62a0
-        )) {
+        if native_half_enabled() {
             return self.native_half_bits(f, rtz);
         }
         if rtz { self.f16_toward_zero(f) } else { self.f16_nearest(f) }
     }
 
-    /// On the tested NVIDIA driver LegacyF32ToF16 truncates toward zero
-    /// and fptrunc rounds to nearest even. Both canonicalize NaNs, so
-    /// reconstruct the sign and quiet payload from the original bits.
+    /// On the tested NVIDIA driver (RTX 3060, 610.88; all 2^32 floats) LegacyF32ToF16
+    /// truncates toward zero and fptrunc rounds to nearest even, as the bit methods do. A NaN
+    /// stays a NaN, with the host's payload and not the console's: ten instructions a
+    /// conversion for bits no float operation reads.
     fn native_half_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
-        let rounded = if rtz {
+        if rtz {
             self.s.op(c, "legacyF32ToF16", Attr::ReadNone, self.s.t.i32, 130, &[f])
         } else {
             self.s.flags |= flags::NATIVE_16;
@@ -5575,24 +5561,7 @@ impl<'a> Lower<'a> {
             let h = self.s.m.cast(c, Cast::FpTrunc, f, half);
             let bits = self.s.m.cast(c, Cast::Bitcast, h, i16t);
             self.s.m.cast(c, Cast::ZExt, bits, self.s.t.i32)
-        };
-        let x = self.as_int(f);
-        let m = self.s.m.i32(0x7fff_ffff);
-        let a = self.s.m.bin(c, Bin::And, x, m);
-        let inf = self.s.m.i32(0x7f80_0000);
-        let nan = self.s.m.cmp(c, pred::IUGT, a, inf);
-        let k = self.s.m.i32(13);
-        let top = self.s.m.bin(c, Bin::LShr, x, k);
-        let mask = self.s.m.i32(0x3ff);
-        let payload = self.s.m.bin(c, Bin::And, top, mask);
-        let quiet = self.s.m.i32(0x7e00);
-        let payload = self.s.m.bin(c, Bin::Or, payload, quiet);
-        let k = self.s.m.i32(16);
-        let sign = self.s.m.bin(c, Bin::LShr, x, k);
-        let mask = self.s.m.i32(0x8000);
-        let sign = self.s.m.bin(c, Bin::And, sign, mask);
-        let fixed = self.s.m.bin(c, Bin::Or, sign, payload);
-        self.s.m.select(c, nan, fixed, rounded)
+        }
     }
 
     /// [`Self::f16_bits`] toward zero in 19 instructions, where the bit method took 30. On `a`,
@@ -5933,7 +5902,7 @@ impl<'a> Lower<'a> {
         // check only the non-constant factor when one factor is a finite non-zero constant;
         // for two dynamic operands fall through to the 2-compare baseline instead of emitting
         // FAbs + FAbs + FMin + OEQ (which bloats DXIL without helping).
-        if host_float_bits() & 2 != 0 || native_city_math() {
+        if host_float_bits() & 2 != 0 {
             let nonzero_normal = |x: V| self.s.m.float_k(x).is_some_and(|k| k.is_normal());
             let asked = if nonzero_normal(a) {
                 Some(b)

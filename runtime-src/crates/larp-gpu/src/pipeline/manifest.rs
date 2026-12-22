@@ -51,7 +51,7 @@ const STALE: &str = "another build's, replaced at the next save";
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging, stall and crash diagnostics, and this switch
 /// itself.
-const RUNTIME_ONLY: [&str; 59] = [
+const RUNTIME_ONLY: [&str; 72] = [
     "COGNAC_PRELOAD",
     "COGNAC_KEEP_GRAPHICS_PIPELINES",
     "COGNAC_KEEP_DRAWN_PIPELINES",
@@ -109,6 +109,20 @@ const RUNTIME_ONLY: [&str; 59] = [
     "COGNAC_DLSS_PRESET",
     "COGNAC_SHARPENING",
     "COGNAC_CITY_DETAIL", // Separate post-DLSS pipeline, outside the title PSO cache.
+    // City switches that affect residency, post-processing, menus or story
+    // content only. A shader-preparation run disables optional passes. Its
+    // title PSOs must remain usable when those passes return on play.
+    "COGNAC_TEXTURE_DETAIL",
+    "COGNAC_FRAME_WARP",
+    "COGNAC_FRAME_WARP_MAX_DEG",
+    "COGNAC_FRAME_WARP_SHA256",
+    "COGNAC_NEURAL_RENDERING",
+    "COGNAC_NEURAL_SCALE",
+    "COGNAC_MFG_UNLOCKER",
+    "COGNAC_STREAMLINE_VERIFY",
+    "COGNAC_MENU_LAYOUT",
+    "COGNAC_REQUEST_ULTIMATE",
+    "COGNAC_REQUEST_VICE_CITY",
     "COGNAC_FRAME_GENERATION",
     "COGNAC_DISPLAY_MODE",
     // Pacing, latency and the mouse camera: when a frame begins and how
@@ -116,6 +130,9 @@ const RUNTIME_ONLY: [&str; 59] = [
     // `crate::reflex`), never a pipeline. An A/B of one of them kept no
     // manifest before, and described every pipeline again at its start.
     "COGNAC_FRAME_RATE",
+    // What the performance monitor says and where it keeps its settings.
+    "COGNAC_PROFILE_NAME",
+    "COGNAC_OVERLAY_CONFIG",
     "COGNAC_EVEN_PACING",
     "COGNAC_VSYNC",
     "COGNAC_NO_TEARING",
@@ -816,6 +833,10 @@ mod tests {
             ("COGNAC_UPSCALER_SCALE", "0.42"),
             ("COGNAC_SHARPENING", "0.3"),
             ("COGNAC_CITY_DETAIL", "1"),
+            ("COGNAC_FRAME_WARP", "1"),
+            ("COGNAC_NEURAL_RENDERING", "1"),
+            ("COGNAC_NEURAL_SCALE", "50"),
+            ("COGNAC_TEXTURE_DETAIL", "1"),
             ("COGNAC_NO_MODS", "1"),
             ("COGNAC_WINDOW_UPSCALE", "0"),
         ] {

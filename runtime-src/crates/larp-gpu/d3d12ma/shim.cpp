@@ -120,10 +120,12 @@ static HRESULT allocate(Heaps* heaps, const D3D12_RESOURCE_ALLOCATION_INFO* info
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
         in.CustomPool = heaps->pools[on_small ? 2 : target];
-        in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
+        // The smallest free space that fits: large spaces stay whole for large textures.
+        const D3D12MA::ALLOCATION_FLAGS fit = D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY;
+        in.Flags = grow ? fit : fit | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (FAILED(hr) && !grow) {
-            in.Flags = D3D12MA::ALLOCATION_FLAG_NONE;
+            in.Flags = fit;
             hr = heaps->allocator->AllocateMemory(&in, info, &piece);
             *how = 1;
         }

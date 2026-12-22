@@ -2638,6 +2638,42 @@ fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool
     message == wm::WM_SETCURSOR && foreground && (lparam as u16) == wm::HTCLIENT as u16
 }
 
+/// The left button is held in play.
+pub(super) fn left_held() -> bool {
+    MOUSE_BUTTONS.load(Ordering::Relaxed) & MB_LEFT != 0
+}
+
+/// While the performance monitor is arranged (Alt+F9): the mouse's messages
+/// go to it, by where in the window they are. Whether this was one.
+#[cfg(windows)]
+fn arrange_monitor(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, wparam: usize, lparam: isize) -> bool {
+    use larp_gpu::overlay::monitor::{Mouse, mouse};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    let what = match message {
+        wm::WM_MOUSEMOVE => Mouse::Move,
+        wm::WM_LBUTTONDOWN | wm::WM_LBUTTONDBLCLK => Mouse::Down,
+        wm::WM_LBUTTONUP => Mouse::Up,
+        wm::WM_MOUSEWHEEL => Mouse::Wheel(i32::from((wparam >> 16) as u16 as i16) / 120),
+        _ => return false,
+    };
+    let mut at = POINT { x: i32::from(lparam as u16 as i16), y: i32::from((lparam >> 16) as u16 as i16) };
+    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain queries of the message's own window.
+    unsafe {
+        if message == wm::WM_MOUSEWHEEL {
+            ScreenToClient(hwnd, &mut at);
+        }
+        wm::GetClientRect(hwnd, &mut client);
+    }
+    if client.right <= 0 || client.bottom <= 0 {
+        return false;
+    }
+    // A move is also left to the code below, which lets go of the mouse first.
+    mouse(what, at.x as f32 / client.right as f32, at.y as f32 / client.bottom as f32) && message != wm::WM_MOUSEMOVE
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -2655,6 +2691,10 @@ pub fn handle_window_message(
     } else {
         false
     };
+    let arranging = larp_gpu::overlay::monitor::editing() && !crate::settings::is_open();
+    if arranging && arrange_monitor(hwnd, message, wparam, lparam) {
+        return true;
+    }
     if !mnk_enabled() {
         if owns_capture(target) {
             MAP_RELEASED.store(false, Ordering::Relaxed);
@@ -2662,7 +2702,7 @@ pub fn handle_window_message(
             set_capture(hwnd, false);
         }
         let foreground = !hwnd.is_null() && unsafe { wm::GetForegroundWindow() == hwnd };
-        if should_hide_pad_cursor(message, lparam, foreground) {
+        if !arranging && should_hide_pad_cursor(message, lparam, foreground) {
             unsafe { wm::SetCursor(std::ptr::null_mut()) };
             return true;
         }
@@ -2691,7 +2731,7 @@ pub fn handle_window_message(
     } else {
         crate::mapmouse::is_map_active()
     };
-    let menu_open = crate::settings::is_open();
+    let menu_open = crate::settings::is_open() || arranging;
     if menu_open {
         if owns_capture(target) {
             set_capture(hwnd, false);

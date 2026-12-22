@@ -70,7 +70,7 @@ static HEAP: larp_gpu::Counting<larp_gpu::memsrc::Big<mimalloc::MiMalloc>> =
 #[derive(Parser)]
 #[command(
     name = "Cognac",
-    version = "1.4.0.3",
+    version = "1.4.1.2",
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
@@ -345,13 +345,14 @@ fn main() -> Result<()> {
             #[cfg(windows)]
             let read = nvprofile::startup_heap(own);
             #[cfg(not(windows))]
-            let read: Option<(Option<u32>, bool)> = None;
-            larp_hle::settings::shader_heap_is(read.map(|(mb, _)| mb));
+            let read: Option<(Option<u32>, bool, bool)> = None;
+            larp_gpu::pipeline::driver_cache_is(read.is_some_and(|(_, _, driver_cache)| driver_cache));
+            larp_hle::settings::shader_heap_is(read.map(|(mb, ..)| mb));
             // The start options chosen in the settings menu, where the
             // environment and the command line leave them.
             let (stream_budget, card_budget) = run::menu_choices(&exe, stream_budget, card_budget);
             if let Some(host) = host {
-                advisor::check(read.and_then(|(mb, same_profile)| same_profile.then_some(mb)));
+                advisor::check(read.and_then(|(mb, same_profile, _)| same_profile.then_some(mb)));
                 mods::load_all(host);
             }
             run::run(
@@ -368,7 +369,7 @@ fn main() -> Result<()> {
         Command::Recommend { exe, apply } => {
             #[cfg(windows)]
             // The effective profile of this Cognac.exe by its full path, as at start (#4313).
-            let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, _)| mb);
+            let heap = nvprofile::startup_heap(nvprofile::own_path()).map(|(mb, ..)| mb);
             #[cfg(not(windows))]
             let heap = None;
             recommend::run(exe.as_deref(), apply, heap)

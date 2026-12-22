@@ -1225,6 +1225,16 @@ fn slow_fade(speed: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How much of the turn is shown for a frame whose input is `age_ms` old:
+/// all of it up to 50 ms, none from 80 ms. A turn of the camera uncovers
+/// picture the frame does not have; an old frame (a stall, or a rate under
+/// some 20 a second) is turned far, and what it uncovers shows at the edges
+/// and beside near objects. Faded, so that a rate near the bound does not
+/// switch the turn on and off.
+fn age_fade(age_ms: f64) -> f64 {
+    ((80.0 - age_ms) / 30.0).clamp(0.0, 1.0)
+}
+
 fn radial_clamp(turn: [f64; 2], limit: f64) -> [f64; 2] {
     let mag = turn[0].hypot(turn[1]);
     if !mag.is_finite() || mag < 1e-10 {
@@ -2048,9 +2058,9 @@ pub(crate) fn record_warp(
     } else {
         WarpState::Ready
     });
-    let [dyaw, dpitch] = pred.turn;
-    let turn_deg = dyaw.hypot(dpitch).to_degrees();
     let age_ms = pred.age_ms;
+    let [dyaw, dpitch] = pred.turn.map(|turn| turn * age_fade(age_ms));
+    let turn_deg = dyaw.hypot(dpitch).to_degrees();
     LAST_AGE_MS_X10.store((age_ms * 10.0).round() as u32, Ordering::Relaxed);
     LAST_WARP_DEG_X100.store((turn_deg * 100.0).round() as u32, Ordering::Relaxed);
     if TRACE.load(Ordering::Relaxed) {
@@ -2219,6 +2229,16 @@ mod tests {
         assert_eq!(resolve_reach(None, Some(f32::INFINITY)), 1.9);
         assert_eq!(resolve_reach(None, Some(0.1)), 0.5);
         assert_eq!(resolve_reach(Some("40"), None), 15.0);
+    }
+
+    #[test]
+    fn an_old_frame_is_not_turned() {
+        assert_eq!(age_fade(0.0), 1.0);
+        assert_eq!(age_fade(50.0), 1.0);
+        assert!((age_fade(65.0) - 0.5).abs() < 1e-9);
+        assert_eq!(age_fade(80.0), 0.0);
+        // The most an age is given as (a stall).
+        assert_eq!(age_fade(100.0), 0.0);
     }
 
     #[test]

@@ -67,6 +67,10 @@ pub(crate) struct Pending {
     /// ([`mark_drawn_siblings`]): made and kept, so the driver has compiled
     /// its shaders before a draw first asks for it.
     sibling: AtomicBool,
+    /// Stands for a mesh shader no kept pipeline has
+    /// ([`mark_mesh_representatives`]): made from its blob at the start, so
+    /// the driver has compiled that shader before a draw first asks.
+    mesh_representative: AtomicBool,
     /// Created by the title in play, after its render phases were built
     /// ([`created`]): made at normal priority and kept, as the title draws
     /// it within seconds.
@@ -118,6 +122,7 @@ impl Pending {
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
             sibling: AtomicBool::new(false),
+            mesh_representative: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -142,6 +147,7 @@ impl Pending {
             warmed: AtomicBool::new(false),
             world: AtomicBool::new(false),
             sibling: AtomicBool::new(false),
+            mesh_representative: AtomicBool::new(false),
             in_play: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
@@ -243,9 +249,20 @@ impl Pending {
         // A cached compute pipeline deferred to its first dispatch
         // (`COGNAC_DEFER_CACHED_COMPUTE`, release line) is not kept here.
         let always_keep = (compute && !defer_compute) || keep_graphics_pipelines();
-        let guarded = keep_drawn || keep_quad || world || sibling || in_play;
+        // One that stands for its mesh shader is really made from its blob,
+        // not passed over for it. The driver's shader cache keeps what that
+        // compiled, so it is released as any other; with that cache off only
+        // a live pipeline does, so it is kept under the same guard.
+        let represents = !compute && self.mesh_representative.load(Ordering::Relaxed);
+        let represents_kept = represents
+            && !DRIVER_CACHE_ON.load(Ordering::Relaxed)
+            && kept_under_commit_guard(true, commit_low);
+        let guarded = keep_drawn || keep_quad || world || sibling || in_play || represents_kept;
         let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
-        let warming = self.needs_blob_only(keep_resident);
+        let warming = passes_over_blob(
+            self.needs_blob_only(keep_resident),
+            represents && DRIVER_CACHE_ON.load(Ordering::Relaxed),
+        );
         // A pipeline made only for its blob, whose blob the warm manifest
         // names and is on disk, is passed over without being described
         // (`super::manifest`): no translation, no root signature.
@@ -306,6 +323,9 @@ impl Pending {
         let keep_finished = always_keep
             || (made.is_some()
                 && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
+        if represents && made.is_some() {
+            REPRESENTATIVES_MADE.fetch_add(1, Ordering::Relaxed);
+        }
         if made.is_none() || !self.release_if_unasked(keep_finished) {
             if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
@@ -1744,6 +1764,10 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
 /// Hands `p` to the workers unless it is queued or made, or one of its
 /// shaders is skipped (`COGNAC_SKIP_PIPELINES`).
 fn queue(p: &Arc<Pending>) {
+    queue_for_warmup(p, false);
+}
+
+fn queue_for_warmup(p: &Arc<Pending>, warm_driver: bool) {
     // One made and released already has its blob: its first draw makes it,
     // unless the title created it during its world's load or in play, or it
     // is marked as a drawn one's neighbour: a blob on disk is not a live
@@ -1751,7 +1775,7 @@ fn queue(p: &Arc<Pending>) {
     let kept = p.world.load(Ordering::Relaxed)
         || p.sibling.load(Ordering::Relaxed)
         || p.in_play.load(Ordering::Relaxed);
-    if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), kept) {
+    if queue_skips_warmed(p.warmed.load(Ordering::Relaxed), kept || warm_driver) {
         return;
     }
     if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
@@ -1993,6 +2017,79 @@ fn mark_drawn_siblings(listed: &[Arc<Pending>]) -> u64 {
     marked.len() as u64
 }
 
+/// Whether the host driver's own shader disk cache is on for this program
+/// ([`driver_cache_is`]). Off until the launch says so: then nothing is
+/// taken to outlive a released pipeline.
+static DRIVER_CACHE_ON: AtomicBool = AtomicBool::new(false);
+
+/// The launch read the driver's profile: whether its own shader disk cache
+/// is on for this program. Call before the title runs.
+pub(super) fn driver_cache_is(on: bool) {
+    DRIVER_CACHE_ON.store(on, Ordering::Relaxed);
+}
+
+/// The most mesh representatives kept alive with the driver's cache off:
+/// each holds its code on the card and some 100 KB of commit. With the cache
+/// on they are released, and all are made.
+const REPRESENTATIVES_KEPT_MAX: usize = 2048;
+
+/// Representatives marked at the start, and those made.
+static REPRESENTATIVES_MARKED: AtomicU64 = AtomicU64::new(0);
+static REPRESENTATIVES_MADE: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a pipeline nothing has asked for (`blob_only`) is passed over
+/// when its blob is on disk: not one that is made for the driver's cache.
+fn passes_over_blob(blob_only: bool, made_for_driver_cache: bool) -> bool {
+    blob_only && !made_for_driver_cache
+}
+
+/// One pipeline for each mesh shader no `kept` one has, the newest creations
+/// first (the world's, past the menu's), at most `max`. `mesh_of` names a
+/// pipeline's mesh shader, if it has one.
+fn mesh_representatives<'a>(kept: &[bool], mesh_of: impl Fn(usize) -> Option<&'a str>, max: usize) -> Vec<usize> {
+    let mut covered: HashSet<&str> = (0..kept.len()).filter(|&i| kept[i]).filter_map(&mesh_of).collect();
+    (0..kept.len())
+        .rev()
+        .filter(|&i| !kept[i] && mesh_of(i).is_some_and(|mesh| covered.insert(mesh)))
+        .take(max)
+        .collect()
+}
+
+/// Marks one listed pipeline for each mesh shader that no pipeline kept
+/// since an earlier run has ([`Pending::mesh_representative`]).
+///
+/// NVIDIA's blob does not carry the compiled mesh stage: a load from it
+/// compiles that shader again unless a live pipeline or the driver's own
+/// disk cache has it. On an RTX 3060 (610.88) 16 pipelines of one mesh
+/// shader took 129 ms each from their blobs; 3 ms each after the first with
+/// one kept alive, and 3.6 ms with the driver's cache on after another
+/// process had made one and released it. In one run 1,044 such loads fell on
+/// draws in play (143 ms on average, 3.9 s the longest, a frame of 8.3 s).
+///
+/// NVIDIA on Windows only: elsewhere this was not seen.
+fn mark_mesh_representatives(listed: &[Arc<Pending>]) -> u64 {
+    // Preload never keeps drawn pipelines alive, but it can populate the
+    // NVIDIA driver cache. Without this the first play still compiles mesh
+    // shaders after a successful "prepare shaders" in the launcher.
+    let warm_driver = DRIVER_CACHE_ON.load(Ordering::Relaxed)
+        && preload_asked(std::env::var("COGNAC_PRELOAD").ok().as_deref());
+    if (!keep_drawn_pipelines_enabled() && !warm_driver) || crate::host::on_wine() || !larp_shader::emit::host_nvidia() {
+        return 0;
+    }
+    let kept: Vec<bool> = listed
+        .iter()
+        .map(|p| !p.computes() && (p.sibling.load(Ordering::Relaxed) || keep_drawn_pipeline(p.key())))
+        .collect();
+    let mesh_of = |i: usize| listed[i].shaders.iter().find(|s| s.stage == "mesh").map(|s| s.hash.as_str());
+    let max = if DRIVER_CACHE_ON.load(Ordering::Relaxed) { usize::MAX } else { REPRESENTATIVES_KEPT_MAX };
+    let marked = mesh_representatives(&kept, mesh_of, max);
+    for &i in &marked {
+        listed[i].mesh_representative.store(true, Ordering::Relaxed);
+    }
+    REPRESENTATIVES_MARKED.store(marked.len() as u64, Ordering::Relaxed);
+    marked.len() as u64
+}
+
 /// Whether `COGNAC_KEEP_WORLD_LOAD` keeps the pipelines made for the world's
 /// load: opt-in, only when it is `1`.
 fn parse_keep_world_load(value: Option<&str>) -> bool {
@@ -2071,8 +2168,12 @@ fn listed() {
             p
         }));
         let siblings = mark_drawn_siblings(&listed);
+        let representatives = mark_mesh_representatives(&listed);
         for p in &listed {
-            queue(p);
+            // The menu can have already skipped this blob before listed()
+            // finished identifying representatives. Force this pass once,
+            // never requeue the representative on subsequent title creates.
+            queue_for_warmup(p, p.mesh_representative.load(Ordering::Relaxed));
             queued += 1;
             // `COGNAC_QUAD_PREWARM=1`: also every pipeline that can take the
             // quad sample mask (the title's dithered fade-in), not only those
@@ -2112,6 +2213,8 @@ fn listed() {
             queued,
             quad_mask_variants = variants,
             drawn_neighbours_kept = siblings,
+            mesh_representatives = representatives,
+            driver_cache = DRIVER_CACHE_ON.load(Ordering::Relaxed),
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
@@ -2221,6 +2324,12 @@ pub fn wait_until_all_made() {
         marked = SIBLINGS_MARKED.load(Ordering::Relaxed),
         kept = SIBLINGS_KEPT.load(Ordering::Relaxed),
         "pipelines: drawn pipelines' creation-order neighbours with a new mesh-pipeline shader kept (COGNAC_KEEP_DRAWN_SIBLINGS=0: off)"
+    );
+    tracing::info!(
+        marked = REPRESENTATIVES_MARKED.load(Ordering::Relaxed),
+        made = REPRESENTATIVES_MADE.load(Ordering::Relaxed),
+        driver_cache = DRIVER_CACHE_ON.load(Ordering::Relaxed),
+        "pipelines: one made for each mesh shader no kept pipeline has (released with the driver's shader cache on, kept with it off)"
     );
 }
 
@@ -2459,12 +2568,15 @@ const IN_PLAY_SETTLE: Duration = Duration::from_secs(60);
 /// The first wait in play for a pipeline still being made. A draw that
 /// goes without its pipeline may lose work the title keeps for later frames
 /// (a cache it fills once, [`waits_for_all`]; the terrain's virtual texture
-/// pages), so this is over what a healthy host driver takes: 5 ms on
-/// average from a blob in a 57-minute run (343 of them), 451 ms the longest
-/// with the driver's own shader cache cold (a run under another
-/// executable's name), against 8,270 ms for the one stall that froze a
-/// run. Only a stall like that costs a draw.
-const IN_PLAY_FIRST: Duration = Duration::from_millis(500);
+/// pages), so this is well over what a warm host driver takes: 5 ms on
+/// average from a blob in a 57-minute run (343 of them), 40 ms the longest
+/// healthy one of the city run of 22 December 2026. That run also stood
+/// 944 and 841 ms in two frames after each other, for one mesh pipeline
+/// each (885 and 806 ms in the driver): with 500 ms here both would still
+/// have been freezes of half a second. A cold driver cache (451 ms the
+/// longest seen) now costs draws for some frames too, which is why the cap
+/// stays something to ask for.
+const IN_PLAY_FIRST: Duration = Duration::from_millis(120);
 
 /// The wait of a draw after its pipeline's first capped one: none, the draw
 /// goes without it while a worker makes it. A wait here would be paid by
@@ -2474,7 +2586,7 @@ const IN_PLAY_NEXT: Duration = Duration::ZERO;
 /// What all such waits of one frame may take together: a stall that holds
 /// several pipelines at once (three in the one seen) costs a frame of this
 /// for each, not one of [`IN_PLAY_FIRST`] for each in the same frame.
-const IN_PLAY_FRAME: Duration = Duration::from_millis(600);
+const IN_PLAY_FRAME: Duration = Duration::from_millis(160);
 
 /// Frames a pipeline's draws may go without it before the full wait comes
 /// back (about 30 s at 20 frames a second): a draw is never lost forever.
@@ -4533,10 +4645,12 @@ mod tests {
         // Capped draws do not wait: a wait there is paid by every draw of
         // the pipeline in every frame of a stall.
         assert!(IN_PLAY_NEXT.is_zero());
-        // A healthy driver's longest make seen (451 ms, cold shader cache)
-        // keeps its draw; the first wait fits one frame's budget.
-        assert!(IN_PLAY_FIRST > Duration::from_millis(451));
+        // A warm driver's longest make seen in play (40 ms) keeps its draw
+        // with room to spare; the first wait fits one frame's budget, and
+        // a frame's budget is no freeze by itself.
+        assert!(IN_PLAY_FIRST >= Duration::from_millis(80));
         assert!(IN_PLAY_FIRST <= IN_PLAY_FRAME);
+        assert!(IN_PLAY_FRAME <= Duration::from_millis(200));
     }
 
     #[test]
@@ -4998,6 +5112,35 @@ mod tests {
         assert!(drawn_siblings(&[], |_| true, 4).is_empty());
         assert!(drawn_siblings(&[true, true], |_| true, 4).is_empty());
         assert!(drawn_siblings(&[false, false, false], |_| true, 4).is_empty());
+    }
+
+    /// Each mesh shader no kept pipeline has gets one representative, the
+    /// newest creation with it; pipelines without a mesh stage get none.
+    #[test]
+    fn mesh_representatives_cover_each_mesh_shader_once() {
+        let mesh = [Some("a"), Some("b"), None, Some("a"), Some("c"), Some("b"), Some("c")];
+        let kept = [true, false, false, false, false, false, false];
+        assert_eq!(mesh_representatives(&kept, |i| mesh[i], usize::MAX), vec![6, 5]);
+        assert_eq!(mesh_representatives(&kept, |i| mesh[i], 1), vec![6]);
+        assert_eq!(mesh_representatives(&[false; 7], |i| mesh[i], usize::MAX), vec![6, 5, 3]);
+        assert!(mesh_representatives(&[true; 7], |i| mesh[i], usize::MAX).is_empty());
+        assert!(mesh_representatives(&[], |_| None, usize::MAX).is_empty());
+    }
+
+    /// A representative is made although its blob is on disk, and is then
+    /// released: its first draw makes it again, from the driver's cache.
+    #[test]
+    fn a_representative_is_made_from_its_blob_and_released() {
+        assert!(passes_over_blob(true, false));
+        assert!(!passes_over_blob(true, true));
+        assert!(!passes_over_blob(false, false));
+        let p = Pending::new(Vec::new(), None);
+        p.mesh_representative.store(true, Ordering::Relaxed);
+        let warming = passes_over_blob(p.needs_blob_only(false), true);
+        assert!(!warming);
+        assert!(p.release_if_unasked(false));
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert!(p.warmed.load(Ordering::Relaxed));
     }
 
     /// A pipeline warmed from its blob and released is queued again when it

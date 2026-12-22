@@ -33,7 +33,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MODE, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
+    BACK, BUNDLE, CONFIRM, DOWN, FIRST_PERSON, LEFT, MODE, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
     input_with_state, is_open,
 };
 #[cfg(test)]
@@ -166,6 +166,37 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// When the player last changed an option of the restart list
+/// ([`When::Reset`]), and when such changes were last given to the title.
+/// Each hand-over has the title make its renderer's resources again, which
+/// takes seconds: a value picked by stepping through the others was a
+/// rebuild for each step, and rebuilds a few frames apart left the memory of
+/// the ones before on the card (8.1 to 10.4 GB in one session).
+static RESETS: Mutex<Resets> = Mutex::new(Resets { asked: None, given: None });
+
+struct Resets {
+    asked: Option<std::time::Instant>,
+    given: Option<std::time::Instant>,
+}
+
+/// How long the choice rests before it is given.
+const RESET_RESTS: std::time::Duration = std::time::Duration::from_millis(1200);
+/// The least time from one hand-over to the next.
+const RESET_APART: std::time::Duration = std::time::Duration::from_secs(6);
+
+impl Resets {
+    fn due(&self, now: std::time::Instant) -> bool {
+        let past = |at: Option<std::time::Instant>, wait| {
+            at.is_none_or(|at| now.saturating_duration_since(at) >= wait)
+        };
+        past(self.asked, RESET_RESTS) && past(self.given, RESET_APART)
+    }
+}
+
+fn resets() -> std::sync::MutexGuard<'static, Resets> {
+    RESETS.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// The title's settings manager update's condition was hooked: a change
 /// made while the title runs takes effect at once, and [`asking`] runs
 /// every frame (the LOD scale's hold rides on it).
@@ -200,6 +231,26 @@ pub(super) fn menu_open() -> bool {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        // Optional local overlays can yield to F10, including when opened with a pad.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateEventW(attributes: *const u8, manual: i32, initial: i32, name: *const u16) -> isize;
+            fn SetEvent(handle: isize) -> i32;
+            fn ResetEvent(handle: isize) -> i32;
+        }
+        static OPEN_EVENT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+        let event = *OPEN_EVENT.get_or_init(|| {
+            let name: Vec<u16> = format!(r"Local\Cognac.Settings.{}", std::process::id()).encode_utf16().chain([0]).collect();
+            // SAFETY: The NUL-terminated event name is copied. One process-lifetime handle.
+            unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) }
+        });
+        if event != 0 {
+            // SAFETY: OPEN_EVENT owns this handle until process exit.
+            unsafe { if open { SetEvent(event); } else { ResetEvent(event); } }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -317,7 +368,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::NeuralRendering | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // Also the switch's old numbers, which the documented variable
         // takes: 0 off, 1 on.
         Target::AntiLag2 => match text.trim() {
@@ -427,7 +478,7 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::NeuralRendering | Target::Fov(_) => names(),
         Target::AntiLag2 => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -462,6 +513,11 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::AntiLag2 => larp_gpu::antilag::set(value == Some(1.0)),
+        Target::NeuralRendering => larp_gpu::nr::ask(match value {
+            Some(0.0) => larp_gpu::nr::Mode::Off,
+            Some(2.0) => larp_gpu::nr::Mode::Auto,
+            _ => larp_gpu::nr::Mode::On,
+        }),
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
@@ -536,6 +592,7 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => larp_gpu::reflex::status(),
         Target::AntiLag2 => larp_gpu::antilag::status(),
+        Target::NeuralRendering => larp_gpu::nr::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
@@ -1124,6 +1181,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             Target::UpscalerScale
             | Target::Reflex
             | Target::AntiLag2
+            | Target::NeuralRendering
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -1183,6 +1241,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             Target::UpscalerScale
             | Target::Reflex
             | Target::AntiLag2
+            | Target::NeuralRendering
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -1407,7 +1466,17 @@ unsafe fn hand_over(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let now = std::time::Instant::now();
+    let due = resets().due(now);
+    let mut waits = false;
     for o in &mut s.opts {
+        if o.queued.is_some() && o.def.when == When::Reset {
+            if !due {
+                waits = true;
+                continue;
+            }
+            resets().given = Some(now);
+        }
         let Some(pick) = o.queued.take() else {
             continue;
         };
@@ -1427,7 +1496,7 @@ unsafe fn hand_over(manager: usize) {
             given.push(format!("{}={}", o.def.key, o.number(v)));
         }
     }
-    QUEUED.store(false, Ordering::Release);
+    QUEUED.store(waits, Ordering::Release);
     drop(guard);
     if given.is_empty() {
         return;
@@ -1792,6 +1861,22 @@ mod tests {
         for (i, c) in taa.choices.iter().enumerate() {
             assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
         }
+    }
+
+    #[test]
+    fn changes_that_rebuild_the_renderer_rest_and_keep_apart() {
+        use super::{RESET_APART, RESET_RESTS, Resets};
+        let start = std::time::Instant::now();
+        let mut r = Resets { asked: None, given: None };
+        assert!(r.due(start));
+        r.asked = Some(start);
+        assert!(!r.due(start + RESET_RESTS / 2));
+        assert!(r.due(start + RESET_RESTS));
+        // Given; the next, asked right after, waits for the rebuild to end.
+        r.given = Some(start + RESET_RESTS);
+        r.asked = Some(start + RESET_RESTS);
+        assert!(!r.due(start + RESET_RESTS * 2));
+        assert!(r.due(start + RESET_RESTS + RESET_APART));
     }
 
     #[test]

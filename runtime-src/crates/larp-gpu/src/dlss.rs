@@ -48,6 +48,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use windows::core::Interface;
@@ -262,6 +263,25 @@ fn taken() -> u64 {
     }
 }
 
+/// Whether `asked` has been asked for long enough to be the player's choice
+/// and not a step on the way to it: each frame reset makes the renderer's
+/// resources again and stops the title for seconds.
+fn settled(asked: u64) -> bool {
+    static SINCE: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+    let now = Instant::now();
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    match *since {
+        Some((what, at)) if what == asked => now.saturating_duration_since(at) >= SETTLES,
+        _ => {
+            *since = Some((asked, now));
+            false
+        }
+    }
+}
+
+/// [`settled`]'s time.
+const SETTLES: Duration = Duration::from_millis(1200);
+
 /// The title's render thread begins a frame: while what is asked is not
 /// what the title was answered with, its request for the frame reset is
 /// raised, here and on this thread so that the frame's end finds it at its
@@ -270,7 +290,7 @@ fn taken() -> u64 {
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
-    if request != 0 && taken != NOT_TAKEN && taken != asked_for() {
+    if request != 0 && taken != NOT_TAKEN && taken != asked_for() && settled(asked_for()) {
         // SAFETY: the title's global in its mapped image, a byte its own
         // code sets to 1 (`frame_reset_request`) and reads on its update
         // and render threads.
@@ -1191,6 +1211,25 @@ static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The last dispatch's render and output size.
 static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
+/// The title's upscaler dispatches this layer's upscaler took, since the start.
+static ANSWERED: AtomicU64 = AtomicU64::new(0);
+
+/// For the performance monitor: [`ANSWERED`], and those that failed since
+/// the last report.
+pub(crate) fn overlay_dispatches() -> (u64, u64) {
+    (ANSWERED.load(Relaxed), FAILED.load(Relaxed))
+}
+
+/// The DLSS preset asked of NGX, by its letter.
+pub(crate) fn overlay_preset() -> String {
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let id = crate::host::host_if_initialized().and_then(crate::host::Host::nvidia_device_id);
+        preset_name(preset(id))
+    })
+    .clone()
+}
+
 /// Actual dimensions of the most recent active upscaler dispatch.
 pub(crate) fn overlay_sizes() -> Option<[u32; 4]> {
     let sizes = SIZES.each_ref().map(|n| n.load(Relaxed));
@@ -1769,6 +1808,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     for (i, v) in render.iter().chain(&upscale).enumerate() {
         SIZES[i].store(*v, Relaxed);
     }
+    ANSWERED.fetch_add(1, Relaxed);
     {
         let mut j = JITTER.lock().unwrap_or_else(|e| e.into_inner());
         let j = j.get_or_insert([f32::MAX, f32::MIN, f32::MAX, f32::MIN]);
@@ -1939,12 +1979,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
-            if crate::nr::on() {
-                crate::nr::record(list, state, ngx, &crate::nr::Frame {
-                    output: out, depth, vectors, render, upscale, vectors_scale: scale,
-                    jitter, reset, depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
-                });
-            }
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(

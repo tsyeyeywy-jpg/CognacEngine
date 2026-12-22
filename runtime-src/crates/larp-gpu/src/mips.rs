@@ -1754,7 +1754,8 @@ impl Store {
         }
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         let mut free = heaps.saturating_sub(taken) + going;
-        while free < asked {
+        let floor = kept_floor(f.used, f.system);
+        while free < asked && self.kept_bytes > floor {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
         }
@@ -1804,6 +1805,20 @@ fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
     }
 }
 
+/// What stays kept while the use is past the target the launch asked for
+/// (`--card-budget`) and the card itself has room: [`KEPT_FLOOR`] while the
+/// use leaves an eighth of the system's budget, else nothing. The launch's
+/// budget is a wish and what is past it is not the kept textures' doing: a
+/// chase on a 12 GB card held to 8 GB stood at 8.5 of them for two minutes,
+/// with nothing kept, and read, detiled and copied 100 to 300 MB of textures
+/// a second, much of it what it had just let go.
+fn kept_floor(used: u64, system: u64) -> u64 {
+    if used.saturating_add(system / 8) <= system { KEPT_FLOOR } else { 0 }
+}
+
+/// The most [`kept_floor`] keeps past the target.
+const KEPT_FLOOR: u64 = 384 << 20;
+
 /// The card memory target from which [`kept_limit`] keeps a fifth of it.
 const LARGE_TARGET: u64 = 9 << 30;
 
@@ -1842,6 +1857,14 @@ mod kept_cap_tests {
         assert_eq!(kept_limit(Some(10636 << 20), Some(1536 << 20)), 1536 << 20);
         assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
         assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn a_launch_budget_on_a_larger_card_leaves_a_floor_and_a_full_card_none() {
+        // 8.5 GB in use of an 8 GB wish on a card with 10.4 GB for the process.
+        assert_eq!(super::kept_floor(8511 << 20, 10453 << 20), 384 << 20);
+        assert_eq!(super::kept_floor(9300 << 20, 10453 << 20), 0);
+        assert_eq!(super::kept_floor(7600 << 20, 7680 << 20), 0);
     }
 
     #[test]

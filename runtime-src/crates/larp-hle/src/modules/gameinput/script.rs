@@ -24,6 +24,9 @@
 //!                                 title's frame reset or at the next
 //!                                 start, as the option says), for
 //!                                 measuring what an option costs in one run
+//!         monitor <key> <value>   the performance monitor (F9): a key of its
+//!                                 settings file, `show 1|0`, `preset <name>`
+//!                                 or `act <name>` (`act reset_statistics`)
 //! ```
 //!
 //! Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
@@ -81,6 +84,20 @@ enum What {
     /// A settings.ini option (its index in the catalog) and its choice
     /// (`None` the title's own).
     Set(usize, Option<usize>),
+    /// The performance monitor: a field of its settings and its value, or
+    /// `act` and an action's name (`larp_gpu::overlay::monitor::command`).
+    Monitor([u8; 24], [u8; 24]),
+}
+
+/// A word of a script, kept in place (a step is copied about).
+fn word(text: &str) -> Result<[u8; 24], String> {
+    let mut out = [0; 24];
+    out.get_mut(..text.len()).ok_or("a word is too long")?.copy_from_slice(text.as_bytes());
+    Ok(out)
+}
+
+fn said(word: &[u8; 24]) -> &str {
+    std::str::from_utf8(word).unwrap_or("?").trim_end_matches('\0')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +126,7 @@ impl fmt::Display for What {
                 let (key, value) = crate::settings::script_setting_text(o, pick);
                 write!(f, "set {key} {value}")
             }
+            What::Monitor(ref key, ref value) => write!(f, "monitor {} {}", said(key), said(value)),
         }
     }
 }
@@ -174,7 +192,8 @@ fn what(words: &[&str]) -> Result<What, String> {
             let (o, pick) = crate::settings::script_setting(key, value)?;
             What::Set(o, pick)
         }
-        _ => return Err("not a step (press, down, up, stick, trigger, set)".into()),
+        ["monitor", key, value] => What::Monitor(word(key)?, word(value)?),
+        _ => return Err("not a step (press, down, up, stick, trigger, set, monitor)".into()),
     })
 }
 
@@ -217,6 +236,7 @@ mod parse_tests {
     #[test]
     fn a_set_step_names_an_option_and_its_value() {
         let steps = parse("2s set motion_blur off\n3s set motion_blur default\n").expect("read");
+        assert_eq!(super::what(&["monitor", "mode", "mini"]).unwrap().to_string(), "monitor mode mini");
         let What::Set(o, Some(off)) = steps[0].what else { panic!("{:?}", steps[0].what) };
         assert_eq!(crate::settings::script_setting_text(o, Some(off)), ("motion_blur", "off"));
         assert_eq!(steps[1].what, What::Set(o, None));
@@ -308,7 +328,7 @@ struct Scripted {
 
 /// Whether `steps` (with a live file or not) play on pad slot 0.
 fn plays_pad(steps: &[Step], live: bool) -> bool {
-    live || steps.iter().any(|s| !matches!(s.what, What::Set(..)))
+    live || steps.iter().any(|s| !matches!(s.what, What::Set(..) | What::Monitor(..)))
 }
 
 impl Scripted {
@@ -391,6 +411,13 @@ impl Scripted {
                 }
                 What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
                 What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
+                What::Monitor(ref key, ref value) => {
+                    if larp_gpu::overlay::monitor::command(said(key), said(value)) {
+                        tracing::info!("input script: frame {frame}, {:.1} s: {}", elapsed.as_secs_f64(), step.what);
+                    } else {
+                        tracing::warn!("input script: nothing of the monitor's: {}", step.what);
+                    }
+                }
                 What::Set(..) => {}
             }
         }

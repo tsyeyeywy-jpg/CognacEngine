@@ -1,6 +1,10 @@
-//! F9 input, the compact-overlay compatibility mode, and frame meter hooks.
+//! F9 and the frame meter's hooks: they go to the performance monitor
+//! ([`super::monitor`]) or, where its settings ask for it, to the panel of
+//! 1.4.0.9 (`cognac`, and `painted` for its small form).
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use super::monitor::{self, config::Mode};
 
 /// The panel's size: off, small or medium.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,55 +46,38 @@ fn toggles() -> u32 {
 
 /// The panel's size now.
 pub fn size() -> Size {
-    Size::of(toggles())
-}
-
-/// Whether F9 is held, as last seen.
-static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// F9 seen held or not (by the title's input or by [`poll_key`]): a press shows the next size.
-pub fn key(held: bool) {
-    if HELD.swap(held, Ordering::AcqRel) != held && held {
-        toggle();
+    if monitor::classic() {
+        return Size::of(toggles());
+    }
+    match (monitor::on(), monitor::config::get().mode) {
+        (false, _) => Size::Off,
+        (true, Mode::Mini | Mode::Fps) => Size::Small,
+        (true, _) => Size::Medium,
     }
 }
 
-/// F9 read while the game's window has the focus, at most every [`POLL_EVERY_MS`]: the title does not
-/// poll its input at every moment (at the start, while it loads), and a press then was lost. (A
-/// press is held for longer than that, and the queries are system calls: not made at each present.)
-fn poll_key() {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
-    let last = LAST.load(Ordering::Relaxed);
-    if last != 0 && now - last < POLL_EVERY_MS {
-        return;
-    }
-    LAST.store(now, Ordering::Relaxed);
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    let mut pid = 0u32;
-    // SAFETY: plain queries of the foreground window and the key's state.
-    let ours = unsafe {
-        let window = GetForegroundWindow();
-        !window.is_invalid() && GetWindowThreadProcessId(window, Some(&mut pid)) != 0 && pid == std::process::id()
-    };
-    if ours {
-        // SAFETY: as above.
-        key(unsafe { GetAsyncKeyState(0x78) } as u16 & 0x8000 != 0);
-    }
+/// The panel's keys are looked at (by the title's input, and by each of its frames).
+pub fn keys() {
+    monitor::keys();
 }
-
-/// The time between two readings of F9 by [`poll_key`].
-const POLL_EVERY_MS: u64 = 50;
 
 /// F9 opens the full panel or closes the currently visible panel.
-pub fn toggle() {
-    set_size(if size() == Size::Off { Size::Medium } else { Size::Off });
+pub(super) fn toggle() {
+    set_classic(if size() == Size::Off { Size::Medium } else { Size::Off });
 }
 
-/// Existing settings can still select their compact panel.
-pub fn set_size(size: Size) {
+/// The settings menu's choice.
+pub fn set_size(to: Size) {
+    if monitor::classic() {
+        return set_classic(to);
+    }
+    if to != Size::Off && size() != to {
+        monitor::set_mode(if to == Size::Small { Mode::Mini } else { Mode::Full });
+    }
+    monitor::set_on(to != Size::Off);
+}
+
+fn set_classic(size: Size) {
     static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _change = CHANGE.lock().unwrap_or_else(|e| e.into_inner());
     let old = toggles();
@@ -130,6 +117,10 @@ pub(super) fn generation() -> (u32, &'static str, bool, bool) {
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
+pub(super) fn presents() -> u64 {
+    PRESENTS.load(Ordering::Relaxed)
+}
+
 /// A swap chain present was made.
 pub(crate) fn presented() {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
@@ -137,14 +128,25 @@ pub(crate) fn presented() {
 
 /// The frame meter's latest second: busy share, mean interval, and CPU submission preparation.
 pub(crate) fn second(busy: Option<f64>, mean_ms: f64, prep_ms: f64) {
-    if size() == Size::Medium {
+    monitor::second(busy);
+    if size() != Size::Off {
         super::cognac::second(busy, mean_ms, prep_ms);
     }
 }
 
 pub(crate) fn frame(interval: Option<u32>) {
-    poll_key();
-    match size() {
+    keys();
+    if !monitor::classic() {
+        if Size::of(toggles()) != Size::Off {
+            // The panel of before was left by its settings: its picture goes.
+            set_classic(Size::Off);
+        }
+        let timing = super::cognac::timing_start(monitor::on());
+        monitor::frame(interval);
+        super::cognac::timing_end(timing);
+        return;
+    }
+    match Size::of(toggles()) {
         Size::Off => {}
         Size::Small => super::painted::frame(PRESENTS.load(Ordering::Relaxed)),
         Size::Medium => {

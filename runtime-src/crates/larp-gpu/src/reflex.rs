@@ -114,7 +114,135 @@ enum Kind {
     PresentEnd = 5,
 }
 
+/// `NvAPI_D3D_GetLatency`: the driver's times of the last 64 frames whose
+/// markers it was given.
+const GET_LATENCY: u32 = 0x1A58_7F9C;
+
+/// A frame of `NV_LATENCY_RESULT_PARAMS_V1`: times in microseconds.
+#[repr(C)]
+struct FrameReport {
+    frame: u64,
+    input_sample: u64,
+    simulation_start: u64,
+    simulation_end: u64,
+    submit_start: u64,
+    submit_end: u64,
+    present_start: u64,
+    present_end: u64,
+    driver_start: u64,
+    driver_end: u64,
+    queue_start: u64,
+    queue_end: u64,
+    card_start: u64,
+    card_end: u64,
+    /// The time the card worked on the frame, without its idle time.
+    card_active_us: u32,
+    card_frame_us: u32,
+    reserved: [u8; 120],
+}
+
+/// `NV_LATENCY_RESULT_PARAMS_V1`.
+#[repr(C)]
+struct Latency {
+    version: u32,
+    frames: [FrameReport; 64],
+    reserved: [u8; 32],
+}
+
+const _: () = assert!(size_of::<FrameReport>() == 240 && size_of::<Latency>() == 15400);
+
+type GetLatency = unsafe extern "C" fn(*mut c_void, *mut Latency) -> i32;
+
+/// What the driver says of the latest frames, in milliseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Measured {
+    /// The card working on a frame.
+    pub(crate) card: f32,
+    /// From the game tick's start to the card done with its frame.
+    pub(crate) tick_to_done: f32,
+    /// A finished submission waiting for the card to begin it.
+    pub(crate) queued: f32,
+}
+
+/// The mean of the newest frames the card is done with; `None` without the
+/// driver's low latency mode, or where it has no such frames.
+pub(crate) fn measured() -> Option<Measured> {
+    static ROOM: Mutex<Option<Box<Latency>>> = Mutex::new(None);
+    if !ACTIVE.load(Relaxed) {
+        return None;
+    }
+    let api = API.get()?.as_ref().ok()?;
+    let get = api.latency.filter(|_| !api.streamline)?;
+    let mut room = ROOM.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: zeroes are a valid state of these plain numbers.
+    let room = room.get_or_insert_with(|| unsafe { Box::new_zeroed().assume_init() });
+    room.version = version::<Latency>();
+    // SAFETY: the host device and a structure of the version it names.
+    if unsafe { get(api.device as *mut c_void, &mut **room) } != 0 {
+        return None;
+    }
+    mean_of(&room.frames)
+}
+
+fn mean_of(frames: &[FrameReport]) -> Option<Measured> {
+    let mut done: Vec<&FrameReport> = frames
+        .iter()
+        .filter(|f| {
+            f.frame != 0
+                && f.card_end > f.card_start
+                && f.simulation_start != 0
+                && f.card_end > f.simulation_start
+                && f.card_active_us > 0
+                && u64::from(f.card_active_us) <= f.card_end - f.card_start + 1000
+                && f.card_end - f.simulation_start < 5_000_000
+        })
+        .collect();
+    done.sort_unstable_by_key(|f| std::cmp::Reverse(f.frame));
+    done.truncate(8);
+    if done.len() < 3 {
+        return None;
+    }
+    let mean = |of: fn(&FrameReport) -> u64| done.iter().map(|f| of(f) as f32).sum::<f32>() / done.len() as f32 / 1000.0;
+    Some(Measured {
+        card: mean(|f| u64::from(f.card_active_us)),
+        tick_to_done: mean(|f| f.card_end - f.simulation_start),
+        queued: mean(|f| f.card_start.saturating_sub(f.submit_end)),
+    })
+}
+
+/// For the performance monitor: the mode asked for (0 off, 1 on, 2 with
+/// boost), whether the driver has it on, and why not where that is known.
+pub(crate) fn standing() -> (u8, bool, Option<String>) {
+    let why = API.get().and_then(|api| api.as_ref().err().cloned());
+    (wanted_now(), ACTIVE.load(Relaxed), why)
+}
+
+#[cfg(test)]
+mod measured_tests {
+    use super::*;
+
+    fn report(frame: u64, start: u64, card: (u64, u64), active: u32) -> FrameReport {
+        // SAFETY: plain numbers.
+        let mut f: FrameReport = unsafe { std::mem::zeroed() };
+        (f.frame, f.simulation_start, f.submit_end) = (frame, start, card.0 - 2_000);
+        (f.card_start, f.card_end, f.card_active_us) = (card.0, card.1, active);
+        f
+    }
+
+    #[test]
+    fn only_whole_frames_count_and_the_newest_first() {
+        let mut frames: Vec<_> = (1..=20u64).map(|n| report(n, n * 60_000, (n * 60_000 + 30_000, n * 60_000 + 90_000), 55_000)).collect();
+        frames[19].card_end = 0;
+        frames[0].card_active_us = 9_000;
+        let m = mean_of(&frames).unwrap();
+        assert!((m.card - 55.0).abs() < 0.01 && (m.tick_to_done - 90.0).abs() < 0.01 && (m.queued - 2.0).abs() < 0.01);
+        assert_eq!(mean_of(&frames[..2]), None);
+    }
+}
+
 struct Api {
+    /// [`GET_LATENCY`], where the driver has it.
+    latency: Option<GetLatency>,
     /// Through Streamline (`crate::slfg`, whose frame generation needs its
     /// Reflex): the NVAPI fields are not used.
     streamline: bool,
@@ -253,7 +381,7 @@ fn load() -> Result<Api, String> {
             -1
         }
         tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
-        return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
+        return Ok(Api { latency: None, streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
     }
     let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
     // SAFETY: a terminated name.
@@ -293,7 +421,9 @@ fn load() -> Result<Api, String> {
     if status != 0 {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
-    Ok(Api { streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
+    // SAFETY: as above; a driver without it returns null.
+    let latency = unsafe { find(GET_LATENCY, "NvAPI_D3D_GetLatency").ok().map(|f| std::mem::transmute::<*mut c_void, GetLatency>(f)) };
+    Ok(Api { latency, streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
 }
 
 /// The counter the frames' numbers come from (the first is 1).

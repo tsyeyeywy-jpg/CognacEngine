@@ -38,7 +38,7 @@ static GPU_MS: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static CPU_PREP: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Cause {
+pub(super) enum Cause {
     #[default]
     Unknown = 0,
     Pipeline = 1,
@@ -59,7 +59,7 @@ enum Cause {
 const FAULT_BURST: u64 = 8_192;
 
 impl Cause {
-    const ALL: [Self; 6] = [Self::Unknown, Self::Pipeline, Self::GpuWait, Self::Streaming, Self::CpuPrep, Self::Memory];
+    pub(super) const ALL: [Self; 6] = [Self::Unknown, Self::Pipeline, Self::GpuWait, Self::Streaming, Self::CpuPrep, Self::Memory];
 
     fn classify(us: u32, waits: [u64; 4]) -> Self {
         let mut ranked = [(0, 0u64); 4];
@@ -79,7 +79,7 @@ impl Cause {
 
     /// [`Cause::classify`], with a frame no measured wait explains named
     /// [`Cause::Memory`] when it took [`FAULT_BURST`] page faults or more.
-    fn classify_with_faults(us: u32, waits: [u64; 4], faults: u64) -> Self {
+    pub(super) fn classify_with_faults(us: u32, waits: [u64; 4], faults: u64) -> Self {
         match Self::classify(us, waits) {
             Self::Unknown if faults >= FAULT_BURST => Self::Memory,
             cause => cause,
@@ -101,7 +101,7 @@ thread_local! {
 }
 
 pub(super) fn visible() -> bool {
-    VISIBLE.load(Acquire) && super::perf::size() == super::perf::Size::Medium
+    VISIBLE.load(Acquire) && super::monitor::classic() && super::perf::size() == super::perf::Size::Medium
 }
 
 pub(super) fn changed(show: bool) {
@@ -161,9 +161,11 @@ pub(super) fn second(busy: Option<f64>, mean_ms: f64, prep_ms: f64) {
 }
 
 pub(super) fn streaming_waited(us: u64) {
-    if visible() {
-        STREAM_WAIT.fetch_add(us, Relaxed);
-    }
+    STREAM_WAIT.fetch_add(us, Relaxed);
+}
+
+pub(super) fn streaming_us() -> u64 {
+    STREAM_WAIT.load(Relaxed)
 }
 
 pub(super) fn frame(interval: Option<u32>) {

@@ -31,7 +31,14 @@ pub(super) struct Place {
     row: Vec<usize>,
     /// Per tab, the list's vertical offset in the 1920 × 1080 reference layout.
     scroll: Vec<f32>,
-    simple: bool,
+    advanced: bool,
+    footer: Option<usize>,
+    exit_confirm: Option<std::time::Instant>,
+    sample: Option<(std::time::Instant, u64)>,
+    performance: Option<(f32, i32)>,
+    baseline: Option<f32>,
+    bundle: Option<std::process::Child>,
+    starts: HashMap<usize, usize>,
     /// Asking whether to reset the tab's options to their defaults.
     ask_reset: bool,
     /// Choosing a value of the row from its list (Enter opened it): the
@@ -39,6 +46,146 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+}
+
+fn wide() -> bool {
+    std::env::var("COGNAC_MENU_LAYOUT").as_deref() == Ok("wide")
+}
+
+impl Place {
+    pub(super) fn leave(&mut self) {
+        self.footer = None;
+        self.ask_reset = false;
+        self.exit_confirm = None;
+        self.sample = None;
+        self.performance = None;
+        self.baseline = None;
+    }
+}
+
+pub(super) fn refresh_due(s: &mut State, now: std::time::Instant) -> bool {
+    let Some((since, frame)) = s.menu.look.sample else { return false };
+    let elapsed = now.saturating_duration_since(since).as_secs_f32();
+    if elapsed < 0.75 { return false; }
+    if menu::classic(s) || wide() {
+        s.menu.look.leave();
+        return false;
+    }
+    let current = larp_gpu::frame::current();
+    let place = &mut s.menu.look;
+    place.sample = Some((now, current));
+    let fps = current.saturating_sub(frame) as f32 / elapsed;
+    place.performance = (fps > 0.0).then(|| (fps, (fps - *place.baseline.get_or_insert(fps)).round() as i32));
+    if place.exit_confirm.is_some_and(|until| now > until) {
+        place.exit_confirm = None;
+        s.menu.note = None;
+    }
+    if let Some(child) = &mut place.bundle {
+        match child.try_wait() {
+            Ok(None) => (),
+            result => {
+                place.bundle = None;
+                s.menu.note = Some(if matches!(result, Ok(Some(code)) if code.success()) {
+                    "Bug bundle saved in the runtime logs folder. Review the ZIP before sharing."
+                } else { "Could not save the bug bundle." }.into());
+            }
+        }
+    }
+    true
+}
+
+fn start_live(key: &str) -> bool {
+    matches!(key, "display_mode" | "graphics_preset" | "ds_trigger_strength" | "ds_lightbar"
+        | "haptics_gain" | "sensitivity" | "invert_y" | "wheel_invert")
+        || key.starts_with("panel_")
+        || key.starts_with("monitor_")
+        || (key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
+        || (key == "vehicle_auto_center" && crate::vehicle::auto_center_hook_active())
+}
+
+fn restart_count(s: &State) -> usize {
+    let console = !menu::console_fixed() && menu::series_s(s) != (crate::console::current() == crate::console::Console::SeriesS);
+    let heap = super::extra::asked().is_some_and(|v| Some(Some(v)) != super::extra::heap());
+    usize::from(console) + usize::from(heap) +
+        s.opts.iter().filter(|o| o.env.is_none() && o.wanted != o.running && matches!(o.when(s.live), When::Start(_))).count()
+        + s.menu.look.starts.iter().filter(|&(&i, &v)| super::extra::current(s, i) != v).count()
+}
+
+fn update_start(s: &mut State, i: usize, to: usize) {
+    if !start_live(super::extra::STARTS[i].key) {
+        let current = super::extra::current(s, i);
+        s.menu.look.starts.entry(i).or_insert(current);
+    }
+    super::extra::set(s, i, to);
+}
+
+fn bug_bundle(s: &mut State) {
+    use std::os::windows::process::CommandExt;
+    if s.menu.look.bundle.is_some() { return; }
+    let child = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe).arg("zip-logs").creation_flags(0x08000000).spawn()
+    });
+    s.menu.note = Some(match child {
+        Ok(child) => {
+            s.menu.look.bundle = Some(child);
+            "Saving a local ZIP of logs and settings…"
+        }
+        Err(_) => "Could not start the diagnostic tool.",
+    }.into());
+}
+
+fn request_close() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(window: *mut c_void, pid: *mut u32) -> u32;
+        fn PostMessageW(window: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+    }
+    // Only request a normal window close from this foreground process.
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        !window.is_null() && GetWindowThreadProcessId(window, &mut pid) != 0
+            && pid == std::process::id() && PostMessageW(window, 0x0010, 0, 0) != 0
+    }
+}
+
+fn footer_action(s: &mut State, act: u32, tab: usize, at: usize, len: usize) -> bool {
+    let armed = s.menu.look.exit_confirm.take();
+    if act & menu::BUNDLE != 0 {
+        bug_bundle(s);
+        return true;
+    }
+    let Some(button) = s.menu.look.footer else {
+        if act & DOWN != 0 && at + 1 == len {
+            s.menu.look.footer = Some(0);
+            return true;
+        }
+        return false;
+    };
+    if act & (NEXT_PAGE | PREV_PAGE | menu::MODE) != 0 {
+        s.menu.look.footer = None;
+        return false;
+    }
+    if act & (UP | DOWN | BACK) != 0 {
+        s.menu.look.footer = None;
+        if act & DOWN != 0 { s.menu.look.row[tab] = 0; }
+    } else if act & (LEFT | RIGHT) != 0 {
+        s.menu.look.footer = Some((button + if act & LEFT != 0 { 2 } else { 1 }) % 3);
+    } else if act & CONFIRM != 0 {
+        match button {
+            0 => s.menu.note = Some(super::share::export(s)),
+            1 => bug_bundle(s),
+            _ if armed.is_some_and(|until| std::time::Instant::now() <= until) => {
+                if !request_close() { s.menu.note = Some("Focus the game window and try again.".into()); }
+            }
+            _ => {
+                s.menu.look.exit_confirm = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+                s.menu.note = Some("Unsaved progress may be lost. Select Exit Game again to confirm.".into());
+            }
+        }
+    }
+    true
 }
 
 /// A row of a tab: an option (an index into the state's) or the menu's style.
@@ -109,9 +256,62 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.indicators", &["+advisor"]),
             (
                 "look.section.panels",
-                &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
+                &[
+                    "+monitor_enabled",
+                    "+monitor_mode",
+                    "+monitor_preset",
+                    "+monitor_position",
+                    "+monitor_ui_scale",
+                    "+monitor_background_opacity",
+                    "+monitor_accent_color",
+                    "+monitor_graph_seconds",
+                    "+monitor_animations",
+                    "+monitor_target_fps",
+                    "+monitor_font_size",
+                    "+monitor_animation_speed",
+                    "+monitor_vram_bar",
+                    "+monitor_warnings",
+                    "+monitor_hide_in_cutscenes",
+                    "+monitor_hide_in_menu",
+                    "+monitor_hide_while_firing",
+                    "+monitor_lock_position",
+                    "+monitor_act",
+                    "+perf_overlay",
+                ],
             ),
-            ("look.section.panel_small", &["+panel_small_detail"]),
+            (
+                "look.section.monitor_shows",
+                &[
+                    "+monitor_show_fps",
+                    "+monitor_show_low_1",
+                    "+monitor_show_low_01",
+                    "+monitor_show_frame_time",
+                    "+monitor_show_cpu",
+                    "+monitor_show_gpu",
+                    "+monitor_show_graph",
+                    "+monitor_show_percentiles",
+                    "+monitor_show_graphics",
+                    "+monitor_show_temperatures",
+                    "+monitor_show_display",
+                    "+monitor_show_vram",
+                    "+monitor_show_ram",
+                    "+monitor_show_version",
+                    "+monitor_show_stutters",
+                    "+monitor_show_analysis",
+                ],
+            ),
+            (
+                "look.section.panel_small",
+                &[
+                    "+monitor_style",
+                    "+panel_shown",
+                    "+panel_corner",
+                    "+panel_scale",
+                    "+panel_opacity",
+                    "+panel_color",
+                    "+panel_small_detail",
+                ],
+            ),
         ],
     ),
     (
@@ -122,7 +322,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.upscaling",
         &[
             ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
+            ("look.section.detail", &["taa", "neural_rendering", "texture_detail", "+graphics_preset"]),
         ],
     ),
     (
@@ -227,8 +427,39 @@ fn tabs(s: &State) -> Vec<Tab> {
             untested[untested_tab(opt.def.key)].push(Item::Opt(o));
         }
     }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested).filter(|_| !s.menu.look.simple) {
-        tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
+    if wide() {
+        for (name, items) in UNTESTED_TABS.iter().zip(untested) {
+            tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
+        }
+    } else {
+        // Keep the same six destinations when toggling Simple/Advanced.
+        let frames = tabs.remove(5);
+        let mut graphics = tabs.remove(4);
+        let detail = graphics.sections.pop().unwrap();
+        graphics.sections[0].items.sort_by_key(|item| match *item {
+            Item::Opt(i) => match s.opts[i].def.key {
+                "upscaler" => 0, "upscaler_mode" => 1, "upscaler_sharpening" => 2, _ => 3,
+            },
+            _ => 4,
+        });
+        graphics.sections.extend(frames.sections);
+        if !s.menu.look.advanced {
+            graphics.sections[0].items.retain(|item| match *item {
+                Item::Opt(i) => !unused(s, &s.opts[i]),
+                _ => true,
+            });
+        }
+        graphics.sections.push(detail);
+        let system = tabs[0].sections.iter().position(|t| t.title == "look.section.menu").unwrap();
+        let system = tabs[0].sections.remove(system);
+        if s.menu.look.advanced {
+            tabs[3].sections.extend(untested.into_iter().map(|items| Section { title: "look.section.untested", items }));
+        }
+        tabs.insert(0, graphics);
+        tabs.push(Tab { name: "System", sections: vec![system] });
+        for (tab, name) in tabs.iter_mut().zip(["Graphics", "Display", "Controls", "Overlay", "Labs", "System"]) {
+            tab.name = name;
+        }
     }
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
@@ -288,7 +519,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::Start(i) => {
             if super::extra::current(s, i) != to {
-                super::extra::set(s, i, to);
+                update_start(s, i, to);
             }
         }
         Item::See => menu::set_see(s, menu::SEES[to]),
@@ -304,6 +535,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
+    if wide() { handle(s, act); } else { larp_core::i18n::with_english_ui(|| handle(s, act)); }
+}
+
+fn handle(s: &mut State, act: u32) {
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -347,10 +582,15 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
-    if act & menu::MODE != 0 && std::env::var("COGNAC_MENU_LAYOUT").as_deref() != Ok("wide") {
-        s.menu.look.simple = !s.menu.look.simple;
-        if s.menu.look.simple && tab >= LAYOUT.len() {
-            s.menu.look.tab = 0;
+    if !wide() && footer_action(s, act, tab, at, list.len()) {
+        return;
+    }
+    if act & menu::MODE != 0 && !wide() {
+        s.menu.look.advanced = !s.menu.look.advanced;
+        s.menu.look.row[4] = 0;
+        let old = s.menu.look.row[0];
+        if let Some(item) = rows(&tabs[0]).get(old) {
+            s.menu.look.row[0] = rows(&self::tabs(s)[0]).iter().position(|x| x==item).unwrap_or(0);
         }
     } else if act & UP != 0 {
         s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
@@ -435,7 +675,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                super::extra::set(s, i, to);
+                update_start(s, i, to);
             }
             Some(Item::See) => {
                 let now = menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(2);
@@ -535,6 +775,9 @@ impl ListLayout {
 struct View {
     simple: bool,
     timings: Vec<Option<When>>,
+    footer: Option<usize>,
+    performance: Option<(f32, i32)>,
+    restarts: usize,
     chinese: bool,
     title: String,
     tabs: Vec<String>,
@@ -603,6 +846,45 @@ fn console_name(series_s: bool) -> &'static str {
 }
 
 fn view(s: &mut State) -> View {
+    if wide() { make_view(s) } else { larp_core::i18n::with_english_ui(|| make_view(s)) }
+}
+
+fn sheet_name(key: &str, fallback: &str) -> String {
+    match key {
+        "upscaler_mode" => "Upscale Quality",
+        "upscaler_sharpening" => "Sharpening",
+        "scaling_mode" => "Render Scale",
+        "frame_generation" => "Frame Generation",
+        "frame_generator" => "Frame Generation Backend",
+        "motion_blur" => "Motion Blur",
+        "motion_blur_limit" => "Motion Blur Limit",
+        "motion_blur_scale" => "Motion Blur Scale",
+        "texture_detail" => "Texture Detail",
+        _ => fallback,
+    }.to_owned()
+}
+
+fn sheet_value(key: &str, value: &str) -> String {
+    let text = value.split(" · ").next().unwrap_or(value);
+    if matches!(key, "upscaler" | "frame_generator") && text.starts_with("default") {
+        return "Auto".into();
+    }
+    let val = text.strip_prefix("default (").and_then(|s| s.strip_suffix(')')).unwrap_or(text);
+    match val.to_ascii_lowercase().as_str() {
+        "dlss" => "DLSS".into(),
+        "fsr" => "FSR".into(),
+        "mvfg" => "MVFG".into(),
+        "boost" if key=="reflex" => "On + Boost".into(),
+        "title" => "Game Default".into(),
+        "larp (own pacing)" => "Native".into(),
+        _ => {
+            let mut chars=val.chars();
+            chars.next().map(|ch| ch.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+fn make_view(s: &mut State) -> View {
     let chinese = larp_core::i18n::language().starts_with("zh");
     let tabs = tabs(s);
     let tab = s.menu.look.tab.min(tabs.len() - 1);
@@ -626,6 +908,8 @@ fn view(s: &mut State) -> View {
             timings.push(match *item {
                 Item::Opt(o) if s.opts[o].env.is_none() => Some(s.opts[o].when(s.live)),
                 Item::Console => Some(When::Start("console")),
+                Item::Start(i) if !super::extra::fixed(i) => Some(if start_live(super::extra::STARTS[i].key) { When::Now } else { When::Start("launch") }),
+                Item::Text | Item::KeyboardDriving | Item::See | Item::Style => Some(When::Now),
                 _ => None,
             });
             lines.push(match *item {
@@ -715,7 +999,7 @@ fn view(s: &mut State) -> View {
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
-                        pending: false,
+                        pending: s.menu.look.starts.get(&i).is_some_and(|&v| at != v),
                     }
                 }
                 Item::See => Line::Row {
@@ -772,7 +1056,7 @@ fn view(s: &mut State) -> View {
             });
         }
     }
-    let (help_title, help_text, options, mut notes) = match list.get(at) {
+    let (mut help_title, mut help_text, options, mut notes) = match list.get(at) {
         Some(Item::Style) => (
             t("look.menu_style.label").to_owned(),
             t("look.menu_style.about").to_owned(),
@@ -837,19 +1121,7 @@ fn view(s: &mut State) -> View {
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
-            let mut notes = if matches!(
-                o.key,
-                "display_mode"
-                    | "graphics_preset"
-                    | "ds_trigger_strength"
-                    | "ds_lightbar"
-                    | "haptics_gain"
-                    | "sensitivity"
-                    | "invert_y"
-                    | "wheel_invert"
-            ) || o.key.starts_with("panel_")
-                || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())
-                || (o.key == "vehicle_auto_center" && crate::vehicle::auto_center_hook_active())
+            let mut notes = if start_live(o.key)
             {
                 Vec::new()
             } else {
@@ -935,12 +1207,40 @@ fn view(s: &mut State) -> View {
         }
         None => (String::new(), String::new(), Vec::new(), Vec::new()),
     };
+    if !wide() {
+        for (item, line) in list.iter().zip(lines.iter_mut().filter(|l| matches!(l, Line::Row { .. }))) {
+            let Line::Row { label, value, .. } = line else { continue };
+            let key = match *item {
+                Item::Opt(i) => s.opts[i].def.key,
+                Item::Start(i) => super::extra::STARTS[i].key,
+                _ => continue,
+            };
+            *label = sheet_name(key, label);
+            *value = sheet_value(key, value);
+        }
+        if let Some(Line::Row {label, ..})=lines.get(picked) { help_title=label.clone(); }
+        if let Some(&Item::Opt(i)) = list.get(at) {
+            let opt = &s.opts[i];
+            help_text = if opt.env.is_some() {
+                "This value is set at launch. Change it in the launcher before starting the game.".into()
+            } else {
+                match opt.def.key {
+                    "upscaler" => "Choose DLSS, FSR or DittoSR to reconstruct the image. Choose Off to use the game’s own scaling.",
+                    "upscaler_mode" => "Higher quality renders more pixels. Native keeps the output resolution and applies anti-aliasing.",
+                    "frame_generator" => "Choose the backend for extra frames. Availability depends on your GPU and installed components.",
+                    "frame_generation" => "Generate frames between rendered frames. Available modes depend on the selected backend.",
+                    "reflex" => "Reduce input latency on NVIDIA GPUs. Boost also keeps GPU clocks high.",
+                    _ => &help_text,
+                }.to_owned()
+            };
+        }
+    }
     if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
-        None if pending_any => Some(t("look.pending_restart").to_owned()),
+        None if pending_any && wide() => Some(t("look.pending_restart").to_owned()),
         None => None,
     };
     s.menu.look.scroll.resize(tabs.len(), 0.0);
@@ -948,15 +1248,18 @@ fn view(s: &mut State) -> View {
     s.menu.look.scroll[tab] = layout.scroll;
     View {
         chinese,
-        simple: s.menu.look.simple,
+        simple: !s.menu.look.advanced,
+        footer: s.menu.look.footer,
+        performance: s.menu.look.performance,
+        restarts: if wide() { 0 } else { restart_count(s) },
         timings,
         title: t("look.title").to_owned(),
-        tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
+        tabs: tabs.iter().map(|t_| if wide() { upper(t(t_.name), chinese) } else { t_.name.to_owned() }).collect(),
         tab,
         lines,
         layout,
         picked,
-        help_title: upper(&help_title, chinese),
+        help_title: if wide() { upper(&help_title, chinese) } else { help_title },
         help_text,
         options,
         choosing: s.menu.look.choosing,
@@ -1059,9 +1362,14 @@ pub(super) fn show(s: &mut State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
+    let first = s.menu.look.sample.is_none();
+    if first && !wide() {
+        s.menu.look.sample = Some((std::time::Instant::now(), larp_gpu::frame::current()));
+    }
     let v = view(s);
     // A first painting here, small, tells whether GDI paints at all.
-    if paint(&v, 320, 180).is_none() {
+    if first && paint(&v, 320, 180).is_none() {
+        s.menu.look.leave();
         return false;
     }
     let wide = std::env::var("COGNAC_MENU_LAYOUT").as_deref() == Ok("wide");
@@ -1890,6 +2198,7 @@ mod tests {
             chinese: false,
             simple: false,
             timings: vec![],
+            footer: None, performance: None, restarts: 0,
             title: "LARP SETTINGS".into(),
             tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
             tab: 5,
@@ -1976,6 +2285,13 @@ mod tests {
             larp_core::i18n::set_language(Some("ru"));
         }
         let all = tabs(&state).len();
+        assert_eq!(all, 6);
+        let basic = rows(&tabs(&state)[4]).len();
+        assert_eq!(view(&mut state).tabs[0], "Graphics");
+        assert_eq!(view(&mut state).help_title, "Upscaler");
+        assert_eq!(sheet_value("upscaler", "default (DLSS where available)"), "Auto");
+        assert_eq!(sheet_value("reflex", "boost"), "On + Boost");
+        assert!(view(&mut state).simple);
         for (width, height) in [(600,360), (1280,720), (2560,1440), (3840,2160)] {
             let mut v = view(&mut state);
             v.text = 1.4;
@@ -1983,9 +2299,22 @@ mod tests {
             assert!(w<=width*2/5 && h<height && pixels.len()==(w*h) as usize);
         }
         act_on(&mut state, menu::MODE);
-        assert!(tabs(&state).len() < all);
+        assert!(rows(&tabs(&state)[4]).len() > basic);
         act_on(&mut state, menu::MODE);
         assert_eq!(tabs(&state).len(), all);
+        assert_eq!(rows(&tabs(&state)[4]).len(), basic);
+        let len = rows(&tabs(&state)[0]).len();
+        state.menu.look.row[0] = len - 1;
+        act_on(&mut state, DOWN);
+        assert_eq!(state.menu.look.footer, Some(0));
+        act_on(&mut state, LEFT);
+        assert_eq!(state.menu.look.footer, Some(2));
+        act_on(&mut state, CONFIRM);
+        assert!(state.menu.look.exit_confirm.is_some());
+        act_on(&mut state, UP);
+        assert_eq!(state.menu.look.footer, None);
+        assert!(state.menu.look.exit_confirm.is_none());
+        state.menu.look.row[0] = 0;
         for reset in [true,false] {
             for pick in [None,Some(1)] {
                 let mut v;
@@ -2002,9 +2331,22 @@ mod tests {
                 assert_eq!(px.len(),(w*h) as usize);
                 assert!(px.iter().any(|p|p[3]==204));
                 if let Some(path)=std::env::var_os("COGNAC_SIDEBAR_SHOT").filter(|_|!reset && pick.is_none()) {
-                    let mut ppm=format!("P6\n{w} {h}\n255\n").into_bytes();
-                    for p in px { ppm.extend_from_slice(&p[..3]); }
-                    std::fs::write(path,ppm).unwrap();
+                    let save = |path:std::path::PathBuf, pixels:Vec<[u8;4]>| {
+                        let mut ppm=format!("P6\n{w} {h}\n255\n").into_bytes();
+                        for p in pixels { ppm.extend_from_slice(&p[..3]); }
+                        std::fs::write(path,ppm).unwrap();
+                    };
+                    let path=std::path::PathBuf::from(path);
+                    save(path.clone(),px);
+                    // A fixture to exercise the data-dependent banner and timing badge without a game.
+                    v.performance=Some((137.0,-38));
+                    v.restarts=1;
+                    for line in &mut v.lines {
+                        if let Line::Row { label, control, pending, .. } = line {
+                            if label=="MFG Unlocker" { *control=Control::Switch(true); *pending=true; }
+                        }
+                    }
+                    save(path.with_file_name("pending.ppm"),compact::sidebar(&v,1920,1080).unwrap().2);
                 }
             }
         }

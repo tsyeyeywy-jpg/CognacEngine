@@ -20,6 +20,9 @@ pub(super) enum Store {
     Menu,
     /// `controls.ini`, by its key.
     Controls,
+    /// The performance monitor's own file (`larp_gpu::overlay::monitor`), by
+    /// the key after `monitor_`: at once.
+    Monitor,
 }
 
 /// A row the layer takes at its next start.
@@ -35,6 +38,13 @@ pub(super) struct Start {
 
 const OFF_ON: &[(&str, &str)] = &[("0", "menu.choice.off"), ("1", "menu.choice.on")];
 const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
+
+const FALSE_TRUE: &[(&str, &str)] = &[("false", "menu.choice.off"), ("true", "menu.choice.on")];
+const TRUE_FALSE: &[(&str, &str)] = &[("true", "menu.choice.on"), ("false", "menu.choice.off")];
+
+const fn monitor(key: &'static str, values: &'static [(&'static str, &'static str)]) -> Start {
+    Start { key, store: Store::Monitor, values, first: None }
+}
 
 /// Every start option, by its key in `LAYOUT` (`+key`).
 pub(super) const STARTS: &[Start] = &[
@@ -129,6 +139,90 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("COGNAC_PERF_OVERLAY"),
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("COGNAC_NO_ADVISOR") },
+    monitor("monitor_enabled", FALSE_TRUE),
+    monitor(
+        "monitor_mode",
+        &[("full", "FULL"), ("compact", "COMPACT"), ("mini", "MINI"), ("fps", "FPS ONLY"), ("advanced", "ADVANCED")],
+    ),
+    monitor(
+        "monitor_preset",
+        &[
+            ("", "look.monitor.choose"),
+            ("default", "Default"),
+            ("compact", "Compact"),
+            ("minimal", "Minimal"),
+            ("benchmark", "Benchmark"),
+            ("developer", "Developer"),
+        ],
+    ),
+    monitor(
+        "monitor_position",
+        &[
+            ("top-left", "look.corner.top_left"),
+            ("top-right", "look.corner.top_right"),
+            ("bottom-left", "look.corner.bottom_left"),
+            ("bottom-right", "look.corner.bottom_right"),
+            ("custom", "look.monitor.custom"),
+        ],
+    ),
+    monitor(
+        "monitor_ui_scale",
+        &[
+            ("100", "100%"), ("50", "50%"), ("60", "60%"), ("70", "70%"), ("75", "75%"), ("80", "80%"), ("90", "90%"),
+            ("110", "110%"), ("125", "125%"), ("150", "150%"), ("175", "175%"), ("200", "200%"),
+        ],
+    ),
+    monitor(
+        "monitor_background_opacity",
+        &[("95", "95%"), ("40", "40%"), ("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%")],
+    ),
+    monitor(
+        "monitor_accent_color",
+        &[
+            ("#FF2678", "look.lightbar.magenta"),
+            ("#54F5CF", "look.monitor.turquoise"),
+            ("#4DA3FF", "look.lightbar.blue"),
+            ("#FFB547", "look.lightbar.amber"),
+            ("#FF405C", "look.lightbar.red"),
+        ],
+    ),
+    monitor("monitor_graph_seconds", &[("10", "10 s"), ("5", "5 s"), ("30", "30 s"), ("60", "60 s")]),
+    monitor("monitor_animations", &[("on", "menu.choice.on"), ("reduced", "look.monitor.reduced"), ("off", "menu.choice.off")]),
+    monitor("monitor_target_fps", &[("30", "30"), ("25", "25"), ("40", "40"), ("60", "60"), ("90", "90"), ("120", "120")]),
+    monitor("monitor_font_size", &[("100", "100%"), ("85", "85%"), ("90", "90%"), ("95", "95%"), ("105", "105%"), ("110", "110%"), ("115", "115%")]),
+    monitor("monitor_animation_speed", &[("100", "100%"), ("50", "50%"), ("75", "75%"), ("150", "150%"), ("200", "200%"), ("400", "400%")]),
+    monitor("monitor_show_fps", TRUE_FALSE),
+    monitor("monitor_show_low_1", TRUE_FALSE),
+    monitor("monitor_show_low_01", TRUE_FALSE),
+    monitor("monitor_show_frame_time", TRUE_FALSE),
+    monitor("monitor_show_graph", TRUE_FALSE),
+    monitor("monitor_show_percentiles", TRUE_FALSE),
+    monitor("monitor_show_cpu", TRUE_FALSE),
+    monitor("monitor_show_gpu", TRUE_FALSE),
+    monitor("monitor_show_vram", TRUE_FALSE),
+    monitor("monitor_show_ram", TRUE_FALSE),
+    monitor("monitor_show_version", TRUE_FALSE),
+    monitor("monitor_show_temperatures", FALSE_TRUE),
+    monitor("monitor_show_stutters", FALSE_TRUE),
+    monitor("monitor_show_analysis", FALSE_TRUE),
+    monitor("monitor_show_graphics", TRUE_FALSE),
+    monitor("monitor_show_display", TRUE_FALSE),
+    monitor("monitor_vram_bar", &[("accent", "look.monitor.accent"), ("levels", "look.monitor.levels")]),
+    monitor("monitor_warnings", FALSE_TRUE),
+    monitor("monitor_hide_in_cutscenes", FALSE_TRUE),
+    monitor("monitor_hide_in_menu", FALSE_TRUE),
+    monitor("monitor_hide_while_firing", FALSE_TRUE),
+    monitor("monitor_lock_position", FALSE_TRUE),
+    monitor(
+        "monitor_act",
+        &[
+            ("", "look.monitor.choose"),
+            ("reset_statistics", "look.monitor.reset_statistics"),
+            ("reset_layout", "look.monitor.reset_layout"),
+            ("benchmark", "look.monitor.benchmark"),
+        ],
+    ),
+    monitor("monitor_style", &[("modern", "look.monitor.modern"), ("classic", "look.monitor.classic")]),
     Start {
         key: "panel_shown",
         store: Store::Menu,
@@ -298,6 +392,12 @@ pub(super) fn current(s: &State, i: usize) -> usize {
             .and_then(|k| o.values.iter().position(|(v, _)| *v == k))
             .unwrap_or_else(|| default_of(o)),
         Store::Controls => current_controls_index(o),
+        Store::Monitor => {
+            use larp_gpu::overlay::monitor;
+            let key = o.key.trim_start_matches("monitor_");
+            let now = if key == "enabled" { Some(monitor::on().to_string()) } else { monitor::config::get().value(key) };
+            now.and_then(|now| o.values.iter().position(|(v, _)| v.eq_ignore_ascii_case(&now))).unwrap_or(0)
+        }
     }
 }
 
@@ -368,6 +468,15 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
                 name(o.values[to].1),
                 if now { "" } else { " at the next start" }
             );
+            return;
+        }
+        Store::Monitor => {
+            // At once, and kept in the monitor's own file.
+            if !value.is_empty() {
+                let key = o.key.trim_start_matches("monitor_");
+                larp_gpu::overlay::monitor::command(if key == "enabled" { "show" } else { key }, value);
+                println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+            }
             return;
         }
     }

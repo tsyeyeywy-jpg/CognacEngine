@@ -13,6 +13,11 @@
 //!
 //! # The pass ([`ahead`], [`after`])
 //!
+//! In linear HDR, the title's, the filter is `crisp.hlsl`: RCAS's lobe over
+//! the neighbours' own range (NIS's thresholds there are absolute light, and
+//! the title's output is unexposed: dark scenes stayed soft, bright edges got
+//! a halo). In SDR it is NIS; what follows on the textures is of both.
+//!
 //! NVIDIA's sources (Image Scaling SDK 1.0.3, MIT: `nis/LICENSE.txt`),
 //! unchanged, `NVSharpen` with the options NVIDIA's `NISOptimizer` gives
 //! sharpening alone on its own cards (DLSS runs on no other), compiled by
@@ -82,9 +87,44 @@ pub fn strength() -> f32 {
 const CITY_DETAIL: &str = include_str!("city_detail.hlsl");
 const CITY_BLOCK: u32 = 16;
 
-fn city_detail(hdr: bool) -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    hdr && *ENABLED.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL"))
+/// The linear HDR mode's filter: the title's output is unexposed, so its
+/// strength may not go by absolute light (the shader's comment).
+const CRISP: &str = include_str!("crisp.hlsl");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Filter {
+    Nis,
+    Crisp,
+    CityDetail,
+}
+
+impl Filter {
+    fn name(self) -> &'static str {
+        match self {
+            Filter::Nis => "NVIDIA Image Scaling",
+            Filter::Crisp => "relative-contrast sharpening (RCAS's lobe)",
+            Filter::CityDetail => "Cognac City Detail",
+        }
+    }
+
+    /// Pixels a side of the block a group writes.
+    fn block(self) -> u32 {
+        match self {
+            Filter::Nis => BLOCK,
+            Filter::Crisp | Filter::CityDetail => CITY_BLOCK,
+        }
+    }
+}
+
+fn filter(hdr: bool) -> Filter {
+    static CITY: OnceLock<bool> = OnceLock::new();
+    if !hdr {
+        Filter::Nis
+    } else if *CITY.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL")) {
+        Filter::CityDetail
+    } else {
+        Filter::Crisp
+    }
 }
 
 const NIS_MAIN: &str = include_str!("nis/NIS_Main.hlsl");
@@ -200,8 +240,10 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
 /// The shader's source: NIS's options ahead of its main file, its header
 /// in the place the main file includes it.
 fn source(hdr: bool) -> String {
-    if city_detail(hdr) {
-        return CITY_DETAIL.to_owned();
+    match filter(hdr) {
+        Filter::CityDetail => return CITY_DETAIL.to_owned(),
+        Filter::Crisp => return CRISP.to_owned(),
+        Filter::Nis => {}
     }
     let options = format!(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {BLOCK}\n\
@@ -395,7 +437,7 @@ impl Pass {
             format = desc.Format.0,
             mode = if hdr { "linear HDR" } else { "SDR" },
             strength = strength(),
-            filter = if city_detail(hdr) { "Cognac City Detail" } else { "NVIDIA Image Scaling" },
+            filter = filter(hdr).name(),
             "sharpening: post-DLSS filter"
         );
         *copy = Some(made.clone());
@@ -530,9 +572,16 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
         Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
     };
-    let city = city_detail(hdr);
-    let block = if city { CITY_BLOCK } else { BLOCK };
-    crate::cardzones::own(list, if city { "layer: Cognac City Detail" } else { "layer: NIS sharpening of DLSS's picture" });
+    let filter = filter(hdr);
+    let block = filter.block();
+    crate::cardzones::own(
+        list,
+        match filter {
+            Filter::Nis => "layer: NIS sharpening of DLSS's picture",
+            Filter::Crisp => "layer: sharpening of DLSS's picture",
+            Filter::CityDetail => "layer: Cognac City Detail",
+        },
+    );
     #[cfg(feature = "diagnostics")]
     list.note_op(|| "Post-DLSS sharpening: DLSS's picture in our texture, sharpened into the output".to_owned());
     let l = &list.list;
@@ -573,14 +622,12 @@ pub fn status() -> String {
     }
     match crate::dlss::upscaler() {
         crate::dlss::DLSS if LAST_DLSS.load(Relaxed) != 0 => {
-            if city_detail(HDR.load(Relaxed)) {
-                return "Cognac City Detail (HDR)".to_owned();
+            match filter(HDR.load(Relaxed)) {
+                Filter::CityDetail => return "Cognac City Detail (HDR)".to_owned(),
+                Filter::Crisp => return format!("RCAS ({})", larp_core::i18n::text("status.sharpen_mode_hdr")),
+                Filter::Nis => {}
             }
-            let mode = if HDR.load(Relaxed) {
-                larp_core::i18n::text("status.sharpen_mode_hdr")
-            } else {
-                "SDR"
-            };
+            let mode = "SDR";
             larp_core::i18n::format("status.sharpen_nis_mode", &[&mode])
         }
         crate::dlss::DLSS => larp_core::i18n::text("status.sharpen_nis").to_owned(),
@@ -618,6 +665,16 @@ mod tests {
         assert_eq!(params.output_viewport, [0, 0, 2560, 1440]);
         assert_eq!(params.reserved[0], 0.4);
         crate::host::compile(CITY_DETAIL, s!("main"), s!("cs_5_1")).unwrap();
+    }
+
+    #[test]
+    fn the_linear_mode_sharpens_by_ratios_and_compiles() {
+        use windows::core::s;
+        crate::host::compile(CRISP, s!("main"), s!("cs_5_1")).unwrap();
+        assert_eq!(filter(false), Filter::Nis);
+        assert_eq!(Filter::Crisp.block(), 16);
+        // It reads the constants where the shared structure has them.
+        assert!(CRISP.contains("extent : packoffset(c6.x)") && CRISP.contains("amount : packoffset(c6.z)"));
     }
 
     fn output(width: u64, height: u32) -> D3D12_RESOURCE_DESC {

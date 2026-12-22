@@ -1,9 +1,10 @@
 {
   "format": 1,
-  "label": "Cognac City 1.4.0.3",
+  "label": "Cognac City 1.4.1.2",
   "features": [
     "reflex",
     "neural-rendering",
+    "neural-scale",
     "city-nr-ngx",
     "city-nr-compat",
     "city-store",

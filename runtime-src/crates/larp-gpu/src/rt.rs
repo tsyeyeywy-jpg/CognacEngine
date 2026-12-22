@@ -2590,7 +2590,25 @@ fn header(at: u64) -> Result<Header, Refusal> {
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
-    Ok(Header { top: kind == 0, flags: flags & 0x3F, count, descs })
+    let top = kind == 0;
+    Ok(Header { top, flags: host_flags(top, flags), count, descs })
+}
+
+/// The D3D12 build flags of a structure the title builds with `flags`. A bottom level it will
+/// update or build again (people, cars: `ALLOW_UPDATE`) is built fast instead of traced fast: a
+/// few such structures lie among thousands that stand still, and their builds took the card 1.5
+/// to 5.9 ms a frame on an RTX 3060. The prebuild, the build and the check of an update all take
+/// their flags here, so the title's sizes are those of what is built.
+fn host_flags(top: bool, flags: u32) -> u32 {
+    const ALLOW_UPDATE: u32 = 0x1;
+    const FAST_TRACE: u32 = 0x4;
+    const FAST_BUILD: u32 = 0x8;
+    let flags = flags & 0x3F;
+    if !top && flags & ALLOW_UPDATE != 0 && flags & FAST_TRACE != 0 {
+        flags & !FAST_TRACE | FAST_BUILD
+    } else {
+        flags
+    }
 }
 
 /// A geometry description as the host builds it, from its 56 bytes alone ([`describe`]), and
@@ -5419,6 +5437,21 @@ mod live_parts_tests {
         assert!(batch_needs_barrier(&mut scratch, &mut dest, (0x4000, 0x5000), (0x12800, 0x13800)));
         assert_eq!(scratch, vec![(0x4000, 0x5000)]);
         assert_eq!(dest, vec![(0x12800, 0x13800)]);
+    }
+
+    #[test]
+    fn what_moves_is_built_fast_and_what_stands_is_traced_fast() {
+        use super::{host_flags, update_compatible};
+        // ALLOW_UPDATE | PREFER_FAST_TRACE, of a bottom level; its update asks for the same.
+        assert_eq!(host_flags(false, 0x05), 0x09);
+        assert_eq!(host_flags(false, 0x25), 0x29);
+        assert!(update_compatible((false, true, host_flags(false, 0x05), 7), false, host_flags(false, 0x25), 7));
+        // A top level, and a bottom level built once, as the title asks.
+        assert_eq!(host_flags(true, 0x05), 0x05);
+        assert_eq!(host_flags(false, 0x06), 0x06);
+        assert_eq!(host_flags(false, 0x09), 0x09);
+        // The title's bits above D3D12's are dropped.
+        assert_eq!(host_flags(false, 0x144), 0x04);
     }
 
     #[test]

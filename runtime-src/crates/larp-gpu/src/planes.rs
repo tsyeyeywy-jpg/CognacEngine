@@ -141,7 +141,10 @@ float4 texel(Corner c) : SV_Target {
         if ((flags & 1u) != 0u) {
             col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
         } else {
-            float3 lin = pow(max(col.rgb, 0.0), 2.2) * exposure_mul;
+            float3 lin = pow(saturate(col.rgb), 2.2);
+            // Brighter: the dark parts by the whole factor, white staying white, so that sky
+            // and lamps do not burn out.
+            lin = exposure_mul > 1.0 ? lin * exposure_mul / (1.0 + lin * (exposure_mul - 1.0)) : lin * exposure_mul;
             col.rgb = pow(saturate(lin), 1.0 / 2.2);
         }
     }

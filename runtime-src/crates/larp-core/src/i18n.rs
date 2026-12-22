@@ -124,7 +124,24 @@ fn system_languages() -> Vec<String> {
         .collect()
 }
 
+thread_local! {
+    static ENGLISH_UI: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Scope a UI sheet to English without changing the game, the OS locale or other threads.
+pub fn with_english_ui<T>(render: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { ENGLISH_UI.set(self.0); }
+    }
+    let _restore = Restore(ENGLISH_UI.replace(true));
+    render()
+}
+
 fn current_catalog() -> &'static Catalog {
+    if ENGLISH_UI.get() {
+        return &CATALOGS[ENGLISH];
+    }
     let idx = SELECTED.load(Ordering::Acquire);
     if idx < CATALOGS.len() {
         &CATALOGS[idx]

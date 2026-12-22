@@ -1,6 +1,8 @@
 //! Feature 18 compatibility ABI adapted from Cognac Next, larpcity/larp
-//! #3157 by Git-Uzair and morphberry, GPL-3.0-or-later. Use the real process
-//! and unmodified import tables. All calls are made under the NGX lock.
+//! #3157 by Git-Uzair and morphberry, GPL-3.0-or-later. The pinned model answers
+//! only a caller named `nvngx.dll` (0xBAD00002 otherwise, seen on an RTX 3060
+//! with driver 610.88): [`super::caller`] gives it that name, to this one
+//! DLL and only inside our calls. All calls are made under the NGX lock.
 use crate::dlss::{
     CreateFeature, DestroyParams, EvaluateFeature, Map, NGX_VERSION_API, Ngx, Params,
     ReleaseFeature, export, succeeded,
@@ -41,6 +43,8 @@ pub(super) struct Session {
     shutdown: Shutdown,
     device: ID3D12Device,
     params: Option<Parameters>,
+    // Dropped in this order: the imports are put back before the DLL goes.
+    _imports: super::caller::Imports,
     _library: Library,
 }
 
@@ -48,7 +52,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _held = crate::dlss::lock();
         // SAFETY: all in-flight features hold this session until release.
-        unsafe { (self.shutdown)(self.device.as_raw()) };
+        super::caller::scoped(|| unsafe { (self.shutdown)(self.device.as_raw()) });
         drop(self.params.take());
     }
 }
@@ -117,13 +121,15 @@ impl Session {
                 )?),
             )
         };
+        // SAFETY: the live, hash-pinned module; dropped before the library, on errors too.
+        let imports = unsafe { super::caller::Imports::install(module) }?;
         let data: Vec<_> = std::env::temp_dir()
             .as_os_str()
             .encode_wide()
             .chain(Some(0))
             .collect();
         // SAFETY: the live device and private capability map are retained until shutdown.
-        let result = unsafe {
+        let result = super::caller::scoped(|| unsafe {
             init(
                 0x2448_0451,
                 data.as_ptr(),
@@ -131,7 +137,7 @@ impl Session {
                 NGX_VERSION_API,
                 raw,
             )
-        };
+        });
         if !succeeded(result) {
             return Err(format!("openNR init failed ({result:#x})"));
         }
@@ -143,6 +149,7 @@ impl Session {
             shutdown,
             device: device.clone(),
             params: Some(params),
+            _imports: imports,
             _library: library,
         })
     }

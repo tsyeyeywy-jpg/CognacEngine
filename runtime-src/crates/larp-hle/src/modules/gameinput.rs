@@ -484,14 +484,21 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
-/// press shows the next size or hides the panel.
-/// The title is not given the key.
-fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
-    // (The panel also reads the key itself now and then, for when the title does not poll.)
-    larp_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
-    keys.retain(|k| k.virtual_key != F9);
+/// The performance monitor's keys (`larp_gpu::overlay::monitor`, F9 and its
+/// combinations): the title is given none of them, nor the Shift, Ctrl or
+/// Alt held with one. Tells the monitor what the title is at.
+fn perf_key(mut keys: Vec<KeyState>, pads: &[Option<PadState>; PADS]) -> Vec<KeyState> {
+    use larp_gpu::overlay::monitor;
+    const MODIFIERS: [u8; 9] = [0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5];
+    // (The monitor also reads its keys at each frame, for when the title does not poll.)
+    larp_gpu::overlay::perf::keys();
+    if keys.iter().any(|k| monitor::takes(k.virtual_key)) {
+        keys.retain(|k| !monitor::takes(k.virtual_key) && !MODIFIERS.contains(&k.virtual_key));
+    }
+    if monitor::on() {
+        let firing = pads.iter().flatten().any(|p| p.right_trigger > 0.5) || mouse::left_held();
+        monitor::title(crate::vehicle::play_state(), crate::vehicle::is_cinematic_camera_active(), firing);
+    }
     keys
 }
 
@@ -552,7 +559,8 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab).
-    const KEYS: [(u8, u32); 16] = [
+    const KEYS: [(u8, u32); 17] = [
+        (0x4D, menu::MODE),
         (0x47, menu::MODE),
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
@@ -587,6 +595,11 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    if keys.iter().any(|k| k.virtual_key == 0x7b)
+        && keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
+    {
+        held |= menu::BUNDLE;
+    }
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
@@ -1067,10 +1080,11 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let keys = perf_key(keys);
+        let keys = perf_key(keys, &pads);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        // (And while the performance monitor is arranged with the mouse.)
+        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input() || larp_gpu::overlay::monitor::editing();
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

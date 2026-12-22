@@ -22,16 +22,31 @@
 //! blob is written into the driver's cache all the same, which is how it
 //! grows to hold the layer's whole blob store a second time.
 //!
+//! That probe had vertex and pixel shaders only. NVIDIA's blob does not carry
+//! a compiled mesh stage: with the cache off each load of a mesh pipeline
+//! compiles it again (22 to 136 ms, against 1.2 to 3.6 ms with the cache on),
+//! on the draw thread in play. So on NVIDIA the cache is worth its memory,
+//! with a limit (`larp nv-profile --driver-cache on --disk-cache-mb 4096`).
+//!
 //! This module only looks: a thread of its own, at the lowest priority,
 //! walks the process's address space about once a minute for mapped views
 //! of such files ([`is_driver_cache`]), counts their size and, from a
 //! sample of their pages ([`SAMPLE_EVERY`]), what of them is resident. The
 //! session watch's line carries both figures; a line says the first time
 //! they reach [`SAY_FROM`] (and again at each further [`SAY_STEP`]), with
-//! what turns the driver's cache off for larp (`larp nv-profile
-//! --driver-cache off`, as administrator). Under Wine, or with larp's own
-//! blobs off or kept only in process, it says nothing of turning it off.
+//! what bounds the driver's cache for larp (`larp nv-profile
+//! --disk-cache-mb 4096`, as administrator). Under Wine, or with larp's own
+//! blobs off or kept only in process, it says nothing of a limit.
 //! `COGNAC_DRIVER_CACHE_WATCH=0` (or `off`, `false`, `no`) stops the thread.
+//!
+//! And it gives the views' pages back ([`give_back`]) while the PC is short
+//! of memory: in the runs of 22 December 3.3 to 4.3 GB of the 15 GB working
+//! set were these files' pages, read once as the pipelines were made, with
+//! 1 to 2 GB free on a 32 GB PC. They leave the working set only: clean
+//! pages of a file stay in memory as the system's standby pages, a touch
+//! brings one back without the disk, and the system takes them for others
+//! first, before pages of the title's that it would have to write out.
+//! `COGNAC_DRIVER_CACHE_TRIM=0` keeps them.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -95,6 +110,8 @@ pub(crate) struct Seen {
     /// The files' names (the last part of their path) with the bytes mapped
     /// of each, largest first.
     pub(crate) names: Vec<(String, u64)>,
+    /// The views: address and bytes.
+    pub(crate) views: Vec<(usize, usize)>,
 }
 
 /// "name 8192 MB, name 4096 MB" for the line, the largest [`NAMED`] files.
@@ -127,6 +144,7 @@ pub(crate) fn start() {
 fn run() {
     lowest_priority();
     let mut said = 0u64;
+    let trims = flag_on(std::env::var_os("COGNAC_DRIVER_CACHE_TRIM").as_deref());
     loop {
         let seen = scan(is_driver_cache);
         MAPPED.store(seen.mapped, Relaxed);
@@ -137,9 +155,53 @@ fn run() {
             said = seen.mapped;
             tell(&seen);
         }
+        if trims && short(crate::host::available_physical_ram(), seen.resident) {
+            let began = std::time::Instant::now();
+            give_back(&seen.views);
+            let left = scan(is_driver_cache).resident;
+            RESIDENT.store(left, Relaxed);
+            tracing::info!(
+                before_mb = seen.resident >> 20,
+                after_mb = left >> 20,
+                ms = began.elapsed().as_millis() as u64,
+                free_mb = crate::host::available_physical_ram().unwrap_or(0) >> 20,
+                "driver shader cache: its pages given back to the PC (COGNAC_DRIVER_CACHE_TRIM=0 keeps them)"
+            );
+        }
         std::thread::sleep(EVERY);
     }
 }
+
+/// Whether the views' pages are given back: with less than [`FREE_WANTED`]
+/// free, while at least [`WORTH`] of them are resident.
+fn short(free: Option<u64>, resident: u64) -> bool {
+    resident >= WORTH && free.is_some_and(|f| f < FREE_WANTED)
+}
+
+const FREE_WANTED: u64 = 6 << 30;
+const WORTH: u64 = 512 << 20;
+
+/// Takes the pages of `views` (address, bytes) out of the working set, a
+/// part at a time so that no other thread's page fault waits long for it.
+#[cfg(windows)]
+fn give_back(views: &[(usize, usize)]) {
+    use windows_sys::Win32::System::Memory::VirtualUnlock;
+    const PART: usize = 2 << 20;
+    for &(base, size) in views {
+        for at in (0..size).step_by(PART) {
+            // SAFETY: a range of a view mapped at the look; should it be gone,
+            // the call fails. On pages that are not locked it only takes them
+            // out of the working set (and says so by failing).
+            unsafe { VirtualUnlock((base + at) as *const _, PART.min(size - at)) };
+            if at % (32 << 20) == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn give_back(_views: &[(usize, usize)]) {}
 
 fn tell(seen: &Seen) {
     let mb = |b: u64| b >> 20;
@@ -160,11 +222,11 @@ fn tell(seen: &Seen) {
         files = seen.files,
         names = %named(&seen.names),
         "driver shader cache: the host driver maps its own shader cache files into the process (resident_mb from a \
-         sample of their pages). larp keeps every pipeline's blob itself and a pipeline loads from its blob without \
-         that cache, so here it holds the same code a second time in the PC's memory, and under memory pressure its \
-         pages are read back from the disk while a pipeline is made. `larp nv-profile --driver-cache off` (from an \
-         administrator prompt) turns it off for Cognac.exe; its files in %LOCALAPPDATA%\\NVIDIA\\DXCache can be deleted \
-         then (COGNAC_DRIVER_CACHE_WATCH=0 for no watch)"
+         sample of their pages). Under memory pressure its pages are read back from the disk while a pipeline is \
+         made. `larp nv-profile --disk-cache-mb 4096` (from an administrator prompt) bounds it for Cognac.exe; its \
+         files in %LOCALAPPDATA%\\NVIDIA\\DXCache can be deleted with the game closed. Do not turn it off on an \
+         NVIDIA card: only this cache keeps compiled mesh shaders, and without it each is compiled again in play \
+         (COGNAC_DRIVER_CACHE_WATCH=0 for no watch)"
     );
 }
 
@@ -214,6 +276,7 @@ pub(crate) fn scan(wanted: impl Fn(&str) -> bool) -> Seen {
             let file = String::from_utf16_lossy(&name[..len.min(name.len())]);
             if len > 0 && wanted(&file) {
                 seen.mapped += size as u64;
+                seen.views.push((base, size));
                 let short = file.rsplit('\\').next().unwrap_or(&file).to_owned();
                 *names.entry(short).or_default() += size as u64;
                 let pages = size / PAGE;
@@ -326,6 +389,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pages_go_back_only_while_memory_is_short_and_there_are_enough() {
+        assert!(short(Some(1 << 30), 3 << 30));
+        assert!(!short(Some(FREE_WANTED), 3 << 30));
+        assert!(!short(Some(1 << 30), WORTH - 1));
+        assert!(!short(None, 3 << 30));
+    }
+
     /// A real mapped view of a file named like the driver's: found whole, and
     /// the pages touched counted resident (by the sample), the others not.
     #[cfg(windows)]
@@ -359,6 +430,12 @@ mod tests {
         assert_eq!(sum, ((len / 4) / PAGE) as u64);
         let only_ours = |p: &str| p.to_ascii_lowercase().contains("larp-drivercache-test") && is_driver_cache(p);
         let seen = scan(only_ours);
+        // Given back, they are no longer resident, and read as before.
+        give_back(&seen.views);
+        let after = scan(only_ours);
+        // SAFETY: inside the view.
+        assert_eq!(unsafe { std::ptr::read_volatile(bytes.add(5 * PAGE)) }, 1);
+        assert!(after.resident <= seen.resident / 20, "{after:?}");
         // SAFETY: the view and mapping made above.
         unsafe {
             UnmapViewOfFile(view);

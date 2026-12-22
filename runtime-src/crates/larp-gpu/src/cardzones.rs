@@ -123,9 +123,27 @@ pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler di
 /// Whether the card's time is summed by what ran (`COGNAC_CARD_TIMES` on, in
 /// the switch words of `larp_core::switch`: `set COGNAC_CARD_TIMES=0 && ...`
 /// stores `"0 "`, which is off).
+#[inline(always)]
 pub fn times() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::switch::on("COGNAC_CARD_TIMES"))
+    match TIMES.load(Ordering::Relaxed) {
+        0 => {
+            let on = larp_core::switch::on("COGNAC_CARD_TIMES");
+            let _ = TIMES.compare_exchange(0, 1 + u8::from(on), Ordering::Relaxed, Ordering::Relaxed);
+            TIMES.load(Ordering::Relaxed) == 2
+        }
+        t => t == 2,
+    }
+}
+
+/// [`times`]: 0 the environment was not read, 1 off, 2 on.
+static TIMES: AtomicU8 = AtomicU8::new(0);
+
+/// Turns the sums on or off while the title runs (the input script's
+/// `monitor card_times 1`), so that one run gives both what the frames take
+/// and where the card's time goes. A list open meanwhile keeps the way it
+/// began in; the first report holds part of an interval.
+pub fn set_times(on: bool) {
+    TIMES.store(1 + u8::from(on), Ordering::Relaxed);
 }
 
 /// Whether lists take timestamps at all in this run.
@@ -321,7 +339,7 @@ fn marked(
     if !m.on {
         return;
     }
-    if m.marks.len() == limit() {
+    if m.marks.len() >= limit() {
         FULL.fetch_add(1, Ordering::Relaxed);
         return;
     }

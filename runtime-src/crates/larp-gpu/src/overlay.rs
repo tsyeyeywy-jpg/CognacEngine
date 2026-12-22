@@ -19,6 +19,7 @@ pub mod perf;
 mod painted;
 pub mod panels;
 mod cognac;
+pub mod monitor;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -241,7 +242,7 @@ pub(crate) fn hide_top() {
 
 /// Whether a panel is to be drawn.
 pub(crate) fn shown() -> bool {
-    SHOWN.load(Ordering::Acquire) || cognac::visible()
+    SHOWN.load(Ordering::Acquire) || cognac::visible() || monitor::shown()
 }
 
 /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
@@ -1012,6 +1013,7 @@ mod copy {
     pub(crate) struct Retained {
         _resources: [Option<ID3D12Resource>; 3],
         _cognac: Option<std::sync::Arc<super::cognac::Surface>>,
+        _monitor: Option<super::monitor::Kept>,
     }
 
     /// Records into `list` the copies of the panels shown into `back` (in
@@ -1029,7 +1031,8 @@ mod copy {
     ) -> Option<Retained> {
         let texel = texel(format)?;
         let detailed = super::cognac::visible();
-        let timing = super::cognac::timing_start(detailed);
+        let monitor = super::monitor::shown();
+        let timing = super::cognac::timing_start(detailed || monitor);
         let resources = PLACES.map(|place| {
             if (place == Place::Corner && detailed)
                 || !SLOTS[place as usize].shown.load(std::sync::atomic::Ordering::Acquire)
@@ -1043,8 +1046,10 @@ mod copy {
             super::blend::draw(host, list, back, format, (width, height), &surface.resource, surface.size.0 * 4,
                 (inset, inset), surface.size, Some((surface.graph, super::cognac::graph())))
         });
+        let monitor = if monitor { super::monitor::record(host, list, back, format, width, height) } else { None };
         super::cognac::timing_end(timing);
-        (cognac.is_some() || resources.iter().any(Option::is_some)).then_some(Retained { _resources: resources, _cognac: cognac })
+        (cognac.is_some() || monitor.is_some() || resources.iter().any(Option::is_some))
+            .then_some(Retained { _resources: resources, _cognac: cognac, _monitor: monitor })
     }
 
     /// [`record`] for the panel at `place`.

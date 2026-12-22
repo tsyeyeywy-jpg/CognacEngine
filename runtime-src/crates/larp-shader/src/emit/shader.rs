@@ -868,6 +868,14 @@ impl Shader {
         // validator compares the flags with what the code uses).
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
+            // (Ahead of the clean-up, which takes what the tests were made of.)
+            if passes & super::bitcode::opt::FOLD != 0 && super::native_half_enabled() {
+                let [_plain, _halved] = self.m.plain_products();
+                #[cfg(feature = "diagnostics")]
+                if std::env::var_os("COGNAC_PLAIN_COUNTS").is_some() {
+                    eprintln!("{:016x} plain {_plain} halved {_halved}", super::by_hash::current_hash());
+                }
+            }
             self.m.optimise(passes);
             let used = self.m.usage();
             for (flag, used) in [
