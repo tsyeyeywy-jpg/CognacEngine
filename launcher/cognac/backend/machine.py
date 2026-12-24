@@ -1,5 +1,5 @@
-"""Cognac Launcher backend: this PC as ONE account, read by every page (settings, "Tuning", auto-detect,
-"Setting up a PC", "Components"). Not a module of common.MODULES: backend/hardware.py loads it by path and serves it
+"""Cognac Launcher backend: this PC as ONE account, read by every page (settings, "Подбор настроек", auto-detect,
+"Настройка ПК", "Компоненты"). Not a module of common.MODULES: backend/hardware.py loads it by path and serves it
 (GET /api/hardware/pc), backend/runtimes.py, tuning.py and components.py call it, so that no page makes up a
 recommendation of its own.
 
@@ -32,18 +32,18 @@ import re
 import sys
 
 VENDOR_IDS = {0x10DE: "nvidia", 0x1002: "amd", 0x1022: "amd", 0x8086: "intel"}
-VENDOR_NAMES = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel", "other": "producer"}
+VENDOR_NAMES = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel", "other": "другой производитель"}
 # NVML's architecture -> the class a recommendation is made for (the architecture, not the model number alone).
 ARCH_CLASS = {"turing": "rtx20", "ampere": "rtx30", "ada": "rtx40", "blackwell": "rtx50"}
 CC_ARCH = {"7.5": "turing", "8.6": "ampere", "8.7": "ampere", "8.9": "ada", "10.0": "blackwell", "12.0": "blackwell"}
 CLASS_NAMES = {"rtx50": "GeForce RTX 50", "rtx40": "GeForce RTX 40", "rtx30": "GeForce RTX 30",
-               "rtx20": "GeForce RTX 20", "rtx": "GeForce RTX (generation undefined)",
-               "nvidia": "NVIDIA without RTX", "radeon": "AMD Radeon", "arc": "Intel Arc",
-               "integrated": "Built-in graphics", "software": "Software adapter", "unknown": "Unknown adapter"}
+               "rtx20": "GeForce RTX 20", "rtx": "GeForce RTX (поколение не определено)",
+               "nvidia": "NVIDIA без RTX", "radeon": "AMD Radeon", "arc": "Intel Arc",
+               "integrated": "Встроенная графика", "software": "Программный адаптер", "unknown": "Неизвестный адаптер"}
 ARCH_NAMES = {"turing": "Turing", "ampere": "Ampere", "ada": "Ada Lovelace", "blackwell": "Blackwell"}
 RTX_CLASSES = ("rtx20", "rtx30", "rtx40", "rtx50", "rtx")
-KIND_NAMES = {"discrete": "discrete", "integrated": "embedded", "software": "programmatic", "unknown": "type undefined"}
-UNKNOWN = "unknown"
+KIND_NAMES = {"discrete": "дискретная", "integrated": "встроенная", "software": "программная", "unknown": "тип не определён"}
+UNKNOWN = "неизвестно"
 
 # The outputs and render scales the Cognac runtime takes (backend/runtimes.py _VE_ALLOWED has the same lists; a test
 # holds them together).
@@ -53,16 +53,18 @@ OUTPUT_NAMES = {"1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K", "
 # keeps its own size): {size: the nearest one there is}. The pages offer it no more; a settings file of before that
 # holds it still starts, and the player is told.
 NEAREST_OUTPUT = {"1600x900": "1920x1080"}
-SCALES = ("0.333", "0.375", "0.42", "0.45", "0.5", "0.58", "0.667", "0.75", "1")
+SCALES = ("0.333", "0.375", "0.42", "0.45", "0.5", "0.58", "0.60", "0.667", "0.75", "1")
+# The steps between the qualities a goal picks from. 0.60 belongs to the profile «RTX 3060 — 1440p RT».
+GOAL_SCALES = tuple(scale for scale in SCALES if scale != "0.60")
 CAPS = (25, 30, 40, 60, 120)
 GOALS = ("smooth", "balance", "quality")
-GOAL_NAMES = {"smooth": "Smoothness", "balance": "Balanced", "quality": "Quality"}
-# How many steps of SCALES a goal takes off the quality value.
+GOAL_NAMES = {"smooth": "Плавность", "balance": "Баланс", "quality": "Качество"}
+# How many steps of GOAL_SCALES a goal takes off the quality value.
 GOAL_STEPS = {"quality": 0, "balance": 1, "smooth": 2}
 
 # The reference: the owner's RTX 3060 12 GB (D:\CognacEngine-3060, measured runs of December 2026). Nothing else has
 # measurements; nothing else is ever called by this card's name.
-REFERENCE_NAME = "RTX 3060 12 GB"
+REFERENCE_NAME = "RTX 3060 12 ГБ"
 REFERENCE = {
     "1920x1080": {"profile": "clear", "scale": "0.667", "mips": "2048"},
     "2560x1440": {"profile": "metro", "scale": "0.667", "mips": "2560"},
@@ -84,11 +86,13 @@ TIERS = (
 # The general conservative profile of an adapter nothing is known of.
 GENERAL = {"1920x1080": ("performance", "0.5", "512", "1"), "2560x1440": ("performance", "0.42", "512", "1"),
            "3840x2160": ("performance", "0.333", "512", "2")}
-PROFILE_NAMES = {"console": "By console profile", "series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
-                 "1440p-quality": "1440p Quality", "street": "Town · 7 GiB", "metro": "Town · Metro", "clear": "City Clear", "quality": "Quality", "balanced": "Balanced",
-                 "performance": "Performance", "stable25": "Stable 25 FPS", "city": "City (former)",
-                 "classic": "Classic (former)"}
-TEXTURE_NAMES = {"0": "full", "1": "one level lower", "2": "two-level"}
+PROFILE_NAMES = {"console": "По профилю консоли", "series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
+                 "1440p-quality": "1440p Quality", "rtx3060-1440p-rt": "RTX 3060 — 1440p RT",
+                 "rtx3060-1440p": "RTX 3060 Optimized 1440p", "rtx3060-1440p-quality": "RTX 3060 Optimized 1440p — Quality RT",
+                 "street": "Город · 7 ГиБ", "metro": "Город · Metro", "clear": "City Clear", "quality": "Качество", "balanced": "Баланс",
+                 "performance": "Производительность", "stable25": "Стабильные 25 FPS", "city": "City (прежний)",
+                 "classic": "Classic (прежний)"}
+TEXTURE_NAMES = {"0": "полные", "1": "на уровень ниже", "2": "на два уровня ниже"}
 # What the card's memory holds at an output, roughly, before streamed textures (the play set of the title and the
 # render targets): used only to say "short of memory" and propose coarser textures, never as a measurement.
 NEED_VRAM_GB = {"1920x1080": 6.0, "2560x1440": 7.5, "3840x2160": 10.0}
@@ -333,7 +337,7 @@ def find_adapter(adapters: list[dict], wanted: object) -> dict | None:
 
 # ---------------------------------------------------------------- a configuration named by hand
 
-# For "Tuning" when the player's card is not the one detected, or is not detected at all: (name, class, the
+# For "Подбор настроек" when the player's card is not the one detected, or is not detected at all: (name, class, the
 # sizes of its own memory it was sold with, GB; the first is the usual one). The class and the memory are what the
 # calculation takes; the list only saves looking them up. A card that is not here is named by class and memory.
 MANUAL_CARDS = (
@@ -371,7 +375,7 @@ CLASS_VENDOR = {"rtx50": "nvidia", "rtx40": "nvidia", "rtx30": "nvidia", "rtx20"
 
 def manual_adapter(card: object = None, cls: object = None, vram_gb: object = None) -> dict:
     """An adapter as the player names it by hand, in the shape adapters_of gives: `card` one of MANUAL_CARDS' names,
-    or («My GPU is missing») `cls` one of MANUAL_CLASSES; `vram_gb` its own memory. Marked source "manual": the pages
+    or («Моей модели нет») `cls` one of MANUAL_CLASSES; `vram_gb` its own memory. Marked source "manual": the pages
     keep showing the detected hardware beside it."""
     known = {name: (card_class, sizes) for name, card_class, sizes in MANUAL_CARDS}
     if card in known:
@@ -380,7 +384,7 @@ def manual_adapter(card: object = None, cls: object = None, vram_gb: object = No
         memory = _number(vram_gb) if _number(vram_gb) in sizes else float(sizes[0])
     else:
         cls = cls if cls in MANUAL_CLASSES else "unknown"
-        name = {"integrated": "Built-in graphics", "unknown": "Unknown video card"}.get(cls, CLASS_NAMES[cls])
+        name = {"integrated": "Встроенная графика", "unknown": "Неизвестная видеокарта"}.get(cls, CLASS_NAMES[cls])
         memory = _number(vram_gb) if _number(vram_gb) in MANUAL_VRAM else None
     kind = "integrated" if cls == "integrated" else ("unknown" if cls == "unknown" else "discrete")
     if kind != "discrete":
@@ -494,12 +498,12 @@ def read_log_head(path: str, limit: int = 2 * 1024 * 1024) -> str | None:
 
 def used_adapter(log: dict | None, adapters: list[dict], log_path: str | None = None, when: float | None = None) -> dict:
     """The adapter Cognac.exe really used in its last session, apart from the detected ones. `known` False when no
-    log says it: the page then shows "unknown"."""
+    log says it: the page then shows "неизвестно"."""
     gpu = _dict(_dict(log).get("gpu"))
     if not gpu:
         return {"known": False, "text": UNKNOWN,
-                "why": "The latest launch log is not available or does not contain a line about the adapter" if not log
-                else "There’s no line on the adapter in the last run log",
+                "why": "журнала последнего запуска нет или в нём нет строки об адаптере" if not log
+                else "в журнале последнего запуска нет строки об адаптере",
                 "log": log_path, "when": when}
     same = [a for a in adapters if a.get("vendor_id") == gpu["vendor_id"] and a.get("device_id") == gpu["device_id"]]
     if not same:
@@ -549,8 +553,8 @@ def output_missing(output: object) -> str | None:
     nearest = NEAREST_OUTPUT.get(str(output or ""))
     if nearest is None:
         return None
-    return (f"Output resolution {str(output).replace('x', '×')} is unavailable in Cognac. "
-            f"The game will use its own resolution. The nearest available — {nearest.replace('x', '×')}.")
+    return (f"Размера вывода {str(output).replace('x', '×')} нет ни у одного рантайма Cognac: игра запустится со своим "
+            f"размером. Ближайший из доступных — {nearest.replace('x', '×')}.")
 
 
 def cap_for(wanted: object, refresh: object = None) -> int:
@@ -568,7 +572,7 @@ def cap_for(wanted: object, refresh: object = None) -> int:
 
 def _check(ident: str, label: str, state: str, text: str, source: str = "") -> dict:
     return {"id": ident, "label": label, "state": state, "text": text, "source": source,
-            "state_text": {"yes": "eat", "no": "remotely", "unknown": UNKNOWN}[state],
+            "state_text": {"yes": "есть", "no": "недоступно", "unknown": UNKNOWN}[state],
             "manual": state == "unknown"}
 
 
@@ -578,24 +582,24 @@ def checks(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
     runtime, log = _dict(runtime), _dict(log)
     rows = []
     if adapter:
-        rows.append(_check("gpu", "Video card", "yes", f"{adapter['name']} · {adapter['kind_name']}", adapter["source"]))
+        rows.append(_check("gpu", "Видеокарта", "yes", f"{adapter['name']} · {adapter['kind_name']}", adapter["source"]))
     else:
-        rows.append(_check("gpu", "Video card", "no", "Windows I didn’t report any hardware adapters.", "dxgi"))
+        rows.append(_check("gpu", "Видеокарта", "no", "Windows не сообщила ни об одном аппаратном адаптере.", "dxgi"))
     d3d = _dict((adapter or {}).get("d3d12"))
     if d3d.get("feature_level"):
         rows.append(_check("d3d12", "Direct3D 12", "yes",
-                           f"level {str(d3d['feature_level']).replace('_', '.')}"
-                           + (f", shader {d3d['shader_model']}" if d3d.get("shader_model") else ""), "d3d12"))
+                           f"уровень {str(d3d['feature_level']).replace('_', '.')}"
+                           + (f", шейдерная модель {d3d['shader_model']}" if d3d.get("shader_model") else ""), "d3d12"))
     elif d3d.get("error"):
-        rows.append(_check("d3d12", "Direct3D 12", "no", f"device is not created: {d3d['error']}", "d3d12"))
+        rows.append(_check("d3d12", "Direct3D 12", "no", f"устройство не создаётся: {d3d['error']}", "d3d12"))
     else:
         rows.append(_check("d3d12", "Direct3D 12", "unknown",
-                           "Adapter not questioned through Direct3D 12 (data from the registry: click «Update the data»"
-                           if adapter else "no adapter", "d3d12"))
+                           "адаптер не опрошен через Direct3D 12 (данные из реестра): нажмите «Обновить данные»"
+                           if adapter else "нет адаптера", "d3d12"))
     if not runtime.get("active"):
-        why = "non-runtime Cognac: The launcher does not read its capabilities, select manually"
+        why = "активный рантайм не Cognac: его возможности лаунчер не читает, выберите вручную"
         rows += [_check(i, n, "unknown", why, "runtime") for i, n in (
-            ("dlss", "DLSS"), ("fsr", "FSR"), ("xess", "XeSS"), ("reflex", "Reflex"), ("fg", "Frame generation"))]
+            ("dlss", "DLSS"), ("fsr", "FSR"), ("xess", "XeSS"), ("reflex", "Reflex"), ("fg", "Генерация кадров"))]
         return rows
     files, upscalers, declared = _dict(runtime.get("files")), _list(runtime.get("upscalers")), _list(runtime.get("features"))
     seen = _dict(log.get("upscalers"))
@@ -604,60 +608,60 @@ def checks(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
 
     # DLSS: the runtime's mode, its library, an RTX card; the last session's own word when it ran on this card.
     if "dlss" not in upscalers:
-        rows.append(_check("dlss", "DLSS", "no", "The selected runtime does not support DLSS", "runtime"))
+        rows.append(_check("dlss", "DLSS", "no", "в активном рантайме нет режима DLSS", "runtime"))
     elif adapter and cls not in RTX_CLASSES:
-        rows.append(_check("dlss", "DLSS", "no", f"I need a video card GeForce RTX, chosen {adapter['model']}", "adapter"))
+        rows.append(_check("dlss", "DLSS", "no", f"нужна видеокарта GeForce RTX, выбрана {adapter['model']}", "adapter"))
     elif not files.get("dlss"):
-        rows.append(_check("dlss", "DLSS", "no", "free-time bin\\dlss\\nvngx_dlss.dll: install on the page «Components»", "files"))
+        rows.append(_check("dlss", "DLSS", "no", "в рантайме нет bin\\dlss\\nvngx_dlss.dll: установите на странице «Компоненты»", "files"))
     elif same_card and "dlss" in seen:
         rows.append(_check("dlss", "DLSS", "yes" if seen["dlss"]["available"] else "no",
-                           ("last launch: " + seen["dlss"]["text"])[:220], "log"))
+                           ("последний запуск: " + seen["dlss"]["text"])[:220], "log"))
     elif adapter:
-        rows.append(_check("dlss", "DLSS", "yes", "Runtime mode, library and map RTX place; untested on this GPU", "files"))
+        rows.append(_check("dlss", "DLSS", "yes", "режим рантайма, библиотека и карта RTX на месте; запуском на этой карте не проверено", "files"))
     else:
-        rows.append(_check("dlss", "DLSS", "unknown", "video card undefined", "adapter"))
+        rows.append(_check("dlss", "DLSS", "unknown", "видеокарта не определена", "adapter"))
 
     if "fsr" not in upscalers:
-        rows.append(_check("fsr", "FSR", "no", "The selected runtime does not support FSR", "runtime"))
+        rows.append(_check("fsr", "FSR", "no", "в активном рантайме нет режима FSR", "runtime"))
     elif not files.get("fsr"):
-        rows.append(_check("fsr", "FSR", "no", "free-time bin\\fsr\\amd_fidelityfx_loader_dx12.dll: install on the page «Components»", "files"))
+        rows.append(_check("fsr", "FSR", "no", "в рантайме нет bin\\fsr\\amd_fidelityfx_loader_dx12.dll: установите на странице «Компоненты»", "files"))
     elif same_card and "fsr" in seen:
         rows.append(_check("fsr", "FSR", "yes" if seen["fsr"]["available"] else "no",
-                           ("last launch: " + seen["fsr"]["text"])[:220], "log"))
+                           ("последний запуск: " + seen["fsr"]["text"])[:220], "log"))
     else:
-        rows.append(_check("fsr", "FSR", "yes", "on-site runtime and library; works on any map Direct3D 12", "files"))
+        rows.append(_check("fsr", "FSR", "yes", "режим рантайма и библиотеки на месте; работает на любой карте Direct3D 12", "files"))
 
     if "xess" in upscalers or "xess" in declared:
         rows.append(_check("xess", "XeSS", "yes" if files.get("xess") else "no",
-                           "Runtime mode and library on site" if files.get("xess") else "no bin\\xess\\libxess.dll", "files"))
+                           "режим рантайма и библиотека на месте" if files.get("xess") else "нет bin\\xess\\libxess.dll", "files"))
     else:
         rows.append(_check("xess", "XeSS", "no",
-                           "The selected runtime does not support XeSS (scale: "
+                           "в активном рантайме нет режима XeSS (масштабирование: "
                            + ", ".join(u.upper() for u in upscalers if u != "off") + ")", "runtime"))
 
     if not runtime.get("reflex"):
-        rows.append(_check("reflex", "Reflex", "no", "There is no parameter in active random Reflex", "runtime"))
+        rows.append(_check("reflex", "Reflex", "no", "в активном рантайме нет параметра Reflex", "runtime"))
     elif adapter and adapter["vendor"] != "nvidia":
-        rows.append(_check("reflex", "Reflex", "no", f"NVIDIA Reflex It only works on maps NVIDIA, chosen {adapter['model']}", "adapter"))
+        rows.append(_check("reflex", "Reflex", "no", f"NVIDIA Reflex работает только на картах NVIDIA, выбрана {adapter['model']}", "adapter"))
     elif adapter:
         rows.append(_check("reflex", "Reflex", "yes",
-                           "parameter reflex Runtime (preset file): now " + str(runtime["reflex"]), "runtime"))
+                           "параметр reflex рантайма (файл пресета): сейчас " + str(runtime["reflex"]), "runtime"))
     else:
-        rows.append(_check("reflex", "Reflex", "unknown", "video card undefined", "adapter"))
+        rows.append(_check("reflex", "Reflex", "unknown", "видеокарта не определена", "adapter"))
 
     multipliers = [m for m in _list(runtime.get("fg")) if m != "off"]
     made = _dict(log.get("frame_generation"))
     if not multipliers:
-        rows.append(_check("fg", "Frame generation", "no", "There is no active Runtime generation", "runtime"))
+        rows.append(_check("fg", "Генерация кадров", "no", "в активном рантайме нет генерации кадров", "runtime"))
     else:
-        text = "multiplier: " + ", ".join(m.replace("x", "×") for m in multipliers)
+        text = "множители рантайма: " + ", ".join(m.replace("x", "×") for m in multipliers)
         if same_card and made:
-            text += "; last launch: " + ", ".join(
-                f"{who.upper()} — {'before ' + str(info['max']) + '×' if info['available'] and info.get('max') else ('eat' if info['available'] else 'no')}"
+            text += "; последний запуск: " + ", ".join(
+                f"{who.upper()} — {'до ' + str(info['max']) + '×' if info['available'] and info.get('max') else ('есть' if info['available'] else 'нет')}"
                 for who, info in sorted(made.items()))
         else:
-            text += "; untested on this GPU"
-        rows.append(_check("fg", "Frame generation", "yes", text, "log" if same_card and made else "runtime"))
+            text += "; запуском на этой карте не проверено"
+        rows.append(_check("fg", "Генерация кадров", "yes", text, "log" if same_card and made else "runtime"))
     return rows
 
 
@@ -674,8 +678,8 @@ def tier_of(vram_gb: object) -> tuple[str, dict] | None:
 
 
 def _step_down(scale: str, steps: int) -> str:
-    index = SCALES.index(scale) if scale in SCALES else SCALES.index("0.5")
-    return SCALES[max(0, index - steps)]
+    index = GOAL_SCALES.index(scale) if scale in GOAL_SCALES else GOAL_SCALES.index("0.5")
+    return GOAL_SCALES[max(0, index - steps)]
 
 
 def recommend(adapter: dict | None, ram_gb: object = None, target: object = None, runtime: dict | None = None,
@@ -684,7 +688,7 @@ def recommend(adapter: dict | None, ram_gb: object = None, target: object = None
     """The recommendation for one adapter: {label, basis ("reference" | "memory" | "general"), measured, adapter,
     class, vram_gb, output, values (the Cognac settings to set), reasons [{key, text, tone}], warnings, prompt,
     legacy_profile}. A pure function of the adapter's class, its OWN memory, the RAM, the target output and what the
-    active runtime has; `goal` and `fps_cap` are the player's wishes on the "Tuning" page. The frame cap is
+    active runtime has; `goal` and `fps_cap` are the player's wishes on the "Подбор настроек" page. The frame cap is
     a target, never a measurement."""
     runtime = _dict(runtime)
     goal = goal if goal in GOALS else "quality"
@@ -714,98 +718,98 @@ def recommend(adapter: dict | None, ram_gb: object = None, target: object = None
         basis = "reference"
         entry = REFERENCE[output]
         profile, scale, mips, textures = entry["profile"], entry["scale"], entry["mips"], "0"
-        label = f"Recommended for {model} · {gb_text(vram)} GB"
-        say("basis", f"standard {REFERENCE_NAME}: values measured on the owner’s PC {OUTPUT_NAMES[output]}.", "ok")
+        label = f"Рекомендуется для {model} · {gb_text(vram)} ГБ"
+        say("basis", f"Эталон {REFERENCE_NAME}: значения измерены на ПК владельца при {OUTPUT_NAMES[output]}.", "ok")
     elif known and kind == "discrete" and vram is not None:
         basis = "memory"
         tier_name, table = tier_of(vram)
         profile, scale, mips, textures = table[output]
-        label = f"Recommended for {model} · {gb_text(vram)} GB"
+        label = f"Рекомендуется для {model} · {gb_text(vram)} ГБ"
         if is_reference(adapter):
-            say("basis", f"For {REFERENCE_NAME} measured 1080p and 1440p; for {OUTPUT_NAMES[output]} no measurements: value "
-                         f"matched by memory ({gb_text(vram)} GB), this is the starting point.", "warn")
+            say("basis", f"Для {REFERENCE_NAME} измерены 1080p и 1440p; для {OUTPUT_NAMES[output]} замеров нет: значения "
+                         f"подобраны по объёму памяти ({gb_text(vram)} ГБ), это отправная точка.", "warn")
         else:
-            say("basis", f"Values matched by card class ({CLASS_NAMES[cls]}) and her own memory "
-                         f"({gb_text(vram)} GB {OUTPUT_NAMES[output]}. There are no measurements for this GPU: this is the starting point.",
+            say("basis", f"Значения подобраны по классу карты ({CLASS_NAMES[cls]}) и её собственной памяти "
+                         f"({gb_text(vram)} ГБ) для {OUTPUT_NAMES[output]}. Замеров для этой карты нет: это отправная точка.",
                 "warn")
     elif known and kind == "integrated":
         basis = "memory"
         profile, scale, mips, textures = GENERAL[output]
-        label = f"Recommended for {model} · graphics"
-        say("basis", "Built-in graphics does not have its own video memory: the total memory of the system is not considered "
-                     "Video Memory, the easiest set is selected.", "warn")
-        warnings.append("The game is designed for a discrete graphics card: on the built-in graphics, it may not start "
-                        "work very slowly.")
+        label = f"Рекомендуется для {model} · встроенная графика"
+        say("basis", "Встроенная графика не имеет собственной видеопамяти: общая память системы не считается "
+                     "видеопамятью, выбран самый лёгкий набор.", "warn")
+        warnings.append("Игра рассчитана на дискретную видеокарту: на встроенной графике она может не запуститься "
+                        "или работать очень медленно.")
     else:
         basis = "general"
         profile, scale, mips, textures = GENERAL[output]
-        label = "General cautious profile"
-        prompt = ("The graphics card is not recognized or the amount of memory it has is unknown "
-                  "(video card, memory, processor, RAM) on the tab «Tuning»: calculation will be more accurate.")
-        say("basis", "Adapter unknown: selected a common cautious set that fits a weak card.", "warn")
+        label = "Общий осторожный профиль"
+        prompt = ("Видеокарта не распознана или объём её памяти неизвестен. Укажите конфигурацию вручную "
+                  "(видеокарта, память, процессор, ОЗУ) на вкладке «Подбор настроек»: расчёт станет точнее.")
+        say("basis", "Адаптер неизвестен: выбран общий осторожный набор, который подходит слабой карте.", "warn")
 
     # The player's goal: a lower render scale for balance and smoothness (never a smaller or larger output).
     steps = GOAL_STEPS[goal]
     if steps:
         lower = _step_down(scale, steps)
         if lower != scale:
-            say("scale", f"Purpose «{GOAL_NAMES[goal]}»: render-scale {scale.replace('.', ',')} → {lower.replace('.', ',')} "
-                         f"(less load on the video card, output resolution the same).")
+            say("scale", f"Цель «{GOAL_NAMES[goal]}»: масштаб рендера {scale.replace('.', ',')} → {lower.replace('.', ',')} "
+                         f"(меньше нагрузка на видеокарту, разрешение вывода то же).")
             scale = lower
     if goal == "smooth" and profile in ("clear", "quality"):
         profile = "balanced"
-        say("profile", "Purpose «Smoothness»: set-up «Balanced» instead City Clear (lighter than shadows, water).")
+        say("profile", "Цель «Плавность»: набор эффектов «Баланс» вместо City Clear (легче тени, вода и свет).")
     if profile not in profiles:
         fallback = next((p for p in ("clear", "balanced", "performance", "quality") if p in profiles), profiles[0])
-        say("profile", f"Profile «{PROFILE_NAMES.get(profile, profile)}» not in active time: selected "
+        say("profile", f"Профиля «{PROFILE_NAMES.get(profile, profile)}» нет в активном рантайме: выбран "
                        f"«{PROFILE_NAMES.get(fallback, fallback)}».", "warn")
         profile = fallback
 
     # The upscaler: DLSS on an RTX card when the runtime has it, else FSR (any card), else the title's own.
     if cls in RTX_CLASSES and "dlss" in upscalers:
         upscaler = "dlss"
-        say("upscaler", "DLSS: videocard GeForce RTX regime DLSS runtime.")
+        say("upscaler", "DLSS: видеокарта GeForce RTX и режим DLSS в рантайме.")
     elif "fsr" in upscalers:
         upscaler = "fsr"
-        say("upscaler", "FSR: works on any map Direct3D 12" + ("" if cls in RTX_CLASSES else "; DLSS needle GeForce RTX") + ".")
+        say("upscaler", "FSR: работает на любой карте Direct3D 12" + ("" if cls in RTX_CLASSES else "; DLSS нужен GeForce RTX") + ".")
     else:
         upscaler = "off"
-        say("upscaler", "Game scaling: There is no Rentime DLSS and FSR.", "warn")
+        say("upscaler", "Масштабирование игры: в рантайме нет DLSS и FSR.", "warn")
 
     # Memory of the card against what the output takes: proposed, with the reason; the player decides.
     need = NEED_VRAM_GB[output]
     if basis == "memory" and kind == "discrete" and vram is not None and vram < need:
-        say("textures", f"Video memory {gb_text(vram)} GB, and at {OUTPUT_NAMES[output]} game set and render goals occupy "
-                        f"near {gb_text(need)} GB before textures: proposed textures «{TEXTURE_NAMES[textures]}» cash "
-                        f"texture {mips} It’s an estimate, not a freeze.", "warn")
+        say("textures", f"Видеопамяти {gb_text(vram)} ГБ, а при {OUTPUT_NAMES[output]} набор игры и цели рендера занимают "
+                        f"около {gb_text(need)} ГБ до текстур: предложены текстуры «{TEXTURE_NAMES[textures]}» и кэш "
+                        f"текстур {mips} МиБ. Это оценка, не замер.", "warn")
     elif textures != "0":
-        say("textures", f"Textures «{TEXTURE_NAMES[textures]}»: less memory on the map.", "warn")
+        say("textures", f"Текстуры «{TEXTURE_NAMES[textures]}»: меньше памяти на карте.", "warn")
     af = "8x" if (vram is not None and vram < 5.4) or basis == "general" or kind == "integrated" else "16x"
     ram = _number(ram_gb)
     console = "series-s"
     if ram is None:
-        say("ram", "RAM volume unknown: selected Series S (He needs less memory).", "warn")
+        say("ram", "Объём ОЗУ неизвестен: выбран Series S (ему нужно меньше памяти).", "warn")
     elif ram < NEED_RAM_GB:
-        warnings.append(f"RAM {gb_text(round(ram))} GB: Series S about {gb_text(SERIES_S_COMMIT_GB)} GB "
-                        "Dedicated memory (RAM and paging file) Close the extra programs; Paging file launcher does not change.")
-        say("ram", f"RAM {gb_text(round(ram))} GB: Only Series S.", "warn")
+        warnings.append(f"ОЗУ {gb_text(round(ram))} ГБ: Series S занимает около {gb_text(SERIES_S_COMMIT_GB)} ГБ "
+                        "выделяемой памяти (ОЗУ и файл подкачки). Закройте лишние программы; файл подкачки лаунчер не меняет.")
+        say("ram", f"ОЗУ {gb_text(round(ram))} ГБ: только Series S.", "warn")
         if int(mips) > 1024:
-            say("mips", f"RAM {gb_text(round(ram))} GB: No more texture cache 1024 MiB instead {mips}.", "warn")
+            say("mips", f"ОЗУ {gb_text(round(ram))} ГБ: кэш текстур не больше 1024 МиБ вместо {mips}.", "warn")
             mips = "1024"
     else:
-        say("ram", f"RAM {gb_text(round(ram))} GB: Series S (Series X It requires more memory and is not measured).")
+        say("ram", f"ОЗУ {gb_text(round(ram))} ГБ: Series S (Series X требует больше памяти и не измерен).")
     threads = _number(cpu_threads)
     if threads is not None and threads < 8:
-        warnings.append(f"The CPU has {int(threads)} threads. "
-                        "Command recording and streaming may cause stutter.")
-        say("cpu", f"The CPU has {int(threads)} threads and may limit the frame rate.", "warn")
+        warnings.append(f"Процессор: {int(threads)} потоков. Кадр игры упирается в один поток процессора, а рантайму "
+                        "нужны ещё потоки для записи команд и подгрузки: возможны рывки. Закройте фоновые программы.")
+        say("cpu", f"Процессор: {int(threads)} потоков — на значения графики не влияет, но ограничит FPS.", "warn")
     elif threads is not None:
-        say("cpu", f"CPU with {int(threads)} threads. Graphics settings are unchanged.")
+        say("cpu", f"Процессор: {int(threads)} потоков — на значения графики не влияет.")
     cap = cap_for(fps_cap, (display or {}).get("refresh_hz"))
     refresh = _number((display or {}).get("refresh_hz"))
     if refresh and cap and int(refresh) % cap:
-        warnings.append(f"A {cap} FPS cap may cause uneven pacing at {int(refresh)} Hz. "
-                        "Select the monitor frequency divider or turn on a uniform feed of frames.")
+        warnings.append(f"Лимит {cap} FPS ложится на {int(refresh)} Гц неравномерно: возможны рывки. "
+                        "Выберите делитель частоты монитора или включите равномерную подачу кадров.")
     values = {"profile": profile, "console": console, "output": output, "scale": scale, "upscaler": upscaler,
               "preset": "K", "sharp": "0.4", "af": af, "fg": "off", "cap": str(cap), "mips": mips,
               "texture_detail": textures}
@@ -825,7 +829,7 @@ def recommend(adapter: dict | None, ram_gb: object = None, target: object = None
             "kind": kind, "output": output, "output_name": OUTPUT_NAMES[output], "goal": goal,
             "goal_name": GOAL_NAMES[goal], "values": values, "reasons": reasons, "warnings": warnings,
             "prompt": prompt, "legacy_profile": legacy_profile(adapter, ram),
-            "fps_cap": {"value": cap, "text": f"Target frame limit of {cap} FPS. Actual performance may vary."},
+            "fps_cap": {"value": cap, "text": f"Цель: не больше {cap} кадров/с. Это ограничение, а не результат замера."},
             "summary": summary(values)}
 
 
@@ -844,14 +848,14 @@ def summary(values: dict) -> str:
             render = " × ".join(str(round(side * float(values["scale"]) / 16) * 16) for side in (w, h))
         except (KeyError, ValueError):
             render = ""
-        name = {"dlss": "DLSS", "fsr": "FSR", "off": "scale-up"}.get(values["upscaler"], values["upscaler"])
+        name = {"dlss": "DLSS", "fsr": "FSR", "off": "масштабирование игры"}.get(values["upscaler"], values["upscaler"])
         parts.append(f"{name} {values['scale'].replace('.', ',')}" + (f" ({render})" if render else ""))
     if values.get("af"):
-        parts.append("filtering " + values["af"].replace("x", "×"))
+        parts.append("фильтрация " + values["af"].replace("x", "×"))
     if values.get("mips"):
-        parts.append(f"texture {values['mips']} MiB")
+        parts.append(f"кэш текстур {values['mips']} МиБ")
     if values.get("cap"):
-        parts.append(f"limit {values['cap']} FPS")
+        parts.append(f"лимит {values['cap']} FPS")
     return ", ".join(parts)
 
 
@@ -960,34 +964,34 @@ def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
         return out
     chosen = _dict(runtime.get("values")).get("upscaler")
     name = UPSCALER_NAMES.get(chosen)
-    to_components = {"page": "components", "label": "Components"}
+    to_components = {"page": "components", "label": "Компоненты"}
     unknown = output_missing(_dict(runtime.get("values")).get("output"))
     if unknown:
         out.append({"id": "output-unknown", "level": "warn", "when": "before", "text": unknown,
-                    "action": {"page": "graphics", "label": "Graphics"}})
+                    "action": {"page": "graphics", "label": "Графика"}})
     if name:
         state = _dict(runtime.get("files_state")).get(chosen) or ("ok" if _dict(runtime.get("files")).get(chosen) else "missing")
         own = (own_library(os.path.join(runtime["root"], "bin", "dlss", "nvngx_dlss.dll"))
                if state == "changed" and chosen == "dlss" and runtime.get("root") else None)
         if state == "missing":
             out.append({"id": "upscaler-missing", "level": "bad", "when": "before", "action": to_components,
-                        "text": f"{name} selected, but the library is not installed - the game will run with built-in "
-                                "scaling."})
+                        "text": f"{name} выбран, но библиотека не установлена — игра запустится со встроенным "
+                                "масштабированием и без резкости."})
         elif state == "changed" and own:
             out.append({"id": "upscaler-own", "level": "info", "when": "before", "action": None,
                         "key": "upscaler-own-" + own["key"],
-                        "text": f"The runtime has a DLSS library{' ' + own['version'] if own['version'] else ''} with a valid NVIDIA signature. "
-                                "It differs from the version in Components. "
-                                "You can keep using it."})
+                        "text": f"В рантайме своя библиотека DLSS{' ' + own['version'] if own['version'] else ''} с "
+                                "действительной подписью NVIDIA, а не та, что в каталоге «Компонентов»: игра возьмёт "
+                                "её. Делать ничего не нужно."})
         elif state == "changed":
             out.append({"id": "upscaler-unverified", "level": "bad", "when": "before", "action": to_components,
-                        "text": f"{name} selected, but his library did not pass the audit SHA-256 (version "
-                                "corrupted file – the game can run with built-in scaling and without "
-                                "Replace the file on the page «Components»."})
+                        "text": f"{name} выбран, но его библиотека не прошла проверку SHA-256 (другая версия или "
+                                "повреждённый файл) — игра может запуститься со встроенным масштабированием и без "
+                                "резкости. Замените файл на странице «Компоненты»."})
         elif chosen == "dlss" and adapter and adapter.get("class") not in RTX_CLASSES:
             out.append({"id": "upscaler-card", "level": "bad", "when": "before", "action": None,
-                        "text": f"DLSS selected, but graphics card {adapter['model']} — not GeForce RTX: play-off "
-                                "built-in scaling and no sharpness FSR."})
+                        "text": f"DLSS выбран, но видеокарта {adapter['model']} — не GeForce RTX: игра запустится со "
+                                "встроенным масштабированием и без резкости. Выберите FSR."})
     # After a run: only what the log itself says, and only of a session that asked for an upscaler.
     asked = _dict(log.get("switches")).get("COGNAC_UPSCALER")
     asked_name = UPSCALER_NAMES.get(asked)
@@ -996,24 +1000,24 @@ def alerts(adapter: dict | None, runtime: dict | None, log: dict | None, used: d
         first = _dict(log.get("upscaler")).get("first")
         if seen and seen.get("available") is False:
             out.append({"id": "upscaler-not-found", "level": "bad", "when": "after", "action": to_components,
-                        "text": f"In the last launch was selected {asked_name}, But the runtimeter didn’t find it: "
-                                f"{seen.get('text') or 'reason not named'}. The picture came with a built-in "
-                                "scaling."})
+                        "text": f"В последнем запуске был выбран {asked_name}, но рантайм его не нашёл: "
+                                f"{seen.get('text') or 'причина не названа'}. Картинка шла со встроенным "
+                                "масштабированием и без резкости."})
         elif first is None and reached_world(log_path) and not session_runs(runtime.get("root")):
             # (Never from the length of the log: the first frame is upscaled minutes after the menus, so a session
             # ended there, or one still on its way, says nothing of it.)
             out.append({"id": "upscaler-no-dispatch", "level": "warn", "when": "after", "action": to_components,
-                        "text": f"The last run made it to the game, but his log doesn’t have a record of his work {asked_name} "
-                                "(first upscaler dispatch): The scaling didn’t work, the picture was soft. "
-                                "Check the library on the page «Components»."})
+                        "text": f"Последний запуск дошёл до игры, но в его журнале нет записи о работе {asked_name} "
+                                "(first upscaler dispatch): масштабирование не работало, картинка была мягкой. "
+                                "Проверьте библиотеку на странице «Компоненты»."})
     # An experimental feature that was asked for and that the runtime itself says it did not run (its own words,
     # the last line it wrote of the feature). "switched off" is not said: nothing was asked for.
     for feature, found in _dict(log.get("feature_states")).items():
         if _dict(found).get("state") == "refused":
-            why = re.sub(r"^not there: refused:?\s*", "", str(found.get("text") or ""), flags=re.I) or "reason not named"
+            why = re.sub(r"^not there: refused:?\s*", "", str(found.get("text") or ""), flags=re.I) or "причина не названа"
             out.append({"id": feature + "-refused", "level": "warn", "when": "after", "action": to_components,
-                        "text": f"In the last launch was included a function {FEATURE_NAMES.get(feature, feature)}, but "
-                                f"runtime did not start it: {why}. The game went without her."})
+                        "text": f"В последнем запуске была включена функция {FEATURE_NAMES.get(feature, feature)}, но "
+                                f"рантайм её не запустил: {why}. Игра шла без неё."})
     return out
 
 
@@ -1048,10 +1052,10 @@ def build(raw: dict | None, facts: dict | None, *, selected: object = None, disp
                                cpu_threads=facts.get("threads"), fps_cap=current_cap)
     notes = []
     if used.get("known") and chosen and chosen["id"] not in used["matches"]:
-        notes.append(f"The last launch was on a different map ({used['name']}), And the calculation is made for {chosen['name']}. "
-                     "Runtime takes an adapter selected in Windows Settings → Display → Graphics).")
+        notes.append(f"Последний запуск шёл на другой карте ({used['name']}), а расчёт сделан для {chosen['name']}. "
+                     "Рантайм берёт адаптер, который Windows считает высокопроизводительным (Параметры → Дисплей → Графика).")
     if len([c for c in cards if c["kind"] == "discrete"]) + len([c for c in cards if c["kind"] == "integrated"]) > 1:
-        notes.append("There are several video adapters in the system: choose which settings to select for.")
+        notes.append("В системе несколько видеоадаптеров: выберите, для какого подбирать настройки.")
     return {"adapters": cards, "software_adapters": [a["name"] for a in adapters if a["kind"] == "software"],
             "selected": chosen["id"] if chosen else None, "selected_by": by if chosen else None, "adapter": chosen,
             "used": used, "cpu": cpu, "ram": ram, "display": screen, "displays": screens,

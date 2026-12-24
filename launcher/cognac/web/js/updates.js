@@ -236,13 +236,13 @@ function notify() {
 }
 
 function actionText(s, what) {
-  if (what === "runtime") return "Update City before " + s.runtime.latest;
-  return "Update to " + s.launcher.latest;
+  if (what === "runtime") return "Обновить City до " + s.runtime.latest;
+  return "Обновить до " + s.launcher.latest;
 }
 
 export function announcement(s) {
-  if (s.launcher?.available) return "It’s been updated Cognac " + s.launcher.latest;
-  if (s.runtime?.available && s.runtime.kind !== "missing") return "It’s been updated City " + s.runtime.latest;
+  if (s.launcher?.available) return "Вышло обновление Cognac " + s.launcher.latest;
+  if (s.runtime?.available && s.runtime.kind !== "missing") return "Вышло обновление City " + s.runtime.latest;
   return "";
 }
 
@@ -262,15 +262,15 @@ function drawBanner(main, api, ui, s) {
   previous?.remove();
   const size = downloadSize(s, what || "all");
   const body = h("div", { class: "ve-update__body" });
-  const detail = [s.launcher.available ? "Launcher " + s.launcher.current + " → " + s.launcher.latest : "",
+  const detail = [s.launcher.available ? "Лаунчер " + s.launcher.current + " → " + s.launcher.latest : "",
     s.runtime.available && s.runtime.kind !== "missing" ? "City " + (s.runtime.current || "—") + " → " + s.runtime.latest : "",
-    size ? fmt.bytes(size) : "", what && what !== "runtime" ? "With a restart" : ""].filter(Boolean).join(" · ");
+    size ? fmt.bytes(size) : "", what && what !== "runtime" ? "С перезапуском" : ""].filter(Boolean).join(" · ");
   const panel = h("section", { class: "ve-panel ve-update release-prompt", role: "status" },
     h("div", {class:"release-copy"}, h("strong", {}, title), h("small", {}, detail), notices(h, s, what)),body);
   panel.dataset.identity = identity;
   const actions = h("div", { class: "ve-update__actions" },
-    ui.button({ label: "What’s new", size: "s", onClick: () => whatsNew(ui, s) }),
-    ui.button({ label: "Later", size: "s", onClick: async () => {
+    ui.button({ label: "Что нового", size: "s", onClick: () => whatsNew(ui, s) }),
+    ui.button({ label: "Позже", size: "s", onClick: async () => {
       try {
         await api.post("/api/updates/snooze", { key: s.snooze_key, hours: SNOOZE_HOURS });
         panel.remove();
@@ -519,7 +519,7 @@ export function updateCentre(el, ctx) {
     box.replaceChildren(...nodes(
       h("div", { class: "ve-head" }, h("strong", {}, announcement(s) || t("Updates")), h("small", {}, status)),
       row(t("Launcher"), L.available ? t`${L.current} → ${L.latest}` : L.current,
-        L.available ? h("small", {}, fmt.bytes(L.size)) : h("small", {}, L.latest ? t("up to date") : "Waiting for verification")),
+        L.available ? h("small", {}, fmt.bytes(L.size)) : h("small", {}, L.latest ? t("up to date") : "Ожидание проверки")),
       row(t("Runtime"), R.available && R.latest ? t`${R.current || "—"} → ${R.latest}` : (R.current || t("not installed")),
         h("small", {}, kindText(R.kind) + (R.path ? " · " + R.path : ""))),
       s.components && s.components.available ? row(t("Components"),
@@ -532,9 +532,9 @@ export function updateCentre(el, ctx) {
       h("div", { class: "ve-update__actions" }, buttons),
       work,
       h("div", { class: "ve-row ve-update__settings" },
-        ui.toggle({ checked: s.settings.auto, label: "Check at launch and beyond",
+        ui.toggle({ checked: s.settings.auto, label: "Проверять при запуске и далее",
           onChange: (on) => setting({ auto: on }) }),
-        ui.toggle({checked:s.settings.prefetch,label:"Download in advance",onChange:on=>setting({prefetch:on})}),
+        ui.toggle({checked:s.settings.prefetch,label:"Скачивать заранее",onChange:on=>setting({prefetch:on})}),
         ui.select({ value: s.settings.channel, options: [
           { value: "stable", label: t("Stable releases") },
           { value: "beta", label: "Beta" },

@@ -105,7 +105,7 @@ GAME_PROGRAMS = frozenset(("leonida.exe", "leonida_sm.exe"))
 PROFILE_NAMES = {"performance": Msg('Performance'), "lite": Msg('Light graphics'), "balanced": Msg('Balanced'),
                  "quality": Msg('Quality'), "ultra": Msg('Ultra'), "rtx3060": "RTX 3060 12 GB",
                  "rtx3060-next": Msg('RTX-optimized (rtx3060-next)'), "custom": Msg('Custom settings')}
-# The tier each profile stands for on the Hardware page (Very low, RTX-optimized).
+# The tier each profile stands for on the Hardware page (Очень низкое .. Ультра, RTX-оптимизированный).
 PROFILE_TIERS = {"performance": Msg('Very low'), "lite": Msg('Low'), "balanced": Msg('Average'), "quality": Msg('High'),
                  "ultra": Msg('Ultra'), "rtx3060": "RTX 3060 12 GB", "rtx3060-next": Msg('RTX-optimized'),
                  "custom": Msg('Custom settings')}
@@ -307,7 +307,7 @@ def parse_paging_files(entries: object) -> tuple[str, list[dict]]:
 
 def parse_tasklist_csv(text: str) -> list[dict]:
     """`tasklist /FO CSV /NH` as [{name, pid, private_mb (None: tasklist does not say), ws_mb}]. The memory column is
-    written the way the Windows language writes it ("123,456 K", "123 456 KBB"): its digits are kilobytes."""
+    written the way the Windows language writes it ("123,456 K", "123 456 КБ"): its digits are kilobytes."""
     rows = []
     for row in csv.reader(io.StringIO(text or "")):
         if len(row) < 5 or not row[1].strip().isdigit():
@@ -465,7 +465,7 @@ def summarize_capabilities(raw: dict | None, facts: dict | None = None, selected
     """The probe's JSON (gpu_probe.py) as the pages show it: {gpu, gpus, cpu, ram, drives, displays, power,
     requirements, errors, read_at}. None when there is no probe answer at all. Each card carries the id, the kind
     and the own/shared memory backend/machine.py gives it; `gpu` is the adapter of that id when `selected` names
-    one (the player's choice on "Tuning"), else the card a start most likely uses."""
+    one (the player's choice on "Подбор настроек"), else the card a start most likely uses."""
     if not isinstance(raw, dict):
         return None
     facts = facts if isinstance(facts, dict) else {}
@@ -1698,7 +1698,7 @@ def optimize(ctx, apply: bool) -> dict:
 # ---------------------------------------------------------------- this PC as one account (backend/machine.py)
 
 def _choice(ctx) -> dict:
-    """{adapter, display}: what the player chose on "Tuning" (<settings>\\tuning.json); {} without one."""
+    """{adapter, display}: what the player chose on "Подбор настроек" (<settings>\\tuning.json); {} without one."""
     read = getattr(ctx, "read_json", None)
     if not callable(read):
         return {}
@@ -1775,7 +1775,7 @@ def adapter(ctx) -> dict | None:
 
 def pc(ctx, refresh: bool = False, target: str | None = None) -> dict:
     """This PC as one account (backend/machine.py build): what every page shows and the one recommendation. With
-    `refresh` the facts and the probe are read again first ("Update the data"); `target` is the output the
+    `refresh` the facts and the probe are read again first ("Обновить данные"); `target` is the output the
     recommendation is made for (1080p, 1440p, 4k; the selected monitor's without one)."""
     fixture = _fixture(ctx)
     if fixture is not None:

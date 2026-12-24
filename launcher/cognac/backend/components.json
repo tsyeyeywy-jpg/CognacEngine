@@ -2,7 +2,7 @@
   "agi": {
     "title": "Direct3D 12 Agility SDK 1.620.2",
     "folder": "D3D12",
-    "description": "Wednesday Direct3D 12 for Windows x64.",
+    "description": "Среда Direct3D 12 для Windows x64.",
     "optional": false,
     "archive": {
       "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
@@ -30,12 +30,12 @@
     "version": "1.620.2",
     "dependencies": [],
     "signer": "Microsoft Corporation",
-    "usage": "Graphic core DirectX 12"
+    "usage": "Графическое ядро DirectX 12"
   },
   "sdl": {
     "title": "SDL3 3.4.20",
     "folder": "",
-    "description": "Support for gamepads, including DualSense.",
+    "description": "Поддержка геймпадов, в том числе DualSense.",
     "optional": false,
     "archive": {
       "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
@@ -57,12 +57,12 @@
     "version": "3.4.20",
     "dependencies": [],
     "signer": null,
-    "usage": "Input and controllers"
+    "usage": "Ввод и контроллеры"
   },
   "dlss": {
     "title": "NVIDIA DLSS 310.9.16",
     "folder": "dlss",
-    "description": "Scaling on video cards RTX.",
+    "description": "Масштабирование на видеокартах RTX.",
     "optional": false,
     "archive": null,
     "files": [
@@ -78,12 +78,12 @@
       "agi"
     ],
     "signer": "NVIDIA Corporation",
-    "usage": "DLSS · videocard GeForce RTX"
+    "usage": "DLSS · видеокарты GeForce RTX"
   },
   "rr": {
     "title": "NVIDIA DLSS Ray Reconstruction 310.9.16",
     "folder": "dlss",
-    "description": "The ray reconstruction library needs support in the runtime.",
+    "description": "Библиотека реконструкции лучей. Нужна поддержка в рантайме.",
     "optional": true,
     "archive": null,
     "files": [
@@ -99,12 +99,12 @@
       "dlss"
     ],
     "signer": "NVIDIA Corporation",
-    "usage": "We need support for ray reconstruction"
+    "usage": "Нужна поддержка реконструкции лучей"
   },
   "int8": {
     "title": "DLSS INT8 Accelerator 0.4.3-bugfix2",
     "folder": "dlss-int8",
-    "description": "Third-party module RTX 20/30. Separately installed, not automatically loaded.",
+    "description": "Сторонний модуль RTX 20/30. Устанавливается отдельно, автоматически не загружается.",
     "optional": true,
     "archive": {
       "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
@@ -172,12 +172,12 @@
       "dlss"
     ],
     "signer": null,
-    "usage": "Third-party module, outside auto-selection"
+    "usage": "Сторонний модуль, вне автоподбора"
   },
   "fsr": {
     "title": "AMD FidelityFX 2.4.0",
     "folder": "fsr",
-    "description": "Upscaling FSR and generation 2×.",
+    "description": "Масштабирование FSR и генерация кадров 2×.",
     "optional": false,
     "archive": null,
     "files": [
@@ -205,12 +205,12 @@
       "agi"
     ],
     "signer": "Advanced Micro Devices",
-    "usage": "FSR · scaling"
+    "usage": "FSR · масштабирование или генерация кадров"
   },
   "xess": {
     "title": "Intel XeSS 3.0.2",
     "folder": "xess",
-    "description": "Scaling and generating frames for compatible runtimes City unused.",
+    "description": "Масштабирование и генерация кадров для совместимых рантаймов. В профиле City не используется.",
     "optional": true,
     "archive": {
       "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
@@ -246,12 +246,12 @@
       "agi"
     ],
     "signer": "Intel Corporation",
-    "usage": "Only with support XeSS"
+    "usage": "Только при поддержке XeSS"
   },
   "sl": {
     "title": "NVIDIA Streamline 2.14.16",
     "folder": "streamline",
-    "description": "Integration DLSS Frame Generation and Reflex.",
+    "description": "Интеграция DLSS Frame Generation и Reflex.",
     "optional": true,
     "archive": {
       "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
@@ -300,12 +300,12 @@
       "dlss"
     ],
     "signer": "NVIDIA Corporation",
-    "usage": "Only with support Streamline"
+    "usage": "Только при поддержке Streamline"
   },
   "mfg": {
     "title": "Universal MFG-Unlocker 1.7.3",
     "folder": "mfg",
-    "description": "Third-party extension. The installation does not include personnel generation City module disabled.",
+    "description": "Стороннее расширение. Установка не включает генерацию кадров. В профиле City модуль отключён.",
     "optional": true,
     "archive": {
       "url": "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip",
@@ -323,7 +323,7 @@
       "sl"
     ],
     "signer": null,
-    "usage": "Third-party module, outside auto-selection"
+    "usage": "Сторонний модуль, вне автоподбора"
   },
   "import-only": {
     "nr": {
@@ -346,8 +346,8 @@
       "verified": [],
       "driver": "610.88",
       "native_windows": true,
-      "description": "The original library NVIDIA nvngx_dlssnr.dll version 310.9.16.0, for GeForce RTX 50. Nana RTX 20, 30 and 40 The runtime first tries it if it is imported, otherwise it takes the assembly openNR. We need a driver NVIDIA 610.88 or newer and more common Windows.",
-      "note": "Package auto installation RankFTW/rhi-repo. Size checked, SHA-256 archives and models, and signatures NVIDIA."
+      "description": "Оригинальная библиотека NVIDIA nvngx_dlssnr.dll версии 310.9.16.0, для GeForce RTX 50. На RTX 20, 30 и 40 рантайм сначала пробует её, если она импортирована, иначе берёт сборку openNR. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
+      "note": "Автоустановка из пакета RankFTW/rhi-repo. Проверяются размер, SHA-256 архива и модели, а также подпись NVIDIA."
     },
     "nr-compat": {
       "feature": "neural-rendering",
@@ -366,8 +366,8 @@
       "verified": [],
       "driver": "610.88",
       "native_windows": true,
-      "description": "Compatible assembly nvngx_dlssnr.dll for GeForce RTX 20, 30 and 40. We need a driver NVIDIA 610.88 or newer and more common Windows.",
-      "note": "Ready-made assembly from RankFTW/rhi-repo. SHA-256 archive and reference amount openNR The library is unsigned Authenticode. Sources openNR — github.com/clshortfuse/openNR, MIT, © 2026 Carlos Lopez Jr., 57ca170cb836f549f0e64544f282d535666b0f7d, profile compat-fp16-310.9.16. Visual Studio 2022, CMake 3.23 and CUDA 13.4 There is no need to install the finished version."
+      "description": "Совместимая сборка nvngx_dlssnr.dll для GeForce RTX 20, 30 и 40. Нужны драйвер NVIDIA 610.88 или новее и обычная Windows.",
+      "note": "Готовая сборка из RankFTW/rhi-repo. SHA-256 архива и эталонная сумма openNR проверяются до установки. Библиотека без подписи Authenticode. Исходники openNR — github.com/clshortfuse/openNR, MIT, © 2026 Carlos Lopez Jr., 57ca170cb836f549f0e64544f282d535666b0f7d, профиль compat-fp16-310.9.16. Visual Studio 2022, CMake 3.23 и CUDA 13.4 для установки готовой версии не нужны."
     },
     "latewarp": {
       "feature": "frame-warp",
@@ -408,8 +408,8 @@
       "verified": [],
       "driver": null,
       "native_windows": false,
-      "description": "Library NVIDIA NGX, performer Frame Warp (function 15). Anybody fits GeForce RTX.",
-      "note": "Version 310.7 of skuza-oss/vodka-runtimes. When loading, checked SHA-256, digitization, product name and signature NVIDIA. A valid signature is required for your file NVIDIA."
+      "description": "Библиотека NVIDIA NGX, которая выполняет Frame Warp (функция 15). Подходит любой GeForce RTX.",
+      "note": "Версия 310.7 из skuza-oss/vodka-runtimes. При загрузке проверяются SHA-256, разрядность, название продукта и подпись NVIDIA. Для своего файла обязательна действительная подпись NVIDIA."
     }
   }
 }

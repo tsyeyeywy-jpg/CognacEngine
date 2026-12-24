@@ -34,6 +34,8 @@ function stored() {
 
 /** The language of the interface ("en" or "ru"). Node (the tests run page modules without a DOM): English. */
 export const lang = normalise(stored());
+/** The locale numbers and dates are written in. */
+export const LOCALE = lang === "ru" ? "ru-RU" : "en-GB";
 const catalog = CATALOGS[lang] || {};
 if (typeof document !== "undefined" && document.documentElement) {
   document.documentElement.lang = lang;

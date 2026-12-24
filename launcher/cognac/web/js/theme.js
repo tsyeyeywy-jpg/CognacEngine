@@ -1,16 +1,15 @@
-import {t as localText} from "./i18n.js";
 import {h,button,modal} from "./ui.js";
 
 const THEMES=[
-  ["copper","Marina","#0b141c","#12212c","cognac"],
-  ["graphite",localText("Graphite"),"#101216","#1b1e24","green"],
-  ["ocean",localText("Ocean"),"#081727","#112c44","cyan"],
-  ["forest",localText("Pine"),"#091b16","#15362c","green"],
-  ["ember",localText("Amber"),"#1b110d","#35241b","orange"],
+  ["copper","Марина","#0b141c","#12212c","cognac"],
+  ["graphite","Графит","#101216","#1b1e24","green"],
+  ["ocean","Океан","#081727","#112c44","cyan"],
+  ["forest","Хвоя","#091b16","#15362c","green"],
+  ["ember","Янтарь","#1b110d","#35241b","orange"],
   ["vice","Vice City","#181026","#342044","pink"],
-  ["amethyst",localText("Amethyst"),"#120e26","#282045","violet"],
-  ["black",localText("Black"),"#030405","#111214","gold"],
-  ["wine",localText("Cherry"),"#1f0e14","#3e1a27","red"]
+  ["amethyst","Аметист","#120e26","#282045","violet"],
+  ["black","Чёрный","#030405","#111214","gold"],
+  ["wine","Вишня","#1f0e14","#3e1a27","red"]
 ];
 const COLORS={
   cognac:"#7de0cb",violet:"#af82ff",pink:"#ff68b5",cyan:"#22d3ee",green:"#67e0b0",
@@ -90,24 +89,24 @@ export async function editTheme(api,refresh){
   const group=(field,values)=>h("div",{class:"theme-group"},
     values.map(([key,name])=>choice(field,key,name,name,"theme-option")));
   body.append(tiles,
-    row(localText("Accentuate"),h("div",{class:"theme-swatches"},original.accents.map(({id,name})=>{
+    row("Акцент",h("div",{class:"theme-swatches"},original.accents.map(({id,name})=>{
       const dot=choice("accent",id,name,"","theme-dot");dot.style.setProperty("--dot",COLORS[id]);return dot;
-    })),picker("custom_color",localText("Your color"))),
-    row(localText("Color buttons"),picker("button_color",localText("Choose a color")),
-      choice("button_color","",localText("Like an accent"),localText("Like an accent"),"theme-option")),
-    row(localText("Form"),group("button_shape",[["square",localText("Straight")],["soft",localText("Soft")],["pill",localText("Round")]])),
-    row(localText("Pouring"),group("button_fill",[["solid",localText("It’s solid")],["tint",localText("Thinning")],["outline",localText("Contour")]])));
+    })),picker("custom_color","Свой цвет")),
+    row("Цвет кнопок",picker("button_color","Выбрать цвет"),
+      choice("button_color","","Как акцент","Как акцент","theme-option")),
+    row("Форма",group("button_shape",[["square","Прямые"],["soft","Мягкие"],["pill","Круглые"]])),
+    row("Заливка",group("button_fill",[["solid","Сплошная"],["tint","Тонировка"],["outline","Контур"]])));
   function paint(){
     for(const update of options)update();
     renderStyle(value);
   }
-  const dialog=modal({title:localText("Appearance"),icon:"palette",class:"theme-modal",body,actions:[
-    {label:localText("Drop it"),kind:"ghost",onClick:()=>{
+  const dialog=modal({title:"Оформление",icon:"palette",class:"theme-modal",body,actions:[
+    {label:"Сбросить",kind:"ghost",onClick:()=>{
       Object.assign(value,{accent:"cognac",theme:"copper",custom_color:"",button_color:"",button_fill:"solid",button_shape:"soft"});
       paint();return false;
     }},
-    {label:localText("Cancellation")},
-    {label:localText("Save"),kind:"primary",value:true,onClick:async()=>{
+    {label:"Отмена"},
+    {label:"Сохранить",kind:"primary",value:true,onClick:async()=>{
       const answer=await api.post("/api/appearance/set",value);
       Object.assign(value,answer.look);
     }}

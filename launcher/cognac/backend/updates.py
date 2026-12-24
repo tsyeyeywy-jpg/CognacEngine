@@ -672,9 +672,9 @@ def find_manifest(ctx, channel: str, cache: dict) -> dict:
         raise UpdateError(Msg('No Cognac release with a signed update manifest was found.'))
     # The API's limit: the latest stable release's manifest, by its permanent address (not the API).
     if channel not in ("stable","experimental"):
-        raise UpdateError("Limit GitHub. Re-check the selected channel later.")
+        raise UpdateError("Лимит GitHub. Повторите проверку выбранного канала позже.")
     manifest, raw, sig = _fetch_manifest(LATEST_DOWNLOAD + MANIFEST_NAME, LATEST_DOWNLOAD + SIGNATURE_NAME, keys)
-    if not accepts(channel,manifest): raise UpdateError("Manifesto channel doesn’t match.")
+    if not accepts(channel,manifest): raise UpdateError("Канал манифеста не совпадает.")
     cache["manifest_raw"] = base64.b64encode(raw).decode()
     cache["manifest_sig"] = sig
     cache["manifest_channel"] = channel
@@ -1306,7 +1306,7 @@ def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
         raise UpdateError(Msg('The launcher cannot restart itself in this mode.'))
     root = app_root(ctx).resolve()
     if (root / ".cognac-update.jsonl").exists():
-        raise UpdateError("Previous update is not complete.Close launcher and perform recovery from docs/cognac_1.6.md.")
+        raise UpdateError("Предыдущее обновление не завершено. Закройте лаунчер и выполните восстановление из docs/cognac_1.6.md.")
     asset = lm["asset"]
     require_space(Path(tempfile.gettempdir()), asset["size"] + (120 << 20))
     require_space(root, asset["size"] * 3)

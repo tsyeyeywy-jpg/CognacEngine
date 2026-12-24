@@ -79,7 +79,7 @@ class Queue:
     def path(self, row, partial=False):
         path = self.root / (row["id"] + (".part" if partial else ".pkg"))
         if path.is_symlink() or self.root.resolve().parent != Path(self.ctx.settings_dir).resolve():
-            raise Error("Failed to open the download cache.")
+            raise Error("Не удалось открыть кэш загрузок.")
         return path
 
     def save(self):
@@ -87,7 +87,7 @@ class Queue:
         try:
             self.ctx.write_json("downloads", self.status())
         except OSError as e:
-            self.ctx.bus.publish("transfer", {"kind":"bad","text":f"queue not maintained: {e}"})
+            self.ctx.bus.publish("transfer", {"kind":"bad","text":f"Очередь не сохранена: {e}"})
 
     def status(self):
         with self.cv:
@@ -97,7 +97,7 @@ class Queue:
     def add(self, spec, priority=0, enqueue=True):
         key = spec["id"]
         if not re.fullmatch("[0-9a-f]{64}", key) or not spec["url"].startswith("https://"):
-            raise Error("Incorrect catalog entry.")
+            raise Error("Неверная запись в каталоге.")
         with self.cv:
             self.specs[key] = spec
             row = self.rows.get(key)
@@ -121,7 +121,7 @@ class Queue:
                 self.next_byte = 0
             else:
                 r = self.rows.get(common.arg_str(body, "id", max_len=64))
-                if not r: raise Error("No download found.")
+                if not r: raise Error("Загрузка не найдена.")
                 if action == "resume" and r["state"] in ("paused","error","cancelled"):
                     r.update(state="queued", error="", time=time.time())
                 elif action == "pause" and r["state"] in ACTIVE:
@@ -131,24 +131,24 @@ class Queue:
                 elif action == "priority" and r["state"] in ACTIVE:
                     r["priority"] = 1-r["priority"]
                 else:
-                    raise Error("The condition has changed.")
+                    raise Error("Состояние уже изменилось. Проверьте очередь.")
             self.save()
             return self.status()
 
     def wait(self, row, dest=None, progress=None):
         while True:
             with self.cv:
-                if self.stopping: raise Error("Loading interrupted at closing.")
+                if self.stopping: raise Error("Загрузка прервана при закрытии.")
                 if row["state"] == "done": break
                 if row["state"] not in ACTIVE:
-                    raise Error(row["error"] or "Download cancelled.")
+                    raise Error(row["error"] or "Загрузка отменена.")
                 self.cv.wait(.25)
                 stats = row["done"], row["total"], row["speed"], row["eta"]
             if progress: progress(*stats)
         if dest:
             shutil.copyfile(self.path(row), dest)
             if digest(dest) != row["id"]:
-                raise Error("Cache changed. Reload the page.")
+                raise Error("Кэш изменился. Повторите загрузку.")
         return self.path(row)
 
     def worker(self):
@@ -176,13 +176,13 @@ class Queue:
                             self.cv.wait_for(lambda:self.stopping or row["state"]!="loading", 2**attempt)
                             if self.stopping or row["state"]!="loading": break
             except Exception as exc:
-                error = str(exc)[:320] or "Loading error."
+                error = str(exc)[:320] or "Ошибка загрузки."
             with self.cv:
                 self.running.discard(key)
                 if not self.stopping and row["state"] == "loading":
                     row.update(state="error" if error else "done", error=error, speed=0, eta=None, time=time.time())
                     self.ctx.bus.publish("transfer", {"kind":"bad" if error else "ok",
-                        "text":row["title"]+" · "+(error or "File checked")})
+                        "text":row["title"]+" · "+(error or "Файл проверен")})
                 self.save()
 
     def fetch(self, row, spec):
@@ -205,16 +205,16 @@ class Queue:
             if offset and exc.code == 416: part.unlink(missing_ok=True)
             raise
         with response as res:
-            if not res.url.startswith("https://"): raise Error("Required HTTPS.")
+            if not res.url.startswith("https://"): raise Error("Требуется HTTPS.")
             if res.status == 206:
                 match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",res.headers.get("Content-Range",""))
-                if not match or int(match[1]) != offset: raise Error("Incorrect load offset.")
+                if not match or int(match[1]) != offset: raise Error("Неверное смещение загрузки.")
                 total = int(match[3])
             elif res.status == 200:
                 offset = 0
                 total = int(res.headers.get("Content-Length") or spec["size"])
             else: raise Error(f"HTTP {res.status}")
-            if total > limit or (spec["size"] and total != spec["size"]): raise Error("Wrong file size.")
+            if total > limit or (spec["size"] and total != spec["size"]): raise Error("Неверный размер файла.")
             start = time.monotonic()
             with part.open("ab" if offset else "wb") as out:
                 while True:
@@ -222,7 +222,7 @@ class Queue:
                         if self.stopping or row["state"] != "loading": return
                     chunk = res.read(65536)
                     if not chunk: break
-                    if out.tell()+len(chunk)>limit: raise Error("Exceeded loading size.")
+                    if out.tell()+len(chunk)>limit: raise Error("Превышен размер загрузки.")
                     out.write(chunk)
                     with self.cv:
                         done = out.tell()
@@ -232,10 +232,10 @@ class Queue:
                             self.next_byte = max(time.monotonic(), self.next_byte)+len(chunk)/(self.rate*1024)
                             self.cv.wait_for(lambda:self.stopping or row["state"]!="loading" or not self.rate,
                                              max(0,self.next_byte-time.monotonic()))
-        if total and part.stat().st_size!=total: raise IOError("Connection interrupted.")
+        if total and part.stat().st_size!=total: raise IOError("Соединение прервано.")
         if digest(part)!=row["id"]:
             part.unlink(missing_ok=True)
-            raise Error("SHA-256 It doesn’t match. It’s canceled.")
+            raise Error("SHA-256 не совпадает. Установка отменена.")
         os.replace(part,final)
         row.update(done=final.stat().st_size,total=final.stat().st_size)
 
@@ -271,7 +271,7 @@ def state(ctx):
 def routes(ctx):
     def call(body=None):
         if not hasattr(ctx,"transfers"):
-            if body is not None: raise Error("Download not available in viewing mode.")
+            if body is not None: raise Error("Загрузка недоступна в режиме просмотра.")
             return dict(items=[],rate=0,disabled=True)
         return ctx.transfers.status() if body is None else ctx.transfers.command(body)
     return {("GET","/api/transfers/queue"):lambda q:call(),("POST","/api/transfers/queue"):call}

@@ -1,5 +1,4 @@
-import {t as localText} from "../i18n.js";
-// Cognac Launcher — page localText("Settings") (owner: SETTINGS).
+// Cognac Launcher — page "Настройки" (owner: SETTINGS).
 // The folders of the game, its data and the mods (the core's launcher.json, shared with the first launcher: set only
 // through the system's folder dialog, a path never goes from the page to the server), the launcher's look (accent,
 // background, motion, interface scale) with a live preview, its behaviour, and its language. The backend is
@@ -585,17 +584,17 @@ export default {
 
       host.replaceChildren(
         runtimes,
-        ui.section({ title: t("Behaviour and language") },
-          ui.grid({ min: "34rem" }, languageCard(), behaviourCard())),
         ui.section({
           title: t("Folders"),
           description: t("Kept together with the old Leonida launcher: it sees the same folders. A path is chosen ")
             + t("only in the Windows dialog."),
         }, ui.card({ icon: "folder", title: t("Game, data and mods") }, parts.folderBody)),
         ui.section({ title: t("Appearance"), actions: reset },
-          ui.card({icon:"palette",title:localText("Theme and buttons"),subtitle:localText("Palette, accent color, shape and fill buttons"),
-            actions:ui.button({label:localText("Configure"),icon:"palette",onClick:()=>editTheme(api,ctx.refresh)})}),
+          ui.card({icon:"palette",title:"Тема и кнопки",subtitle:"Палитра, цвет акцента, форма и заливка кнопок",
+            actions:ui.button({label:"Настроить",icon:"palette",onClick:()=>editTheme(api,ctx.refresh)})}),
           ui.grid({ min: "34rem" }, backgroundPicker(), interfaceCard())),
+        ui.section({ title: t("Behaviour and language") },
+          ui.grid({ min: "34rem" }, behaviourCard(), languageCard())),
         ui.section({ title: t("Files") }, storageCard()),
       );
       parts.built = true;

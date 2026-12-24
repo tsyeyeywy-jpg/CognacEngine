@@ -12,26 +12,26 @@ common = sys.modules["cognac_common"]
 
 def summarize(path):
     if path.suffix.lower() != ".csv" or not path.is_file() or path.stat().st_size > 128 << 20:
-        raise common.ApiError("Choose CSV PresentMon size 128 MiB.")
+        raise common.ApiError("Выберите CSV PresentMon размером до 128 МиБ.")
     streams = {}
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         columns = reader.fieldnames or []
         field = next((x for x in ("MsBetweenPresents", "CPUFrameTime", "FrameTime") if x in columns), None)
         if not field or "Application" not in columns:
-            raise common.ApiError("In CSV No application names and frame intervals were found PresentMon.")
+            raise common.ApiError("В CSV не найдены имена приложений и интервалы кадров PresentMon.")
         for i, row in enumerate(reader):
-            if i >= 1000000: raise common.ApiError("Divide the record into parts up to a million lines.")
+            if i >= 1000000: raise common.ApiError("Разделите запись на части до миллиона строк.")
             if Path(row.get("Application") or "").name.lower() != "cognac.exe": continue
             try:
                 ms = float(row[field])
             except (TypeError, ValueError): continue
             if not (0 < ms <= 60000): continue
             key = (row.get("ProcessID"), row.get("SwapChainAddress"))
-            if key not in streams and len(streams) >= 256: raise common.ApiError("Too many swap chains.")
+            if key not in streams and len(streams) >= 256: raise common.ApiError("Слишком много цепочек вывода.")
             streams.setdefault(key, []).append(ms)
     if not streams:
-        raise common.ApiError("There’s no frame intervals in the record Cognac.exe.")
+        raise common.ApiError("В записи нет интервалов кадров Cognac.exe.")
     series = max(streams.values(),key=len)
     series.sort(reverse=True)
     n = len(series)
@@ -49,27 +49,27 @@ def history(ctx):
 
 
 def export_json(ctx, body):
-    if ctx.isolated or not ctx.can_run: raise common.ApiError("Exports disabled in viewing mode.",status=409)
+    if ctx.isolated or not ctx.can_run: raise common.ApiError("Экспорт отключён в режиме просмотра.",status=409)
     items=history(ctx)["items"]
-    if not items: raise common.ApiError("Import the record PresentMon.")
-    path=ctx.pick_file("Preserve the results PresentMon",os.path.expanduser("~"),(("JSON","*.json"),),
+    if not items: raise common.ApiError("Импортируйте запись PresentMon.")
+    path=ctx.pick_file("Сохранить результаты PresentMon",os.path.expanduser("~"),(("JSON","*.json"),),
                        save=True,name="cognac-presentmon-"+time.strftime("%Y%m%d-%H%M")+".json")
     if path:
-        if Path(path).suffix.lower()!=".json": raise common.ApiError("Select a file JSON.")
+        if Path(path).suffix.lower()!=".json": raise common.ApiError("Выберите файл JSON.")
         try: common.write_json_file(path, {"format":1,"items":items})
-        except OSError as err: raise common.ApiError("It was not possible to maintain results: "+str(err)) from None
+        except OSError as err: raise common.ApiError("Не удалось сохранить результаты: "+str(err)) from None
     return {"saved":path}
 
 
 def import_csv(ctx, body):
-    if ctx.isolated or not ctx.can_run: raise common.ApiError("Imports disabled in viewing mode.",status=409)
+    if ctx.isolated or not ctx.can_run: raise common.ApiError("Импорт отключён в режиме просмотра.",status=409)
     label=common.arg_str(body,"label","",max_len=56).strip()
-    filename=ctx.pick_file("Recording PresentMon","",(("CSV","*.csv"),))
+    filename=ctx.pick_file("Запись PresentMon","",(("CSV","*.csv"),))
     if not filename: return history(ctx)
     try:
         result=summarize(Path(filename))
     except (ValueError,OSError,csv.Error) as e:
-        raise common.ApiError("I couldn’t read it CSV: "+str(e)) from None
-    result.update(label=label or "No mark",time=time.time())
+        raise common.ApiError("Не удалось прочитать CSV: "+str(e)) from None
+    result.update(label=label or "Без метки",time=time.time())
     ctx.update_json("presentmon",[],lambda items:[result,*(items[:39] if isinstance(items,list) else [])])
     return history(ctx)

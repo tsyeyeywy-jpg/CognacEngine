@@ -1,8 +1,8 @@
-// Cognac Launcher — page "Hardware" (owner: MONITOR).
+// Cognac Launcher — page "Оборудование" (owner: MONITOR).
 // What this PC can do, read through the system's own interfaces by backend/gpu_probe.py (DXGI and Direct3D 12
 // CheckFeatureSupport, NVML, IOCTL_STORAGE_QUERY_PROPERTY, EnumDisplaySettings, GetSystemPowerStatus): the card, its
-// driver and features, the processor, memory, drives and screens; the runtime's requirements; and "Pick up
-// profile" (Auto Detect & Optimize), which says why it picks a profile and applies it only when asked.
+// driver and features, the processor, memory, drives and screens; the runtime's requirements; and "Подобрать
+// профиль" (Auto Detect & Optimize), which says why it picks a profile and applies it only when asked.
 // Backend: GET /api/hardware/capabilities, POST /api/hardware/capabilities/refresh and /api/hardware/optimize.
 
 import { t } from "../i18n.js";
@@ -14,7 +14,7 @@ const VENDOR_TEXT = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", other: t("ot
 
 export default {
   id: "system",
-  title: "Setting up a PC",
+  title: "Настройка ПК",
   icon: "cpu",
   order: 16,
 
@@ -27,8 +27,8 @@ export default {
     const applyBtn = ui.button({ label: t("Pick and apply"), icon: "sparkles", kind: "primary", onClick: apply });
     const ve = await api.get("/api/runtimes/cognac",null,{signal:ctx.signal});
     el.append(ui.pageHeader({
-      title: "Setting up a PC",
-      subtitle: ve.active ? "Diagnostics of driver, memory, shaders and build files Windows changeless." : t("What the graphics card, processor, memory and drives of this PC can do — from the system's own answers, not from ")
+      title: "Настройка ПК",
+      subtitle: ve.active ? "Диагностика драйвера, памяти, шейдеров и файлов сборки. Настройки Windows не меняются." : t("What the graphics card, processor, memory and drives of this PC can do — from the system's own answers, not from ")
         + t("the model name — and which graphics profile suits them."),
       actions: ve.active ? null : ui.row(refreshBtn, applyBtn),
     }));

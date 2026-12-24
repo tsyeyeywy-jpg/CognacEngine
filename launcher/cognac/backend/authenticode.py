@@ -31,15 +31,15 @@ WINDOWS = sys.platform == "win32"
 # WinVerifyTrust's answers that mean "nothing to judge": no signature, or a file of no kind that can carry one.
 NO_SIGNATURE = (0x800B0100, 0x800B0003, 0x800B0001)     # TRUST_E_NOSIGNATURE, _SUBJECT_FORM_UNKNOWN, _PROVIDER_UNKNOWN
 REASONS = {
-    0x80096010: "File changed after signing (TRUST_E_BAD_DIGEST)",
-    0x800B0109: "The root certificate is not included in the trusted (CERT_E_UNTRUSTEDROOT)",
-    0x800B010A: "Certificate chain is not built without a network (CERT_E_CHAINING)",
-    0x800B0101: "Certificate expiration date (CERT_E_EXPIRED)",
-    0x800B010C: "certificate revoked (CERT_E_REVOKED)",
-    0x800B0111: "Certificate is clearly prohibited on this PC (TRUST_E_EXPLICIT_DISTRUST)",
-    0x800B0004: "publisher not trusted (TRUST_E_SUBJECT_NOT_TRUSTED)",
-    0x800B0110: "Certificate is not intended for signing programs (CERT_E_WRONG_USAGE)",
-    0x80092026: "prohibited by security settings Windows (CRYPT_E_SECURITY_SETTINGS)",
+    0x80096010: "файл изменён после подписания (TRUST_E_BAD_DIGEST)",
+    0x800B0109: "корневой сертификат не входит в доверенные (CERT_E_UNTRUSTEDROOT)",
+    0x800B010A: "цепочка сертификатов не построена без сети (CERT_E_CHAINING)",
+    0x800B0101: "срок действия сертификата вышел (CERT_E_EXPIRED)",
+    0x800B010C: "сертификат отозван (CERT_E_REVOKED)",
+    0x800B0111: "сертификат явно запрещён на этом ПК (TRUST_E_EXPLICIT_DISTRUST)",
+    0x800B0004: "издателю не доверяют (TRUST_E_SUBJECT_NOT_TRUSTED)",
+    0x800B0110: "сертификат не предназначен для подписи программ (CERT_E_WRONG_USAGE)",
+    0x80092026: "запрещено настройками безопасности Windows (CRYPT_E_SECURITY_SETTINGS)",
 }
 MACHINES = {0x8664: "x64", 0x014C: "x86", 0xAA64: "arm64"}
 NAMES = ("OriginalFilename", "InternalName", "FileDescription", "ProductName", "FileVersion")
@@ -117,14 +117,14 @@ def _signer(wintrust, crypt32, state_data) -> str:
 def signature(path) -> dict:
     """The embedded Authenticode signature of `path` as Windows judges it, offline (the module's head)."""
     if not WINDOWS:
-        return _answer("unavailable", detail="signature Authenticode check out Windows")
+        return _answer("unavailable", detail="подпись Authenticode проверяет только Windows")
     path = os.path.abspath(os.fspath(path))
     if not os.path.isfile(path):
-        return _answer("unavailable", detail="file not found")
+        return _answer("unavailable", detail="файл не найден")
     try:
         wintrust, crypt32 = _libraries()
     except (OSError, AttributeError) as err:
-        return _answer("unavailable", detail=f"signature-checking library Windows not loaded ({err})")
+        return _answer("unavailable", detail=f"библиотеки проверки подписи Windows не загрузились ({err})")
     file = _FileInfo(ctypes.sizeof(_FileInfo), path, None, None)
     data = _TrustData(size=ctypes.sizeof(_TrustData), ui_choice=WTD_UI_NONE, revocation_checks=WTD_REVOKE_NONE,
                       union_choice=WTD_CHOICE_FILE, file=ctypes.pointer(file), state_action=WTD_STATEACTION_VERIFY,
@@ -135,7 +135,7 @@ def signature(path) -> dict:
         if status not in NO_SIGNATURE:
             signer = _signer(wintrust, crypt32, data.state_data)
     except OSError as err:      # a fault inside the Windows call, as ctypes reports it: nothing is known of the file
-        return _answer("unavailable", detail=f"signature-check Windows didn’t answer ({err})")
+        return _answer("unavailable", detail=f"проверка подписи Windows не ответила ({err})")
     finally:                    # on every path, the one above included
         data.state_action = WTD_STATEACTION_CLOSE
         try:
@@ -143,10 +143,10 @@ def signature(path) -> dict:
         except OSError:
             pass
     if status == 0:
-        return _answer("valid", signer, "signature is valid" + (f", sign up {signer}" if signer else ""))
+        return _answer("valid", signer, "подпись действительна" + (f", подписал {signer}" if signer else ""))
     if status in NO_SIGNATURE:
-        return _answer("unsigned", detail="missing Authenticode signature")
-    return _answer("invalid", signer, "signature not accepted Windows: "
+        return _answer("unsigned", detail="подписи Authenticode нет")
+    return _answer("invalid", signer, "подпись не принята Windows: "
                    + REASONS.get(status, f"WinVerifyTrust 0x{status:08X}"))
 
 

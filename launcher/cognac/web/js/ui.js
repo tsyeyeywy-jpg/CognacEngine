@@ -4,8 +4,8 @@
 // become markup. Every control is keyboard-reachable, has a visible focus ring and an accessible name.
 //
 //     const { h, card, button, toggle, field } = ctx.ui;
-//     el.append(card({ title: "Display", icon: "monitor" },
-//       field({ label: "Full screen", hint: "A window with no frame on top of the entire monitor.",
+//     el.append(card({ title: "Экран", icon: "monitor" },
+//       field({ label: "Во весь экран", hint: "Окно без рамки поверх всего монитора.",
 //               control: toggle({ checked: true, onChange: (on) => ctx.api.post("/api/config/set", { fullscreen: on }) }) })));
 //
 // A control's onChange may return a promise: while it runs the control keeps the new value, and when it rejects the
@@ -920,7 +920,7 @@ export function field({ label, hint, note, badges, control, stack: stacked, disa
 
 /**
  * What the runtime does not have, with the true reason: a dashed note in place of a control.
- * unavailable("needed RTX 40/50") -> "Unavailable" over that reason. unavailable(reason, { title, icon })
+ * unavailable("нужна RTX 40/50") -> "Недоступно" over that reason. unavailable(reason, { title, icon })
  */
 export function unavailable(reason, { title = t("Not available"), icon: iconName = "lock" } = {}) {
   return h("div", { class: "unavailable", role: "note" },
@@ -1061,7 +1061,7 @@ export function chip({ label, icon: iconName, tone, pressed, onClick, onRemove, 
   return root;
 }
 
-/** A small label: badge("experimentally", "warn"). tone: "ok"|"warn"|"bad"|"accent"|"info" or none. */
+/** A small label: badge("экспериментально", "warn"). tone: "ok"|"warn"|"bad"|"accent"|"info" or none. */
 export function badge(textValue, tone) {
   return h("span", { class: "badge", "data-tone": tone }, textValue);
 }
@@ -1119,10 +1119,10 @@ function defaultTone(line) {
   if (/^@leonida /.test(line)) {
     return "dim";
   }
-  if (/\b(error|fatal|panic|failed|exception)\b|mistake|failed/i.test(line)) {
+  if (/\b(error|fatal|panic|failed|exception)\b|ошибк|не удалось/i.test(line)) {
     return "bad";
   }
-  if (/\bwarn(ing)?\b|warning/i.test(line)) {
+  if (/\bwarn(ing)?\b|предупрежд/i.test(line)) {
     return "warn";
   }
   return null;

@@ -78,7 +78,7 @@ DEFAULTS: dict = {
     "ui_scale": 1.0,
     "compact": False,           # the rail as icons only at any width (the shell: html[data-rail="compact"])
     "notify_shaders": True,     # a message in the launcher when a long shader compile of a start has ended
-    "language": "en",           # First launch. Saved language preferences take priority.
+    "language": "en",           # the interface's language (backend/i18n.py LANGUAGES)
 }
 
 # The checks of launcher/serve.py (sniff, picture_type): a picture is a PNG, JPEG or WebP by its first bytes, under
@@ -267,7 +267,7 @@ def set_prefs(ctx, body: dict) -> dict:
         if key in body:
             value = common.arg_str(body, key, max_len=7)
             if value and not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                raise ApiError("Enter the color format #RRGGBB.")
+                raise ApiError("Введите цвет в формате #RRGGBB.")
             changes[key] = value.lower()
     if "motion" in body:
         value = body.get("motion")
@@ -804,23 +804,12 @@ def _watch(ctx, stop: threading.Event) -> None:
             traceback.print_exc()
 
 
-def windows_language() -> str | None:
-    """The language Windows is shown in to this user, when the interface has it ("ru", "en"); None otherwise."""
-    try:
-        code = ctypes.WinDLL("kernel32").GetUserDefaultUILanguage()
-    except (AttributeError, OSError):       # not Windows
-        return None
-    return {0x19: "ru", 0x09: "en"}.get(code & 0x3FF)
-
-
 def start(ctx) -> None:
     global _watch_thread
-    # Honor a saved choice. First launch defaults to English on every OS locale.
+    # The interface's language as last chosen in Settings; until a choice is saved COGNAC_LANG's, else English.
     saved = ctx.read_json(PREFS_FILE, {})
     if isinstance(saved, dict) and saved.get("language") in common.LANGUAGES:
         common.set_language(saved["language"])
-    elif not ctx.isolated and not os.environ.get("COGNAC_LANG"):
-        common.set_language("en")
     _watch_stop.clear()
     _watch_thread = threading.Thread(target=_watch, args=(ctx, _watch_stop), name="cognac-appearance-watch",
                                      daemon=True)
@@ -880,15 +869,15 @@ def editions(ctx, body=None):
         if body is None:
             return prefs
         if not ctx.can_run or ctx.isolated:
-            raise ApiError("Installation profiles are not available in viewing mode.", status=409)
-        ctx.require_no_game("change the installation profile")
+            raise ApiError("Профили установок недоступны в режиме просмотра.", status=409)
+        ctx.require_no_game("сменить профиль установки")
         ultimate = common.arg_bool(body, "ultimateEdition")
         vice = common.arg_bool(body, "viceCityPack")
         action = common.arg_choice(body, "action", ("select", "pick", "current", "unbind", "store"))
         if action == "store":
             store = prefs["store"]
             if not store["available"] or store["root"] != body.get("root"):
-                raise ApiError("Choose City supportive Microsoft Store and repeat the test.", status=409)
+                raise ApiError("Выберите City с поддержкой Microsoft Store и повторите проверку.", status=409)
             ctx.write_json("city-store", dict(ultimateEdition=ultimate, viceCityPack=vice))
             ctx.changed()
             return edition_data(ctx)
@@ -897,11 +886,11 @@ def editions(ctx, body=None):
         current = prefs["current"]
         path = paths.get(key)
         if action == "pick":
-            path = ctx.pick_folder("Folder of the installed game for profile", path or current or os.path.expanduser("~"))
+            path = ctx.pick_folder("Папка установленной игры для профиля", path or current or os.path.expanduser("~"))
             if not path:
                 return dict(prefs, cancelled=True)
         elif action == "current":
-            if not current: raise ApiError("The game folder has not yet been selected.")
+            if not current: raise ApiError("Папка игры пока не выбрана.")
             path = current
         elif action == "unbind":
             paths.pop(key, None)
@@ -909,15 +898,15 @@ def editions(ctx, body=None):
         # An unassigned label is just a preference. Choosing it never changes the current launch path.
         if path:
             if path.startswith("\\\\"):
-                raise ApiError("Select the local folder of the game.")
+                raise ApiError("Выберите локальную папку игры.")
             path = os.path.abspath(path)
             problem = game_dir_problem(ctx.core, path)
             if problem:
                 raise ApiError(problem)
             paths[key] = path
-        ctx.require_no_game("change the installation profile")
+        ctx.require_no_game("сменить профиль установки")
         if ctx.game_dir() != current:
-            raise ApiError("The game folder has changed. Open the list again.", status=409)
+            raise ApiError("Папка игры изменилась. Откройте список заново.", status=409)
         changed = path and os.path.normcase(path) != os.path.normcase(current)
         if changed:
             ctx.update_settings(game_dir=path)
