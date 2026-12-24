@@ -1389,7 +1389,7 @@ _VE_PROFILE_SETS = {
                          "fg": "off", "mips": "512", "texture_detail": "0", "reflex": "boost"},
     # The same values as bin\launch.ps1 -RTX3060Optimized Balanced and QualityRT: they differ in the options file only.
     **{profile: {"console": "series-x", "output": "2560x1440", "scale": "0.60", "upscaler": "dlss", "preset": "K",
-                 "neural": "0", "sharp": "0", "af": "16x", "cap": "30", "pacing": "1", "fg": "off", "mips": "512",
+                 "neural": "0", "sharp": "0.4", "af": "16x", "cap": "30", "pacing": "1", "fg": "off", "mips": "512",
                  "texture_detail": "0", "reflex": "boost"} for profile in features.OPTIMIZED},
     "street": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.4",
                "af": "8x", "pacing": "0", "vsync": "0", "tearing": "1", "fg": "off", "mips": "256",
@@ -1793,11 +1793,17 @@ def _ve_settings(ctx, patch=None, force=False):
             current.update(patch)
             if _series_x_native(root, current):
                 current["scale"] = "1"
+            if "city-warp-direct" in declared:
+                if patch.get("frame_warp") == "1":
+                    current.update(upscaler="dlss", fg="off", fg_gen="auto", mfg_unlocker="0")
+                elif patch.get("fg", "off") != "off":
+                    current["frame_warp"] = "0"
             if "city-ampere-fg" in declared:
                 if patch.get("mfg_unlocker") == "0" and current["fg_gen"] == "dlss" and context["class"] == "rtx30":
                     current.update(fg="off", fg_gen="auto")
                 elif patch.get("mfg_unlocker") == "1" and context["class"] == "rtx30":
-                    current.update(fg="2x", fg_gen="dlss", upscaler="dlss")
+                    current.update(fg=current["fg"] if current["fg"] in features.HIGH_MULTIPLIERS else "2x",
+                                   fg_gen="dlss", upscaler="dlss", frame_warp="0")
                 if current["fg_gen"] != "dlss" or current["fg"] == "off" or current["upscaler"] == "off":
                     current["mfg_unlocker"] = "0"
                     if current["fg_gen"] == "dlss":

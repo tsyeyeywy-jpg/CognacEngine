@@ -24,7 +24,7 @@ You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own g
 
 ## Language
 
-[Download City 1.4.2.2 with Launcher 1.6.6](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.6/Cognac-1.6.6-with-runtime-1.4.2.2-win64.zip). Matching City sources are attached to the release.
+[Download City 1.4.2.4 with Launcher 1.6.7](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.7/Cognac-1.6.7-with-runtime-1.4.2.4-win64.zip). Its sources are in [runtime-city](runtime-city).
 
 New installations built from main start in English. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
 
@@ -65,7 +65,8 @@ python -I tools\analyze_frames.py "runtime\logs\runs\SESSION_FOLDER"
 | Path | Contents |
 | --- | --- |
 | [launcher/cognac](launcher/cognac) | UI, settings and local backend |
-| [runtime-src](runtime-src) | Rust and Direct3D 12 runtime development |
+| [runtime-city](runtime-city) | Released City runtime, 1.4.2.4 (Rust and Direct3D 12) |
+| [runtime-src](runtime-src) | Separate 1.5.0.0 runtime branch, not the released City |
 | [runtime-next](runtime-next) | Experimental runtime |
 | [tests](tests) | Launcher and compatibility checks |
 | [tools](tools) | Packaging and session analysis |
@@ -77,7 +78,7 @@ python -B -m unittest discover -s tests -p test_city_console_profiles.py
 python -I launcher\cognac\server.py --no-run --no-window --port 8791
 ```
 
-Open [localhost:8791](http://127.0.0.1:8791). For portable builds, see [build_release.py](tools/build_release.py) and the [runtime contribution guide](runtime-src/AGENTS.txt). For a specific City release, use the matching source archive attached to that release. The runtime on the main branch may differ.
+Open [localhost:8791](http://127.0.0.1:8791). For portable builds, see [build_release.py](tools/build_release.py) and the [runtime contribution guide](runtime-src/AGENTS.txt). The released City is built from [runtime-city](runtime-city). For an older City release, use the source archive attached to it.
 
 ## Credits
 

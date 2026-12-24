@@ -1,0 +1,24 @@
+{
+  "format": 1,
+  "label": "Cognac City 1.4.2.4 PERFORMANCE OVERHAUL",
+  "features": [
+    "reflex",
+    "neural-rendering",
+    "neural-scale",
+    "city-nr-ngx",
+    "city-nr-compat",
+    "city-store",
+    "frame-warp",
+    "city-warp-direct",
+    "fg-2x",
+    "fg-3x",
+    "fg-4x",
+    "fg-5x",
+    "fg-6x",
+    "fg-mvfg",
+    "fg-dlss",
+    "city-streamline",
+    "city-ampere-fg",
+    "mfg-unlocker"
+  ]
+}

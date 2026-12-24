@@ -397,7 +397,7 @@ def listing(ctx, fresh=False):
                            signers=lib["signers"], installed=lib["installed"])
             controls = switches(info, key)
             if gpu and key == "sl" and controls:
-                row["title"] = "DLSS Frame Generation 2×"
+                row["title"] = "DLSS Frame Generation" if "fg-6x" in info["features"] else "DLSS Frame Generation 2×"
                 log = this_pc(ctx)[0].get("log") or {}
                 last = (log.get("frame_generation") or {}).get("streamline") or {}
                 row["presented"] = last.get("presented")

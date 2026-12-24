@@ -294,7 +294,7 @@ OPTIMIZED = ("rtx3060-1440p", "rtx3060-1440p-quality")
 # The profiles named after a card, and the budget of its memory in MB each starts with.
 CARD_BUDGET = {RAY_TRACED: 6144, **dict.fromkeys(OPTIMIZED, 8192)}
 # The versions whose bin\launch.ps1 leaves the card's budget to DXGI in Series X Performance.
-DXGI_BUDGET = ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0", "1.4.2.1", "1.4.2.2")
+DXGI_BUDGET = ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0", "1.4.2.1", "1.4.2.2", "1.4.2.3", "1.4.2.4")
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
 NEWER_VALUES = {"console": ("ps5-pro",), "scale": ("0.60",), "sharp": ("0.8", "1"), "profile": ("console", "metro-plus", "street", *FULL_POOL), "mips": ("256",)}
