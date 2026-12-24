@@ -1450,13 +1450,13 @@ def _ve_file(root) -> dict:
         with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
     except FileNotFoundError:
-        out.update(state="missing", why="файла нет")
+        out.update(state="missing", why="No file")
         return out
     except (OSError, ValueError) as err:
         out.update(state="unreadable", why=f"{type(err).__name__}: {err}")
         return out
     if not isinstance(data, dict):
-        out.update(state="unreadable", why="в файле не объект JSON")
+        out.update(state="unreadable", why="fileless JSON")
         return out
     for key, value in data.items():
         if key not in _VE_ALLOWED:
@@ -1577,7 +1577,7 @@ def _ve_optional(declared, current, context=None, choices=None) -> list:
         names = features.VALUE_NAMES.get(row["key"], features.ON_OFF)
         for value in row["values"]:         # a value the package's own script does not take (an older package)
             if choices is not None and value not in choices[row["key"]] and info["values"][value] is None:
-                info["values"][value] = "Скрипт запуска этой сборки рантайма не принимает это значение."
+                info["values"][value] = "The script for running this runtime build doesn’t take that value."
         rows.append({"key": row["key"], "label": row["label"], "hint": row["hint"], "group": row["group"],
                      "group_name": features.GROUP_NAMES[row["group"]], "kind": row["kind"],
                      "to": row["env"] or (row["option"] and f"{row['option']} = …") or "; ".join(row["lines"]),
@@ -1625,7 +1625,7 @@ def _ve_settings(ctx, patch=None, force=False):
     rec = active(ctx)
     if not rec or rec.get("adapter") != "cognac-package":
         if patch is not None:
-            raise ApiError("Сначала выберите Cognac.", status=409)
+            raise ApiError("Choose first Cognac.", status=409)
         return {"active": False}
     root = rec["path"]
     context = _ve_context(ctx, root)
@@ -1637,17 +1637,17 @@ def _ve_settings(ctx, patch=None, force=False):
         choices = _ve_choices(root)
         if patch is not None:
             if rec.get("status") == "unsupported":
-                raise ApiError("Проверьте папку сборки.",status=409)
+                raise ApiError("Check the build folder.",status=409)
             if (not ctx.can_run or ctx.isolated) and not force:
-                raise ApiError("В режиме просмотра изменения отключены.", status=409)
+                raise ApiError("Changes in view mode disabled.", status=409)
             if not isinstance(patch, dict) or any(k not in choices or v not in choices[k] for k,v in patch.items()):
-                raise ApiError("Проверьте значения настроек.", status=400)
+                raise ApiError("Check the settings values.", status=400)
             if not CognacRuntime().detect(root):
-                raise ApiError("Пакет Cognac не найден.", status=409)
+                raise ApiError("Package Cognac not found.", status=409)
             if file["state"] == "unreadable":
                 # A file the launcher cannot read is never replaced by its defaults behind the player's back.
-                raise ApiError(f"{SETTINGS_FILE} не читается ({file['why']}): лаунчер не заменяет файл, который не смог "
-                               "прочитать. Исправьте его или сбросьте кнопкой «Сбросить файл настроек».", status=409,
+                raise ApiError(f"{SETTINGS_FILE} readless ({file['why']}): The launcher does not replace a file that could not "
+                               "Correct it or reset it with a button «Reset the settings file».", status=409,
                                file=file["path"])
             before = features.problems(current, declared, context)
             previous = current["profile"]
@@ -1716,7 +1716,7 @@ def _ve_settings(ctx, patch=None, force=False):
             if file["state"]=="ok" and output!={**file["raw"],**file["extra"],**file["refused"]}:
                 backup=os.path.join(root,"backup","profiles")
                 if not os.path.realpath(backup).startswith(os.path.realpath(root)+os.sep):
-                    raise ApiError("Неверный путь резервной копии.")
+                    raise ApiError("The Wrong Way of Backup.")
                 os.makedirs(backup,exist_ok=True)
                 with open(file["path"],"rb") as src, open(os.path.join(backup,str(time.time_ns())+".json"),"xb") as out:
                     shutil.copyfileobj(src,out)
@@ -1731,7 +1731,7 @@ def _ve_settings(ctx, patch=None, force=False):
         if "metro-plus" in choices["profile"]:
             missing = features.profile_missing("metro-plus", declared)
             notes["metro-plus"] = features.METRO_PLUS_NOTE + (
-                " Активный рантайм не объявляет: " + ", ".join(missing) + " — эти строки он пропустит." if missing else "")
+                " Active Runtime does not announce: " + ", ".join(missing) + " — He’ll skip those lines." if missing else "")
         # The game's own scaler ("off") silently renders at two thirds.
         # Native rendering needs a working provider at 1.0, including after a reset.
         providers = []
@@ -1783,12 +1783,12 @@ def _profile_history(ctx, body=None):
             diff={k:v for k,v in prior.items() if data["values"].get(k)!=v and v in data["choices"][k]
                   and (k not in old or k in valid)}
             if body is not None:
-                if not diff: raise ApiError("Этот профиль уже выбран.")
-                if body.get("diff")!=diff: raise ApiError("Настройки изменились. Откройте историю заново.")
+                if not diff: raise ApiError("This profile has already been selected.")
+                if body.get("diff")!=diff: raise ApiError("Settings have changed. Rediscover the story.")
                 return _ve_settings(ctx,diff)
             items.append(dict(id=name,time=int(name[:-5])/1e9,diff=diff,profile=prior["profile"]))
             if len(items)>=40: break
-        if body is not None: raise ApiError("Копия не найдена.")
+        if body is not None: raise ApiError("No copy found.")
         return {"items":items}
 
 
@@ -1796,17 +1796,17 @@ def _ve_reset(ctx, body):
     """A settings file the launcher cannot read, put aside and written anew from the defaults: only when asked, only
     with `confirm`, and the unreadable file stays beside it as cognac-settings.json.unreadable-<time>."""
     if body.get("confirm") is not True:
-        raise ApiError("Сброс файла настроек не подтверждён.", status=400)
+        raise ApiError("Resetting the settings file is not confirmed.", status=400)
     rec = active(ctx)
     if not rec or rec.get("adapter") != "cognac-package":
-        raise ApiError("Сначала выберите Cognac.", status=409)
+        raise ApiError("Choose first Cognac.", status=409)
     if not ctx.can_run or ctx.isolated:
-        raise ApiError("В режиме просмотра изменения отключены.", status=409)
-    ctx.require_no_game("сбросить файл настроек")
+        raise ApiError("Changes in view mode disabled.", status=409)
+    ctx.require_no_game("reset")
     with _lock:
         file = _ve_file(rec["path"])
         if file["state"] == "ok":
-            raise ApiError(f"{SETTINGS_FILE} читается: сбрасывать нечего. Значения меняются на странице «Графика».",
+            raise ApiError(f"{SETTINGS_FILE} It reads: nothing to drop. Meanings change on the page «Graphics».",
                            status=409)
         aside = None
         if file["state"] == "unreadable":
@@ -1823,7 +1823,7 @@ FAILED_VERDICTS = ("not-started", "crashed", "fatal-log", "no-frame")
 
 
 def safe_offer(ctx) -> dict | None:
-    """«Безопасный запуск» offered by itself: {when, features [labels], text} after a start of this launcher that
+    """«Secure launch» offered by itself: {when, features [labels], text} after a start of this launcher that
     failed (did not start, crashed, ended on a fatal log line, showed no frame; never one the player stopped) while
     an experimental feature was passed to it. Kept in safe-start.json, so it is still offered after the launcher was
     closed; taken back by the next start that goes well, by a safe start, and when the features are switched off."""
@@ -1843,7 +1843,7 @@ def safe_offer(ctx) -> dict | None:
         when = snap.get("ended_at")
         if experimental and not describe.get("safe") and failed:
             fresh = {"when": when, "keys": experimental, "features": [features.ROWS[key]["label"] for key in experimental],
-                     "text": str(common.localize(snap.get("verdict_text") or "")) or "Запуск не удался."}
+                     "text": str(common.localize(snap.get("verdict_text") or "")) or "Launch failed."}
             if not kept or kept.get("when") != when:
                 ctx.write_json(SAFE_FILE, fresh)
             kept = fresh
@@ -1858,7 +1858,7 @@ def safe_offer(ctx) -> dict | None:
                 ctx.write_json(SAFE_FILE, {})   # the features were switched off since
                 return None
         return {"when": kept.get("when"), "features": kept.get("features") or [],
-                "text": "Последний запуск с функциями «" + "», «".join(kept.get("features") or []) + "» не удался: "
+                "text": "Last launch with functions «" + "», «".join(kept.get("features") or []) + "» failed: "
                         + str(kept.get("text") or "")}
     return None
 
@@ -1958,44 +1958,44 @@ def _ve_check(ctx, refresh=False):
     ram = (pc.get("ram") or {}).get("total_gb") or facts.get("ram_gb")
     vram = gpu.get("vram_gb")
     shared = gpu.get("shared_mb")
-    add("Видеокарта", (f"{gpu['name']} · {gpu['kind_name']} · {vram if vram is not None else '—'} ГБ собственной памяти"
-                       + (f" · общая память {round(shared / 1024, 1)} ГБ (не видеопамять)" if shared else "")) if gpu
-        else "Нет данных", (vram >= 8 if vram is not None else None) if gpu.get("kind") != "integrated" else False)
+    add("Video card", (f"{gpu['name']} · {gpu['kind_name']} · {vram if vram is not None else '—'} GB of its own memory"
+                       + (f" · memory {round(shared / 1024, 1)} GB (not video memory))" if shared else "")) if gpu
+        else "No data", (vram >= 8 if vram is not None else None) if gpu.get("kind") != "integrated" else False)
     used = pc.get("used") or {}
-    add("Адаптер последнего запуска", (used["name"] + (" · совпадает с выбранным" if gpu.get("id") in (used.get("matches") or [])
-                                                        else " · не тот, для которого идёт расчёт"))
-        if used.get("known") else "неизвестно · " + str(used.get("why") or "запустите игру"),
+    add("The latest launch adapter", (used["name"] + (" · matched" if gpu.get("id") in (used.get("matches") or [])
+                                                        else " · Not the one for whom it is calculated"))
+        if used.get("known") else "unknown · " + str(used.get("why") or "play off"),
         (gpu.get("id") in (used.get("matches") or [])) if used.get("known") else None)
     driver = gpu.get("driver")
-    add("Драйвер видеокарты", f"Версия {driver}" if driver else "Версия не определена", True if driver else None)
+    add("Video card driver", f"Version {driver}" if driver else "Version undefined", True if driver else None)
     page = facts.get("page_mode")
-    add("Файл подкачки Windows", {"auto":"Размер выбирает Windows", "system":"Системный размер",
-        "custom":"Задан диапазон", "fixed":"Фиксированный размер", "none":"Файл подкачки не обнаружен"}.get(page,"Нет данных")
-        + f" · лимит выделения {facts.get('commit_limit_gb') or '—'} ГБ", page in ("auto","system","custom") if page else None)
+    add("Paging file Windows", {"auto":"Size chooses Windows", "system":"System size",
+        "custom":"Specified range", "fixed":"Fixed size", "none":"No paging file found"}.get(page,"No data")
+        + f" · limit {facts.get('commit_limit_gb') or '—'} GB", page in ("auto","system","custom") if page else None)
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers") as k:
             mode = winreg.QueryValueEx(k, "HwSchMode")[0]
     except (OSError, ImportError):
         mode = None
-    add("Аппаратное планирование GPU", {1:"Выключено в Windows",2:"Включено в Windows"}.get(mode,
-        "Windows использует системный выбор. Точное состояние неизвестно."), True if mode == 2 else None)
+    add("Hardware planning GPU", {1:"Turned off Windows",2:"Included in Windows"}.get(mode,
+        "Windows It uses system selection. Exact state unknown."), True if mode == 2 else None)
     title = pathlib.Path(info["game"])/"game_scarlett_master.exe"
     ok = bool(info["game"]) and title.is_file() and title.stat().st_size > 0
-    add("Файлы игры", str(title) if ok else "Укажите папку с game_scarlett_master.exe в настройках.", ok)
+    add("Game files", str(title) if ok else "Specify the folder with game_scarlett_master.exe customized.", ok)
     missing = [v for v in ("bin/Cognac.exe","bin/launch.ps1","bin/D3D12/D3D12Core.dll",
         "tools/presets/settings-city-v2.ini","tools/presets/settings-city-clear.ini","cognac-settings.json") if not (root/v).is_file()]
-    add("Cognac", "Не найдены " + ", ".join(missing) if missing else "EXE, Direct3D 12 и профили на месте", not missing)
+    add("Cognac", "Not found " + ", ".join(missing) if missing else "EXE, Direct3D 12 and profiles in place", not missing)
     file = info["file"]
     if file["state"] == "unreadable":
-        add("Файл настроек", f"{file['name']} не читается ({file['why']}): запуск остановится. Лаунчер файл не заменяет.", False)
+        add("Settings file", f"{file['name']} readless ({file['why']}): The launcher will stop. The launcher file does not replace.", False)
     elif file["refused"]:
-        add("Файл настроек", "Значения не из списка: " + ", ".join(f"{r['key']}={r['value']}" for r in file["refused"])
-            + " — запуск с ними остановится; выберите значение на странице «Графика».", False)
+        add("Settings file", "Values off the list: " + ", ".join(f"{r['key']}={r['value']}" for r in file["refused"])
+            + " — launch will stop with them; Select the value on the page «Graphics».", False)
     declared_state = info["features_file"]["state"]
-    add("Возможности рантайма", {"ok": "cognac-features.json: " + (", ".join(info["features"]) or "список пуст"),
-                                  "missing": "Файла cognac-features.json нет: дополнительные функции выключены",
-                                  "broken": "cognac-features.json не читается: дополнительные функции выключены"}[declared_state],
+    add("Runtime capabilities", {"ok": "cognac-features.json: " + (", ".join(info["features"]) or "blanket"),
+                                  "missing": "File cognac-features.json No: Additional functions are turned off",
+                                  "broken": "cognac-features.json not readable: Additional functions are turned off"}[declared_state],
         True if declared_state == "ok" else None if declared_state == "missing" else False)
     manifest = common.read_json_file(str(root/"tools/cognac-shaders.json"), {})
     if not isinstance(manifest, dict): manifest = {}
@@ -2007,15 +2007,15 @@ def _ve_check(ctx, refresh=False):
             if path.is_file() and path.stat().st_size < 32*1024*1024 and hashlib.sha256(path.read_bytes()).hexdigest()==digest:
                 matched += 1
         except OSError: pass
-    add("Замены шейдеров", f"SHA-256 совпадает у {matched} из {len(manifest)} файлов" if manifest else "Нет контрольного списка",
+    add("Shader replacements", f"SHA-256 coincides {matched} of {len(manifest)} file" if manifest else "No checklist",
         bool(manifest) and matched == len(manifest))
     cache = root/"cache/pipelines"
     ready = all((cache/name).is_file() and (cache/name).stat().st_size>0 for name in ("created-pipelines.bin","created-shaders.bin"))
-    add("Кэш пайплайнов", ("Индексы на месте" if ready else "Прогрейте кэш на вкладке «Шейдеры»") +
-        (" · прогрев при запуске включён" if info["values"]["warm"]=="1" else " · прогрев выключен"),ready)
+    add("Pipeline cache", ("Indices in place" if ready else "Warm up the cache on the tab «Shaders»") +
+        (" · start-up warm-up on" if info["values"]["warm"]=="1" else " · heat-off"),ready)
     for row in pc.get("checks") or []:
         if row["id"] in ("d3d12", "dlss", "fsr", "xess", "reflex", "fg"):
-            add(row["label"] + " в рантайме" if row["id"] != "d3d12" else row["label"],
+            add(row["label"] + " runtime" if row["id"] != "d3d12" else row["label"],
                 row["state_text"] + " · " + row["text"],
                 True if row["state"] == "yes" else None)
     if gpu.get("vendor")=="nvidia":
@@ -2028,30 +2028,30 @@ def _ve_check(ctx, refresh=False):
             if match:
                 heap=int(match[1])
                 break
-        add("Профиль NVIDIA при последнем запуске", (f"Память шейдеров {heap} МиБ" if heap else "Запустите игру для проверки") +
-            (" — мало. Если профиля драйвера NVIDIA для Cognac.exe ещё нет, Windows при запуске игры спросит права "
-             "администратора: согласитесь, и станет 2048 МиБ" if heap and heap<1024 else ""),
+        add("Profile NVIDIA last-start", (f"Memory of shaders {heap} MiB" if heap else "Launch the game to check out") +
+            (" — If the driver profile is small, NVIDIA for Cognac.exe not yet, Windows At the start of the game will ask for rights "
+             "Administrator: Agree, and it will be 2048 MiB" if heap and heap<1024 else ""),
             heap>=1024 if heap else None)
     code, procs = common.quiet_run([os.path.join(os.environ.get("SystemRoot",r"C:\Windows"),"System32","tasklist.exe"),"/FO","CSV","/NH"],timeout=4) if ctx.can_run else (None, "")
     overlap = [n for n in ("DS4Windows.exe","reWASD.exe","InputMapper.exe","JoyToKey.exe","x360ce.exe")
                if '"'+n.lower()+'"' in procs.lower()]
-    add("Переназначение геймпада", ", ".join(overlap) if overlap else "Известные программы не обнаружены" if code==0 else "Нет данных",
+    add("Reassignment of the gamepad", ", ".join(overlap) if overlap else "Known programs not found" if code==0 else "No data",
         not overlap if code==0 else None)
     free = round(shutil.disk_usage(root).free/2**30,1)
-    add("Оперативная память и диск", f"{ram or '—'} ГБ ОЗУ · свободно {free} ГБ на диске кэша", free>=10 and ram>=15 if ram else None)
+    add("RAM and disk", f"{ram or '—'} GB RAM · freely {free} GB on the cache disk", free>=10 and ram>=15 if ram else None)
     # The recommendation is the one of this PC's account: for the selected adapter, by its class and its own
-    # memory, with its own label ("Рекомендуется для RTX 4060 · 8 ГБ"), and for the output the settings hold NOW
-    # (until 2026-12-15 a button "Профиль RTX 3060" wrote 1920x1080 for any card); an unknown adapter gets the
+    # memory, with its own label ("Recommended for RTX 4060 · 8 GB"), and for the output the settings hold NOW
+    # (until 2026-12-15 a button "Profile RTX 3060" wrote 1920x1080 for any card); an unknown adapter gets the
     # general conservative values and is asked to name its configuration.
     advice = pc.get("recommendation") or {}
     values = {k: v for k, v in (advice.get("values") or {}).items()
               if k in info["choices"] and v in info["choices"][k]}
     if values:
         values["warm"] = "1"
-    names = {"profile": "Профиль графики", "console": "Профиль консоли", "output": "Разрешение", "scale": "Масштаб рендера",
-             "upscaler": "Масштабирование", "preset": "Модель DLSS", "sharp": "Резкость", "af": "Фильтрация текстур",
-             "fg": "Генерация кадров", "cap": "Лимит FPS", "mips": "Кэш текстур, МиБ", "warm": "Прогрев по индексу",
-             "texture_detail": "Детализация текстур"}
+    names = {"profile": "Graphics profile", "console": "Console profile", "output": "Resolution", "scale": "The scale of the render",
+             "upscaler": "Upscaling", "preset": "Model DLSS", "sharp": "Sharpness", "af": "Texture filtering",
+             "fg": "Frame generation", "cap": "Limit FPS", "mips": "Texture cache, MiB", "warm": "Pipeline warmup",
+             "texture_detail": "Detailed textures"}
     changes = [{"key": k, "label": names.get(k, k), "old": info["values"].get(k), "new": v}
                for k, v in values.items() if info["values"].get(k) != v]
     return {"active": True, "checks": checks, "recommended": {c["key"]: c["new"] for c in changes},
@@ -2157,7 +2157,7 @@ class CognacRuntime:
         shell = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell",
                              "v1.0", "powershell.exe")
         if label is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(label)):
-            raise ApiError("Метка сеанса: латинские буквы, цифры, _ . - (не больше 40).", status=400)
+            raise ApiError("Session tag: Latin letters, numbers, _ . - (nothing more 40).", status=400)
         args = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                 "-GameDirectory", ctx.game_dir(), "-CognacMode", "clear", "-Launcher",
                 "-Label", label or ("cognac-prewarm" if prepare else "cognac-safe" if safe else "cognac-play")]
@@ -2181,7 +2181,7 @@ class CognacRuntime:
                 requests["COGNAC_FRAME_WARP_SHA256"] = verified
             else:
                 requests["COGNAC_FRAME_WARP"] = "0"
-                notes.append("Frame Warp отключён. Проверьте модель, DLSS и генерацию кадров.")
+                notes.append("Frame Warp It’s off. Check the model, DLSS and generation.")
         if "city-streamline" in declared:
             requests["COGNAC_MFG_UNLOCKER"] = "0"
             if cfg["fg_gen"] == "dlss" and cfg["fg"] != "off":
@@ -2192,7 +2192,7 @@ class CognacRuntime:
                 if (safe or prepare or not (compat or gpu in ("rtx40", "rtx50")) or
                         not module.city_fg_ready(root, "mfg" if compat else "sl")):
                     requests["COGNAC_FRAME_GENERATION"] = "off"
-                    notes.append("Генерация DLSS отключена для этого запуска. Проверьте видеокарту и компоненты.")
+                    notes.append("Generation DLSS It’s disabled for this launch. Check the graphics card and components.")
                 else:
                     requests["COGNAC_FG_BACKEND"] = "streamline"
                     requests["COGNAC_MFG_UNLOCKER"] = "1" if compat else "0"
@@ -2232,21 +2232,21 @@ class CognacRuntime:
         output = [int(side) for side in cfg["output"].split("x")] if known else None
         size = features.render_size(cfg["output"], cfg["scale"]) if known and cfg["upscaler"] != "off" else None
         render = [int(side) for side in size.split("x")] if size else None
-        upscaler = {"dlss": f"DLSS, пресет {cfg['preset']}", "fsr": "FSR"}.get(cfg["upscaler"], "апскейлер игры")
+        upscaler = {"dlss": f"DLSS, preset {cfg['preset']}", "fsr": "FSR"}.get(cfg["upscaler"], "game-scaler")
         console_name = {"series-s": "Series S", "series-x": "Series X", "ps5-pro": "PS5 Pro"}[cfg["console"]]
         custom_console = cfg["console"] == "ps5-pro" or cfg["profile"] == "console"
         profile_name = console_name if custom_console else _ve_profile_name(cfg["profile"])
-        words = [console_name, f"профиль «{profile_name}»",
+        words = [console_name, f"profile «{profile_name}»",
                  f"{upscaler}: {render[0]}×{render[1]} → {output[0]}×{output[1]}" if render
-                 else f"{upscaler}, вывод " + (f"{output[0]}×{output[1]}" if output else "выберет игра")]
+                 else f"{upscaler}, " + (f"output {output[0]}×{output[1]}" if output else "game controls output")]
         if custom_console:
             words.pop(1)
         if generated:
-            words.append(f"генерация кадров {generated}×"
+            words.append(f"generation {generated}×"
                          + (f" ({features.VALUE_NAMES['fg_gen'].get(generator, generator)})" if generator else ""))
-        words += [f"до {cfg['cap']} кадров/с", "без рамки, во весь экран" if cfg["mode"] == "borderless" else "в окне"]
+        words += [f"up to {cfg['cap']} FPS", "borderless fullscreen" if cfg["mode"] == "borderless" else "windowway"]
         if safe:
-            words.append("безопасный запуск: экспериментальные функции выключены")
+            words.append("Safe start: Experimental functions turned off")
         return {"runtime": self.id, "profile_id": "cognac-" + cfg["profile"],
                 "profile_name": "Cognac: " + profile_name,
                 "console_profile": cfg["console"],
@@ -2254,9 +2254,9 @@ class CognacRuntime:
                 "output": output, "render": render, "render_scale": float(cfg["scale"]) if render else None,
                 "anisotropy": cfg["af"], "fullscreen": cfg["mode"] == "borderless",
                 "frame_gen": generated, "frame_generator": generator, "fps_cap": int(cfg["cap"]),
-                "smoothing": {"dlss": "Сглаживание: DLSS (игра рисует со сдвигом кадра и отдаёт сглаживание апскейлеру)",
-                              "fsr": "Сглаживание: FSR (игра рисует со сдвигом кадра и отдаёт сглаживание апскейлеру)"}.get(
-                                  cfg["upscaler"], "Сглаживание: собственный апскейлер игры"),
+                "smoothing": {"dlss": "Smoothing: DLSS (The game draws with a frame shift and gives the smoothing to the apskeiler)",
+                              "fsr": "Smoothing: FSR (The game draws with a frame shift and gives the smoothing to the apskeiler)"}.get(
+                                  cfg["upscaler"], "Smoothing: the game’s own upscaler"),
                 "summary": words, "warnings": [],
                 "experimental": features.experimental_on(expected), "safe": bool(safe)}
 
@@ -2723,7 +2723,7 @@ def view(record: dict, active_id: str | None) -> dict:
             "limits": record.get("limits") or [], "source": record.get("source"), "checked": record.get("checked"),
             "active": record["id"] == active_id, "features": list(adapter.features) if adapter else [],
             # What a Cognac package says of itself in cognac-features.json: its optional features, and whether it
-            # is an experimental runtime (the chooser marks it «экспериментальный»). Its data and caches are its own.
+            # is an experimental runtime (the chooser marks it «experimental»). Its data and caches are its own.
             "runtime_features": record.get("runtime_features") or [], "experimental": bool(record.get("experimental")),
             "own_data": (os.path.join(record["path"], "data") if record.get("adapter") == "cognac-package"
                          and record.get("path") else None),
@@ -2835,16 +2835,16 @@ def preflight(ctx, prepare: bool = False) -> list[dict]:
             file = _ve_file(fresh["path"])
             if file["state"] == "unreadable":
                 out.append({"stage": "runtime", "path": file["path"],
-                            "text": f"{SETTINGS_FILE} не читается ({file['why']}).",
-                            "fix": "Исправьте файл или сбросьте его на странице «Графика» (кнопка «Сбросить файл настроек»)."})
+                            "text": f"{SETTINGS_FILE} readless ({file['why']}).",
+                            "fix": "Fix the file or reset it on the page «Graphics» (button «Reset the settings file»)."})
             elif file["refused"]:
                 out.append({"stage": "runtime", "path": file["path"],
-                            "text": f"{SETTINGS_FILE}: значения не из списка: "
+                            "text": f"{SETTINGS_FILE}: off-list: "
                                     + ", ".join(f"{k}={v}" for k, v in file["refused"].items()) + "."
-                                    + (" Эта сборка рантайма не принимает: " + ", ".join(file["newer"])
-                                       + " (значения более новой сборки): её скрипт запуска остановится на них."
+                                    + (" This assemblage of runtime does not accept: " + ", ".join(file["newer"])
+                                       + " (the value of the newer build: its launch script will stop at them."
                                        if file["newer"] else ""),
-                            "fix": "Выберите значение этих настроек на странице «Графика»: лаунчер не меняет их сам."})
+                            "fix": "Select the value of these settings on the page «Graphics»: The launcher doesn’t change them on its own."})
     game = ctx.game_dir()
     if not game:
         out.append({"stage": "game", "text": Msg('The game folder is not selected.'),
@@ -2884,9 +2884,9 @@ def preflight_notes(ctx) -> list[dict]:
 def launch_plan(ctx, prepare: bool = False, safe: bool = False, label: str | None = None) -> dict:
     """The command of a start through the active runtime: {argv, cwd, env, adapter, runtime, dropped, notes}; in
     `env` a None value is a variable taken out of the inherited environment (as the package's starter clears it).
-    `safe`: "Безопасный запуск", the experimental features off for this one start (the Cognac package's adapter
+    `safe`: "Secure launch", the experimental features off for this one start (the Cognac package's adapter
     takes it; for any other runtime it changes nothing, and a note says so). `label`: the name of the session in
-    the runtime's logs\\runs (a Cognac package; «Сравнить A/B» gives each of its two starts one). ApiError (409)
+    the runtime's logs\\runs (a Cognac package; «Comparison A/B» gives each of its two starts one). ApiError (409)
     naming the stage when something stops it."""
     problems = preflight(ctx, prepare)
     if problems:
@@ -2903,7 +2903,7 @@ def launch_plan(ctx, prepare: bool = False, safe: bool = False, label: str | Non
         plan = adapter.command(ctx, record, prepare)
         if safe:
             plan["notes"] = list(plan.get("notes") or []) + [
-                "Безопасный запуск: у этого рантайма нет экспериментальных функций лаунчера, запуск обычный."]
+                "Secure Start: This Runtime Has No Experimental Launcher Functions, Starting Regular."]
     notes = [str(common.localize(n["text"])) for n in preflight_notes(ctx)] + list(plan.get("notes") or [])
     plan.update(adapter=adapter.id, runtime=view(record, record["id"]), notes=notes)
     if not os.path.isdir(plan["cwd"]):

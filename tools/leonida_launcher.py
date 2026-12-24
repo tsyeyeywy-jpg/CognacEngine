@@ -418,7 +418,7 @@ def progress_of(mark: dict) -> tuple[int, int | None, int | None] | None:
 
 
 def duration_text(seconds: float) -> str:
-    """Seconds as "45 с", "3 мин 05 с" or "1 ч 02 мин"."""
+    """Seconds as "45 s", "3 min 05 s" or "1 h 02 min"."""
     seconds = max(0, int(round(seconds)))
     if seconds < 60:
         return tr('{0} s', (seconds))

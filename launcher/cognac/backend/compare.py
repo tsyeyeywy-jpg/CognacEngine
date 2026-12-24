@@ -82,8 +82,8 @@ FIGURES = (("fps", Msg('FPS'), 1, True), ("low1", Msg('1% low, FPS'), 1, True), 
            ("p99", Msg('p99, ms'), 1, False), ("over100", Msg('Frames over 100 ms a minute'), 1, False),
            ("over250", Msg('Frames over 250 ms a minute'), 1, False))
 # tools/compare_ab.py's words for a difference -> (the page's, tone)
-VERDICTS = {"лучше": (Msg('better'), "ok"), "хуже": (Msg('worse'), "bad"),
-            "в пределах разброса": (Msg('within the spread'), None)}
+VERDICTS = {"better": (Msg('better'), "ok"), "worse": (Msg('worse'), "bad"),
+            "within the spread": (Msg('within the spread'), None)}
 # The settings shown beside a comparison, and the variables run.txt records of them.
 SETTING_NAMES = {"output": Msg('Output'), "scale": Msg('Render scale'), "upscaler": Msg('Upscaler'),
                  "preset": Msg('DLSS preset'), "sharp": Msg('Sharpness'), "af": Msg('Anisotropic filtering'),
@@ -93,7 +93,7 @@ SWITCH_NAMES = {"RESOLUTION": "output", "UPSCALER_SCALE": "scale", "UPSCALER": "
                 "SHARPENING": "sharp", "ANISOTROPY": "af", "FRAME_GENERATION": "fg", "FRAME_RATE": "cap", "HDR": "hdr"}
 # Switches that change the picture or the world's conditions besides compare_ab's own list.
 PICTURE_MORE = ("CITY_DETAIL", "CITY_NATIVE_MATH", "HDR", "NEURAL_RENDERING", "FRAME_WARP", "WEATHER", "TIME_OF_DAY")
-PROFILE_NAMES = {"metro-plus": "Metro+ 2К"}     # where backend/machine.py has no name of its own
+PROFILE_NAMES = {"metro-plus": "Metro+ 2K"}     # where backend/machine.py has no name of its own
 SHARPENER = "upscaler_sharpener"                # the optional key of DLSS's sharpening filter, and the filters' names
 FILTERS = {"nis": "NIS", "rcas": "RCAS", "cas": "CAS"}
 # A start script's own default filter: its row of the `cognac-features` table (Cognac Next called the key `sharpener`).
@@ -900,7 +900,7 @@ def _in_words(line: str) -> str:
     name, _colon, rest = line.partition(":")
     key = SWITCH_NAMES.get(name)
     line = f"{common.localize(SETTING_NAMES[key])} ({name}):{rest}" if key else line
-    return line.replace("= не задано", f"= {tr('not set')}")
+    return line.replace("= not set", f"= {tr('not set')}")
 
 
 def _own_sharpness(current: dict, counted: list[dict]) -> str | None:
@@ -913,7 +913,7 @@ def _own_sharpness(current: dict, counted: list[dict]) -> str | None:
         return None
     if all(ran[s["code"]] == given[s["side"]] for s in counted):
         return ""
-    return "SHARPENING: " + ", ".join(f"{code} = {value or 'не задано'}" for code, value in ran.items()) \
+    return "SHARPENING: " + ", ".join(f"{code} = {value or 'not set'}" for code, value in ran.items()) \
         + tr(' (prepared: A = {0}, B = {1})', given["A"], given["B"])
 
 
@@ -968,7 +968,7 @@ def table_of(scene: str, counted: dict, comparable: bool) -> list[dict]:
                 row["percent"] = 100.0 * row["delta"] / row["a"]["median"]
             if enough:
                 if not round(row["delta"], digits):
-                    words = "в пределах разброса"       # "0,0, better" says nothing: what the figures do not show is none
+                    words = "within the spread"       # "0,0, better" says nothing: what the figures do not show is none
                 row["verdict"], row["tone"] = VERDICTS.get(words, (words, None))
         out.append(row)
     return out

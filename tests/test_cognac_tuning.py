@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The page "Подбор настроек" (launcher/cognac/backend/tuning.py) and what the Cognac pages are told about a PC.
+"""The page "Tuning" (launcher/cognac/backend/tuning.py) and what the Cognac pages are told about a PC.
 
     python -I tests/test_cognac_tuning.py
 
@@ -7,7 +7,7 @@ Every PC is TEST DATA (launcher/cognac/tools/fixtures.py), every runtime package
 game is never started: where a start is run at all (the launch check, skipped without Windows PowerShell), the
 "executable" is the stand-in that writes down what it was given.
 
-Covered: the plan for the owner's reference PC (RTX 3060 12 GB, 1440p, «Качество») is profile metro, Series S,
+Covered: the plan for the owner's reference PC (RTX 3060 12 GB, 1440p, «Quality») is profile metro, Series S,
 2560x1440, scale 0.667, DLSS preset K, sharpness 0.4, AF 16x, frame generation off, and never another output size;
 an RTX 4060 8 GB gets its own label and values and nothing of another card's name in any payload a Cognac page
 draws; a configuration named by hand drives the plan while the detected hardware stays; the card selector; goals,
@@ -58,7 +58,7 @@ OWNER = {"profile": "metro", "console": "series-s", "output": "2560x1440", "scal
          "hdr": "0", "vsync": "0", "tearing": "1", "cap": "120", "pacing": "0", "upscaler": "dlss", "preset": "K",
          "sharp": "0.4", "fg": "off", "af": "16x", "controls": "mnk", "prompts": "auto", "triggers": "1", "mods": "1",
          "intro": "0", "mips": "2560", "warm": "1"}
-# The mode the owner's reference PC must get (RTX 3060 12 GB, 1440p, «Качество»).
+# The mode the owner's reference PC must get (RTX 3060 12 GB, 1440p, «Quality»).
 REFERENCE = {"profile": "metro", "console": "series-s", "output": "2560x1440", "scale": "0.667", "upscaler": "dlss",
              "preset": "K", "sharp": "0.4", "af": "16x", "fg": "off"}
 SHIPPED = features.read_features(fixtures.PACKAGE)["features"]
@@ -71,8 +71,8 @@ def text_of(value) -> str:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="cognac tuning Тест ")
-        self.game = fixtures.fake_game(os.path.join(self.tmp, "Игра"))
+        self.tmp = tempfile.mkdtemp(prefix="cognac tuning Test ")
+        self.game = fixtures.fake_game(os.path.join(self.tmp, "Game"))
         self.count = 0
         hardware._log_cache.clear()
 
@@ -109,7 +109,7 @@ class TheReferencePc(Case):
         ctx, root = self.make("rtx3060")                      # the shipped settings: clear, 1920x1080, cap 60
         found = tuning.set_wish(ctx, {"goal": "quality", "target": "1440p"})
         plan = found["plan"]
-        self.assertEqual(plan["label"], "Рекомендуется для RTX 3060 · 12 ГБ")
+        self.assertEqual(plan["label"], "Recommended for RTX 3060 · 12 GB")
         self.assertEqual((plan["basis"], plan["measured_basis"], plan["by_hand"]), ("reference", True, False))
         for key, value in REFERENCE.items():
             self.assertEqual(plan["values"][key], value, key)
@@ -123,7 +123,7 @@ class TheReferencePc(Case):
             self.assertTrue(change["why"], change["key"])
             self.assertTrue(change["restart"])
             self.assertTrue(change["old_text"] and change["new_text"])
-        self.assertIn("со следующего запуска", plan["restart_note"])
+        self.assertIn("applies on next launch", plan["restart_note"])
         # Whatever the goal, the output stays the one asked for: never 1080p, never 4K.
         for goal, scale in (("quality", "0.667"), ("balance", "0.58"), ("smooth", "0.5")):
             values = tuning.set_wish(ctx, {"goal": goal})["plan"]["values"]
@@ -170,7 +170,7 @@ class ASizeNoRuntimeHas(Case):
                 plan = tuning.answer(ctx)["plan"]
                 change = next(c for c in plan["changes"] if c["key"] == "output")
                 self.assertEqual((change["old"], change["new"], plan["target"]), ("1600x900", "1920x1080", "1080p"))
-                self.assertIn("Размера вывода 1600×900 нет ни у одного рантайма", change["why"])
+                self.assertIn("Output resolution 1600×900 is unavailable", change["why"])
                 check = runtimes._ve_check(ctx)
                 self.assertEqual(check["recommended"]["output"], "1920x1080")
                 self.assertEqual([a["id"] for a in runtimes.notices(ctx)["alerts"] if a["when"] == "before"
@@ -182,10 +182,10 @@ class ASizeNoRuntimeHas(Case):
         found = tuning.launch_check(ctx)
         row = next(r for r in found["rows"] if r["key"] == "output")
         self.assertEqual((row["start"], row["state"]), ("COGNAC_RESOLUTION=1600x900", "differs"))
-        self.assertIn("Ближайший из доступных — 1920×1080", row["why"])
-        self.assertIn("игра запустится со своим размером", found["effective"])
+        self.assertIn("The nearest available — 1920×1080", row["why"])
+        self.assertIn("The game will use its own resolution", found["effective"])
         told = runtimes.package_describe(ctx)
-        self.assertEqual((told["output"], told["render"], told["summary"][2]), (None, None, "DLSS, пресет K, вывод выберет игра"))
+        self.assertEqual((told["output"], told["render"], told["summary"][2]), (None, None, "DLSS, preset K, game controls output"))
 
 
 class OtherCards(Case):
@@ -196,7 +196,7 @@ class OtherCards(Case):
                 found = tuning.set_wish(ctx, wish)
                 with self.subTest(pc=name, wish=wish):
                     model = "RTX 4060 Laptop GPU" if "laptop" in name else "RTX 4060"
-                    self.assertEqual(found["plan"]["label"], f"Рекомендуется для {model} · 8 ГБ")
+                    self.assertEqual(found["plan"]["label"], f"Recommended for {model} · 8 GB")
                     self.assertFalse(found["plan"]["measured_basis"])
                     self.assertLessEqual(int(found["plan"]["values"]["mips"]), 1536)
                     # (The list a card is picked from by hand names every model, this one's neighbours too: it is
@@ -217,7 +217,7 @@ class OtherCards(Case):
     def test_the_pc_page_recommends_for_the_output_the_settings_hold(self):
         ctx, root = self.make("rtx3060", settings=OWNER)
         page = runtimes._ve_check(ctx)
-        self.assertEqual(page["recommendation"]["label"], "Рекомендуется для RTX 3060 · 12 ГБ")
+        self.assertEqual(page["recommendation"]["label"], "Recommended for RTX 3060 · 12 GB")
         self.assertEqual(page["changes"], [], "the owner's 2560x1440 is not turned into 1920x1080 by a button")
         self.assertNotIn("output", page["recommended"])
         ctx, root = self.make("rtx3060")                       # the shipped 1920x1080
@@ -226,13 +226,13 @@ class OtherCards(Case):
         self.assertEqual(page["recommendation"]["output_name"], "1080p")
         ctx, root = self.make("radeon", settings=OWNER)
         page = runtimes._ve_check(ctx)
-        self.assertEqual(page["recommendation"]["label"], "Рекомендуется для Radeon RX 7800 XT · 16 ГБ")
+        self.assertEqual(page["recommendation"]["label"], "Recommended for Radeon RX 7800 XT · 16 GB")
         self.assertEqual(page["recommended"]["upscaler"], "fsr")
         self.assertEqual([a["id"] for a in page["alerts"]], ["upscaler-card"])
         ctx, root = self.make("unknown", settings=OWNER)
         page = runtimes._ve_check(ctx)
-        self.assertEqual(page["recommendation"]["label"], "Общий осторожный профиль")
-        self.assertIn("Укажите конфигурацию вручную", page["recommendation"]["prompt"])
+        self.assertEqual(page["recommendation"]["label"], "General cautious profile")
+        self.assertIn("graphics card is not recognized", page["recommendation"]["prompt"])
 
     def test_several_adapters_and_the_card_chosen(self):
         ctx, root = self.make("rtx4060-laptop", settings=OWNER)
@@ -240,7 +240,7 @@ class OtherCards(Case):
         self.assertEqual([a["kind"] for a in found["pc"]["adapters"]], ["integrated", "discrete"])
         self.assertEqual(found["plan"]["adapter"]["model"], "RTX 4060 Laptop GPU")
         chosen = tuning.select(ctx, {"adapter": "pci-8086-46a6-16a31043-0"})
-        self.assertEqual(chosen["plan"]["label"], "Рекомендуется для Iris Xe Graphics · встроенная графика")
+        self.assertEqual(chosen["plan"]["label"], "Recommended for Iris Xe Graphics · graphics")
         self.assertEqual(chosen["plan"]["values"]["upscaler"], "fsr")
         self.assertEqual(chosen["pc"]["selected_by"], "player")
         self.assertEqual(tuning.select(ctx, {"adapter": ""})["plan"]["adapter"]["model"], "RTX 4060 Laptop GPU")
@@ -248,7 +248,7 @@ class OtherCards(Case):
         first = tuning.select(ctx, {"adapter": "pci-10de-2882-40f21458-0"})["plan"]
         second = tuning.select(ctx, {"adapter": "pci-10de-2504-397d1462-0"})["plan"]
         self.assertEqual((first["label"], second["label"]),
-                         ("Рекомендуется для RTX 4060 · 8 ГБ", "Рекомендуется для RTX 3060 · 12 ГБ"))
+                         ("Recommended for RTX 4060 · 8 GB", "Recommended for RTX 3060 · 12 GB"))
         self.assertNotIn("3060", text_of(first))
         self.assertNotIn("4060", text_of(second))
 
@@ -257,16 +257,16 @@ class ByHand(Case):
     def test_a_configuration_named_by_hand_drives_the_plan_and_the_hardware_stays(self):
         ctx, root = self.make("rtx4060", settings=OWNER)
         found = tuning.set_manual(ctx, {"enabled": True, "card": "NVIDIA GeForce RTX 3060", "vram_gb": 12, "ram_gb": 32, "cpu": "8/16"})
-        self.assertEqual(found["plan"]["label"], "Рекомендуется для RTX 3060 · 12 ГБ")
+        self.assertEqual(found["plan"]["label"], "Recommended for RTX 3060 · 12 GB")
         self.assertTrue(found["plan"]["by_hand"])
         self.assertEqual(found["plan"]["adapter"]["source"], "manual")
         self.assertEqual(found["pc"]["adapter"]["model"], "RTX 4060", "the diagnostics keep the real card")
-        self.assertEqual(found["pc"]["recommendation"]["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
+        self.assertEqual(found["pc"]["recommendation"]["label"], "Recommended for RTX 4060 · 8 GB")
         self.assertEqual(found["manual"]["vram_gb"], 12)
         eight = tuning.set_manual(ctx, {"enabled": True, "card": "NVIDIA GeForce RTX 3060", "vram_gb": 8})
-        self.assertEqual((eight["plan"]["label"], eight["plan"]["measured_basis"]), ("Рекомендуется для RTX 3060 · 8 ГБ", False))
+        self.assertEqual((eight["plan"]["label"], eight["plan"]["measured_basis"]), ("Recommended for RTX 3060 · 8 GB", False))
         off = tuning.set_manual(ctx, {"enabled": False, "card": "NVIDIA GeForce RTX 3060"})
-        self.assertEqual(off["plan"]["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
+        self.assertEqual(off["plan"]["label"], "Recommended for RTX 4060 · 8 GB")
         with self.assertRaises(common.ApiError):
             tuning.set_manual(ctx, {"enabled": True, "card": "No Such Card 9000"})
 
@@ -275,7 +275,7 @@ class ByHand(Case):
         self.assertEqual(tuning.answer(ctx)["plan"]["basis"], "general")
         self.assertTrue(tuning.answer(ctx)["plan"]["prompt"])
         named = tuning.set_manual(ctx, {"enabled": True, "class": "rtx40", "vram_gb": 12, "ram_gb": 32})
-        self.assertEqual(named["plan"]["label"], "Рекомендуется для RTX 40 · 12 ГБ")
+        self.assertEqual(named["plan"]["label"], "Recommended for RTX 40 · 12 GB")
         self.assertIsNone(named["plan"]["prompt"])
         self.assertEqual(named["plan"]["values"]["upscaler"], "dlss")
         self.assertEqual(named["plan"]["values"]["mips"], "2560")
@@ -283,9 +283,9 @@ class ByHand(Case):
         self.assertEqual((radeon["plan"]["values"]["upscaler"], radeon["plan"]["values"]["mips"]), ("fsr", "1536"))
         inner = tuning.set_manual(ctx, {"enabled": True, "class": "integrated", "vram_gb": 16})
         self.assertIsNone(inner["plan"]["adapter"]["vram_gb"], "integrated graphics has no memory of its own")
-        self.assertIn("встроенная графика", inner["plan"]["label"])
+        self.assertIn("graphics", inner["plan"]["label"])
         nothing = tuning.set_manual(ctx, {"enabled": True, "class": "unknown"})
-        self.assertEqual(nothing["plan"]["label"], "Общий осторожный профиль")
+        self.assertEqual(nothing["plan"]["label"], "General cautious profile")
         lists = nothing["manual"]["lists"]
         self.assertEqual([c["value"] for c in lists["classes"]], list(machine.MANUAL_CLASSES))
         self.assertIn({"value": "1440p", "label": "1440p"}, lists["resolution"])
@@ -297,8 +297,8 @@ class ByHand(Case):
         low = tuning.set_manual(ctx, {"enabled": True, "card": "NVIDIA GeForce RTX 3060", "ram_gb": 8, "cpu": "4/4"})
         self.assertEqual((low["plan"]["ram_gb"], low["plan"]["threads"]), (8, 4))
         text = " ".join(low["plan"]["warnings"])
-        self.assertIn("ОЗУ 8 ГБ", text)
-        self.assertIn("4 потоков", text)
+        self.assertIn("RAM 8 GB", text)
+        self.assertIn("4 threads", text)
         self.assertEqual(low["plan"]["values"]["mips"], "1024")
         self.assertEqual(low["pc"]["ram"]["installed_gb"], 32, "the detected memory is still shown")
 
@@ -308,8 +308,8 @@ class ByHand(Case):
         found = tuning.set_wish(ctx, {"target": "4k"})
         change = {c["key"]: c for c in found["plan"]["changes"]}
         self.assertEqual((change["texture_detail"]["old"], change["texture_detail"]["new"]), ("0", "1"))
-        self.assertIn("Видеопамяти 6 ГБ", change["texture_detail"]["why"])
-        self.assertIn("не замер", change["texture_detail"]["why"])
+        self.assertIn("Video memory 6 GB", change["texture_detail"]["why"])
+        self.assertIn("lower", change["texture_detail"]["why"])
         keys = [key for key in change if key != "texture_detail"]
         tuning.apply(ctx, {"confirm": True, "keys": keys}, force=True)
         disk = self.on_disk(root)
@@ -324,17 +324,17 @@ class WishesAndWhatIsMeasured(Case):
         ctx, root = self.make("rtx3060", settings=OWNER)
         found = tuning.set_wish(ctx, {"fps_cap": 30})
         self.assertEqual((found["plan"]["values"]["cap"], found["plan"]["fps_cap"]["value"]), ("30", 30))
-        self.assertIn("не результат замера", found["plan"]["fps_cap"]["text"])
+        self.assertIn("Actual performance may vary", found["plan"]["fps_cap"]["text"])
         self.assertEqual((found["measured"]["available"], found["measured"]["fps"]), (False, None))
-        self.assertIn("Замеров нет", found["measured"]["text"])
+        self.assertIn("No measurements", found["measured"]["text"])
         self.assertEqual(tuning.set_wish(ctx, {"fps_cap": 50})["wish"]["fps_cap"], 40, "the runtime's own caps")
         ctx.modules["runner"] = type("Runner", (), {"is_running": staticmethod(lambda: False), "history": staticmethod(lambda _ctx: [
             {"when": 1.0, "scene": {"fps": 0}}, {"when": 2.0, "profile_name": "Cognac Metro", "scene": {"fps": 16.44},
                                                  "describe": {"frame_gen": 2}}])})
         measured = tuning.answer(ctx)["measured"]
         self.assertEqual((measured["available"], measured["fps"], measured["frame_generation"]), (True, 16.4, True))
-        self.assertIn("16,4", measured["text"])
-        self.assertIn("базовый FPS", measured["text"])
+        self.assertIn("16.4", measured["text"])
+        self.assertIn("base frame rate", measured["text"])
         self.assertEqual(tuning.answer(ctx)["plan"]["fps_cap"]["value"], 40, "a measurement never becomes the cap")
         with self.assertRaises(common.ApiError):
             tuning.set_wish(ctx, {"goal": "fastest"})
@@ -352,7 +352,7 @@ class WishesAndWhatIsMeasured(Case):
                     self.assertNotIn(key, plan["values"])
         found = tuning.answer(ctx)
         change = next(c for c in found["plan"]["changes"] if c["key"] == "fg")
-        self.assertIn("отдельный переключатель", change["why"])
+        self.assertIn("disable frame generation", change["why"])
         self.assertTrue(change["optional"])
         self.assertEqual([row["key"] for row in found["separate"]], ["fg", "fg_gen", "frame_warp", "neural"])
         bare, _root = self.make("rtx4060", settings=OWNER, declared=None)
@@ -395,43 +395,43 @@ class ApplyUndoAndProfiles(Case):
         ctx, root = self.make("rtx3060")
         tuning.set_wish(ctx, {"target": "1440p"})
         tuning.apply(ctx, {"confirm": True}, force=True)
-        other = fixtures.fake_package(os.path.join(self.tmp, "Другой Cognac"), features=SHIPPED, files=LIBRARIES)
+        other = fixtures.fake_package(os.path.join(self.tmp, "Another Cognac"), features=SHIPPED, files=LIBRARIES)
         runtimes.remember(ctx, runtimes.identify(other), "test", activate=True)
         self.assertTrue(tuning.answer(ctx)["undo"]["other_runtime"])
         with self.assertRaises(common.ApiError) as refused:
             tuning.undo(ctx, {"confirm": True}, force=True)
         self.assertEqual(refused.exception.status, 409)
-        self.assertIn("другого рантайма", refused.exception.message)
+        self.assertIn("runtime", refused.exception.message)
 
     def test_a_plan_kept_as_a_named_profile(self):
         ctx, root = self.make("rtx3060")
         tuning.set_wish(ctx, {"goal": "balance", "target": "1440p"})
         before = self.on_disk(root)
-        saved = tuning.save_profile(ctx, {"name": "Мой 2К (баланс)"})
-        self.assertEqual([entry["name"] for entry in saved["saved"]], ["Мой 2К (баланс)"])
+        saved = tuning.save_profile(ctx, {"name": "My profile (2K)"})
+        self.assertEqual([entry["name"] for entry in saved["saved"]], ["My profile (2K)"])
         self.assertIn("1440p", saved["saved"][0]["summary"])
         self.assertEqual(self.on_disk(root), before, "keeping a profile writes nothing of the package")
         for bad in ("", "../x", "a" * 41, "x\ny"):
             with self.assertRaises(common.ApiError):
                 tuning.save_profile(ctx, {"name": bad})
         tuning.set_wish(ctx, {"goal": "quality", "target": "1080p"})
-        tuning.save_profile(ctx, {"name": "мой 2к (баланс)"})          # the same name in another case: replaced
+        tuning.save_profile(ctx, {"name": "my profile (2k)"})          # the same name in another case: replaced
         self.assertEqual(len(tuning.answer(ctx)["saved"]), 1)
         tuning.set_wish(ctx, {"goal": "balance", "target": "1440p"})
-        tuning.save_profile(ctx, {"name": "Баланс"})
+        tuning.save_profile(ctx, {"name": "Balanced"})
         with self.assertRaises(common.ApiError):
-            tuning.apply_profile(ctx, {"name": "Баланс"})
+            tuning.apply_profile(ctx, {"name": "Balanced"})
         with self.assertRaises(common.ApiError) as missing:
-            tuning.apply_profile(ctx, {"name": "нет", "confirm": True}, force=True)
+            tuning.apply_profile(ctx, {"name": "no", "confirm": True}, force=True)
         self.assertEqual(missing.exception.status, 404)
-        applied = tuning.apply_profile(ctx, {"name": "Баланс", "confirm": True}, force=True)
+        applied = tuning.apply_profile(ctx, {"name": "Balanced", "confirm": True}, force=True)
         self.assertEqual((self.on_disk(root)["output"], self.on_disk(root)["scale"]), ("2560x1440", "0.58"))
         self.assertEqual(applied["skipped"], [])
         self.assertTrue(applied["undo"])
-        gone = tuning.delete_profile(ctx, {"name": "Баланс", "confirm": True})
-        self.assertEqual([entry["name"] for entry in gone["saved"]], ["мой 2к (баланс)"])
+        gone = tuning.delete_profile(ctx, {"name": "Balanced", "confirm": True})
+        self.assertEqual([entry["name"] for entry in gone["saved"]], ["my profile (2k)"])
         fresh = common.Context(repo=ctx.repo, settings_dir=ctx.settings_dir, can_run=False, core=core)
-        self.assertEqual(sorted(tuning.load(fresh)["saved"]), ["мой 2к (баланс)"], "kept in the launcher's own file")
+        self.assertEqual(sorted(tuning.load(fresh)["saved"]), ["my profile (2k)"], "kept in the launcher's own file")
 
 
 class TheLaunchCheck(Case):
@@ -453,7 +453,7 @@ class TheLaunchCheck(Case):
         self.assertIsNone(rows["hdr"]["start"])
         self.assertIn("-CognacMode", check["command"])
         self.assertNotIn("-Set", check["command"])
-        self.assertIn("режиме профиля", check["mode"])
+        self.assertIn("profile", check["mode"])
         self.assertEqual(check["user_env"]["overridden"], {"COGNAC_RESOLUTION": ["1920x1080", "2560x1440"]})
         self.assertEqual(check["user_env"]["own"], {"COGNAC_EVEN_PACING": "1"})
         self.assertIsNone(check["last"])
@@ -468,7 +468,7 @@ class TheLaunchCheck(Case):
         self.assertIn("scale=0.67", check["problems"][0]["text"])
         ctx, root = self.make("rtx3060", settings=b"{ not json")
         check = tuning.launch_check(ctx)
-        self.assertIn("не читается", check["problems"][0]["text"])
+        self.assertIn("readless", check["problems"][0]["text"])
         with open(os.path.join(root, "cognac-settings.json"), "rb") as f:
             self.assertEqual(f.read(), b"{ not json", "an unreadable file is left exactly as it is")
 
@@ -530,7 +530,7 @@ class TheLaunchCheck(Case):
         # A setting changed since that run is named as different from what the runtime was given then.
         runtimes._ve_settings(ctx, {"sharp": "0.5"}, force=True)
         changed = tuning.launch_check(ctx)["last"]["differs"]
-        self.assertEqual(changed, [{"label": "Резкость", "now": "COGNAC_SHARPENING=0.5", "then": "0.4"}])
+        self.assertEqual(changed, [{"label": "Sharpness", "now": "COGNAC_SHARPENING=0.5", "then": "0.4"}])
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import {t as localText} from "./i18n.js";
+import {lang,LANGUAGES,t} from "./i18n.js";
 import {h,icon,button,modal} from "./ui.js";
 import {labels} from "./cognac.js";
 import {announcement} from "./updates.js";
@@ -13,15 +15,15 @@ export function recordNotice(text,kind="info"){
   keep("events",notices);
   if(bellCount)bellCount.hidden=false;
 }
-export function desktop({shell,go,on,renderNav,markNav,theme}){
+export function desktop({shell,go,on,renderNav,markNav,theme,changeLanguage}){
   const root=document.documentElement;
   root.dataset.mode=read("advanced",false)?"full":"simple";
   const mode=h("button",{type:"button",class:"top-icon mode"});
   function modeName(){
     const full=root.dataset.mode==="full";
-    mode.replaceChildren(icon("density"),h("span",{},full?"Расширенный":"Обычный"));
-    mode.setAttribute("aria-label",full?"Скрыть дополнительные разделы":"Показать все разделы");
-    mode.title=full?"Скрыть дополнительные разделы":"Показать все разделы";
+    mode.replaceChildren(icon("density"),h("span",{},full?localText("Expanded"):localText("Normal")));
+    mode.setAttribute("aria-label",full?localText("Hide additional sections"):localText("Show all sections"));
+    mode.title=full?localText("Hide additional sections"):localText("Show all sections");
     mode.setAttribute("aria-pressed",String(full));
   }
   modeName();
@@ -32,16 +34,16 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
     document.dispatchEvent(new Event("ce:mode"));
   };
   bellCount=h("i",{hidden:true});
-  const bell=h("button",{class:"top-icon",title:"Уведомления","aria-label":"Уведомления",onclick:()=>{
+  const bell=h("button",{class:"top-icon",title:localText("Notifications"),"aria-label":localText("Notifications"),onclick:()=>{
     bellCount.hidden=true;
     const body=h("div",{class:"events"});
     function draw(){
       body.replaceChildren(...notices.map(n=>h("div",{class:"event "+n.kind},icon(n.kind==="bad"?"alert":"bell"),
-        h("span",{},n.text),h("small",{},new Date(n.time).toLocaleString("ru-RU",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})))));
-      if(!notices.length)body.append(h("p",{class:"muted"},"Новых уведомлений нет."));
-      else body.append(button({label:"Очистить историю",size:"s",onClick:()=>{notices=[];keep("events",[]);draw();}}));
+        h("span",{},n.text),h("small",{},new Date(n.time).toLocaleString(lang,{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})))));
+      if(!notices.length)body.append(h("p",{class:"muted"},localText("No new notifications.")));
+      else body.append(button({label:localText("Clear history"),size:"s",onClick:()=>{notices=[];keep("events",[]);draw();}}));
     }
-    draw();modal({title:"Уведомления",body,actions:[{label:"Обновления",value:"releases"},{label:"Закрыть",value:true}]}).open()
+    draw();modal({title:localText("Notifications"),body,actions:[{label:localText("Updates"),value:"releases"},{label:localText("Close"),value:true}]}).open()
       .then(action=>{if(action==="releases")go("releases");});
   }},icon("bell"),bellCount);
   let previousRelease="";
@@ -50,25 +52,25 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
     if(title&&!s.snoozed&&!s.busy&&title!==previousRelease)recordNotice(title);
     previousRelease=title;
   });
-  on("job",v=>{if(["done","error","failed"].includes(v.state))recordNotice((v.title||"Задание")+" · "+(v.error||"Завершено"),v.state==="done"?"ok":"bad");});
+  on("job",v=>{if(["done","error","failed"].includes(v.state))recordNotice((v.title||localText("Task"))+" · "+(v.error||localText("Completed")),v.state==="done"?"ok":"bad");});
   on("transfer",v=>recordNotice(v.text,v.kind));
   const extra=[
-    ["Папка игры","settings","folder","путь файлы игры каталог"],
-    ["Оформление","settings","palette","цвет тема кнопки палитра внешний вид","theme"],
-    ["Издания","home","package","ultimate edition vice city pack вайс сити набор","editions"],
-    ["История настроек","graphics","history","сброс отмена вернуть восстановить","history"],
-    ["Импорт сохранений","saves","upload","сейвы из другой сборки папка zip прогресс перенос"],
-    ["Сеанс и история запусков","home","clock","запустить остановить","session"],
-    ["Проверка библиотек","components","shield-check","fsr dlss sdl directx d3d12 agility компоненты"],
-    ["Тесты PresentMon","monitor","activity","csv производительность fps фризы"],
+    [localText("Game folder"),"settings","folder","playbook"],
+    [localText("Appearance"),"settings","palette",localText("color theme of the palette button appearance"),"theme"],
+    [localText("Publications"),"home","package",localText("ultimate edition vice city pack wiss city kit"),"editions"],
+    [localText("History of settings"),"graphics","history",localText("resetting the reset"),"history"],
+    [localText("Import of conservation"),"saves","upload",localText("saves from another folder assembly zip progression")],
+    [localText("Session and Launch History"),"home","clock","stop","session"],
+    [localText("Checking libraries"),"components","shield-check",localText("fsr dlss sdl directx d3d12 agility component")],
+    [localText("Tests PresentMon"),"monitor","activity",localText("csv productivity fps friezes")],
   ];
   function palette(){
     const commands=[...shell.pages.values()].map(p=>[p.title,p.id,p.icon,""]).concat(extra);
     if(shell.state.runtimes?.active?.adapter==="cognac-package"){
       for(const [id,[name,info]] of Object.entries(labels))if(id!=="menu_layout"||["1.4.0.1","1.4.0.2","1.4.0.3","1.4.0.4"].includes(shell.state.runtimes.active.version))commands.push([name,"graphics","sliders",id+" "+info,id]);
     }
-    const dlg=h("dialog",{class:"palette-panel","aria-label":"Поиск настроек и разделов"});
-    const input=h("input",{placeholder:"Настройка, раздел или действие",type:"search","aria-label":"Поиск",autocomplete:"off"});
+    const dlg=h("dialog",{class:"palette-panel","aria-label":localText("Search for settings and sections")});
+    const input=h("input",{placeholder:localText("Setup, partition or action"),type:"search","aria-label":localText("Search"),autocomplete:"off"});
     const list=h("div",{class:"results",role:"listbox"});
     let index=0,found=[];
     function select(i){
@@ -85,7 +87,7 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
       found=commands.filter(([name,id,,terms])=>needle.every(s=>(name+" "+id+" "+terms).toLowerCase().includes(s)));
       list.replaceChildren(...found.map(([name,id,ic],i)=>h("button",{type:"button",role:"option",onclick:()=>open(i)},icon(ic),
         h("span",{},name),h("small",{},shell.pages.get(id).title))));
-      if(!found.length) list.append(h("p",{},"Совпадений нет"));
+      if(!found.length) list.append(h("p",{},localText("No match")));
       select(0);
     }
     input.oninput=filter;
@@ -107,7 +109,14 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
       if(page){e.preventDefault();page.click();}
     }
   });
+  const language=h("select",{class:"ce-language","aria-label":t("Interface language"),title:t("Interface language"),
+    onchange:async()=>{
+      language.disabled=true;
+      try{await changeLanguage(language.value);}
+      catch(err){language.value=lang;recordNotice(err.message,"bad");}
+      finally{language.disabled=false;}
+    }},LANGUAGES.map(item=>h("option",{value:item.code,selected:item.code===lang},item.name)));
   return h("header",{class:"desktop-bar"},h("span",{class:"crumb"}),
-    h("button",{class:"open-search",title:"Поиск настроек · Ctrl+K","aria-label":"Поиск настроек",onclick:palette},icon("search"),h("span",{},"Поиск настроек"),h("kbd",{},"Ctrl K")),
-    button({class:"top-icon theme-open",kind:"ghost",icon:"palette",title:"Оформление",ariaLabel:"Оформление",iconOnly:true,onClick:theme}),mode,bell);
+    h("button",{class:"open-search",title:localText("Searching for settings · Ctrl+K"),"aria-label":localText("Searching for settings"),onclick:palette},icon("search"),h("span",{},localText("Searching for settings")),h("kbd",{},"Ctrl K")),
+    language,button({class:"top-icon theme-open",kind:"ghost",icon:"palette",title:localText("Appearance"),ariaLabel:localText("Appearance"),iconOnly:true,onClick:theme}),mode,bell);
 }

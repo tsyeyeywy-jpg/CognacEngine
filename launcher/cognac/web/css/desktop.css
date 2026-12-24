@@ -702,3 +702,7 @@ html[data-theme=copper] .main{background:radial-gradient(80% 45% at 35% 0%,#1734
 .ce-linkscreen{display:flex;align-items:center;gap:.48rem;font-size:.8rem;color:var(--text-2);cursor:pointer}
 .ce-linkscreen input{accent-color:var(--sea);width:1rem;height:1rem}
 .ce-consoles button small{white-space:normal}
+
+.desktop-bar .ce-language{min-width:5.6rem;max-width:7.5rem;width:auto;background:var(--panel-solid);color:var(--text);border:1px solid var(--line-strong);border-radius:.65rem;padding:.34rem .55rem;font-size:.82rem;cursor:pointer}
+.desktop-bar .ce-language:focus-visible{outline:2px solid var(--accent)}
+@media(max-width:920px){.desktop-bar .open-search{min-width:0;flex-shrink:1}}

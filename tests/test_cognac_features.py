@@ -176,7 +176,7 @@ class TheTable(unittest.TestCase):
                          "a row that is a line of the options file has no variable to take away")
         self.assertEqual({name for name, value in features.SAFE_VALUES.items() if value}, {"COGNAC_MFG_UNLOCKER"},
                          "the runtime takes an unlocker by itself while its variable is not there: it is told 0")
-        self.assertNotIn("спериментальн", features.ROWS["weather_fix"]["hint"], "its row is not marked so")
+        self.assertNotIn("experimental", features.ROWS["weather_fix"]["hint"], "its row is not marked so")
         # Every new row of Metro+ is experimental but its filter: RCAS is a sharpening filter like the other one.
         self.assertEqual(set(features.PROFILE_EXTRAS["metro-plus"]) - set(features.EXPERIMENTAL), {"upscaler_sharpener"})
         self.assertNotIn("layer_mips_off_thread", features.PROFILE_EXTRAS["metro-plus"], "not part of Metro+")
@@ -288,11 +288,11 @@ class ShippedFiles(unittest.TestCase):
         self.assertIn("not verified in the game yet", text)
         self.assertEqual(features.preset_file({"profile": "metro-plus"}), "settings-metro-plus.ini")
         self.assertEqual(features.PROFILE_EXTRAS["metro-plus"]["fast_shaders"], "1")
-        self.assertIn("ещё не проверен в игре", features.METRO_PLUS_NOTE)
+        self.assertIn("Not yet tested in the game", features.METRO_PLUS_NOTE)
         self.assertIn("F10", features.METRO_PLUS_NOTE)
         # anisotropy_all is read when the title writes its samplers, at the start: nowhere is it said to be live.
         for words in (text.split("[")[0], features.ROWS["anisotropy_all"]["hint"], features.METRO_PLUS_NOTE):
-            self.assertRegex(words, "read at the start|со следующего запуска|только после перезапуска")
+            self.assertRegex(words, "read at the start|applies on next launch|only after restarting")
         # The start script knows the same rows (it takes them out where another profile stands in for Metro+ once).
         with open(os.path.join(PACKAGE, "bin", "launch.ps1"), encoding="utf-8") as f:
             rows = re.search(r"\$plusRows = '([^']+)'", f.read())[1]
@@ -346,8 +346,8 @@ class WhatAStartSets(unittest.TestCase):
         for key in ("frame_warp", "neural", "reflex", "weather", "time", "game_clock", "fast_shaders", "async_compute"):
             self.assertFalse(info[key]["available"], key)
             self.assertTrue(info[key]["reason"], key)
-        self.assertEqual(info["weather"]["reason"], "В этом рантайме нет выбора погоды и времени.")
-        self.assertEqual(info["time"]["reason"], "В этом рантайме нет выбора погоды и времени.")
+        self.assertEqual(info["weather"]["reason"], "There is no choice of weather or time in this runtime.")
+        self.assertEqual(info["time"]["reason"], "There is no choice of weather or time in this runtime.")
         self.assertIn("cognac-features.json", info["frame_warp"]["reason"])
         for key in ("detail", "texture_detail", "native_math", "shadow_blocks_fix", "fg", "fg_gen"):
             self.assertTrue(info[key]["available"], key)
@@ -417,7 +417,7 @@ class WhatAStartSets(unittest.TestCase):
             self.assertEqual(features.user_env(root), {"COGNAC_SUBRENDER_WORKERS": "8", "COGNAC_X": "a b"})
             env, _lines, notes = features.emitted(on, ["async-compute"], root=root)
             self.assertNotIn("COGNAC_SUBRENDER_WORKERS", dict(env), "the player's own thread count stays")
-            self.assertIn("6 и более потоках", " ".join(notes))
+            self.assertIn("6 more-flow", " ".join(notes))
         finally:
             shutil.rmtree(root, ignore_errors=True)
         self.assertEqual(features.user_env(None), {})
@@ -444,14 +444,14 @@ class FrameGeneration(unittest.TestCase):
         self.assertEqual(features.generator({"fg": "4x"}), "mvfg")
         self.assertEqual(features.generator({"fg": "4x", "fg_gen": "dlss"}), "dlss")
         info = features.availability(every, {"fg_gen": "fsr"})
-        self.assertIn("FSR создаёт один кадр", info["fg"]["values"]["3x"])
+        self.assertIn("FSR one-shot", info["fg"]["values"]["3x"])
         self.assertIsNone(info["fg"]["values"]["2x"])
         self.assertIn("fg-mvfg", features.availability(["fg-3x"], {})["fg"]["values"]["3x"])
-        self.assertIn("FSR создаёт один кадр", features.availability(every, {"fg": "4x"})["fg_gen"]["values"]["fsr"])
+        self.assertIn("FSR one-shot", features.availability(every, {"fg": "4x"})["fg_gen"]["values"]["fsr"])
         self.assertTrue(features.problems(dict(OWNER, fg="3x", fg_gen="fsr"), every))
         self.assertEqual(features.problems(dict(OWNER, fg="6x"), every), [])
-        self.assertIn("4× и 6×", features.ROWS["fg"]["hint"])
-        self.assertIn("Базовый FPS", features.ROWS["fg"]["hint"])
+        self.assertIn("4× and 6×", features.ROWS["fg"]["hint"])
+        self.assertIn("Base FPS", features.ROWS["fg"]["hint"])
 
     def test_the_card_decides_dlss_frame_generation_and_the_unlocker(self):
         every = EVERY
@@ -459,7 +459,7 @@ class FrameGeneration(unittest.TestCase):
         self.assertIsNone(ada["fg_gen"]["values"]["dlss"])
         self.assertFalse(ada["mfg_unlocker"]["available"])
         ampere = features.availability(every, {}, {"class": "rtx30", "vendor": "nvidia"})
-        self.assertIn("только через MFG-Unlocker", ampere["fg_gen"]["values"]["dlss"])
+        self.assertIn("through MFG-Unlocker", ampere["fg_gen"]["values"]["dlss"])
         self.assertTrue(ampere["mfg_unlocker"]["available"])
         unlocked = features.availability(every, {"mfg_unlocker": "1"}, {"class": "rtx30", "vendor": "nvidia"})
         self.assertIsNone(unlocked["fg_gen"]["values"]["dlss"])
@@ -476,7 +476,7 @@ class FrameGeneration(unittest.TestCase):
         self.assertEqual(features.problems(dict(OWNER, fg="2x", fg_gen="dlss", mfg_unlocker="1"), every,
                                            {"class": "rtx30", "vendor": "nvidia"}), [])
         self.assertIn("RTX 4090", features.ROWS["mfg_unlocker"]["hint"])
-        self.assertIn("вторая папка кэша", features.ROWS["mfg_unlocker"]["hint"])
+        self.assertIn("separate pipeline cache", features.ROWS["mfg_unlocker"]["hint"])
 
     def test_a_component_that_is_not_installed_is_not_asked_for(self):
         root = tempfile.mkdtemp(prefix="cognac-features-")
@@ -488,7 +488,7 @@ class FrameGeneration(unittest.TestCase):
             self.assertEqual(dict(env).get("COGNAC_MFG_UNLOCKER"), None)
             self.assertEqual(len(notes), 2)
             self.assertFalse(features.availability(declared, asked, {"root": root})["neural"]["available"])
-            self.assertIn("Компоненты", features.availability(declared, asked, {"root": root})["neural"]["reason"])
+            self.assertIn("Components", features.availability(declared, asked, {"root": root})["neural"]["reason"])
             for rel in ("dlss-nr-compat\\nvngx_dlssnr.dll", "mfg\\MFGUnlocker.dll"):
                 os.makedirs(os.path.dirname(os.path.join(root, "bin", rel)), exist_ok=True)
                 with open(os.path.join(root, "bin", rel), "wb") as f:
@@ -535,9 +535,9 @@ class FrameWarp(unittest.TestCase):
         self.assertIn("FSR", with_warp["fg"]["values"]["2x"])
         self.assertNotIn("blocked", features.availability(base, OWNER)["frame_warp"])
         self.assertIn("70 FPS", features.ROWS["frame_warp"]["hint"])
-        self.assertIn("нет данных до замера", features.ROWS["neural"]["hint"])
-        self.assertIn("Экспериментально", features.ROWS["neural"]["hint"])
-        self.assertIn("не Reflex 2 Frame Warp", features.ROWS["reflex"]["hint"])
+        self.assertIn("no performance measurements", features.ROWS["neural"]["hint"])
+        self.assertIn("Experimental", features.ROWS["neural"]["hint"])
+        self.assertIn("separate from Reflex 2 Frame Warp", features.ROWS["reflex"]["hint"])
 
 
 class DlssGenerationOnRtx40(unittest.TestCase):
@@ -577,7 +577,7 @@ class SafeStart(unittest.TestCase):
         self.assertTrue(features.script_safe(script))
         words, notes = features.set_words(asked, EVERY, script, safe=True)
         self.assertEqual(words, [])
-        self.assertIn("настройки не изменены", " ".join(notes))
+        self.assertIn("settings unchanged", " ".join(notes))
         # A script of before -SafeMode is handed the variables.
         self.assertFalse(features.script_safe(None))
         self.assertFalse(features.script_safe("param([switch]$SeriesS)"))
@@ -670,7 +670,7 @@ class WhatAPackagesScriptTakes(unittest.TestCase):
         old = features.availability(EVERY, OWNER, {"script_keys": set()})
         for key in ("shadow_blocks_fix", "upscaler_sharpener", "texture_pace", "async_compute", "layer_mips_off_thread", "game_clock"):
             self.assertFalse(old[key]["available"], key)
-            self.assertIn("не дописывает строки", old[key]["reason"])
+            self.assertIn("settings file", old[key]["reason"])
         for key in ("detail", "texture_detail", "native_math", "reflex", "fg", "frame_warp"):
             self.assertTrue(old[key]["available"], key + ": a variable is handed over for one start")
         new = features.availability(EVERY, OWNER, {"script_keys": set(features.KEYS)})
@@ -682,20 +682,20 @@ class TwoSharpeningFilters(unittest.TestCase):
     ALL = ["0", "0.2", "0.3", "0.4", "0.5", "0.6", "0.8", "1"]
 
     def test_the_matching_value_is_offered_not_set(self):
-        self.assertIn("RCAS 1 примерно равно NIS 0.4", features.SHARP_NOTE)
+        self.assertIn("RCAS 1 roughly NIS 0.4", features.SHARP_NOTE)
         rcas = dict(OWNER, upscaler_sharpener="rcas")
         offer = features.sharp_offer(rcas, self.ALL)
-        self.assertEqual((offer["value"], offer["measured"], offer["label"]), ("1", True, "Поставить 1"))
-        self.assertIn("мягче", offer["text"])
+        self.assertEqual((offer["value"], offer["measured"], offer["label"]), ("1", True, "Put it down 1"))
+        self.assertIn("softer", offer["text"])
         self.assertEqual(rcas["sharp"], "0.4", "nothing is changed by asking")
         self.assertEqual({sharp: (features.sharp_offer(dict(rcas, sharp=sharp), self.ALL) or {}).get("value") for sharp in self.ALL},
                          {"0": None, "0.2": "0.5", "0.3": "0.8", "0.4": "1", "0.5": None, "0.6": None, "0.8": None, "1": None})
         self.assertFalse(features.sharp_offer(dict(rcas, sharp="0.3"), self.ALL)["measured"])
-        self.assertIn("без отдельного замера", features.sharp_offer(dict(rcas, sharp="0.3"), self.ALL)["text"])
+        self.assertIn("roughly", features.sharp_offer(dict(rcas, sharp="0.3"), self.ALL)["text"])
         nis = dict(OWNER, sharp="1")
         back = features.sharp_offer(nis, self.ALL)
         self.assertEqual((back["value"], back["measured"]), ("0.4", True))
-        self.assertIn("сильнее", back["text"])
+        self.assertIn("stronger", back["text"])
         self.assertEqual(features.sharp_offer(dict(OWNER, sharp="0.8"), self.ALL)["value"], "0.3")
         self.assertIsNone(features.sharp_offer(OWNER, self.ALL), "NIS at 0.4: the measured mode, nothing to offer")
         self.assertIsNone(features.sharp_offer(dict(rcas, sharp="1"), self.ALL))

@@ -1,11 +1,11 @@
-"""Cognac Launcher backend: the page "Подбор настроек" (settings picked for this PC and for what the player wants).
+"""Cognac Launcher backend: the page "Tuning" (settings picked for this PC and for what the player wants).
 
     hardware    the one account of this PC (backend/hardware.py pc, made by backend/machine.py): every adapter, the one
                 the calculation is for (a selector on a PC with several), the one the runtime really used, processor,
                 memory, monitor, drives, and what the active runtime can do. Shown as it is, always.
     by hand     a configuration the player names himself (a card of the list, or a class and its memory; processor,
                 RAM): it drives the calculation, while the detected hardware stays on the page beside it.
-    the wish    goal (Плавность, Баланс, Качество), output (1080p, 1440p, 4K) and the frame cap wanted.
+    the wish    goal (Smoothness, Balance, Quality), output (1080p, 1440p, 4K) and the frame cap wanted.
     the plan    machine.recommend for that adapter, memory, output and goal, within what the active runtime takes:
                 console profile, render scale, upscaler, textures, filtering, effects (the profile) and the frame
                 cap. Shown as changes old -> new, each with its reason; the player ticks what to take. Frame
@@ -13,7 +13,7 @@
                 are switches of their own). The frame cap is a target and is never shown as a measurement.
     apply/undo  the ticked changes are written through backend/runtimes.py (cognac-settings.json of the active
                 package); what the file held before is kept once (one undo); a plan can be kept as a named profile.
-    the check   "Проверка запуска": for every setting what the page shows, what the file holds, what the start will
+    the check   "Launch verification": for every setting what the page shows, what the file holds, what the start will
                 give the runtime (the variable, the argument or the option line; what is NOT passed and why; what
                 user.env leaves standing), the output and the render size that reach Cognac.exe, the command itself
                 (a preview: nothing is started), and after a run what the runtime's own log says it was given.
@@ -58,21 +58,21 @@ features = common.load_by_path("cognac_features", os.path.join(HERE, "features.p
 FILE = "tuning"             # <settings folder>\tuning.json (the adapter and the monitor chosen are hardware.py's keys)
 SAVED_MOST = 20
 NAME_RX = re.compile(r"[0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё _.()+-]{0,39}")
-LABELS = {"profile": "Профиль графики (эффекты)", "console": "Профиль консоли", "output": "Разрешение вывода",
-          "scale": "Масштаб рендера", "upscaler": "Масштабирование", "preset": "Модель DLSS", "sharp": "Резкость",
-          "af": "Фильтрация текстур", "fg": "Генерация кадров", "cap": "Лимит FPS (цель)", "mips": "Кэш текстур",
-          "texture_detail": "Детализация текстур", "mode": "Окно игры", "hdr": "HDR10", "vsync": "Вертикальная синхронизация",
-          "tearing": "Разрывы кадра", "pacing": "Равномерная подача кадров", "controls": "Устройство ввода",
-          "prompts": "Подсказки кнопок", "triggers": "Адаптивные триггеры", "mods": "Моды", "intro": "Заставка",
-          "warm": "Прогрев по индексу"}
+LABELS = {"profile": "Graphics profile (effects)", "console": "Console profile", "output": "Output resolution",
+          "scale": "The scale of the render", "upscaler": "Upscaling", "preset": "Model DLSS", "sharp": "Sharpness",
+          "af": "Texture filtering", "fg": "Frame generation", "cap": "Limit FPS (goal)", "mips": "Texture cache",
+          "texture_detail": "Detailed textures", "mode": "Game window", "hdr": "HDR10", "vsync": "Vertical synchronization",
+          "tearing": "Frame breaks", "pacing": "Equal distribution of frames", "controls": "Input device",
+          "prompts": "Button hints", "triggers": "Adaptive triggers", "mods": "Mods", "intro": "Screensaver",
+          "warm": "Pipeline warmup"}
 # Which of a plan's reasons explains a changed key.
 WHY = {"profile": ("profile", "basis"), "scale": ("scale", "basis"), "upscaler": ("upscaler",), "preset": ("upscaler",),
        "mips": ("mips", "textures", "basis"), "texture_detail": ("textures", "basis"), "console": ("ram",),
        "af": ("basis",), "sharp": ("basis",)}
-WHY_FIXED = {"output": "Разрешение вывода — ваш выбор цели; подбор его сам не меняет.",
-             "cap": "Лимит FPS — ваша цель, а не результат замера.",
-             "fg": "Подбор не включает генерацию кадров: эталон и замеры сделаны без неё. Это отдельный "
-                   "переключатель — снимите галочку, чтобы оставить как есть."}
+WHY_FIXED = {"output": "You choose the output resolution. Tuning keeps it fixed.",
+             "cap": "Limit FPS — Your goal, not the result of the measurement.",
+             "fg": "We disable frame generation to measure the base frame rate. "
+                   "Clear this checkbox to leave the current setting unchanged."}
 SEPARATE = ("fg", "fg_gen", "frame_warp", "neural")      # shown on the page as switches of their own
 
 
@@ -83,7 +83,7 @@ def value_text(key: str, value: object, values: dict | None = None) -> str:
     text = str(value)
     values = values or {}
     if key == "profile":
-        return machine.PROFILE_NAMES.get(text, "Metro+ 2К (на проверку)" if text == "metro-plus" else text)
+        return machine.PROFILE_NAMES.get(text, "Metro+ 2K)" if text == "metro-plus" else text)
     if key == "console":
         return {"series-s": "Series S", "series-x": "Series X"}.get(text, text)
     if key == "output":
@@ -92,27 +92,27 @@ def value_text(key: str, value: object, values: dict | None = None) -> str:
         size = features.render_size(values.get("output", ""), text)
         return text.replace(".", ",") + (f" ({size.replace('x', '×')})" if size else "")
     if key == "upscaler":
-        return {"dlss": "DLSS", "fsr": "FSR", "off": "Масштабирование игры"}.get(text, text)
+        return {"dlss": "DLSS", "fsr": "FSR", "off": "Scaling the game"}.get(text, text)
     if key in ("sharp",):
         return text.replace(".", ",")
     if key == "af":
         return text.replace("x", "×")
     if key == "cap":
-        return f"{text} кадров/с"
+        return f"{text} FPS"
     if key == "mips":
-        return f"{text} МиБ"
+        return f"{text} MiB"
     if key in features.ROWS:
         return features.VALUE_NAMES.get(key, features.ON_OFF).get(text, text)
     if text in ("0", "1") and key in ("hdr", "vsync", "tearing", "pacing", "triggers", "mods", "intro", "warm"):
-        return "Вкл" if text == "1" else "Выкл"
-    return {"borderless": "Без рамки", "windowed": "В окне", "auto": "Авто", "mnk": "Клавиатура", "pad": "Геймпад",
-            "keys": "Клавиши", "xbox": "Xbox", "playstation": "PlayStation"}.get(text, text)
+        return "On" if text == "1" else "Off"
+    return {"borderless": "Borderless", "windowed": "Windowed", "auto": "Auto", "mnk": "keyboard", "pad": "gamepad",
+            "keys": "Keyboards", "xbox": "Xbox", "playstation": "PlayStation"}.get(text, text)
 
 
 def _module(ctx, name: str, title: str):
     module = ctx.module(name)
     if module is None:
-        raise ApiError(f"Раздел «{title}» не загрузился: подбор настроек без него не работает.", status=503)
+        raise ApiError(f"Section «{title}» Not loaded: the selection of settings without it does not work.", status=503)
     return module
 
 
@@ -148,7 +148,7 @@ def manual_view(manual: dict | None) -> dict:
             "lists": {"cards": cards,
                       "classes": [{"value": cls, "label": machine.CLASS_NAMES[cls]} for cls in machine.MANUAL_CLASSES],
                       "vram": list(machine.MANUAL_VRAM), "ram": list(machine.MANUAL_RAM),
-                      "cpu": [{"value": f"{cores}/{threads}", "label": f"{cores} ядер / {threads} потоков"}
+                      "cpu": [{"value": f"{cores}/{threads}", "label": f"{cores} cores / {threads} threads"}
                               for cores, threads in machine.MANUAL_CPUS],
                       "resolution": [{"value": key, "label": machine.OUTPUT_NAMES[value]}
                                      for key, value in machine.OUTPUTS.items()]}}
@@ -171,12 +171,11 @@ def _measured(ctx) -> dict:
             made = bool((run.get("describe") or {}).get("frame_gen"))
             return {"available": True, "fps": round(float(fps), 1), "when": run.get("when"),
                     "profile": run.get("profile_name"), "frame_generation": made,
-                    "text": f"Последний замер: {str(round(float(fps), 1)).replace('.', ',')} кадров/с в сцене "
-                            "(журнал запусков лаунчера)"
-                            + (" — это базовый FPS игры; кадры генерации в него не входят." if made else ".")}
+                    "text": f"Last measurement: {float(fps):.1f} FPS"
+                            + (" — base frame rate excluding generated frames." if made else ".")}
     return {"available": False, "fps": None, "when": None, "profile": None, "frame_generation": False,
-            "text": "Замеров нет: запустите игру — FPS сцены покажет страница «Мониторинг». Лимит FPS ниже — это "
-                    "цель, а не результат."}
+            "text": "No measurements yet. Launch the game and open Monitor to see FPS. "
+                    "The limit below is a target."}
 
 
 def build_plan(pc: dict, settings: dict, data: dict) -> dict:
@@ -224,15 +223,15 @@ def build_plan(pc: dict, settings: dict, data: dict) -> dict:
             "target": target, "output": advice["output"], "output_name": advice["output_name"],
             "values": advice["values"], "changes": changes, "reasons": advice["reasons"], "warnings": advice["warnings"],
             "prompt": advice["prompt"], "fps_cap": advice["fps_cap"], "summary": advice["summary"],
-            "restart_note": "Все значения читаются при старте игры: они подействуют со следующего запуска.",
+            "restart_note": "The game reads these settings at startup. Each change applies on next launch.",
             "render": features.render_size(after.get("output", ""), after.get("scale", "1"))
             if after.get("upscaler") != "off" else None}
 
 
 def answer(ctx, refresh: bool = False) -> dict:
     """GET /api/tuning/state: everything the page shows."""
-    hardware = _module(ctx, "hardware", "Оборудование")
-    runtimes = _module(ctx, "runtimes", "Рантайм")
+    hardware = _module(ctx, "hardware", "Hardware")
+    runtimes = _module(ctx, "runtimes", "rantheim")
     data = load(ctx)
     settings = runtimes._ve_settings(ctx)
     wish = data["wish"]
@@ -291,7 +290,7 @@ def set_manual(ctx, body: dict) -> dict:
     cards = {name: sizes for name, _cls, sizes in machine.MANUAL_CARDS}
     if card:
         if card not in cards:
-            raise ApiError("Такой видеокарты нет в списке: выберите «Моей модели нет» и укажите класс и память.", status=400)
+            raise ApiError("This video card is not in the list: select «My GPU is missing» and class and memory.", status=400)
         manual["card"] = card
         vram = body.get("vram_gb")
         manual["vram_gb"] = vram if vram in cards[card] else cards[card][0]
@@ -308,28 +307,28 @@ def set_manual(ctx, body: dict) -> dict:
 
 
 def select(ctx, body: dict) -> dict:
-    _module(ctx, "hardware", "Оборудование").select_pc(ctx, body)
+    _module(ctx, "hardware", "Hardware").select_pc(ctx, body)
     return answer(ctx)
 
 
 def _confirmed(body: dict, what: str) -> None:
     if body.get("confirm") is not True:
-        raise ApiError(f"{what}: действие не подтверждено.", status=400)
+        raise ApiError(f"{what}: action unconfirmed.", status=400)
 
 
 def apply(ctx, body: dict, force: bool = False) -> dict:
     """The ticked changes of the plan, written; what the file held is kept for one undo. (`force`: the tests' own
     write into a made-up package of an isolated settings folder; a route never gives it.)"""
-    _confirmed(body, "Применение настроек")
-    runtimes = _module(ctx, "runtimes", "Рантайм")
+    _confirmed(body, "Application of settings")
+    runtimes = _module(ctx, "runtimes", "rantheim")
     now = answer(ctx)
     if not now["active"] or not now["plan"]:
-        raise ApiError("Сначала выберите рантайм Cognac: подбор меняет его настройки.", status=409)
+        raise ApiError("First, choose a runtime Cognac: selection changes his settings.", status=409)
     wanted = body.get("keys")
     changes = [c for c in now["plan"]["changes"]
                if wanted is None or (isinstance(wanted, list) and c["key"] in wanted)]
     if not changes:
-        raise ApiError("Менять нечего: настройки уже такие, или ни одна строка не отмечена.", status=409)
+        raise ApiError("There is nothing to change: the settings are already such, or no line is marked.", status=409)
     before = dict(now["current"])
     runtimes._ve_settings(ctx, {c["key"]: c["new"] for c in changes}, force=force)
     _change(ctx, undo={"when": time.time(), "values": before, "root": now["runtime"]["root"], "label": now["plan"]["label"]})
@@ -339,14 +338,14 @@ def apply(ctx, body: dict, force: bool = False) -> dict:
 
 def undo(ctx, body: dict, force: bool = False) -> dict:
     """The settings as they were before the last apply (one step)."""
-    _confirmed(body, "Возврат прежних настроек")
-    runtimes = _module(ctx, "runtimes", "Рантайм")
+    _confirmed(body, "Return of the previous settings")
+    runtimes = _module(ctx, "runtimes", "rantheim")
     kept = load(ctx)["undo"]
     settings = runtimes._ve_settings(ctx)
     if not kept:
-        raise ApiError("Возвращать нечего: подбор ещё ничего не применял.", status=409)
+        raise ApiError("There is nothing to return: the selection has not yet applied anything.", status=409)
     if not settings.get("active") or os.path.normcase(str(kept.get("root"))) != os.path.normcase(settings["root"]):
-        raise ApiError("Прежние настройки сохранены для другого рантайма: сначала сделайте его активным.", status=409)
+        raise ApiError("Previous settings saved for another runtime: first make it active.", status=409)
     back = {key: value for key, value in kept["values"].items()
             if key in settings["choices"] and value in settings["choices"][key] and settings["values"].get(key) != value}
     if back:
@@ -360,14 +359,14 @@ def save_profile(ctx, body: dict) -> dict:
     """The plan's values kept under a name (the launcher's own file: nothing of the package is written)."""
     name = common.arg_str(body, "name", max_len=40)
     if NAME_RX.fullmatch(name) is None:
-        raise ApiError("Имя профиля: буквы, цифры, пробел и знаки _ . ( ) + -, до 40 символов.", status=400)
+        raise ApiError("Use up to 40 letters, digits, spaces or _ . ( ) + - in the profile name.", status=400)
     now = answer(ctx)
     if not now["plan"]:
-        raise ApiError("Сначала выберите рантайм Cognac.", status=409)
+        raise ApiError("First, choose a runtime Cognac.", status=409)
     saved = load(ctx)["saved"]
     twin = next((other for other in saved if other.casefold() == name.casefold()), None)
     if twin is None and len(saved) >= SAVED_MOST:
-        raise ApiError(f"Сохранено уже {SAVED_MOST} профилей: удалите ненужный.", status=409)
+        raise ApiError(f"It’s already saved {SAVED_MOST} Profiles: Remove unnecessary.", status=409)
     saved.pop(twin, None)
     saved[name] = {"values": {**{k: v for k, v in now["current"].items() if k in now["plan"]["values"]},
                               **now["plan"]["values"]},
@@ -380,17 +379,17 @@ def _saved(ctx, body: dict) -> tuple[str, dict, dict]:
     name = common.arg_str(body, "name", max_len=40)
     saved = load(ctx)["saved"]
     if name not in saved:
-        raise ApiError("Такого сохранённого профиля нет.", status=404)
+        raise ApiError("There’s no such saved profile.", status=404)
     return name, saved[name], saved
 
 
 def apply_profile(ctx, body: dict, force: bool = False) -> dict:
-    _confirmed(body, "Применение профиля")
-    runtimes = _module(ctx, "runtimes", "Рантайм")
+    _confirmed(body, "Profile application")
+    runtimes = _module(ctx, "runtimes", "rantheim")
     _name, entry, _all = _saved(ctx, body)
     settings = runtimes._ve_settings(ctx)
     if not settings.get("active"):
-        raise ApiError("Сначала выберите рантайм Cognac.", status=409)
+        raise ApiError("First, choose a runtime Cognac.", status=409)
     patch = {key: value for key, value in entry["values"].items()
              if key in settings["choices"] and value in settings["choices"][key] and settings["values"].get(key) != value}
     skipped = [key for key, value in entry["values"].items()
@@ -406,7 +405,7 @@ def apply_profile(ctx, body: dict, force: bool = False) -> dict:
 
 
 def delete_profile(ctx, body: dict) -> dict:
-    _confirmed(body, "Удаление профиля")
+    _confirmed(body, "Deletion of profile")
     name, _entry, saved = _saved(ctx, body)
     saved.pop(name)
     _change(ctx, saved=saved)
@@ -417,11 +416,11 @@ def delete_profile(ctx, body: dict) -> dict:
 
 def launch_check(ctx) -> dict:
     """What the page shows, what the file holds, and what a start gives the runtime: nothing is started."""
-    runtimes = _module(ctx, "runtimes", "Рантайм")
+    runtimes = _module(ctx, "runtimes", "rantheim")
     settings = runtimes._ve_settings(ctx)
     if not settings.get("active"):
-        return {"active": False, "text": "Активный рантайм — не пакет Cognac: его команду запуска показывает страница "
-                                         "«Играть», а настройки — «Графика»."}
+        return {"active": False, "text": "Active Runtime is Not a Package Cognac: His launch command shows the page "
+                                         "«Play», a setting — «Graphics»."}
     root = settings["root"]
     file = runtimes._ve_file(root)
     declared = settings["features"]
@@ -441,8 +440,8 @@ def launch_check(ctx) -> dict:
     if not features.script_same(script):
         # An older package, or a runtime with a launch script of its own (Cognac Next): the command is exact, what
         # the script makes of the settings is worked out by this launcher's table.
-        notes.append("У этой сборки рантайма своя версия скрипта запуска (bin\\launch.ps1): команда показана точно, а "
-                     "переменные и строки в таблице — расчёт по таблице лаунчера; в деталях скрипт может поступить иначе.")
+        notes.append("This runtime build has its own version of the launch script (bin\\launch.ps1): The team is shown exactly, and "
+                     "variables and rows in the table - calculation on the launcher table; In detail, the script may do otherwise.")
     hardware = ctx.module("hardware")
     log = (hardware.pc(ctx).get("log") if hardware is not None and hasattr(hardware, "pc") else None) or {}
     then = log.get("switches") or {}
@@ -455,28 +454,28 @@ def launch_check(ctx) -> dict:
         refused = next((r for r in settings["file"]["refused"] if r["key"] == key), None)
         state = "ok"
         if refused is not None:
-            state, why = "differs", (f"В файле значение не из списка ({refused['value']}): страница показывает значение по "
-                                     "умолчанию, а запуск с таким файлом остановится.")
+            state, why = "differs", (f"In the file, the value is not from the list ({refused['value']}): page shows the value of "
+                                     "default, and the launch with such a file will stop.")
         elif why and to is not None:
             state = "off" if passed is None else "differs"      # (passed on, and the runtime does nothing with it)
         last = then.get(variable) if variable else None
         rows.append({"key": key, "label": label, "page": shown.get(key), "page_text": value_text(key, shown.get(key), shown),
                      "file": in_file if refused is None else refused["value"],
-                     "file_text": (value_text(key, in_file, raw) if in_file is not None else "нет в файле (по умолчанию)")
+                     "file_text": (value_text(key, in_file, raw) if in_file is not None else "not in the file (by default))")
                      if refused is None else str(refused["value"]),
                      "to": to, "start": passed, "why": why, "state": state,
                      "last": last, "last_state": (None if not then or variable is None else
                                                   ("ok" if last == value else "differs"))})
 
-    add("profile", LABELS["profile"], "файл настроек игры", "tools\\presets\\" + expected["preset"])
-    add("console", LABELS["console"], "аргумент", "--console series-s" if "--console" in expected["arguments"]
-        else "без --console (Series X)")
-    add("intro", LABELS["intro"], "аргумент", "показывается" if "-skipToIIS" not in expected["arguments"] else "-skipToIIS")
+    add("profile", LABELS["profile"], "game-file", "tools\\presets\\" + expected["preset"])
+    add("console", LABELS["console"], "argument", "--console series-s" if "--console" in expected["arguments"]
+        else "without --console (Series X)")
+    add("intro", LABELS["intro"], "argument", "shows up" if "-skipToIIS" not in expected["arguments"] else "-skipToIIS")
     for key, variable, _make in features.BASE:
         value = expected["env"].get(variable)
         add(key, LABELS.get(key, key), variable, f"{variable}={value}" if value is not None else None,
             ((machine.output_missing(value) or "") if key == "output" else "") if value is not None
-            else "переменная не задаётся при этом значении", variable, value)
+            else "The variable is not given with this value", variable, value)
     by_note = {note.split("=")[0]: note for note in notes}
     for row in features.OPTIONAL:
         key = row["key"]
@@ -487,15 +486,15 @@ def launch_check(ctx) -> dict:
             continue
         if row["kind"] == "line":
             text = lines.get(row["option"])
-            add(key, row["label"], "строка файла настроек игры", text,
-                "" if text else ("ключа нет в файле: остаётся строка профиля" if key not in raw else by_note.get(key, "рантайм не объявляет эту строку")))
+            add(key, row["label"], "game-line", text,
+                "" if text else ("The key is not in the file: the profile line remains" if key not in raw else by_note.get(key, "Runtime doesn’t announce this line")))
         elif row["kind"] == "lines":
             got = [line for line in row["lines"] if line.split(" = ")[0] in lines]
-            add(key, row["label"], "строки файла настроек игры", "; ".join(got) or None, "" if got else "выключено")
+            add(key, row["label"], "game-line", "; ".join(got) or None, "" if got else "switched off")
         else:
             value = expected["env"].get(row["env"])
             add(key, row["label"], row["env"], f"{row['env']}={value}" if value is not None else None,
-                "" if value is not None else by_note.get(key, "выключено: переменная не задаётся"), row["env"], value)
+                "" if value is not None else by_note.get(key, "switched off: variable is not specified"), row["env"], value)
     size = expected.get("render")
     last = None
     if log:
@@ -510,11 +509,11 @@ def launch_check(ctx) -> dict:
     scale = str(shown.get("scale", "")).replace(".", ",")
     missing = machine.output_missing(expected.get("output"))
     return {"active": True, "root": root, "rows": rows, "output": expected.get("output"), "render": size,
-            "effective": missing or (f"До Cognac.exe дойдёт: вывод {str(expected.get('output')).replace('x', '×')}, "
-                                     + (f"рендер {size.replace('x', '×')} (масштаб {scale}, {value_text('upscaler', shown.get('upscaler'))})"
-                                        if size else "рендер игры (масштабирование выключено)") + "."),
-            "mode": "Запуск из лаунчера всегда идёт в режиме профиля (-CognacMode): значения берутся из "
-                    "cognac-settings.json и побеждают user.env.",
+            "effective": missing or (f"Do Cognac.exe get it: {str(expected.get('output')).replace('x', '×')}, "
+                                     + (f"renderer {size.replace('x', '×')} (scale {scale}, {value_text('upscaler', shown.get('upscaler'))})"
+                                        if size else "Game rendering (scaling off))") + "."),
+            "mode": "Starting from the launcher always goes in profile mode (-CognacMode): meanings are taken from "
+                    "cognac-settings.json and win user.env.",
             "command": command, "set": words, "preset": expected["preset"],
             "options": [text for _section, text in expected["options"]], "problems": problems, "notes": notes,
             "user_env": {"own": expected.get("own") or {}, "overridden": expected.get("overridden") or {},

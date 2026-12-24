@@ -18,7 +18,7 @@ server made and showed first; each is looked up in the server's own lists.
     logs         play-*.log of %LOCALAPPDATA%/Leonida/logs (and its kept/ folder) with the verdict of the run that
                  wrote it, the tail of one (ANSI codes stripped, long lines cut), the last error line of the output
     report       one text for a bug report: versions, builds, DLSS files, this PC, memory, the profile and command,
-                 the last runs; the home folder written as "~", the game folder as "<папка игры>"
+                 the last runs; the home folder written as "~", the game folder as "<game-box>"
     run          commands of the tools page, as jobs with their output on the "log" topic: -DryRun of the current
                  options, shader preparation (the runner's own -PrepareOnly start when it is there), a rebuild of
                  the runtime (diag, or play with LTO), NVIDIA's DLSS files
@@ -141,7 +141,7 @@ def number(value: float, digits: int = 0) -> str:
 
 
 def size_text(value: float | None) -> str:
-    """Bytes in the unit that suits them, steps of 1024 as Windows counts: "512 Б", "1,5 МБ", "208,5 ГБ"."""
+    """Bytes in the unit that suits them, steps of 1024 as Windows counts: "512 Б", "1,5 MB", "208,5 GB"."""
     if value is None:
         return "\u2014"
     size, unit = float(value), 0
@@ -157,7 +157,7 @@ def size_text(value: float | None) -> str:
 
 
 def duration_text(seconds: float) -> str:
-    """"45 с", "3 мин 05 с", "1 ч 02 мин"."""
+    """"45 s", "3 mine 05 s", "1 ? 02 mine"."""
     total = max(0, int(round(seconds)))
     if total < 60:
         return tr('{0}{1}s', (total), (NBSP))
@@ -1301,7 +1301,7 @@ def cognac_build(ctx) -> dict | None:
 
 
 def dlss_plan(ctx) -> dict:
-    """What "Скачать файлы DLSS" fetches. NVIDIA's Streamline files serve only DLSS frame generation, which needs an
+    """What "Download files DLSS" fetches. NVIDIA's Streamline files serve only DLSS frame generation, which needs an
     RTX 40 or 50: on another card (an RTX 3060) the download is DLSS only (Get-NVIDIA-DLSS.cmd -NoStreamline, about
     60 MB); with such a card, or while the card is not known, DLSS and Streamline (about 70 MB, and the whole 263 MB
     Streamline archive when NVIDIA's server will not give parts of it: d3d12/scripts/get-nvidia-sdks.ps1)."""
@@ -1461,7 +1461,7 @@ def run_action(ctx, body: dict) -> dict:
 
 def redact(text: str, home: str, named: list[tuple[str, str]]) -> str:
     """`text` with each path of `named` written as its label (longest first, any case, either slash) and the home
-    folder as "~"; any other C:\\Users\\<name> as C:\\Users\\<пользователь>."""
+    folder as "~"; any other C:\\Users\\<name> as C:\\Users\\<user>."""
     pairs = sorted(((path, label) for path, label in named if path and len(path) > 3), key=lambda p: -len(p[0]))
     if home and len(home) > 3:
         pairs.append((home, "~"))
@@ -1751,7 +1751,7 @@ def reset_settings(ctx, body: dict) -> dict:
 
 def reset_title_graphics(ctx, body: dict) -> dict:
     """The next start writes the title's graphics file back to its first values: -TitleGraphics original with
-    nothing written over it (config.restore_title_file: the anisotropy and the single keys "Как в наборе", no motion
+    nothing written over it (config.restore_title_file: the anisotropy and the single keys "Like a kit", no motion
     blur). A graphics module without that function gets only the set, and the answer says what is still written."""
     if body.get("confirm") is not True:
         raise ApiError(Msg('The action was not confirmed.'), status=400)
@@ -2300,7 +2300,7 @@ def run_cleanup(ctx, body: dict) -> dict:
         raise ApiError(Msg('Nothing to delete.'), status=409)
 
     # The shader cache goes to the cache's quarantine, not to nothing: a start of the same day brings it back by
-    # moving the folder back, and "Карантин кэша" deletes it for good.
+    # moving the folder back, and "Cache quarantine" deletes it for good.
     aside = None
     if plan["kind"] == "shader-cache":
         aside = os.path.join(ctx.data_root(), "cache-quarantine",

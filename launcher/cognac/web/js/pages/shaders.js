@@ -1,4 +1,4 @@
-// Cognac Launcher — page "Шейдеры", the Shader Center (owner: SHADERS; package SC-L3 of the Shader Center plan).
+// Cognac Launcher — page "Shaders", the Shader Center (owner: SHADERS; package SC-L3 of the Shader Center plan).
 //
 // What is ready before a start (pipelines the runtime loads by name, without compiling), the preparation with its
 // pause, resume and stop, the PC's resources the governor watches, the cache's integrity and repair, and the last
@@ -401,7 +401,7 @@ export default {
       return Boolean(s && s.state === "running" && fresh(s.updated_unix));
     }
 
-    /** The profile in words: "Series S", "Series X с трассировкой лучей". */
+    /** The profile in words: "Series S", "Series X ray-tracing". */
     function profileWords(profile) {
       const p = obj(profile);
       if (!p || !p.console) {
@@ -800,7 +800,7 @@ export default {
       return root;
     }
 
-    // ---------------------------------------------------------------- 1. Готовность
+    // ---------------------------------------------------------------- 1. Readiness
 
     const readyStat = ui.stat({ label: t("Ready to play"), unit: "%", size: "xl", tone: "gradient" });
     const leftStat = ui.stat({ label: t("Left to build"), size: "l" });
@@ -853,7 +853,7 @@ export default {
       const cached = s ? total(s.hits, s.translated) : null;
       const all = s ? first(s.total) : null;
       shadersStat.set({
-        // «{cached} из {total}»: the total as the unit, so that it wraps under the number in a narrow tile.
+        // «{cached} of {total}»: the total as the unit, so that it wraps under the number in a narrow tile.
         value: known(cached) && known(all) ? fmt.int(cached) : null,
         unit: known(cached) && known(all) ? t`of ${fmt.int(all)}` : "",
         hint: s ? [
@@ -885,7 +885,7 @@ export default {
       renderIdentity();
     }
 
-    /** «≈ 12 мин при 10 процессах» from the plan's estimate; null without one. */
+    /** «≈ 12 mine 10 process» from the plan's estimate; null without one. */
     function estimateText() {
       const p = plan();
       const estimate = o(p && p.estimate);
@@ -1014,7 +1014,7 @@ export default {
       return { total: sum, translations, library, parts: partBytes, session, lists, fromCheck };
     }
 
-    /** «переводы 858 МБ · библиотека 1,2 ГБ; кэш драйвера NVIDIA не входит»: a part taken from the integrity check
+    /** «translations 858 MB · library 1,2 GB; driver cache NVIDIA doesn’t enter»: a part taken from the integrity check
      *  says so on itself, or once at the end when every part listed is. */
     function diskHint(sizes) {
       const items = [
@@ -1029,13 +1029,13 @@ export default {
         .filter(Boolean).join("; ");
     }
 
-    /** «по проверке целостности от 01.12.2026 10:00» for what is taken from it. */
+    /** «integrity check 01.12.2026 10:00» for what is taken from it. */
     function checkWords() {
       const at = first(o(check()).at);
       return t`by the integrity check${known(at) ? t` from ${fmt.date(at)}` : ""}`;
     }
 
-    // ---------------------------------------------------------------- 2. По видам
+    // ---------------------------------------------------------------- 2. By species
 
     const kindTable = ui.table({
       caption: t("Pipelines by kind"),
@@ -1143,7 +1143,7 @@ export default {
         ui.unavailable(item.reason || stagesReason))));
     }
 
-    // ---------------------------------------------------------------- 3. Подготовка
+    // ---------------------------------------------------------------- 3. Preparation
 
     const modeHint = h("p", { class: "sc-note muted" });
     // The segmented control reads `disabled` of these objects when it is asked to choose (ui.segmented).
@@ -1597,7 +1597,7 @@ export default {
         text: words(ww.why) ? t`The reason, as the runtime put it: ${ww.why}` : t("The runtime gave no reason.") });
     }
 
-    // ---------------------------------------------------------------- 4. Ресурсы ПК
+    // ---------------------------------------------------------------- 4. PC resources
 
     const commitStat = ui.stat({ label: t("Free to commit (commit)"), unit: t("GB") });
     const ramStat = ui.stat({ label: t("RAM free"), unit: t("GB") });
@@ -1673,7 +1673,7 @@ export default {
       governorLine.hidden = !say;
     }
 
-    // ---------------------------------------------------------------- 5. Кэш
+    // ---------------------------------------------------------------- 5. Cash
 
     const cacheBox = h("div", { class: "sc-cache" });
     const checkResult = h("div", { class: "sc-check" });
@@ -1915,7 +1915,7 @@ export default {
       return list.length ? list.join("; ") : null;
     }
 
-    // ---------------------------------------------------------------- 6. В игре (последний запуск)
+    // ---------------------------------------------------------------- 6. In-game (last run))
 
     const compiledStat = ui.stat({ label: t("Built in game") });
     const slowStat = ui.stat({ label: t("of them ≥ 1 s") });

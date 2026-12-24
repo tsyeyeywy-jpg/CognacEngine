@@ -1,6 +1,6 @@
 """Cognac Launcher backend: graphics options, performance profiles and the play command line (owner: GRAPHICS).
 
-What the player chooses on the "Графика" page and how it reaches the runtime. Everything goes through
+What the player chooses on the "Graphics" page and how it reaches the runtime. Everything goes through
 scripts/play-d3d12.ps1 as explicit switches (never -Preset): the console, DLSS or the plain stretch, the title's own
 graphics set and single keys of its settings.xml (-TitleSet), the runtime's lighting stand-in and other LEONIDA_*
 values (-MoreText), the frame cap, sharpening and the diagnostics.
@@ -102,15 +102,15 @@ TITLE_SETS: dict = {
 WATER_RES = ("256x128", "512x256", "1024x512")
 TITLE_SET_NAMES = {"performance": Msg('Performance'), "lite": Msg('Light'), "balanced": Msg('Balanced'), "quality": Msg('Quality'),
                    "original": Msg('original game file'), "keep": Msg('game file as is')}
-# anisotropicFiltering of every named set ($titleSets of play-nvidia.ps1): "Как в наборе" passes no -Anisotropy, and a
+# anisotropicFiltering of every named set ($titleSets of play-nvidia.ps1): "Like a kit" passes no -Anisotropy, and a
 # chosen value equal to this is not passed either (the set writes it).
 SET_ANISOTROPY = 16
 
-# The runtime's switches of the "Экспериментальные ускорения" group: shown only once d3d12/docs/switches.md lists
+# The runtime's switches of the "Experimental accelerations" group: shown only once d3d12/docs/switches.md lists
 # them (they are being built while this is written; off unless set).
 EXPERIMENTAL = (("exp_send_thread", "LEONIDA_SEND_THREAD"), ("exp_prelude_aside", "LEONIDA_PRELUDE_ASIDE"),
                 ("exp_bar_pool", "LEONIDA_BAR_POOL"), ("exp_cast_quick", "LEONIDA_CAST_QUICK"))
-# What each of them does, in the page's words (label, hint); the switch's own name stays in "Передаётся как".
+# What each of them does, in the page's words (label, hint); the switch's own name stays in "Transmitted as".
 EXPERIMENTAL_WORDS = {
     "LEONIDA_SEND_THREAD": (
         Msg('Separate command submit thread'),
@@ -416,7 +416,7 @@ PROFILES: list = [
      "sets": {}},
 ]
 PROFILES_BY_ID = {profile["id"]: profile for profile in PROFILES}
-# The tier each profile stands for (the Hardware page's words: Очень низкое .. Ультра, RTX-оптимизированный).
+# The tier each profile stands for (the Hardware page's words: Very low, RTX-optimized).
 PROFILE_TIERS = {"performance": Msg('Very low'), "lite": Msg('Low'), "balanced": Msg('Average'), "quality": Msg('High'),
                  "ultra": Msg('Ultra'), "rtx3060": "RTX 3060 12 GB", "rtx3060-next": Msg('RTX-optimized'),
                  "custom": Msg('Custom settings')}
@@ -829,7 +829,7 @@ def _availability(options: dict, env: dict) -> dict:
             result[key].update(available=False,
                                reason=Msg('with ray tracing the rays compute the light: the stand-in is off'))
 
-    # Title keys and the anisotropy: what "Как в наборе" leaves them at with the set chosen.
+    # Title keys and the anisotropy: what "Like a kit" leaves them at with the set chosen.
     title_set = TITLE_SETS.get(options["title_graphics"])
     file_word = Msg("the first file's value") if options["title_graphics"] == "original" else Msg('game file value')
     for key in TITLE_KEY_OPTIONS:
@@ -917,7 +917,7 @@ def _title_set_pairs(options: dict) -> list[tuple[str, str]]:
 
 
 def anisotropy_arg(options: dict) -> str | None:
-    """The value of -Anisotropy a start passes, or None when it passes none: "Как в наборе", or a value the chosen set
+    """The value of -Anisotropy a start passes, or None when it passes none: "Like a kit", or a value the chosen set
     writes itself (every named set writes 16). With 'original' or 'keep' only a value picked here is passed."""
     value = options["anisotropy"]
     if value == "set":
@@ -937,7 +937,7 @@ def anisotropy_written(options: dict) -> int | None:
 
 
 def _anisotropy_text(options: dict) -> str:
-    """The anisotropy a start gives, in words: "анизотропия 16× (набор)", "анизотропия как в файле игры"."""
+    """The anisotropy a start gives, in words: "anisotropy 16× (set-up)", "anisotropy as in a game file"."""
     written = anisotropy_written(options)
     if written is None:
         return (Msg('anisotropy as in the first file') if options["title_graphics"] == "original" else
@@ -1111,7 +1111,7 @@ def profile_options(profile_id: str, overrides: dict | None = None) -> dict:
 
 def _default_profile(ctx, env: dict) -> str:
     """The profile of a first start and of a reset: the one recommendation (hardware.recommend_for), else
-    "Производительность" while this PC's card is not known."""
+    "Performance" while this PC's card is not known."""
     found = recommendation(ctx, env)
     return found["profile"] if found else "performance"
 
@@ -1779,7 +1779,7 @@ def choose_profile(ctx, profile_id: str) -> dict:
 
 def reset(ctx) -> dict:
     """Everything back to the defaults: the recommended profile (hardware.recommend_for: the one for this card, else
-    "Производительность"), the diagnostics off, the custom values and the profiles' variants forgotten."""
+    "Performance"), the diagnostics off, the custom values and the profiles' variants forgotten."""
     env = environment(ctx)
     with _lock:
         profile = _default_profile(ctx, env)
@@ -1793,8 +1793,8 @@ def reset(ctx) -> dict:
 
 def restore_title_file(ctx) -> dict:
     """The title's settings file back to its first values at the next start: -TitleGraphics original with nothing
-    written over it (the anisotropy and every single key "Как в наборе", the motion blur off, which would write
-    motionBlur=true). The profile becomes "Свои настройки" when that changed anything. Answers the new full state."""
+    written over it (the anisotropy and every single key "Like a kit", the motion blur off, which would write
+    motionBlur=true). The profile becomes "Your settings" when that changed anything. Answers the new full state."""
     env = environment(ctx)
     changes = {"title_graphics": "original", "anisotropy": "set", "motion_blur": False, "water_reflection": "set"}
     changes.update({key: "set" for key in TITLE_KEY_OPTIONS})

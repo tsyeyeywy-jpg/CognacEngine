@@ -2,82 +2,90 @@
 
 # Cognac Engine
 
-**Лаунчер и графический слой совместимости для Windows x64**
+**A Windows launcher and Direct3D 12 compatibility layer for City**
 
-[Скачать релиз](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) · [Установка](#установка) · [Профили](#профили) · [Для разработчиков](#для-разработчиков) · [GPL-3.0+](LICENSE)
+[Download for Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) · [Quick start](#quick-start) · [Graphics profiles](#graphics-profiles) · [Development](#development) · [License](LICENSE)
 
-![Главная страница Cognac с панорамой города, параметрами изображения и проверкой готовности](docs/img/cognac-overview.png)
+![Cognac home screen showing the launch checks, graphics settings and hardware monitor](docs/img/cognac-overview.png)
 
 </div>
 
-Cognac объединяет запуск City, настройку изображения и диагностику. На главной видны версия сборки, готовность компонентов и два разрешения. **Рендер** показывает, сколько пикселей обрабатывает игра. **Вывод** показывает размер итогового изображения на экране.
+Cognac brings runtime management, graphics settings and performance diagnostics into one window. The home screen shows the active City build, checks required components and reports both the internal render resolution and the final display resolution.
 
-> На снимках показан интерфейс ветки `main` с тестовыми данными. В опубликованном релизе набор функций может отличаться. Состав каждого выпуска указан на [странице релизов](https://github.com/tsyeyeywy-jpg/CognacEngine/releases).
+## Quick start
 
-## Установка
+1. Open [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) and download the **with-runtime** ZIP. The setup EXE and portable launcher ZIP contain only the launcher.
+2. Extract the ZIP into a new writable folder. Keep your previous installation until you have verified the update.
+3. Run `CognacLauncher.exe`. If WebView2 is unavailable, open `CognacLauncher.bat` to use the browser interface.
+4. In **Settings**, select your game directory. If you installed the launcher separately, also select the City folder containing `cognac-runtime.json`.
+5. Open **Components** to check Direct3D 12 Agility and install the libraries for your upscaler. Check **Display** before starting the game.
 
-1. Скачайте сборку **win64 с runtime**. Распакуйте её в отдельную папку с правом записи.
-2. Запустите `CognacLauncher.exe` и укажите в настройках папку своей игры. Если скачали только лаунчер, выберите также папку City с файлом `cognac-runtime.json`.
-3. Откройте **Компоненты** и проверьте библиотеки нужного апскейлера. Вернитесь на главную и проверьте блок **Перед запуском**.
+You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own game files. The project does not distribute game files. Screenshots show the development interface with sample data. Available controls depend on the installed release and runtime.
 
-Понадобятся Windows 10 или 11 x64, процессор с AVX2 и видеокарта с поддержкой Direct3D 12. Файлы игры в проект не входят. Для обновления сохраните прежнюю папку, пока не убедитесь, что новая сборка работает.
+## Language
 
-## Профили
+The screenshots and language controls shown here reflect the main branch. The v1.6.4 downloads predate this update.
 
-![Студия графики с отдельным выбором консоли и качества, подсказками и показаниями видеопамяти](docs/img/cognac-editor.png)
+New installations built from main start in English. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
 
-В **Студии графики** включена связь профиля консоли с экраном. При выборе профиля применяются разрешение, масштаб и фильтрация 16×. Чтобы сохранить собственные параметры, снимите галочку **Менять разрешение и масштаб** перед переключением. Выбор не включает генерацию кадров.
+## Graphics profiles
 
-| Профиль | Рендер | Вывод | Ориентир VRAM |
-| --- | --- | --- | --- |
-| Series S | 1280 × 720 | 1920 × 1080 | 6 ГиБ |
-| Series X | 1712 × 960 | 2560 × 1440 | 7,5 ГиБ |
-| PS5 Pro | 2560 × 1440 | 2560 × 1440 | 12 ГиБ |
+![Graphics Studio showing console profiles, render scale, memory guidance and output resolution](docs/img/cognac-editor.png)
 
-PS5 Pro — экспериментальный профиль графики City. Он использует существующий рантайм Series X. Эмуляции PlayStation в проекте нет. Для этого режима желательно 12 ГБ видеопамяти. Доступность профилей зависит от версии скрипта запуска и установленных файлов настроек.
+When **Link resolution and scale** is enabled, selecting a console profile applies the output resolution, render scale and 16× anisotropic filtering. Clear the checkbox before switching profiles to keep your current display settings. Frame generation is controlled separately.
 
-### Пример для 1080p
+| Profile | Internal render | Display output | VRAM guidance |
+| --- | ---: | ---: | ---: |
+| Series S | 1280 × 720 | 1920 × 1080 | 6 GiB |
+| Series X | 1712 × 960 | 2560 × 1440 | 7.5 GiB |
+| PS5 Pro | 2560 × 1440 | 2560 × 1440 | 12 GiB |
 
-В разделе **Экран** выберите **1920 × 1080**. В разделе **Графика** установите **Series S**, **DLSS** и **Качество**. При масштабе 66,7 % внутренняя картинка составит **1280 × 720**. Для измерения реальных кадров оставьте генерацию выключенной.
+**PS5 Pro** is an experimental graphics preset for the Series X runtime. It adjusts geometry, shadows and effects. Cognac does not emulate PlayStation hardware.
 
-Изменения сохраняются для следующего запуска. Кнопка **Отменить** возвращает последнюю правку, **История** открывает предыдущие конфигурации. Панель VRAM показывает ориентир по разрешению и профилю. Раскройте её, чтобы увидеть показания DXGI за предыдущий запуск.
+The VRAM panel shows a planning estimate. Expand it to see recorded DXGI memory use from your last session. Actual usage varies by scene and settings.
 
-## Диагностика
+### Example for 1080p
 
-Если запуск недоступен, откройте **Диагностика** и проверьте папку игры, сборку и библиотеки. Для разбора задержек найдите в `runtime/logs/runs/` нужную сессию. В `play.log` записаны события запуска и показания памяти, в `frames.csv` — данные кадров, если их сбор включён.
+Choose **Series S** with **DLSS** and **Quality** on a supported GPU. At a 66.7% scale, the game renders at 1280 × 720 and outputs 1920 × 1080. Leave frame generation off when measuring base frame rates.
+
+Changes apply on the next launch. **Undo** reverses the most recent edit. **History** lets you restore earlier settings.
+
+## Performance reports
+
+For a useful comparison, record the same route with identical settings, resolution and frame generation mode. Include your CPU, GPU, driver version and City build. Report median frame time and the 95th percentile alongside average FPS.
+
+Session folders under `runtime/logs/runs/` contain `play.log` and, when frame capture is enabled, `frames.csv`. Review logs for personal paths before sharing them.
 
 ```powershell
-python -I tools\analyze_frames.py "runtime\logs\runs\ИМЯ_СЕССИИ"
+python -I tools\analyze_frames.py "runtime\logs\runs\SESSION_FOLDER"
 ```
 
-Сравнивайте одинаковые сцены с тем же разрешением, масштабом и режимом генерации кадров. Для поиска рывков полезны медиана и 95-й процентиль времени кадра.
+## Development
 
-## Для разработчиков
-
-| Каталог | Содержимое |
+| Path | Contents |
 | --- | --- |
-| [launcher/cognac](launcher/cognac) | Интерфейс, настройки и локальный сервер |
-| [runtime-src](runtime-src) | Исходники City, Rust и D3D12 |
-| [runtime-next](runtime-next) | Экспериментальное направление разработки |
-| [tests](tests) | Проверки интерфейса, запуска и совместимости |
-| [tools](tools) | Сборка релиза и анализ сеансов |
+| [launcher/cognac](launcher/cognac) | UI, settings and local backend |
+| [runtime-src](runtime-src) | Rust and Direct3D 12 runtime development |
+| [runtime-next](runtime-next) | Experimental runtime |
+| [tests](tests) | Launcher and compatibility checks |
+| [tools](tools) | Packaging and session analysis |
 
-Для запуска лаунчера из исходников нужен Python 3.12 или новее. Первые две команды проверяют профили и открывают локальный сервер в режиме предпросмотра без запуска игры. Адрес для просмотра — [127.0.0.1:8791](http://127.0.0.1:8791).
+Use Python 3.12 or newer. From the repository root, run the profile tests and start a local preview without launching the game.
 
 ```powershell
-python -I tests\test_city_console_profiles.py
+python -B -m unittest discover -s tests -p test_city_console_profiles.py
 python -I launcher\cognac\server.py --no-run --no-window --port 8791
 ```
 
-Портативную сборку создаёт [build_release.py](tools/build_release.py). Требования к входным файлам приведены в начале скрипта. [Правила работы с рантаймом](runtime-src/AGENTS.txt) · [Архив прежней документации](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/05e1d53058cdcfad2e63b6c2c46681e83db1d94c)
+Open [localhost:8791](http://127.0.0.1:8791). For portable builds, see [build_release.py](tools/build_release.py) and the [runtime contribution guide](runtime-src/AGENTS.txt). For a specific City release, use the matching source archive attached to that release. The runtime on the main branch may differ.
 
 ## Credits
 
-- **Leonida by NotRexed and contributors** — основа лаунчера.
-- [LarpCity](https://github.com/larpcity/larp) и [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) — основа рантайма.
-- [VODKA](https://github.com/skuza-oss/vodka) и авторы связанных форков — отдельные доработки рантайма и исходные параметры `proDetail` для PS5 Pro. Происхождение параметров указано [в профиле](runtime-src/package/tools/presets/settings-ps5-pro.ini).
-- Шрифты в `launcher/native/fonts` распространяются по SIL Open Font License. [Лицензии сторонних компонентов](THIRD-PARTY-NOTICES.txt) · [Об источниках Cognac Next](runtime-next/UPSTREAM-VODKA.txt)
+- **Leonida by NotRexed and contributors** provided the foundation for the launcher.
+- [LarpCity](https://github.com/larpcity/larp) and [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) provided the foundations for the runtime.
+- [VODKA](https://github.com/skuza-oss/vodka) and related forks contributed runtime improvements and the original [PS5 Pro detail settings](runtime-src/package/tools/presets/settings-ps5-pro.ini).
+- The fonts in `launcher/native/fonts` are distributed under the SIL Open Font License. See [third-party notices](THIRD-PARTY-NOTICES.txt) and [Cognac Next upstream credits](runtime-next/UPSTREAM-VODKA.txt).
 
-## Лицензия
+## License
 
-[GPL-3.0-or-later](LICENSE). Cognac Engine — независимый экспериментальный проект. Он не связан с Rockstar Games, Take-Two Interactive, NVIDIA, AMD, Intel, Microsoft или Sony. Названия продуктов принадлежат их правообладателям.
+[GPL-3.0-or-later](LICENSE). Cognac Engine is an independent experimental project. It is not affiliated with or endorsed by Rockstar Games, Take-Two Interactive, NVIDIA, AMD, Intel, Microsoft or Sony. Trademarks belong to their respective owners.

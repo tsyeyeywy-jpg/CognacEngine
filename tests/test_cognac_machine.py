@@ -11,9 +11,9 @@ with one of those PCs in place of this one.
 
 Covered: each adapter with its own and its shared memory apart (shared memory is never video memory), integrated or
 discrete, keyed by vendor:device:subsystem and its place (two cards of one model stay two); the adapter the runtime
-used, read from its log, apart from the detected one ("неизвестно" without a log); the capability checks; the one
-recommendation (the RTX 3060 12 GB keeps its measured reference, an RTX 4060 8 GB is told "Рекомендуется для RTX 4060 ·
-8 ГБ" with values sized for 8 GB and never anything of another card's name, an unknown adapter gets the general
+used, read from its log, apart from the detected one ("unknown" without a log); the capability checks; the one
+recommendation (the RTX 3060 12 GB keeps its measured reference, an RTX 4060 8 GB is told "Recommended for RTX 4060 ·
+8 GB" with values sized for 8 GB and never anything of another card's name, an unknown adapter gets the general
 conservative profile and is asked for its configuration); and that the output the player has is never changed silently.
 """
 from __future__ import annotations
@@ -188,7 +188,7 @@ class Adapters(unittest.TestCase):
     def test_the_default_is_a_discrete_card_and_the_player_s_choice_wins(self):
         laptop = pc("rtx4060-laptop")
         self.assertEqual((laptop["adapter"]["model"], laptop["selected_by"]), ("RTX 4060 Laptop GPU", "auto"))
-        self.assertIn("несколько видеоадаптеров", " ".join(laptop["notes"]))
+        self.assertIn("several video adapters", " ".join(laptop["notes"]))
         chosen = pc("rtx4060-laptop", selected=laptop["adapters"][0]["id"])
         self.assertEqual((chosen["adapter"]["model"], chosen["selected_by"]), ("Iris Xe Graphics", "player"))
         gone = pc("rtx4060-laptop", selected="pci-ffff-ffff-00000000-0")
@@ -210,13 +210,13 @@ class UsedAdapter(unittest.TestCase):
         self.assertEqual((found["used"]["known"], found["used"]["name"]), (True, "NVIDIA GeForce RTX 4060"))
         self.assertEqual(found["used"]["matches"], ["pci-10de-2882-40f21458-0"])
         self.assertEqual(found["adapter"]["model"], "RTX 3060", "the detected default is another card")
-        self.assertIn("Последний запуск шёл на другой карте", " ".join(found["notes"]))
+        self.assertIn("The last launch was on a different map", " ".join(found["notes"]))
         same = pc("two-discrete", log=log, selected="pci-10de-2882-40f21458-0")
-        self.assertNotIn("другой карте", " ".join(same["notes"]))
+        self.assertNotIn("map", " ".join(same["notes"]))
 
     def test_without_a_log_it_is_unknown(self):
         found = pc("rtx4060")
-        self.assertEqual((found["used"]["known"], found["used"]["text"]), (False, "неизвестно"))
+        self.assertEqual((found["used"]["known"], found["used"]["text"]), (False, "unknown"))
         self.assertIsNone(found["log"])
         self.assertIsNone(machine.parse_log("just some text\nof another program\n"))
         headless = machine.parse_log("Cognac build   v1\nlaunch         --execute\n")
@@ -231,8 +231,8 @@ class Checks(unittest.TestCase):
         found = self.states("rtx4060")
         self.assertEqual({k: v[0] for k, v in found.items()},
                          {"gpu": "yes", "d3d12": "yes", "dlss": "yes", "fsr": "yes", "xess": "no", "reflex": "yes", "fg": "yes"})
-        self.assertIn("нет режима XeSS", found["xess"][1])
-        self.assertIn("не проверено", found["dlss"][1])
+        self.assertIn("does not support XeSS", found["xess"][1])
+        self.assertIn("untested", found["dlss"][1])
         radeon = self.states("radeon")
         self.assertEqual((radeon["dlss"][0], radeon["fsr"][0], radeon["reflex"][0]), ("no", "yes", "no"))
         self.assertIn("GeForce RTX", radeon["dlss"][1])
@@ -241,26 +241,26 @@ class Checks(unittest.TestCase):
 
     def test_the_last_session_s_own_word_when_it_ran_on_this_card(self):
         found = self.states("rtx4060", log=machine.parse_log(LOG))
-        self.assertIn("последний запуск", found["dlss"][1])
-        self.assertIn("MVFG — до 6×", found["fg"][1])
+        self.assertIn("last launch", found["dlss"][1])
+        self.assertIn("MVFG — before 6×", found["fg"][1])
         other = self.states("rtx3060", log=machine.parse_log(LOG))
-        self.assertIn("не проверено", other["dlss"][1], "a session of another card says nothing of this one")
+        self.assertIn("untested", other["dlss"][1], "a session of another card says nothing of this one")
 
     def test_a_missing_library_and_a_runtime_that_is_not_cognac(self):
         bare = dict(RUNTIME, files={"dlss": False, "fsr": False}, files_state={"dlss": "missing", "fsr": "missing"})
         found = self.states("rtx4060", runtime=bare)
         self.assertEqual((found["dlss"][0], found["fsr"][0]), ("no", "no"))
-        self.assertIn("Компоненты", found["dlss"][1])
+        self.assertIn("Components", found["dlss"][1])
         other = pc("rtx4060", runtime={"active": False})["checks"]
         for row in other:
             if row["id"] not in ("gpu", "d3d12"):
-                self.assertEqual((row["state"], row["state_text"], row["manual"]), ("unknown", "неизвестно", True))
+                self.assertEqual((row["state"], row["state_text"], row["manual"]), ("unknown", "unknown", True))
 
     def test_no_adapter_at_all(self):
         found = machine.build({"dxgi": {"adapters": []}}, {"cpu": "x", "ram_gb": 16.0}, runtime=RUNTIME)
         self.assertEqual({row["id"]: row["state"] for row in found["checks"]}["gpu"], "no")
         self.assertIsNone(found["adapter"])
-        self.assertEqual(found["recommendation"]["label"], "Общий осторожный профиль")
+        self.assertEqual(found["recommendation"]["label"], "General cautious profile")
 
 
 class Alerts(unittest.TestCase):
@@ -268,9 +268,9 @@ class Alerts(unittest.TestCase):
         bare = dict(RUNTIME, files={"dlss": False, "fsr": True}, files_state={"dlss": "missing", "fsr": "ok"})
         found = pc("rtx4060", runtime=bare)["alerts"]
         self.assertEqual([(a["id"], a["level"], a["when"]) for a in found], [("upscaler-missing", "bad", "before")])
-        self.assertEqual(found[0]["text"], "DLSS выбран, но библиотека не установлена — игра запустится со встроенным "
-                                           "масштабированием и без резкости.")
-        self.assertEqual(found[0]["action"], {"page": "components", "label": "Компоненты"})
+        self.assertEqual(found[0]["text"], "DLSS selected, but the library is not installed - the game will run with built-in "
+                                           "scaling.")
+        self.assertEqual(found[0]["action"], {"page": "components", "label": "Components"})
         changed = dict(RUNTIME, files_state={"dlss": "changed", "fsr": "ok"})
         self.assertEqual(pc("rtx4060", runtime=changed)["alerts"][0]["id"], "upscaler-unverified")
         self.assertEqual(pc("radeon", runtime=RUNTIME)["alerts"][0]["id"], "upscaler-card")
@@ -326,7 +326,7 @@ class Alerts(unittest.TestCase):
                     return found[0]
                 note = told(10)
                 self.assertEqual((note["id"], note["level"]), ("upscaler-own", "info"))
-                self.assertIn("своя библиотека DLSS 310.7.0.0 с действительной подписью NVIDIA", note["text"])
+                self.assertIn("DLSS library 310.7.0.0 with a valid NVIDIA signature", note["text"])
                 self.assertNotEqual(told(11)["key"], note["key"], "another file is told of again")
                 mark.update(signer="Somebody Else")
                 self.assertEqual((told(12)["id"], told(12)["level"]), ("upscaler-unverified", "bad"))
@@ -345,7 +345,7 @@ class Alerts(unittest.TestCase):
 class Recommendation(unittest.TestCase):
     def test_the_rtx_3060_12_gb_keeps_its_measured_reference(self):
         found = pc("rtx3060", runtime=RUNTIME, target="1440p")["recommendation"]
-        self.assertEqual(found["label"], "Рекомендуется для RTX 3060 · 12 ГБ")
+        self.assertEqual(found["label"], "Recommended for RTX 3060 · 12 GB")
         self.assertEqual((found["basis"], found["measured"]), ("reference", True))
         for key, value in {"profile": "metro", "console": "series-s", "output": "2560x1440", "scale": "0.667",
                            "upscaler": "dlss", "preset": "K", "sharp": "0.4", "af": "16x", "fg": "off",
@@ -356,7 +356,7 @@ class Recommendation(unittest.TestCase):
                          ("1920x1080", "clear", "0.667", True))
         high = pc("rtx3060", runtime=RUNTIME, target="4k")["recommendation"]
         self.assertEqual((high["values"]["output"], high["measured"]), ("3840x2160", False))
-        self.assertIn("для 4K замеров нет", high["reasons"][0]["text"])
+        self.assertIn("for 4K no measurements", high["reasons"][0]["text"])
 
     def test_an_rtx_4060_8_gb_is_named_itself_and_sized_for_8_gb(self):
         for target, expected in (("1080p", {"output": "1920x1080", "profile": "clear", "scale": "0.667", "mips": "1536"}),
@@ -364,14 +364,14 @@ class Recommendation(unittest.TestCase):
                                  ("4k", {"output": "3840x2160", "profile": "balanced", "scale": "0.5", "mips": "1024"})):
             with self.subTest(target=target):
                 found = pc("rtx4060", runtime=RUNTIME, target=target)["recommendation"]
-                self.assertEqual(found["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
+                self.assertEqual(found["label"], "Recommended for RTX 4060 · 8 GB")
                 self.assertEqual((found["basis"], found["measured"], found["vram_gb"]), ("memory", False, 8))
                 for key, value in expected.items():
                     self.assertEqual(found["values"][key], value, key)
                 self.assertEqual((found["values"]["upscaler"], found["values"]["fg"], found["values"]["console"]),
                                  ("dlss", "off", "series-s"))
                 self.assertLess(int(found["values"]["mips"]), 2560, "not the 12 GB card's texture cache")
-                self.assertIn("Замеров для этой карты нет", found["reasons"][0]["text"])
+                self.assertIn("no measurements for this GPU", found["reasons"][0]["text"])
 
     def test_an_rtx_4060_is_never_given_anything_of_the_rtx_3060_s_name(self):
         for name in ("rtx4060", "rtx4060-laptop"):
@@ -386,35 +386,35 @@ class Recommendation(unittest.TestCase):
                         self.assertNotIn("rtx3060", advice["legacy_profile"])
         # On a PC with both cards the other card is listed, and the recommendation of each is its own.
         both = pc("two-discrete", runtime=RUNTIME, selected="pci-10de-2882-40f21458-0")
-        self.assertEqual(both["recommendation"]["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
+        self.assertEqual(both["recommendation"]["label"], "Recommended for RTX 4060 · 8 GB")
         for part in ("recommendation", "checks", "alerts", "adapter"):
             self.assertNotIn("3060", text_of(both[part]), part)
         other = pc("two-discrete", runtime=RUNTIME, selected="pci-10de-2504-397d1462-0")
-        self.assertEqual(other["recommendation"]["label"], "Рекомендуется для RTX 3060 · 12 ГБ")
+        self.assertEqual(other["recommendation"]["label"], "Recommended for RTX 3060 · 12 GB")
         self.assertNotIn("4060", text_of(other["recommendation"]))
 
     def test_other_cards_integrated_graphics_and_an_unknown_adapter(self):
         laptop = pc("rtx4060-laptop", runtime=RUNTIME)["recommendation"]
-        self.assertEqual(laptop["label"], "Рекомендуется для RTX 4060 Laptop GPU · 8 ГБ")
+        self.assertEqual(laptop["label"], "Recommended for RTX 4060 Laptop GPU · 8 GB")
         radeon = pc("radeon", runtime=RUNTIME, target="1440p")["recommendation"]
         self.assertEqual((radeon["label"], radeon["values"]["upscaler"], radeon["values"]["scale"], radeon["values"]["mips"]),
-                         ("Рекомендуется для Radeon RX 7800 XT · 16 ГБ", "fsr", "0.667", "2560"))
+                         ("Recommended for Radeon RX 7800 XT · 16 GB", "fsr", "0.667", "2560"))
         self.assertNotIn("preset", radeon["values"], "the DLSS model is not a setting of FSR")
         arc = pc("arc", runtime=RUNTIME)["recommendation"]
-        self.assertEqual((arc["label"], arc["values"]["upscaler"]), ("Рекомендуется для Arc A770 Graphics · 16 ГБ", "fsr"))
+        self.assertEqual((arc["label"], arc["values"]["upscaler"]), ("Recommended for Arc A770 Graphics · 16 GB", "fsr"))
         inner = pc("integrated", runtime=RUNTIME)["recommendation"]
         self.assertEqual((inner["label"], inner["values"]["profile"], inner["values"]["af"]),
-                         ("Рекомендуется для Radeon Graphics · встроенная графика", "performance", "8x"))
-        self.assertIn("общая память системы не считается", inner["reasons"][0]["text"])
+                         ("Recommended for Radeon Graphics · graphics", "performance", "8x"))
+        self.assertIn("the total memory of the system is not considered", inner["reasons"][0]["text"])
         chosen = pc("rtx4060-laptop", runtime=RUNTIME, selected="pci-8086-46a6-16a31043-0")["recommendation"]
-        self.assertEqual(chosen["label"], "Рекомендуется для Iris Xe Graphics · встроенная графика")
+        self.assertEqual(chosen["label"], "Recommended for Iris Xe Graphics · graphics")
         unknown = pc("unknown", runtime=RUNTIME)["recommendation"]
-        self.assertEqual((unknown["label"], unknown["basis"], unknown["measured"]), ("Общий осторожный профиль", "general", False))
+        self.assertEqual((unknown["label"], unknown["basis"], unknown["measured"]), ("General cautious profile", "general", False))
         self.assertEqual((unknown["values"]["profile"], unknown["values"]["scale"], unknown["values"]["mips"]),
                          ("performance", "0.42", "512"))          # at the 2560x1440 the settings hold
         at_1080 = pc("unknown", runtime=RUNTIME, target="1080p")["recommendation"]["values"]
         self.assertEqual((at_1080["output"], at_1080["scale"], at_1080["texture_detail"]), ("1920x1080", "0.5", "1"))
-        self.assertIn("Укажите конфигурацию вручную", unknown["prompt"])
+        self.assertIn("graphics card is not recognized", unknown["prompt"])
         for name in ("rtx3060", "rtx4060", "radeon"):
             self.assertIsNone(pc(name, runtime=RUNTIME)["recommendation"]["prompt"])
 
@@ -428,7 +428,7 @@ class Recommendation(unittest.TestCase):
         # Without a runtime's settings: the monitor's own size.
         self.assertEqual(pc("rtx3060")["recommendation"]["values"]["output"], "2560x1440")
         self.assertEqual(pc("arc")["recommendation"]["values"]["output"], "1920x1080")
-        # A goal lowers the render scale, never the output; the reference at 1440p and "Качество" is the owner's mode.
+        # A goal lowers the render scale, never the output; the reference at 1440p and "Quality" is the owner's mode.
         card = pc("rtx3060", runtime=RUNTIME)["adapter"]
         scales = {}
         for goal in machine.GOALS:
@@ -446,10 +446,10 @@ class Recommendation(unittest.TestCase):
                 advice = answer["recommendation"]
                 self.assertEqual((advice["output"], advice["values"]["output"]), ("1920x1080", "1920x1080"), name)
                 why = next(reason["text"] for reason in advice["reasons"] if reason["key"] == "output")
-                self.assertIn("Размера вывода 1600×900 нет", why)
+                self.assertIn("Output resolution 1600×900 is unavailable", why)
                 told = [a for a in answer["alerts"] if a["id"] == "output-unknown"]
                 self.assertEqual([(a["level"], a["when"], a["action"]["page"]) for a in told], [("warn", "before", "graphics")])
-                self.assertIn("Ближайший из доступных — 1920×1080", told[0]["text"])
+                self.assertIn("The nearest available — 1920×1080", told[0]["text"])
         for output in machine.OUTPUTS.values():
             self.assertIsNone(machine.output_missing(output))
             fine = pc("rtx4060", runtime=dict(RUNTIME, values=dict(RUNTIME["values"], output=output)))
@@ -465,14 +465,14 @@ class Recommendation(unittest.TestCase):
         self.assertEqual(machine.cap_for(10), 25)
         found = machine.recommend(card, 31.8, "1080p", RUNTIME, fps_cap=45, display={"refresh_hz": 60})
         self.assertEqual((found["values"]["cap"], found["fps_cap"]["value"]), ("40", 40))
-        self.assertIn("не результат замера", found["fps_cap"]["text"])
-        self.assertIn("неравномерно", " ".join(found["warnings"]))
+        self.assertIn("Actual performance may vary", found["fps_cap"]["text"])
+        self.assertIn("uneven pacing", " ".join(found["warnings"]))
 
     def test_little_ram_and_what_the_runtime_does_not_take(self):
         card = pc("rtx3060", runtime=RUNTIME)["adapter"]
         low = machine.recommend(card, 15.7, "1440p", RUNTIME)
         self.assertEqual((low["values"]["console"], low["values"]["mips"]), ("series-s", "1024"))
-        self.assertIn("ОЗУ 16 ГБ", " ".join(low["warnings"]))
+        self.assertIn("RAM 16 GB", " ".join(low["warnings"]))
         no_metro = dict(RUNTIME, profiles=[p for p in RUNTIME["profiles"] if p != "metro"])
         found = machine.recommend(card, 31.9, "1440p", no_metro)
         self.assertEqual(found["values"]["profile"], "clear")
@@ -507,7 +507,7 @@ class TheHardwareModule(unittest.TestCase):
         self.use("rtx4060")
         found = self.routes[("GET", "/api/hardware/pc")]({})
         self.assertEqual(found["source"], "fixture")
-        self.assertEqual(found["fixture"], {"name": "rtx4060", "title": "RTX 4060 8 ГБ", "note": fixtures.NOTE})
+        self.assertEqual(found["fixture"], {"name": "rtx4060", "title": "RTX 4060 8 GB", "note": fixtures.NOTE})
         self.assertEqual((found["cpu"]["name"], found["cpu"]["cores"], found["cpu"]["threads"]),
                          ("Intel(R) Core(TM) i5-13400F", 10, 16))
         self.assertEqual((found["ram"]["total_gb"], found["ram"]["installed_gb"]), (31.8, 32))
@@ -516,8 +516,8 @@ class TheHardwareModule(unittest.TestCase):
         self.assertEqual(set(found["drives"]), {"game", "cache"})
         self.assertEqual(found["drives"]["cache"]["path"], self.ctx.data_root())
         self.assertIsNotNone(found["drives"]["cache"]["free_gb"])
-        self.assertEqual(found["recommendation"]["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
-        self.assertEqual(found["used"]["text"], "неизвестно")
+        self.assertEqual(found["recommendation"]["label"], "Recommended for RTX 4060 · 8 GB")
+        self.assertEqual(found["used"]["text"], "unknown")
         self.assertEqual(self.routes[("GET", "/api/hardware/pc")]({"refresh": "1", "target": "4k"})["recommendation"]["output"],
                          "3840x2160")
         self.assertEqual(hardware.facts(self.ctx)["cpu"], "Intel(R) Core(TM) i5-13400F")
@@ -558,7 +558,7 @@ class TheHardwareModule(unittest.TestCase):
         self.assertEqual(hardware.capabilities(self.ctx)["gpu"]["name"], "NVIDIA GeForce RTX 3060")
         found = select({"adapter": "pci-10de-2882-40f21458-0"})
         self.assertEqual((found["adapter"]["model"], found["selected_by"]), ("RTX 4060", "player"))
-        self.assertEqual(found["recommendation"]["label"], "Рекомендуется для RTX 4060 · 8 ГБ")
+        self.assertEqual(found["recommendation"]["label"], "Recommended for RTX 4060 · 8 GB")
         self.assertEqual(hardware.capabilities(self.ctx)["gpu"]["name"], "NVIDIA GeForce RTX 4060")
         self.assertEqual(hardware.explain_for(hardware.facts(self.ctx), hardware.capabilities(self.ctx), play_build=True)["profile"],
                          "lite")

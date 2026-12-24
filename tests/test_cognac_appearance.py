@@ -416,8 +416,8 @@ class FirstLanguage(Isolated):
                 appearance.DEFAULTS["language"] = default
                 common.set_language(now)
 
-    def test_a_russian_windows_starts_in_russian(self):
-        self.assertEqual(self.language_after_start("ru"), ("ru", "ru"), "the texts and what the settings show")
+    def test_first_run_defaults_to_english(self):
+        self.assertEqual(self.language_after_start("ru"), ("en", "en"), "the texts and what the settings show")
         self.assertEqual(self.language_after_start("en"), ("en", "en"))
         self.assertEqual(self.language_after_start(None), ("en", "en"), "a language the interface does not have")
 

@@ -4,7 +4,7 @@ export default {
     const {ui,api,fmt,signal}=ctx,{h,button}=ui;
     const host=h("div",{class:"ve-panel"});
     let pending=false;
-    const text={queued:"В очереди",loading:"Загружается",paused:"Пауза",cancelled:"Отменено",error:"Ошибка",done:"Проверено"};
+    const text={queued:"In line",loading:"Loading",paused:"Pause",cancelled:"Cancelled",error:"Mistake",done:"Checked out"};
     async function change(action,id,rate){
       draw(await api.post("/api/transfers/queue",{action,id,rate}));
     }
@@ -12,9 +12,9 @@ export default {
     function draw(data){
       if(signal.aborted)return;
       if(!data.items.length){
-        host.replaceChildren(h("div",{class:"ve-head"},h("div",{class:"ve-copy"},h("strong",{},"Очередь пуста"),
-          h("small",{},"Здесь появятся пакеты компонентов и обновлений после начала загрузки.")),
-          button({label:"Компоненты",icon:"package",onClick:()=>ctx.go("components")})));
+        host.replaceChildren(h("div",{class:"ve-head"},h("div",{class:"ve-copy"},h("strong",{},"The line is empty"),
+          h("small",{},"Component Packages and Updates will appear here after the start of downloading.")),
+          button({label:"Components",icon:"package",onClick:()=>ctx.go("components")})));
         return;
       }
       const keep=new Set();
@@ -27,10 +27,10 @@ export default {
           const note=h("small"),actions=h("div",{class:"ve-actions"});
           const add=(action,label,ic)=>actions.append(button({label,icon:ic,size:"s",onClick:()=>change(action,r.id)}));
           if(["loading","queued","paused"].includes(r.state)){
-            if(r.state!=="paused")add("pause","Пауза","pause");else add("resume","Продолжить","play");
-            if(r.state==="queued")add("priority",r.priority?"Обычный":"Поднять","arrow-up");
-            add("cancel","Отменить","x");
-          } else if(["error","cancelled"].includes(r.state))add("resume","Повторить","refresh");
+            if(r.state!=="paused")add("pause","Pause","pause");else add("resume","Continue","play");
+            if(r.state==="queued")add("priority",r.priority?"Normal":"Lift up","arrow-up");
+            add("cancel","Undo","x");
+          } else if(["error","cancelled"].includes(r.state))add("resume","Repeat","refresh");
           const track=h("progress",{max:1,hidden:r.state!=="loading","aria-label":r.title});
           const node=h("div",{class:"ve-row"},h("div",{class:"ve-copy"},h("strong",{},r.title),note,track),actions);
           if(!rows.size)host.replaceChildren();
@@ -38,16 +38,16 @@ export default {
         }
         if(host.children[i]!==entry.node)host.insertBefore(entry.node,host.children[i]||null);
         entry.note.textContent=[text[r.state],r.error,r.done?fmt.bytes(r.done)+(r.total?" / "+fmt.bytes(r.total):""):"",
-          r.speed?fmt.bytes(r.speed)+"/с":"",r.eta!=null?"осталось "+r.eta+" с":""].filter(Boolean).join(" · ");
+          r.speed?fmt.bytes(r.speed)+"/s":"",r.eta!=null?"left "+r.eta+" s":""].filter(Boolean).join(" · ");
         if(r.total)entry.track.value=r.done/r.total;
       });
       for(const [id,e] of rows)if(!keep.has(id)){e.node.remove();rows.delete(id);}
     }
     const init=await api.get("/api/transfers/queue",null,{signal});
-    el.append(ui.pageHeader({title:"Загрузки",subtitle:"До трёх файлов одновременно. После перезапуска загрузки продолжаются в кэш. Для установки повторно выберите пакет."}),
-      h("div",{class:"ve-head"},h("strong",{},"Ограничение скорости"),
-        ui.select({ariaLabel:"Ограничение скорости",value:String(init.rate),disabled:init.disabled,
-          options:[0,512,1024,2048,5120,10240,20480,51200].map(v=>({value:String(v),label:v?v+" КиБ/с":"Без ограничений"})),
+    el.append(ui.pageHeader({title:"Downloads",subtitle:"Up to three files at a time. After restarting, downloads continue to cache."}),
+      h("div",{class:"ve-head"},h("strong",{},"Speed limit"),
+        ui.select({ariaLabel:"Speed limit",value:String(init.rate),disabled:init.disabled,
+          options:[0,512,1024,2048,5120,10240,20480,51200].map(v=>({value:String(v),label:v?v+" kib/s":"No restrictions"})),
           onChange:v=>change("rate",null,Number(v))})),host);
     draw(init);
     ctx.every(1000,async()=>{

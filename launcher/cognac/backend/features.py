@@ -21,7 +21,7 @@ backend/runtimes.py (the settings and the launch command), tuning.py, components
 
 Rules kept here as well: FSR makes one generated frame (2x); "auto" is FSR for 2x and MVFG above; Frame Warp goes
 with DLSS Super Resolution, with DLSS frame generation only when the runtime declares "frame-warp-with-dlss-fg",
-with FSR or XeSS frame generation never. "Безопасный запуск" (safe=True) leaves the experimental rows out for one
+with FSR or XeSS frame generation never. "Secure launch" (safe=True) leaves the experimental rows out for one
 start, takes Metro for Metro+ (whose options file turns them on by itself) and sets COGNAC_SAFE_MODE=1; it writes
 nothing.
 The texts are Russian, as the Cognac pages are. Standard library only.
@@ -68,126 +68,95 @@ def _row(key: str, kind: str, values: tuple, default: str, label: str, hint: str
 #              (user.env, user.ps1 or his own -Set): then his value stays, with a warning
 # wants        files under bin\ the runtime looks for by itself, elsewhere too (the driver's own folder): when none is
 #              in the package the page says so, and the switch stays the player's to try (launcher only)
-# experimental left out by "Безопасный запуск"
+# experimental left out by "Secure launch"
 # A flag may carry `lines` too: appended to the options file while it is on.
 OPTIONAL = (
     # ---------------------------------------------------------------- picture
-    _row("detail", "flag", ("0", "1"), "0", "Фильтр City Detail вместо резкости NIS (старое поведение)",
-         "Заменяет выбранную резкость фильтром City Detail: он почти не повышает резкость и приглушает мелкие "
-         "яркие блики. Пока он включён, ползунок резкости почти не влияет на картинку.",
+    _row("detail", "flag", ("0", "1"), "0", "City Detail filter (legacy)",
+         "Replaces sharpening with the legacy City Detail filter. It softens small highlights and limits the effect of the sharpness slider.",
          "picture", env="COGNAC_CITY_DETAIL"),
-    _row("upscaler_sharpener", "line", ("nis", "rcas"), "nis", "Фильтр резкости DLSS",
-         "NIS (как раньше) почти не трогает тёмные сцены; RCAS повышает резкость одинаково при любой яркости. "
-         "В игре переключается в меню F10 — так удобно сравнить.",
+    _row("upscaler_sharpener", "line", ("nis", "rcas"), "nis", "DLSS sharpening filter",
+         "NIS applies less sharpening in dark areas. RCAS sharpens across the brightness range. Compare them in the F10 menu.",
          "picture", option="upscaler_sharpener", needs=("sharpener-rcas",)),
-    _row("dlss_reactive_mask", "line", ("off", "on"), "off", "Маска реактивности для DLSS",
-         "Передаёт DLSS маску, которую игра даёт своему апскейлеру: меньше шлейфов за частицами, стеклом и водой. "
-         "Переключается в F10.",
+    _row("dlss_reactive_mask", "line", ("off", "on"), "off", "DLSS reactive mask",
+         "Pass the game’s reactive mask to DLSS to reduce ghosting behind particles, glass and water.",
          "picture", option="dlss_reactive_mask", needs=("dlss-reactive-mask",), experimental=True),
-    _row("anisotropy_all", "line", ("off", "on"), "off", "Анизотропная фильтрация для всех поверхностей",
-         "Включает анизотропную фильтрацию и для обычных трилинейных текстур (дороги и стены под углом), а не "
-         "только там, где её включила игра. Действует со следующего запуска.",
+    _row("anisotropy_all", "line", ("off", "on"), "off", "Anisotropic filtering on all surfaces",
+         "Apply anisotropic filtering to surfaces normally sampled with trilinear filtering, including angled roads and walls. This applies on next launch.",
          "picture", option="anisotropy_all", needs=("anisotropy-all",), experimental=True),
-    _row("texture_detail", "choice", ("0", "1", "2"), "0", "Детализация текстур",
-         "Подгружаемые текстуры на один или два уровня грубее: каждый уровень снимает около трёх четвертей "
-         "памяти ближних текстур. Для карты, у которой видеопамять заполняется.",
+    _row("texture_detail", "choice", ("0", "1", "2"), "0", "Texture detail",
+         "Load textures one or two mip levels lower to reduce memory use. This can make surfaces look softer.",
          "picture", env="COGNAC_TEXTURE_DETAIL", emit="always"),
-    _row("texture_pace", "line", ("off", "on"), "off", "Темп подгрузки текстур как на консоли",
-         "Когда FPS ниже 30, игра улучшает меньше текстур в секунду, чем на консоли, и они дольше остаются "
-         "мутными в поездке. Переключатель держит консольный темп. Переключается в F10.",
+    _row("texture_pace", "line", ("off", "on"), "off", "Console texture streaming rate",
+         "Adjust how quickly the game streams higher resolution textures at low frame rates.",
          "picture", option="texture_pace", needs=("texture-pace",), experimental=True),
-    _row("native_math", "choice", ("1", "0"), "1", "Точная математика шейдеров освещения",
-         "Включено по умолчанию. Выключите, если в тенях видны квадратные блоки: первый запуск после "
-         "переключения заново соберёт около 18 шейдеров.",
+    _row("native_math", "choice", ("1", "0"), "1", "Accurate lighting math",
+         "Use the original precision for lighting calculations. Changing this can affect brightness and shading.",
          "picture", env="COGNAC_CITY_NATIVE_MATH"),
-    _row("shadow_blocks_fix", "lines", ("0", "1"), "0", "Обход квадратов в тенях солнца (NVIDIA)",
-         "Ставит три параметра игры, которые убирают крупные квадраты в тенях на освещённых солнцем "
-         "поверхностях: экранные тени солнца выключены, трассированные тени солнца и мягкие тени на «low».",
+    _row("shadow_blocks_fix", "lines", ("0", "1"), "0", "Sun shadow artifact fix (NVIDIA)",
+         "Try this workaround if NVIDIA hardware shows square artifacts in sun shadows.",
          "picture", section="untested",
          lines=("directional_screen_space_shadow_quality = 0", "rt_directional_shadows = low",
                 "shadow_soft_shadows = low")),
-    _row("fast_shaders", "flag", ("0", "1"), "0", "Быстрые шейдеры (эксперимент)",
-         "Второй набор заменённых шейдеров игры. Первый запуск после переключения заново собирает пайплайны "
-         "заменённых шейдеров.",
+    _row("fast_shaders", "flag", ("0", "1"), "0", "Fast shaders (experimental)",
+         "Try alternate shader paths. Check for visual artifacts before using this setting regularly.",
          "picture", env="COGNAC_FAST_SHADERS", needs=("fast-shaders",), profiles={"metro-plus": "1"},
          experimental=True),
     # ---------------------------------------------------------------- frames and latency
-    _row("reflex", "choice", ("preset", "off", "on", "boost"), "preset", "NVIDIA Reflex (низкая задержка)",
-         "Обычный Reflex Low Latency: драйвер начинает кадр игры как можно позже, и управление отзывается "
-         "быстрее. «Как в профиле» оставляет значение файла профиля (во всех профилях Cognac — выключен). "
-         "Это не Reflex 2 Frame Warp: тот переключатель отдельный.",
+    _row("reflex", "choice", ("preset", "off", "on", "boost"), "preset", "NVIDIA Reflex",
+         "Reduce input latency on supported NVIDIA hardware. Boost can keep GPU clocks higher. This is separate from Reflex 2 Frame Warp.",
          "frames", env="COGNAC_REFLEX", needs=("reflex",)),
-    _row("fg", "choice", ("off", "2x", "3x", "4x", "5x", "6x"), "off", "Генерация кадров",
-         "Вставляет кадры между кадрами игры. Базовый FPS — кадры самой игры; выходной FPS с генерацией — "
-         "с вставленными кадрами, это не замер производительности. При базовых 20–30 FPS множители 4× и 6× "
-         "умножают артефакты и задержку управления.",
+    _row("fg", "choice", ("off", "2x", "3x", "4x", "5x", "6x"), "off", "Frame generation",
+         "Insert generated frames between rendered frames. The 4× and 6× modes affect output FPS. Base FPS counts rendered frames only.",
          "frames", env="COGNAC_FRAME_GENERATION", emit="always", required=True,
          value_needs={"3x": "fg-3x", "4x": "fg-4x", "5x": "fg-5x", "6x": "fg-6x"}),
-    _row("fg_gen", "choice", ("auto", "fsr", "dlss", "mvfg"), "auto", "Генератор кадров",
-         "Авто: FSR для 2×, MVFG для 3×–6×. FSR создаёт только один кадр (2×). MVFG — генератор самого "
-         "рантайма, работает на любой карте, до 6×. DLSS Frame Generation — на RTX 40/50; на RTX 20/30 только "
-         "через MFG-Unlocker (отдельный переключатель).",
+    _row("fg_gen", "choice", ("auto", "fsr", "dlss", "mvfg"), "auto", "Frame generator",
+         "Choose a frame generation provider supported by your runtime and installed libraries.",
          "frames", env="COGNAC_FRAME_GENERATOR", emit="always", with_key="fg",
          value_needs={"dlss": "fg-dlss", "mvfg": "fg-mvfg"}),
-    _row("mfg_unlocker", "flag", ("0", "1"), "0", "MFG-Unlocker для DLSS Frame Generation на RTX 20/30",
-         "Сторонний компонент (bin\\mfg). Он представляет видеокарту как RTX 4090, поэтому появляется вторая "
-         "папка кэша пайплайнов и шейдеры собираются заново. Включайте только осознанно.",
+    _row("mfg_unlocker", "flag", ("0", "1"), "0", "MFG-Unlocker for RTX 20/30",
+         "The optional compatibility layer reports an RTX 4090 to the driver. It creates a separate pipeline cache and may trigger shader compilation.",
          "frames", env="COGNAC_MFG_UNLOCKER", needs=("mfg-unlocker",), files=("mfg\\MFGUnlocker.dll",),
          experimental=True),
-    _row("pipeline_prewarm", "line", ("off", "512", "1024", "2048"), "off", "Прогрев пайплайнов в простое",
-         "Пока игра не ждёт пайплайнов, рантайм заранее собирает те, что ещё не рисовались (число — сколько "
-         "держать готовыми): меньше пауз при первом появлении объектов. Переключается в F10.",
+    _row("pipeline_prewarm", "line", ("off", "512", "1024", "2048"), "off", "Idle pipeline warmup",
+         "Prepare known pipelines during idle time. Higher limits can increase memory use.",
          "frames", option="pipeline_prewarm", needs=("pipeline-prewarm",), experimental=True),
     # ---------------------------------------------------------------- experimental
     _row("frame_warp", "flag", ("0", "1"), "0", "Reflex 2 Frame Warp",
-         "Экспериментально: готовый кадр сдвигается по последнему положению камеры. Рантайму для этого нужна "
-         "библиотека NVIDIA nvngx_latewarp.dll (он ищет её в bin\\dlss, bin\\streamline и в папке моделей NGX "
-         "драйвера; импорт — на странице «Компоненты»). NVIDIA рекомендует больше 70 FPS; при 20–30 FPS возможны "
-         "артефакты по краям.",
+         "Adjust the image using recent input. Check responsiveness at 70 FPS or higher. Requires compatible NVIDIA components.",
          "experimental", env="COGNAC_FRAME_WARP", needs=("frame-warp",), experimental=True,
          wants=("dlss\\nvngx_latewarp.dll", "streamline\\nvngx_latewarp.dll")),
-    _row("frame_warp_deg", "choice", WARP_DEGREES, "1.9", "Frame Warp: предел сдвига, градусы",
-         "Наибольший угол, на который сдвигается кадр: от 1,0 до 4,0°, по умолчанию 1,9°.",
+    _row("frame_warp_deg", "choice", WARP_DEGREES, "1.9", "Frame Warp limit (degrees)",
+         "Limit the camera rotation that Frame Warp can compensate for. Larger angles can reveal artifacts near the edges.",
          "experimental", env="COGNAC_FRAME_WARP_MAX_DEG", emit="always", needs=("frame-warp",),
          with_key="frame_warp", experimental=True, number=(1.0, 4.0)),
     _row("neural", "flag", ("0", "1"), "0", "DLSS 5 Neural Rendering",
-         "Экспериментально: нейросеть меняет свет и материалы готового кадра и снижает FPS. Нужны DLSS и библиотека "
-         "nvngx_dlssnr.dll (страница «Компоненты»). С генерацией кадров не работает.",
+         "Experimental neural lighting and material adjustments have no performance measurements for your PC. Requires a compatible model and DLSS. This can reduce frame rate.",
          "experimental", env="COGNAC_NEURAL_RENDERING", needs=("neural-rendering",), experimental=True,
          files=("dlss\\nvngx_dlssnr.dll", "dlss-nr-compat\\nvngx_dlssnr.dll")),
-    _row("neural_scale", "choice", ("25", "50", "75", "100"), "25", "DLSS 5: разрешение модели",
-         "Доля каждой стороны кадра, с которой работает нейросеть. Каждый шаг вверх заметно снижает FPS: начните "
-         "с 25%. Замеры времени и видеопамяти — на странице «Компоненты».",
+    _row("neural_scale", "choice", ("25", "50", "75", "100"), "25", "Neural rendering resolution",
+         "Set the fraction of the image width and height processed by the neural model. Higher values increase GPU load.",
          "experimental", env="COGNAC_NEURAL_SCALE", emit="always", needs=("neural-scale",), with_key="neural",
          experimental=True),
-    _row("async_compute", "flag", ("0", "1"), "0", "Асинхронный compute (опыт)",
-         "Видеокарта выполняет часть вычислений игры одновременно с графикой. Может поднять FPS, когда упор в "
-         "видеокарту; на процессоре становится 5 потоков записи вместо 8. Не проверено в игре, по умолчанию "
-         "выключено.",
+    _row("async_compute", "flag", ("0", "1"), "0", "Async compute (experimental)",
+         "Allow supported compute work to overlap graphics work. Check frame times and image stability before keeping this enabled.",
          "experimental", env="COGNAC_ASYNC_COMPUTE", needs=("async-compute",), experimental=True,
          section="untested", lines=("async_compute_enabled = on",), soft=(("COGNAC_SUBRENDER_WORKERS", "5"),)),
-    _row("layer_mips_off_thread", "line", ("off", "on"), "off", "Раннее создание текстур",
-         "Подгружаемая текстура создаётся в видеопамяти сразу после чтения её данных, в потоке, который их "
-         "прочитал, а не в потоке, который отправляет кадр: тому остаётся меньше работы, пока подгружается мир. "
-         "Текстуры и их данные те же: изображение не меняется. В игре пока не проверено, по умолчанию выключено. "
-         "Переключается в F10.",
+    _row("layer_mips_off_thread", "line", ("off", "on"), "off", "Prepare textures early",
+         "Prepare texture mip levels on a worker thread. This can increase CPU and memory use.",
          "experimental", option="layer_mips_off_thread", needs=("mips-off-thread",), experimental=True),
     # ---------------------------------------------------------------- the game's world
-    _row("weather_fix", "flag", ("0", "1"), "0", "Исправление застрявшей погоды",
-         "Правка рантайма: снимает истёкшие удержания погоды и ставит сезон пройденной "
-         "главы. Погода меняется по расписанию игры. Только для сборки игры 1.0.2.1.",
+    _row("weather_fix", "flag", ("0", "1"), "0", "Fix frozen weather",
+         "Apply the runtime workaround for weather that stops changing.",
          "world", env="COGNAC_WEATHER_FIX", needs=("weather-fix", "rain-fix")),
-    _row("game_clock", "line", ("off", "on"), "off", "Часы игрового времени",
-         "Показывает игровое время в панели F9. Только для сборки игры 1.0.2.1; на другой сборке — «нет данных».",
+    _row("game_clock", "line", ("off", "on"), "off", "Game clock",
+         "Enable the in-game clock control where supported by the runtime.",
          "world", option="game_clock", needs=("game-clock",)),
-    _row("weather", "line", ("default", "clear", "rain", "thunder", "fog", "overcast"), "default", "Погода",
-         "По умолчанию погоду выбирает игра. Выбранная наступает плавно, за 15 секунд, и держится, пока вы не в "
-         "миссии. Только для сборки игры 1.0.2.1; в игре пока не проверено. Переключается в F10.",
+    _row("weather", "line", ("default", "clear", "rain", "thunder", "fog", "overcast"), "default", "Weather",
+         "Choose a weather override or let the game control weather.",
          "world", option="weather", needs=("weather",), experimental=True),
-    _row("time", "line", ("default", "morning", "day", "evening", "night", "cycle"), "default", "Время суток",
-         "По умолчанию время идёт, как в игре. Иначе часы быстро и без скачков доходят до нужного часа и дальше "
-         "почти стоят; «Плавная смена» — сутки за 24 минуты. На время миссии игра получает своё время обратно. "
-         "Только для сборки игры 1.0.2.1; в игре пока не проверено. Переключается в F10.",
+    _row("time", "line", ("default", "morning", "day", "evening", "night", "cycle"), "default", "Time of day",
+         "Choose a time of day or allow the normal day and night cycle.",
          "world", option="time_of_day", needs=("time-of-day",), experimental=True),
 )
 ROWS = {row["key"]: row for row in OPTIONAL}
@@ -206,38 +175,38 @@ EXPERIMENTAL_MAIN = tuple(row["key"] for row in OPTIONAL if row["experimental"] 
 LINE_KEYS = tuple(row["key"] for row in OPTIONAL if row["kind"] == "line")
 # Features a runtime may declare, with what each is in words (the reason shown beside a switch that is off).
 FEATURES = {
-    "fg-2x": "генерация кадров 2×", "fg-3x": "генерация кадров 3×", "fg-4x": "генерация кадров 4×",
-    "fg-5x": "генерация кадров 5×", "fg-6x": "генерация кадров 6×", "fg-dlss": "генератор DLSS Frame Generation",
-    "fg-mvfg": "генератор MVFG", "mfg-unlocker": "поддержка MFG-Unlocker", "reflex": "NVIDIA Reflex",
-    "frame-warp": "Reflex 2 Frame Warp", "frame-warp-with-dlss-fg": "Frame Warp вместе с DLSS Frame Generation",
-    "frame-warp-with-mvfg-fg": "Frame Warp вместе с MVFG", "neural-rendering": "DLSS 5 Neural Rendering",
-    "neural-scale": "выбор разрешения модели DLSS 5",
-    "weather-fix": "исправление застрявшей погоды", "rain-fix": "исправление застрявшей погоды",
-    "weather": "выбор погоды", "time-of-day": "выбор времени суток", "game-clock": "часы игрового времени",
-    "sharpener-rcas": "фильтр резкости RCAS", "dlss-reactive-mask": "маска реактивности для DLSS",
-    "anisotropy-all": "анизотропная фильтрация для всех поверхностей", "texture-pace": "консольный темп текстур",
-    "pipeline-prewarm": "прогрев пайплайнов в простое", "fast-shaders": "быстрые шейдеры",
-    "async-compute": "асинхронный compute", "mips-off-thread": "раннее создание подгружаемых текстур",
+    "fg-2x": "generation 2×", "fg-3x": "generation 3×", "fg-4x": "generation 4×",
+    "fg-5x": "generation 5×", "fg-6x": "generation 6×", "fg-dlss": "generator DLSS Frame Generation",
+    "fg-mvfg": "generator MVFG", "mfg-unlocker": "support MFG-Unlocker", "reflex": "NVIDIA Reflex",
+    "frame-warp": "Reflex 2 Frame Warp", "frame-warp-with-dlss-fg": "Frame Warp together DLSS Frame Generation",
+    "frame-warp-with-mvfg-fg": "Frame Warp together MVFG", "neural-rendering": "DLSS 5 Neural Rendering",
+    "neural-scale": "choice DLSS 5",
+    "weather-fix": "fixing", "rain-fix": "fixing",
+    "weather": "weathering", "time-of-day": "timing", "game-clock": "play-time",
+    "sharpener-rcas": "sharpener RCAS", "dlss-reactive-mask": "reactivity mask DLSS",
+    "anisotropy-all": "Anisotropic filtration for all surfaces", "texture-pace": "console-tempo",
+    "pipeline-prewarm": "piple-warming", "fast-shaders": "shader",
+    "async-compute": "asynchronous compute", "mips-off-thread": "early creation of loadable textures",
 }
 # A switch the runtime lacks is said in these words where the general ones would mislead.
-NO_FEATURE = {"weather": "В этом рантайме нет выбора погоды и времени.",
-              "time": "В этом рантайме нет выбора погоды и времени."}
+NO_FEATURE = {"weather": "There is no choice of weather or time in this runtime.",
+              "time": "There is no choice of weather or time in this runtime."}
 VALUE_NAMES = {
-    "fg": {"off": "Выкл", "2x": "2×", "3x": "3×", "4x": "4×", "5x": "5×", "6x": "6×"},
-    "fg_gen": {"auto": "Авто", "fsr": "FSR", "dlss": "DLSS Frame Generation", "mvfg": "MVFG"},
-    "neural_scale": {"25": "25% · быстрее всего", "50": "50%", "75": "75%", "100": "100% · очень медленно"},
-    "reflex": {"preset": "Как в профиле", "off": "Выкл", "on": "Вкл", "boost": "Вкл + Boost"},
-    "texture_detail": {"0": "Полные", "1": "На уровень ниже", "2": "На два уровня ниже"},
+    "fg": {"off": "Off", "2x": "2×", "3x": "3×", "4x": "4×", "5x": "5×", "6x": "6×"},
+    "fg_gen": {"auto": "Auto", "fsr": "FSR", "dlss": "DLSS Frame Generation", "mvfg": "MVFG"},
+    "neural_scale": {"25": "25% · quicker", "50": "50%", "75": "75%", "100": "100% · slowly"},
+    "reflex": {"preset": "Like a profile", "off": "Off", "on": "On", "boost": "On + Boost"},
+    "texture_detail": {"0": "Complete", "1": "Level down", "2": "Two levels down"},
     "upscaler_sharpener": {"nis": "NIS", "rcas": "RCAS"},
-    "pipeline_prewarm": {"off": "Выкл", "512": "512", "1024": "1024", "2048": "2048"},
-    "weather": {"default": "Как в игре", "clear": "Ясно", "rain": "Дождь", "thunder": "Гроза", "fog": "Туман",
-                "overcast": "Пасмурно"},
-    "time": {"default": "Как в игре", "morning": "Утро", "day": "День", "evening": "Вечер", "night": "Ночь",
-             "cycle": "Плавная смена"},
+    "pipeline_prewarm": {"off": "Off", "512": "512", "1024": "1024", "2048": "2048"},
+    "weather": {"default": "Like a game", "clear": "Okay", "rain": "Rain", "thunder": "thunderstorm", "fog": "Fog",
+                "overcast": "cloudy"},
+    "time": {"default": "Like a game", "morning": "Morning", "day": "Day", "evening": "Evening", "night": "Night",
+             "cycle": "Smooth shift"},
 }
-ON_OFF = {"off": "Выкл", "on": "Вкл", "0": "Выкл", "1": "Вкл"}
-GROUP_NAMES = {"picture": "Картинка", "frames": "Кадры и задержка", "experimental": "Экспериментальные функции",
-               "world": "Мир игры"}
+ON_OFF = {"off": "Off", "on": "On", "0": "Off", "1": "On"}
+GROUP_NAMES = {"picture": "Picture", "frames": "Footage and delay", "experimental": "Experimental features",
+               "world": "World"}
 
 # The settings every Cognac package has: (key, variable, what bin\launch.ps1 makes of the value). None: no variable.
 BASE = (
@@ -278,7 +247,7 @@ METRO_PLUS_LINES = ("object_detail_distance = 1",)     # the title's own value (
 # contrast rises at brightness 0.02 / 0.1 / 0.5): NIS 0.4 = 1.000 / 1.132 / 1.568, RCAS 1.0 = 1.587 / 1.586 / 1.584.
 # So RCAS 1 is about NIS 0.4, and RCAS at 0.4 is softer than NIS at 0.4. Only that pair is measured; the other
 # pairs are the same proportion (x 2.5) to the nearest value there is.
-SHARP_NOTE = "У двух фильтров резкости разная шкала: одно и то же число даёт разную силу. RCAS 1 примерно равно NIS 0.4."
+SHARP_NOTE = "The two sharpening filters have different scales: the same number gives different strength. RCAS 1 roughly NIS 0.4."
 SHARP_FOR_RCAS = {"0.4": "1", "0.3": "0.8", "0.2": "0.5"}      # the NIS value held -> the RCAS value offered
 SHARP_FOR_NIS = {"1": "0.4", "0.8": "0.3"}                     # the RCAS value held -> the NIS value offered
 SHARP_MEASURED = {("0.4", "1"), ("1", "0.4")}
@@ -287,9 +256,9 @@ FULL_POOL = ("series-x-performance", "1440p-balanced", "1440p-quality")
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
 NEWER_VALUES = {"console": ("ps5-pro",), "sharp": ("0.8", "1"), "profile": ("console", "metro-plus", "street", *FULL_POOL), "mips": ("256",)}
-METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки и обычной дальностью деталей. "
-                   "Строки картинки можно переключать прямо в игре (F10), чтобы сравнить; анизотропия всех поверхностей "
-                   "меняется только после перезапуска.")
+METRO_PLUS_NOTE = ("Metro+ Not yet tested in the game: this Metro with new lines of the picture and the usual range of details. "
+                   "Picture lines can be switched directly in the game (F10), compare; anisotropy "
+                   "Changes only after restarting.")
 # What a profile is for a safe start: Metro+'s options file turns its experimental rows on by itself.
 SAFE_PROFILE = {"metro-plus": "metro"}
 
@@ -343,7 +312,7 @@ def declared_of(data: object) -> list[str]:
 
 
 def _feature_text(names) -> str:
-    return " или ".join(f"«{name}»" for name in names)
+    return " or ".join(f"«{name}»" for name in names)
 
 
 def generator(settings: dict) -> str:
@@ -393,27 +362,27 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
         if script is not None and row["key"] not in script and (row["kind"] in ("line", "lines") or row["lines"]):
             # A line of the title's options file is written by the package's script: a variable can be handed to an
             # older script for one start, a line cannot.
-            reason = ("Скрипт запуска этой сборки рантайма (bin\\launch.ps1) не дописывает строки в файл настроек "
-                      "игры: переключатель появится с обновлением рантайма.")
+            reason = ("Script for launching this runtime build (bin\\launch.ps1) does not add lines to the settings file "
+                      "Games: the switch will appear with the update of the runtime.")
         elif row["needs"] and not declared.intersection(row["needs"]):
             reason = NO_FEATURE.get(row["key"]) or (
-                f"Активный рантайм не объявляет {_feature_text(row['needs'])} в {FEATURES_FILE}: "
-                f"функции «{FEATURES.get(row['needs'][0], row['needs'][0])}» в нём нет.")
+                f"Active Runtime does not announce {_feature_text(row['needs'])} in {FEATURES_FILE}: "
+                f"function «{FEATURES.get(row['needs'][0], row['needs'][0])}» it’s not.")
         elif not has_file(root, row):
-            reason = ("Нет файла " + " или ".join("bin\\" + rel for rel in row["files"])
-                      + ": установите или импортируйте компонент на странице «Компоненты».")
+            reason = ("No file " + " or ".join("bin\\" + rel for rel in row["files"])
+                      + ": Install or import a component on the page «Components».")
         values = {}
         for value in row["values"]:
             need = row["value_needs"].get(value)
-            values[value] = (f"Рантайм не объявляет «{need}» ({FEATURES.get(need, need)})."
+            values[value] = (f"Runtime does not announce «{need}» ({FEATURES.get(need, need)})."
                              if need and need not in declared else None)
         out[row["key"]] = {"available": reason is None, "reason": reason, "values": values}
         if reason is None and row["wants"] and root and not any(
                 os.path.isfile(os.path.join(root, "bin", rel)) for rel in row["wants"]):
             out[row["key"]]["note"] = (
-                "В папке рантайма нет " + " и ".join("bin\\" + rel for rel in row["wants"]) + ": рантайм ещё поищет "
-                "библиотеку в папке моделей NGX драйвера. Если не найдёт — функция не включится, а игра запустится "
-                "без неё. Импорт библиотеки — на странице «Компоненты».")
+                "There’s no runtime file " + " and ".join("bin\\" + rel for rel in row["wants"]) + ": runtime still looking "
+                "model-folder NGX If it doesn’t find it, it won’t turn on and the game will start "
+                "Import of the library is on the page «Components».")
 
     def refuse(key: str, value: str, text: str) -> None:
         if out[key]["values"].get(value) is None:
@@ -429,70 +398,70 @@ def availability(declared, settings: dict | None = None, context: dict | None = 
         folder = "dlss-nr-compat" if compat else "dlss"
         reason = None
         if not compat and cls != "rtx50":
-            reason = ("Для City нужна GeForce RTX 30, 40 или 50 с определённой архитектурой."
-                      if "city-nr-compat" in declared else "Для DLSS 5 в этой версии City нужна GeForce RTX 50.")
+            reason = ("For City needed GeForce RTX 30, 40 or 50 architecturally."
+                      if "city-nr-compat" in declared else "For DLSS 5 this version City needed GeForce RTX 50.")
         elif context.get("city_nr_problem"):
             reason = context["city_nr_problem"]
         elif settings.get("upscaler", "dlss") != "dlss":
-            reason = "Сначала выберите DLSS в разделе «Апскейлинг и кадры»."
+            reason = "Select DLSS in «Upscaling and frames»."
         elif root and not os.path.isfile(os.path.join(root, "bin", folder, "nvngx_dlssnr.dll")):
-            reason = ("Для RTX 30/40 нужна сборка openNR. В «Компонентах» нажмите «Установить и включить»."
-                      if compat else "Нет подписанной модели NVIDIA для RTX 50. Нажмите «Установить и включить» в «Компонентах».")
+            reason = ("For RTX 30/40 need assembly openNR. In «Components» press «Install and enable»."
+                      if compat else "No signed model NVIDIA for RTX 50. Press «Install and enable» in «Components».")
         if reason:
             out["neural"].update(available=False, reason=reason)
 
     if "city-warp-direct" in declared:
         if context.get("city_warp_ready") is False:
-            refuse_row("frame_warp", "Установите проверенную библиотеку Frame Warp в компонентах.")
+            refuse_row("frame_warp", "Install a verified library Frame Warp in Components.")
         elif settings.get("upscaler", "dlss") != "dlss":
-            refuse_row("frame_warp", "Для Frame Warp в City выберите масштабирование DLSS.")
+            refuse_row("frame_warp", "Select DLSS to use Frame Warp in City.")
     if "city-streamline" in declared and root:
         ampere = cls == "rtx30" and "city-ampere-fg" in declared and "mfg-unlocker" in declared
         if not ampere and cls not in ("rtx40", "rtx50"):
-            refuse("fg_gen", "dlss", "Для генерации DLSS выберите совместимую GeForce RTX 30, 40 или 50.")
+            refuse("fg_gen", "dlss", "For generation DLSS select a compatible GeForce RTX 30, 40 or 50.")
         elif context.get("city_sl_ready") is False:
-            refuse("fg_gen", "dlss", "Установите Streamline на странице «Компоненты».")
+            refuse("fg_gen", "dlss", "Install Streamline page «Components».")
         if not ampere:
-            refuse_row("mfg_unlocker", "В City этот режим совместимости предназначен для RTX 30.")
+            refuse_row("mfg_unlocker", "In City This compatibility mode is designed to RTX 30.")
         elif context.get("city_mfg_ready") is False:
-            refuse_row("mfg_unlocker", "Установите проверенный комплект для RTX 30 в компонентах.")
+            refuse_row("mfg_unlocker", "Install a verified kit for RTX 30 in Components.")
 
     # The card (when it is known): Reflex is NVIDIA's, Frame Warp and DLSS frame generation need an RTX card.
     if vendor and vendor != "nvidia":
         for value in ("on", "boost"):
-            refuse("reflex", value, "NVIDIA Reflex работает только на видеокартах NVIDIA.")
-        refuse_row("shadow_blocks_fix", "Обход нужен только видеокартам NVIDIA.")
+            refuse("reflex", value, "NVIDIA Reflex It only works on graphics cards NVIDIA.")
+        refuse_row("shadow_blocks_fix", "Only video cards need bypassing NVIDIA.")
     if rtx is False:
-        refuse("fg_gen", "dlss", "DLSS Frame Generation работает только на GeForce RTX.")
-        refuse_row("mfg_unlocker", "MFG-Unlocker нужен только картам GeForce RTX 20/30.")
-        refuse_row("frame_warp", "Reflex 2 Frame Warp работает только на GeForce RTX.")
-        refuse_row("neural", "DLSS 5 Neural Rendering работает только на GeForce RTX.")
+        refuse("fg_gen", "dlss", "DLSS Frame Generation works only GeForce RTX.")
+        refuse_row("mfg_unlocker", "MFG-Unlocker All you need is maps GeForce RTX 20/30.")
+        refuse_row("frame_warp", "Reflex 2 Frame Warp works only GeForce RTX.")
+        refuse_row("neural", "DLSS 5 Neural Rendering works only GeForce RTX.")
     if cls in ("rtx20", "rtx30") and value_of(settings, "mfg_unlocker") != "1":
-        refuse("fg_gen", "dlss", "На RTX 20/30 DLSS Frame Generation работает только через MFG-Unlocker: "
-                                 "сначала включите его отдельным переключателем.")
+        refuse("fg_gen", "dlss", "Nana RTX 20/30 DLSS Frame Generation It works only through MFG-Unlocker: "
+                                 "First, turn it on with a separate switch.")
     if cls in ("rtx40", "rtx50"):
-        refuse_row("mfg_unlocker", "На RTX 40/50 DLSS Frame Generation работает без MFG-Unlocker.")
+        refuse_row("mfg_unlocker", "Nana RTX 40/50 DLSS Frame Generation work-in MFG-Unlocker.")
     if cls == "rtx40":
         # Without an MFG-Unlocker, which the line above refuses here, the runtime takes no more than NGX reports for
         # these cards, one generated frame (larp-gpu mfg.rs, effective_max_generated): more would silently be 2x.
         # With one (COGNAC_MFG_UNLOCKER=1 or the external library) that file allows up to 6x on RTX 40 as well.
         if settings.get("fg_gen", "auto") == "dlss":
             for value in HIGH_MULTIPLIERS:
-                refuse("fg", value, "DLSS Frame Generation на RTX 40 создаёт один кадр (2×): для большего множителя "
-                                    "выберите генератор MVFG.")
+                refuse("fg", value, "DLSS Frame Generation on RTX 40 one-shot (2×): multiplier "
+                                    "Choose a generator MVFG.")
         if settings.get("fg", "off") in HIGH_MULTIPLIERS:
-            refuse("fg_gen", "dlss", "DLSS Frame Generation на RTX 40 создаёт один кадр (2×): сначала выберите "
-                                     "множитель 2×, а для большего подходит MVFG.")
+            refuse("fg_gen", "dlss", "DLSS Frame Generation on RTX 40 one-shot (2×): Choose first "
+                                     "multiplier 2×, It’s better than that MVFG.")
     # FSR makes one picture between two frames.
     chosen = settings.get("fg_gen", "auto")
     if chosen == "fsr":
         for value in HIGH_MULTIPLIERS:
-            refuse("fg", value, "FSR создаёт один кадр (2×): для большего множителя выберите MVFG или DLSS.")
+            refuse("fg", value, "FSR one-shot (2×): For a larger multiplier, select MVFG or DLSS.")
     elif chosen == "auto" and "fg-mvfg" not in declared:
         for value in HIGH_MULTIPLIERS:
-            refuse("fg", value, "Множители выше 2× делает MVFG или DLSS, а рантайм не объявляет «fg-mvfg».")
+            refuse("fg", value, "Multipliers higher 2× maker MVFG or DLSS, It doesn’t announce runtime «fg-mvfg».")
     if settings.get("fg", "off") in HIGH_MULTIPLIERS:
-        refuse("fg_gen", "fsr", "FSR создаёт один кадр (2×): сначала выберите множитель 2×.")
+        refuse("fg_gen", "fsr", "FSR one-shot (2×): first select a multiplier 2×.")
     # Frame Warp against the frame generation chosen now, and the other way round.
     if value_of(settings, "frame_warp") != "1":
         blocked = warp_conflict(dict(settings, frame_warp="1"), declared)
@@ -525,16 +494,16 @@ def warp_conflict(settings: dict, declared) -> str | None:
     if used == "dlss":
         if "frame-warp-with-dlss-fg" in declared:
             return None
-        return ("Frame Warp вместе с DLSS Frame Generation работает только в рантайме, который объявляет "
-                "«frame-warp-with-dlss-fg». Выключите генерацию кадров или Frame Warp.")
+        return ("Frame Warp together DLSS Frame Generation It only works in a runtime that announces "
+                "«frame-warp-with-dlss-fg». Turn off the frame generation or Frame Warp.")
     if used in ("fsr", "xess"):
-        return (f"Frame Warp нельзя совмещать с генерацией кадров {'FSR' if used == 'fsr' else 'XeSS'}: "
-                "вставленные ею кадры не проходят через сдвиг, картинка будет дёргаться. Выключите генерацию кадров "
-                "или Frame Warp.")
+        return (f"Frame Warp cannot be combined with the frame generation {'FSR' if used == 'fsr' else 'XeSS'}: "
+                "The frames that it inserts don’t go through the shift, the image will twitch. Turn off the frame generation "
+                "or Frame Warp.")
     if f"frame-warp-with-{used}-fg" in declared:
         return None
-    return (f"Frame Warp вместе с генератором {used.upper()} рантайм не объявляет: выключите генерацию кадров "
-            "или Frame Warp.")
+    return (f"Frame Warp generator-wise {used.upper()} Runtime does not announce: turn off the frame generation "
+            "or Frame Warp.")
 
 
 def problems(settings: dict, declared, context: dict | None = None) -> list[str]:
@@ -616,19 +585,19 @@ def emitted(settings: dict, declared, safe: bool = False, root: str | None = Non
         if value != row["default"]:
             need = row["value_needs"].get(value)
             if row["needs"] and not declared.intersection(row["needs"]):
-                notes.append(f"{key}={value} не передан: рантайм не объявляет {_feature_text(row['needs'])}.")
+                notes.append(f"{key}={value} Not transferred: Runtime does not announce {_feature_text(row['needs'])}.")
                 value = row["default"]
             elif need and need not in declared:
-                notes.append(f"{key}={value} не передан: рантайм не объявляет «{need}».")
+                notes.append(f"{key}={value} Not transferred: Runtime does not announce «{need}».")
                 value = row["default"]
             elif key == "neural" and "city-nr-ngx" in declared and (
                     settings.get("upscaler", "dlss") != "dlss" or (root and "city-nr-compat" not in declared
                     and not os.path.isfile(os.path.join(root, "bin", "dlss", "nvngx_dlssnr.dll")))):
-                notes.append("DLSS 5 в City требует DLSS Super Resolution и подходящую модель.")
+                notes.append("DLSS 5 in City requires DLSS Super Resolution and a compatible model.")
                 value = row["default"]
             elif not has_file(root, row):
-                notes.append(f"{key}={value} не передан: нет файла "
-                             + " или ".join("bin\\" + rel for rel in row["files"]) + ".")
+                notes.append(f"{key}={value} not transmitted: no file "
+                             + " or ".join("bin\\" + rel for rel in row["files"]) + ".")
                 value = row["default"]
         values[key] = value
     # The generator of this start; FSR makes 2x only; MVFG and DLSS must be declared.
@@ -636,15 +605,15 @@ def emitted(settings: dict, declared, safe: bool = False, root: str | None = Non
     if used == "auto":
         used = "mvfg" if values["fg"] in HIGH_MULTIPLIERS else "fsr"
         if used == "mvfg" and "fg-mvfg" not in declared:
-            notes.append(f"fg={values['fg']} не передан: множители выше 2× делает MVFG, а рантайм не объявляет «fg-mvfg».")
+            notes.append(f"fg={values['fg']} not transmitted: multipliers above 2× maker MVFG, It doesn’t announce runtime «fg-mvfg».")
             values["fg"] = "off"
     values["fg_gen"] = used
     if values["fg"] in HIGH_MULTIPLIERS and used == "fsr":
-        notes.append(f"fg={values['fg']} не передан: FSR создаёт один кадр (2×).")
+        notes.append(f"fg={values['fg']} passed on: FSR one-shot (2×).")
         values["fg"] = "off"
     if values["frame_warp"] == "1" and values["fg"] != "off":
         if used in ("fsr", "xess") or f"frame-warp-with-{used}-fg" not in declared:
-            notes.append("Frame Warp не передан: " + (warp_conflict(dict(values, fg_gen=used), declared) or ""))
+            notes.append("Frame Warp passed on: " + (warp_conflict(dict(values, fg_gen=used), declared) or ""))
             values["frame_warp"] = "0"
     skip = set(EXPERIMENTAL) if safe else set()
     env, lines = [], []
@@ -673,8 +642,8 @@ def emitted(settings: dict, declared, safe: bool = False, root: str | None = Non
             lines.extend((row["section"], text) for text in row["lines"])
             for name, soft_value in row["soft"]:
                 if name in own:
-                    notes.append(f"{name}={own[name]} задан вами (user.env) и оставлен как есть"
-                                 + (": асинхронный compute игры не включается при 6 и более потоках."
+                    notes.append(f"{name}={own[name]} given (user.env) left as is"
+                                 + (": asynchronous compute play-out 6 more-flow."
                                     if name == "COGNAC_SUBRENDER_WORKERS" else "."))
                 else:
                     env.append((name, soft_value))
@@ -878,14 +847,14 @@ def sharp_offer(settings: dict, sharp_values) -> dict | None:
     if value is None or value not in sharp_values:
         return None
     measured = (sharp, value) in SHARP_MEASURED
-    how = "по замеру контраста мелких деталей" if measured else "по той же пропорции, без отдельного замера"
+    how = "by measuring the contrast of small details" if measured else "in the same proportion, without separate measurement"
     if rcas:
-        text = (f"Выбран фильтр RCAS, а резкость {sharp} подобрана для NIS: с RCAS картинка станет мягче. "
-                f"Той же силе у RCAS соответствует примерно {value} ({how}).")
+        text = (f"RCAS at {sharp} produces a softer image than NIS at the same setting. "
+                f"For similar results, use roughly {value} with RCAS ({how}).")
     else:
-        text = (f"Выбран фильтр NIS, а резкость {sharp} подобрана для RCAS: с NIS она заметно сильнее. "
-                f"Той же силе у NIS соответствует примерно {value} ({how}).")
-    return {"value": value, "text": text, "measured": measured, "label": f"Поставить {value}"}
+        text = (f"NIS at {sharp} produces stronger sharpening than RCAS at the same setting. "
+                f"For similar results, use roughly {value} with NIS ({how}).")
+    return {"value": value, "text": text, "measured": measured, "label": f"Put it down {value}"}
 
 
 def experimental_on(predicted: dict) -> list[str]:
@@ -934,7 +903,7 @@ def set_words(settings: dict, declared, script_text: str | None = None, safe: bo
                  if row["env"] in SAFE_VALUES and row["key"] not in itself]
         if not script_safe(script_text):
             words.insert(0, f"{SAFE_ENV}=1")
-        notes = notes + ["Безопасный запуск: экспериментальные функции выключены на этот запуск, настройки не изменены."]
+        notes = notes + ["Safe start: Experimental features turned off for this start, settings unchanged."]
     for env, value in pairs:
         row = by_env.get(env)
         if row is None or row["key"] in handled:
@@ -947,13 +916,13 @@ def set_words(settings: dict, declared, script_text: str | None = None, safe: bo
             continue        # every script sets COGNAC_TEXTURE_DETAIL=0 itself
         words.append(f"{env}={value}")
     if lines and not handled:
-        notes = notes + ["Скрипт запуска этой сборки не дописывает строки в файл настроек игры: "
-                         + ", ".join(text for _section, text in lines) + " не применены."]
+        notes = notes + ["The script for starting this build does not add lines to the game settings file: "
+                         + ", ".join(text for _section, text in lines) + " not applied."]
     if (not safe and settings.get("profile") == "metro" and not on(settings, "detail")
             and forces_city_detail(script_text)):
         words.append("COGNAC_CITY_DETAIL=")
-        notes = notes + ["Скрипт запуска этой сборки включает фильтр City Detail для профиля Metro: лаунчер "
-                         "снимает его на этот запуск, потому что «Фильтр City Detail» выключен."]
+        notes = notes + ["The launch script of this build includes a filter City Detail profile Metro: launcher "
+                         "He’s shooting it for this launch, because «Filter City Detail» switched off."]
     return words, notes
 
 
@@ -984,13 +953,13 @@ def table() -> list[dict]:
     rows = []
     for row in OPTIONAL:
         if row["kind"] == "line":
-            to = f"строка {row['option']} = <значение>"
+            to = f"line {row['option']} = <significance>"
         elif row["kind"] == "lines":
-            to = "строки " + "; ".join(row["lines"])
+            to = "lineage " + "; ".join(row["lines"])
         else:
             to = " + ".join([row["env"]] + [f"{n}={v}" for n, v in row["soft"]]
-                            + [f"строка {text}" for text in row["lines"]])
-        rows.append({"feature": " | ".join(row["needs"]) or "(есть в каждом рантайме Cognac)", "key": row["key"],
+                            + [f"line {text}" for text in row["lines"]])
+        rows.append({"feature": " | ".join(row["needs"]) or "(is in every runtime Cognac)", "key": row["key"],
                      "kind": row["kind"], "to": to, "values": list(row["values"]) if not row["number"] else
                      [f"{row['number'][0]:.1f}…{row['number'][1]:.1f}"], "default": row["default"]})
     return rows

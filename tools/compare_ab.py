@@ -10,7 +10,7 @@ settings of its cognac-settings.json. Drive the same route each time (same save,
 leave the game; the next start waits for Enter. The second form only reads finished sessions (folders of logs\\runs).
 
 What is compared is the scene "world" of tools/analyze_frames.py (method tz-1): every frame from five seconds after the
-first in-world frame to the last one, also the map and the pause menu; "FPS без карты и паузы" counts the frames of
+first in-world frame to the last one, also the map and the pause menu; "FPS mapless" counts the frames of
 that scene with at least 3000 draws alone. The sessions must have run with the same picture settings: the switches each
 run.txt recorded are compared, and a difference in resolution, render scale, upscaler, preset, sharpness, anisotropy or
 frame generation is refused unless --allow-different says otherwise; any other difference is listed. A difference
@@ -67,12 +67,12 @@ SHARPENER_ROW, SHARPENER = "upscaler_sharpener", "SHARPENER"
 # and 0.5: NIS 0.4 by 1.00, 1.13 and 1.57, RCAS 1 by 1.59 at each; RCAS 0.4 by 1.11 only.
 ALIKE = {("nis", "0.4"), ("rcas", "1")}
 # (key of scene_metrics, title, digits, True when more is better)
-FIGURES = (("fps", "FPS", 2, True), ("dense", "FPS без карты и паузы (кадры от 3000 отрисовок)", 2, True), ("low1", "1 % low, FPS", 2, True), ("low01", "0,1 % low, FPS", 2, True),
-           ("p50", "p50, мс", 2, False), ("p95", "p95, мс", 2, False), ("p99", "p99, мс", 2, False),
-           ("hitch100", "кадров > 100 мс в минуту", 2, False), ("hitch250", "кадров > 250 мс в минуту", 2, False),
-           ("below20", "время ниже 20 FPS, %", 1, False))
-LEVELS = (("Первый рубеж: 20 FPS", 20.0, 50.0, 17.0), ("Основная цель: 25 FPS", 25.0, 40.0, 20.0),
-          ("Дальнейшая цель: 30 FPS", 30.0, 1000 / 30, 25.0))
+FIGURES = (("fps", "FPS", 2, True), ("dense", "FPS without map and pause (frames from 3000 rendering)", 2, True), ("low1", "1 % low, FPS", 2, True), ("low01", "0,1 % low, FPS", 2, True),
+           ("p50", "p50, ms", 2, False), ("p95", "p95, ms", 2, False), ("p99", "p99, ms", 2, False),
+           ("hitch100", "Frames > 100 ms per minute", 2, False), ("hitch250", "Frames > 250 ms per minute", 2, False),
+           ("below20", "lower 20 FPS, %", 1, False))
+LEVELS = (("The first frontier: 20 FPS", 20.0, 50.0, 17.0), ("Main objective: 25 FPS", 25.0, 40.0, 20.0),
+          ("Further objective: 30 FPS", 30.0, 1000 / 30, 25.0))
 
 
 class Refused(Exception):
@@ -198,16 +198,16 @@ def between_runtimes(sessions: list[dict]) -> list[str]:
     """What differs between the Cognac runtime and Cognac Next by itself, as lines; none when one made every session."""
     if not _two_runtimes(sessions):
         return []
-    lines = ["рантаймы разные: Cognac и Cognac Next"]
+    lines = ["different: Cognac and Cognac Next"]
     used = {following: sorted({_sharpened(s) for s in sessions if (SHARPENER in s["switches"]) == following}) for following in (False, True)}
     kinds = {name for pairs in used.values() for name, strength in pairs if strength != "0"}
     if len(kinds) > 1:
-        told = [f"{title} — " + " и ".join(f"{name.upper()} {strength}".strip() for name, strength in used[following])
+        told = [f"{title} — " + " and ".join(f"{name.upper()} {strength}".strip() for name, strength in used[following])
                 for title, following in (("Cognac", False), ("Cognac Next", True))]
         alike = {pair for pairs in used.values() for pair in pairs} == ALIKE
-        lines.append(f"фильтры резкости разные: {', '.join(told)}; " + (
-            "по замеру это примерно одна сила, но в тёмных сценах RCAS резче" if alike else
-            "шкалы у них разные, NIS 0.4 примерно равно RCAS 1: на одной из сторон картинка мягче"))
+        lines.append(f"sharpness filters are different: {', '.join(told)}; " + (
+            "Similar sharpening strength, but in dark scenes RCAS sharpen" if alike else
+            "They have different scales, NIS 0.4 roughly RCAS 1: on one side the picture is softer"))
     return lines
 
 
@@ -257,7 +257,7 @@ def differences(sessions: list[dict]) -> tuple[list[str], list[str]]:
         own = [s for s in sessions if name in s["switches"]] if two and name == SHARPENER else sessions
         values = [s["switches"].get(name) for s in own]
         if len(set(values)) > 1:
-            line = f"{name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'не задано'}"
+            line = f"{name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'not set'}"
                                            for s, v in zip(own, values))
             (picture if name in PICTURE and not (name == "SHARPENING" and alike) else other).append(line)
     kept = [s for s in sessions if s.get("options") is not None]
@@ -265,11 +265,11 @@ def differences(sessions: list[dict]) -> tuple[list[str], list[str]]:
         own = [s for s in kept if SHARPENER not in s["switches"]] if two and name == SHARPENER_ROW else kept
         values = [s["options"].get(name) for s in own]
         if len({_said(name, value) for value in values}) > 1:
-            line = f"{OPTIONS}, {name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'не задано'}"
+            line = f"{OPTIONS}, {name}: " + ", ".join(f"{s['run'].name} = {v if v is not None else 'not set'}"
                                                       for s, v in zip(own, values))
             (other if name in NOT_PICTURE else picture).append(line)
     if kept and len(kept) < len(sessions):
-        other.append(f"{OPTIONS} записан не во всех заездах: его строки сравнить нельзя "
+        other.append(f"{OPTIONS} not recorded in every run: the lines cannot be compared "
                      f"({', '.join(s['run'].name for s in sessions if s.get('options') is None)})")
     return picture, other
 
@@ -279,11 +279,11 @@ def verdict(a: list[float], b: list[float], more_is_better: bool) -> tuple[float
     sides do not overlap; with a single session a side nothing can be said about the spread."""
     delta = statistics.median(b) - statistics.median(a)
     if len(a) < 2 or len(b) < 2:
-        return delta, "разброс неизвестен (нужно по 2–3 заезда)"
+        return delta, "Unknown spread (run each build 2–3 times)"
     if min(b) <= max(a) and min(a) <= max(b):
-        return delta, "в пределах разброса"
+        return delta, "within the spread"
     better = (delta > 0) == more_is_better
-    return delta, "лучше" if better else "хуже"
+    return delta, "better" if better else "worse"
 
 
 def number(value: float, digits: int) -> str:
@@ -302,22 +302,22 @@ def report(a: list[dict], b: list[dict], allow_different: bool = False) -> str:
     picture, other = differences(a + b)
     if picture and not allow_different:
         raise Refused("the sessions ran with different picture settings:\n  " + "\n  ".join(picture))
-    lines = ["# Сравнение A и B", "",
-             "Метод tz-1 (tools/analyze_frames.py), сцена «world»: все кадры мира после первых пяти секунд. "
-             "В ячейке медиана по заездам и в скобках разброс.", "",
-             "| Показатель | A | B | Разница B − A | Вывод |", "|---|---:|---:|---:|---|"]
+    lines = ["# Comparison A and B", "",
+             "Method tz-1 (tools/analyze_frames.py), scene «world»: The entire world after the first five seconds. "
+             "In the median cell by races and in brackets scatter.", "",
+             "| Indicator | A | B | Difference B − A | Output |", "|---|---:|---:|---:|---|"]
     for key, title, digits, more in FIGURES:
         left, right = [s[key] for s in a], [s[key] for s in b]
         delta, words = verdict(left, right, more)
         sign = "+" if delta > 0 else ""
         lines.append(f"| {title} | {spread(left, digits)} | {spread(right, digits)} | {sign}{number(delta, digits)} | {words} |")
-    lines += ["", "## Пороги (каждый заезд отдельно)", "", "| Порог | A | B |", "|---|---|---|"]
+    lines += ["", "## Thresholds (each race separately))", "", "| Threshold | A | B |", "|---|---|---|"]
     for title, fps, p95, low in LEVELS:
         def passed(sessions):
             good = sum(1 for s in sessions if s["fps"] >= fps and s["p95"] <= p95 and s["low1"] >= low)
-            return f"{good} из {len(sessions)}"
-        lines.append(f"| {title} (p95 ≤ {number(p95, 2)} мс, 1 % low ≥ {number(low, 0)}) | {passed(a)} | {passed(b)} |")
-    lines += ["", "## Заезды", "", "| Сторона | Сеанс | EXE (SHA-256) | Секунд | Кадров | FPS | Самый длинный кадр, мс | Код выхода |",
+            return f"{good} of {len(sessions)}"
+        lines.append(f"| {title} (p95 ≤ {number(p95, 2)} ms, 1 % low ≥ {number(low, 0)}) | {passed(a)} | {passed(b)} |")
+    lines += ["", "## Runs", "", "| Party | Session | EXE (SHA-256) | One second | Personnel | FPS | Longest shot, ms | Exit code |",
               "|---|---|---|---:|---:|---:|---:|---|"]
     for side, sessions in (("A", a), ("B", b)):
         for s in sessions:
@@ -326,16 +326,16 @@ def report(a: list[dict], b: list[dict], allow_different: bool = False) -> str:
                          f" {number(s['fps'], 2)} | {number(s['max'], 0)} | {who.get('exit', '—')} |")
     short = [s["run"].name for s in a + b if s["seconds"] < 150]
     if short:
-        lines += ["", f"Короче 2,5 минут: {', '.join(short)}. Низкие проценты по таким заездам ненадёжны."]
+        lines += ["", f"Short 2,5 minute: {', '.join(short)}. Low interest rates on such races are unreliable."]
     if len(a) < 3 or len(b) < 3:
-        lines += ["", "Для подтверждения нужно не меньше трёх сопоставимых заездов на сторону."]
+        lines += ["", "You need at least three comparable side races to confirm."]
     if picture:
-        lines += ["", "**Настройки картинки различались:**", ""] + [f"- {line}" for line in picture]
+        lines += ["", "**The settings of the picture were different:**", ""] + [f"- {line}" for line in picture]
     if other:
-        lines += ["", "Другие различия в переключателях:", ""] + [f"- {line}" for line in other]
+        lines += ["", "Other differences in switches:", ""] + [f"- {line}" for line in other]
     notes = between_runtimes(a + b)
     if notes:
-        lines += ["", "Что у рантаймов разное само по себе:", ""] + [f"- {line}" for line in notes]
+        lines += ["", "That the Runtimes are different in themselves:", ""] + [f"- {line}" for line in notes]
     return "\n".join(lines) + "\n"
 
 
@@ -351,20 +351,20 @@ def drive(roots: dict, order: str, label: str, ask=input, say=print) -> dict:
     done: dict = {"A": [], "B": []}
     for index, side in enumerate(order, 1):
         root, name = roots[side], f"{label}-{index}{side}"
-        say(f"\nЗаезд {index} из {len(order)}: сторона {side}, {root}\n"
-            "Тот же маршрут, та же погода и время суток, 3–5 минут, потом выход из игры.")
-        ask("Enter — запустить, Ctrl+C — закончить. ")
+        say(f"\nRide {index} of {len(order)}: party {side}, {root}\n"
+            "Same route, same weather and time of day, 3–5 minutes, then exit.")
+        ask("Enter — launch, Ctrl+C — finish. ")
         since = time.time()
         subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                         str(root / "bin" / "launch.ps1"), "-CognacMode", "clear", "-Label", name], cwd=root, check=False)
         run = newest_run(root, name, since)
         try:
             figures = measure(run)
-            say(f"  {run.name}: {number(figures['fps'], 2)} FPS, p99 {number(figures['p99'], 1)} мс, "
-                f"{number(figures['seconds'], 0)} с в мире")
+            say(f"  {run.name}: {number(figures['fps'], 2)} FPS, p99 {number(figures['p99'], 1)} ms, "
+                f"{number(figures['seconds'], 0)} peacefully")
             done[side].append(run)
         except Refused as err:
-            say(f"  заезд не засчитан: {err}")
+            say(f"  run-off: {err}")
     return done
 
 
@@ -401,7 +401,7 @@ def main(argv=None) -> int:
             raise Refused("each side needs at least one finished session")
         text = report([measure(Path(r)) for r in runs["A"]], [measure(Path(r)) for r in runs["B"]], args.allow_different)
     except KeyboardInterrupt:
-        print("\nпрервано", file=sys.stderr)
+        print("\ninterrupted", file=sys.stderr)
         return 130
     except Refused as err:
         print(f"refused: {err}", file=sys.stderr)

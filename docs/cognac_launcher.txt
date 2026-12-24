@@ -1,7 +1,7 @@
 # The Cognac Launcher
 
-The launcher of the Cognac runtime: pages in a window of its own, with a navigation rail on the left (Играть,
-Графика, Подбор настроек, Управление, Моды, Сохранения, Мониторинг, Инструменты, Хранилище, Настройки, О лаунчере). Its interface is English by default, with Russian to
+The launcher of the Cognac runtime: pages in a window of its own, with a navigation rail on the left (Play,
+Graphics, Tuning, Controls, Mods, Saves, Monitor, Tools, Storage, Settings, About). Its interface is English by default, with Russian to
 choose in Settings; this page, the code and its comments are English. It is an unofficial, independent project: not made, endorsed or supported by the game's
 publisher, and it contains none of the game. It runs your own copy of the Xbox Series build through the Leonida
 Continued runtime (`d3d12/`), started by `scripts/play-d3d12.ps1`.
@@ -150,15 +150,15 @@ launcher\cognac\
   server.py              the HTTP server: the page, /api, /media, /fonts, the event stream, the window
   CONTRACT.md            the written contract between the parts (read it before changing one)
   backend\common.py      Context (ctx), ApiError, JSON files, Jobs, EventBus, argument checks, small win32 helpers
-  backend\config.py      graphics options, profiles, the play command line            (Графика)
-  backend\runner.py      starting, stopping and watching a run, stages, run history    (Играть)
-  backend\hardware.py    this PC's facts and the once-a-second sampler                 (Мониторинг)
-  backend\controls.py    mouse, keyboard and gamepad settings, key remapping           (Управление)
-  backend\library.py     mods and saves                                                (Моды, Сохранения)
-  backend\maintenance.py tools, storage, logs, file verification, diagnostics          (Инструменты, Хранилище)
-  backend\compare.py     two labelled starts and their figures side by side            (Сравнить A/B; loaded by maintenance)
+  backend\config.py      graphics options, profiles, the play command line            (Graphics)
+  backend\runner.py      starting, stopping and watching a run, stages, run history    (Play)
+  backend\hardware.py    this PC's facts and the once-a-second sampler                 (Monitor)
+  backend\controls.py    mouse, keyboard and gamepad settings, key remapping           (Controls)
+  backend\library.py     mods and saves                                                (Mods, Saves)
+  backend\maintenance.py tools, storage, logs, file verification, diagnostics          (Tools, Storage)
+  backend\compare.py     two labelled starts and their figures side by side            (Comparison A/B; loaded by maintenance)
   backend\cognac_package.py  where an active Cognac package keeps its things           (a helper of maintenance and library)
-  backend\appearance.py  the launcher's look, the folders, About                       (Настройки, О лаунчере)
+  backend\appearance.py  the launcher's look, the folders, About                       (Settings, About the launcher)
   web\index.html, web\js\{app,api,ui,icons,format}.js, web\css\{tokens,base,components}.css   the shell
   web\js\pages\<id>.js, web\css\pages\<id>.css                                         one per page
   web\img\*                                                                            COGNAC's own art
@@ -208,26 +208,26 @@ explicit, except in the RTX-optimized profile, which passes `-Preset rtx3060-nex
 "LEONIDA_X=v;LEONIDA_Y=v"`. The exact list of options with their ranges is `GET /api/config/schema` and
 `GET /api/controls/schema`.
 
-### Играть (Play)
+### Play
 
 The big button starts `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game <folder>
-[-Data <folder>]` with the switches of the Graphics and Controls pages (`config.play_command`). **Подготовить
-шейдеры** runs the same with `-PrepareOnly` (every shader and pipeline compiled, nothing started). While it runs the
+[-Data <folder>]` with the switches of the Graphics and Controls pages (`config.play_command`). **Prepare
+shaders** runs the same with `-PrepareOnly` (every shader and pipeline compiled, nothing started). While it runs the
 page shows the scripts' stages (`@leonida stage=check|build|shaders|pipelines|start|run`) with the compile's done of
 total and time left, then the run's own account of itself, read once a second from
 `%LOCALAPPDATA%\Leonida\run-status.json`: the frame rate of the **scene** (the game's FPS; logos and menus are
-labelled «заставки и меню (не FPS игры)»), frame times, why long frames were long, the memory and the card. A start
+labelled «Screensaver and menu (not FPS game-play)»), frame times, why long frames were long, the memory and the card. A start
 that ends is told by the scripts' verdict (`stage=end verdict=...`, exit codes 2, 70, 75, 76) and goes into the run
 history. Before a start the page shows the free RAM and commit and what to close; it never closes a program and never
-touches the page file. **ОСТАНОВИТЬ** (after a confirmation) is the gentle stop above. The profile marked
-«рекомендуется» is the Monitor module's choice for this PC's card (`hardware.recommend`: on an RTX 3060 with 12 GB
-the RTX-optimized profile when the play build exists, else the RTX 3060 profile; else Производительность), with its reason; the Graphics page's badge, its reset and a first start use the same one. The verdict lines come from the first launcher's tested
+touches the page file. **STOP** (after a confirmation) is the gentle stop above. The profile marked
+«recommended» is the Monitor module's choice for this PC's card (`hardware.recommend`: on an RTX 3060 with 12 GB
+the RTX-optimized profile when the play build exists, else the RTX 3060 profile; else Performance), with its reason; the Graphics page's badge, its reset and a first start use the same one. The verdict lines come from the first launcher's tested
 `core.verdict_text`; the launcher says them in Russian with decimal commas (`runner.russian_text`) and names
-leonida.exe's crash codes in Russian. **Последний рабочий профиль** gives back the graphics options of the last start
+leonida.exe's crash codes in Russian. **Last working profile** gives back the graphics options of the last start
 that got going, through the Graphics module's own setters: ray tracing is not switched back on that way (it needs the
 Graphics page's confirmation), and the message says what was left out.
 
-### Установка (Installation)
+### Installation
 
 `backend\install.py`. The game folder (the one holding `game_scarlett_master.exe`, the file the start script checks),
 with its version: the names and sizes of the package manifest `game\xbox-*.json` of this checkout (no file is read,
@@ -235,7 +235,7 @@ only `os.stat`; the full SHA-256 check stays on the Tools page) and the `Version
 `MicrosoftGame.Config`. The data folder (`-Data`: `cache-2` is the shader and pipeline cache, `LEONIDA_CACHE_DIR`;
 `data` the saves), the runtime's builds (`d3d12\target\{play,diag}\leonida.exe`, their `built-with.txt`, the DLSS
 and Streamline files), and every folder a start uses with its drive's free room and kind (NVMe, SSD, HDD from the
-Hardware page's probe). NVIDIA's `DXCache` is shown and never touched. **Найти на дисках** lists each fixed drive's
+Hardware page's probe). NVIDIA's `DXCache` is shown and never touched. **Find it on the discs** lists each fixed drive's
 root one level deep (folders whose name says gta, leonida, victory, vice or scarlett, and their `Game` folder),
 `<drive>:\XboxGames\*\Content`, `VICTORY_GAME_DIR`/`LEONIDA_GAME_DIR`; for data folders the one in use, the older ones
 that exist (`<drive>:\LeonidaData`, the old default `%LOCALAPPDATA%\Leonida\d3d12`) and the places of a `CognacData`
@@ -256,31 +256,31 @@ A start is refused with the exact reason (`install.launch_problems`) when the ga
 missing, the data folder cannot be made or written, or the caches' drive has under 1 GB free (the script's own stop;
 under 6 GB is a warning). When `..\Launcher\Play-VIctory.cmd` sits beside the game folder, the page compares it word
 by word with the RTX-optimized profile's command and names each switch that differs (on the owner's PC: none but
-`-Data` while COGNAC keeps its own data folder). **Перенести…** moves the data folder (on one drive a rename; on
-another a copy, checked by count and size, and the old folder renamed `.old-<time>`, never deleted); **Убрать старый
-кэш** moves `<data>\cache` (the renderer's cache of before, which the runtime no longer reads) into
+`-Data` while COGNAC keeps its own data folder). **Move over…** moves the data folder (on one drive a rename; on
+another a copy, checked by count and size, and the old folder renamed `.old-<time>`, never deleted); **Remove the old one
+cache** moves `<data>\cache` (the renderer's cache of before, which the runtime no longer reads) into
 `cache-quarantine`. Both need a confirmation and are refused while the game or a shader preparation runs.
 
-### Оборудование (Hardware)
+### Hardware
 
 `backend\gpu_probe.py` runs in a process of its own (at the start, with each reading of the facts, and on
-**Проверить снова**; never in a test's preview) and asks the system itself: DXGI for the adapters, Direct3D 12
+**Check again**; never in a test's preview) and asks the system itself: DXGI for the adapters, Direct3D 12
 `CheckFeatureSupport` for the feature level, shader model, mesh shaders, ray tracing tier and wave size, NVML for the
 architecture, memory bus and clock (bandwidth = bus x clock x 2 / 8) and PCIe link, `IOCTL_STORAGE_QUERY_PROPERTY`
 for each drive's bus and seek penalty, `EnumDisplaySettings` for the screens, `GetSystemPowerStatus` for a battery
 and `IsProcessorFeaturePresent` for AVX2. The page shows the runtime's requirements (x64, AVX2, shader model 6.6,
-mesh shaders: `d3d12\README.md`) as met or not. **Подобрать и применить** (Auto Detect & Optimize,
+mesh shaders: `d3d12\README.md`) as met or not. **Select and apply** (Auto Detect & Optimize,
 `hardware.explain_for`) picks a profile from what was read, never from the card's name alone, and lists every
-factor and its effect: no NVIDIA RTX card means no DLSS; under 6 GB of video memory Производительность, under 10 GB
-or under 30 GB of RAM Лёгкая графика; Ampere, Ada or Blackwell with DLSS and 11 GB or more the RTX-optimized profile
-(the RTX 3060 profile without a play build); else Баланс. A laptop card is offered a 30 frames cap; a hard disk, a
+factor and its effect: no NVIDIA RTX card means no DLSS; under 6 GB of video memory Performance, under 10 GB
+or under 30 GB of RAM Easy graphics; Ampere, Ada or Blackwell with DLSS and 11 GB or more the RTX-optimized profile
+(the RTX 3060 profile without a play build); else Balanced. A laptop card is offered a 30 frames cap; a hard disk, a
 drive with under 6 GB free and a cap that does not divide the screen's refresh rate are warned of. Frame generation is
 shown as the card's (Ada, Blackwell) and never offered on the RTX 3060. Only the RTX 3060 12 GB has measured runs;
 for any other card the page says the choice is made without them. The profile is applied only after a confirmation,
 through the Graphics module, and can be changed there at any time. The number of shader build processes it shows is
 the Shader Center's rule: logical processors minus 2, at most 14, and at most (free commit - 3 GB) / 1 GB.
 
-### Графика (Graphics)
+### Graphics
 
 Profiles (whole option sets; `backend\config.py` `PROFILES`). On Series S the start scripts accept only `-Dlss
 quality` (the title renders 1280x720 and nothing else), so the profiles differ in the title's own graphics set, never
@@ -288,20 +288,20 @@ in the DLSS mode:
 
 | Profile | Console, picture | Title set | Cap | Sharpen | Anisotropy |
 | --- | --- | --- | --- | --- | --- |
-| Производительность | Series S, DLSS quality | `-TitleGraphics performance` (the shortest draw distances, the least grass) | 30 | 0.4 | 16 (the set's) |
-| Лёгкая графика | Series S, DLSS quality | `-TitleGraphics lite` | 30 | 0.4 | 16 (the set's) |
-| Баланс | Series S, DLSS quality | `-TitleGraphics balanced` | 30 | 0.4 | 16 (the set's) |
-| Качество | Series S, DLSS quality | `-TitleGraphics quality` | 30 | 0.4 | 16 (the set's) |
-| Ультра | Series S, DLSS quality, plus `LEONIDA_SAMPLER_MIN_ANISO=16`, `LEONIDA_SHADOW_BILINEAR=1`, water reflection 1024x512, mip bias -0.5 | `quality` | 30 | 0.4 | 16 (the set's) |
+| Performance | Series S, DLSS quality | `-TitleGraphics performance` (the shortest draw distances, the least grass) | 30 | 0.4 | 16 (the set's) |
+| Easy graphics | Series S, DLSS quality | `-TitleGraphics lite` | 30 | 0.4 | 16 (the set's) |
+| Balanced | Series S, DLSS quality | `-TitleGraphics balanced` | 30 | 0.4 | 16 (the set's) |
+| Quality | Series S, DLSS quality | `-TitleGraphics quality` | 30 | 0.4 | 16 (the set's) |
+| ultra | Series S, DLSS quality, plus `LEONIDA_SAMPLER_MIN_ANISO=16`, `LEONIDA_SHADOW_BILINEAR=1`, water reflection 1024x512, mip bias -0.5 | `quality` | 30 | 0.4 | 16 (the set's) |
 | RTX 3060 12 GB | what `-Preset rtx3060-12gb` gives (Series S, DLSS quality, the balanced set, sharpening 0.4, cap 30), plus fullscreen and `-PresentScale fit` | `balanced` | 30 (20 or none offered) | 0.4 | 16 (the set's) |
-| RTX-оптимизированный (rtx3060-next) | exactly `Play-VIctory.cmd`: `-Preset rtx3060-next -FpsCap 40 -MoreText "LEONIDA_FPS_CAP_CUTSCENE=25" -Fullscreen -PresentScale fit -Build play`; the preset itself gives Series S, DLSS quality, the balanced set, sharpening 0.4 and the RTX 3060 12 GB candidates (read from the script) | `balanced` | 40 (30, 60, 20 or none offered); 25 in cutscenes | 0.4 | 16 |
-| Свои настройки | whatever you changed | | | | |
+| RTX-optimized (rtx3060-next) | exactly `Play-VIctory.cmd`: `-Preset rtx3060-next -FpsCap 40 -MoreText "LEONIDA_FPS_CAP_CUTSCENE=25" -Fullscreen -PresentScale fit -Build play`; the preset itself gives Series S, DLSS quality, the balanced set, sharpening 0.4 and the RTX 3060 12 GB candidates (read from the script) | `balanced` | 40 (30, 60, 20 or none offered); 25 in cutscenes | 0.4 | 16 |
+| Your settings | whatever you changed | | | | |
 
-The anisotropy of every profile is «Как в наборе»: each named set writes 16 itself, so no `-Anisotropy` is passed.
+The anisotropy of every profile is «Like a kit»: each named set writes 16 itself, so no `-Anisotropy` is passed.
 No measurement compares the performance and lite sets yet; the page does not call either the lightest. The first
-profile, and the one «Сбросить» goes back to, is the launcher's one recommendation (`hardware.recommend_for`: on an
+profile, and the one «Drop it» goes back to, is the launcher's one recommendation (`hardware.recommend_for`: on an
 RTX 3060 with 12 GB the RTX-optimized profile when `d3d12\target\play\leonida.exe` exists, else the RTX 3060
-profile; else Производительность), the same the Play and Monitor pages show.
+profile; else Performance), the same the Play and Monitor pages show.
 
 Every profile has `-Stable`, `-QuietLog`, shader precompile on, ray tracing off and no frame generation. A profile's
 frame rate is never promised: the page shows the last **measured** run of each profile from the run history (a run
@@ -309,36 +309,36 @@ counts after 20 seconds of the scene; the card says how long the scene ran and h
 reference, measured on an RTX 3060 12 GB, Ryzen 7 5700X, 32 GB, 2560x1440 screen (2026-12-01): Series S with DLSS
 quality and the title's performance set, fullscreen, gave 21.4 frames a second on average over the steady part of the
 scene (median frame 43 ms), 7.5 for the slowest 1 % of the whole scene, the card 93 % busy; the frame there is bound
-by one CPU thread. The Производительность card shows that reference only until this PC has a measured run of it. The
+by one CPU thread. The Performance card shows that reference only until this PC has a measured run of it. The
 lighter title sets and a shorter draw distance are offered one click away as things to try; their cost on this PC is
 not measured, and the page and the Monitor page say so in the same words.
 
 | Control | Reaches the runtime as |
 | --- | --- |
-| Профиль консоли | `-SeriesS` (1280x720 rendered, 1920x1080 output; about 27 GB of commit) or `-SeriesX` (2560x1440 output, about 34 GB; warned on under 48 GB of RAM) |
-| Во весь экран, Заполнение экрана | `-Fullscreen` (borderless over the monitor; the runtime scales the picture itself), `-PresentScale fit\|stretch` |
-| Масштабирование, Режим DLSS | `-Dlss quality` (Series S); `balanced`/`performance` with `-SeriesX` only (greyed on Series S, with the reason); `-NoDlss` is the plain stretch (jagged, diagnostic only) |
-| Сглаживание | read-only: DLSS is the only anti-aliasing (the title renders jittered and leaves it to its upscaler) |
-| Динамическое разрешение | Series X only (`-Lowest`); on Series S unavailable: it renders a fixed 1280x720 |
-| Резкость | `-Sharpen 0..1` (0.4 suits DLSS, 0.2 the stretch) |
-| Набор настроек игры | `-TitleGraphics performance\|lite\|balanced\|quality\|original\|keep` (the title's `settings.xml`, the first file kept as `settings.xml.original`). With `original` or `keep` only the keys picked here (not «Как в наборе») are written over the file |
-| Анизотропная фильтрация | «Как в наборе» (no switch: the named sets write 16, `original`/`keep` leave the file's value), or `-Anisotropy 0\|2\|4\|8\|16`, passed only when it differs from what the set writes. 0 writes a zero (the script calls it the title's own filtering) |
-| Дальность прорисовки, трава, затенение в углах, тени частиц, длинные тени, отражения на воде, смещение mip, машины в высокой детализации | `-TitleSet "lodScale=..;grassLod=..;ssroSampleCount=..;shadowParticleShadows=..;shadowLongShadows=..;waterReflectionSSR=..;manualMipBias=..;vehicleHDCount=.."` (cost not measured yet: marked экспериментально) |
-| Размытие в движении | `-MotionBlur` |
-| Освещение (ray tracing off) | `LEONIDA_AMBIENT` 0.5..1.2, `LEONIDA_AMBIENT_FLOOR` 0..0.6, `LEONIDA_AMBIENT_AIR` 1..3, `LEONIDA_REFLECT_MOST` 0.3..1 |
-| Трассировка лучей | `-RayTracing` (a red warning and a confirmation: 3 to 7 FPS measured on an RTX 4060 Ti, up to 4 GB more video memory, minutes of shader builds) |
-| Ограничение кадров | `-FpsCap 0\|10..240` |
-| Ограничение в роликах | `LEONIDA_FPS_CAP_CUTSCENE=20\|24\|25\|30` (the runtime's letterbox detector, `frame.rs`/`letterbox.rs`; not yet in `switches.md`) |
-| Анизотропия сэмплеров, сглаженные тени | `LEONIDA_SAMPLER_MIN_ANISO=4\|8\|16`, `LEONIDA_SHADOW_BILINEAR=1` (`sampler.rs`; not yet in `switches.md`) |
-| Отражения на воде (разрешение) | `-TitleSet "waterReflectionResX=..;waterReflectionResY=.."`: 256x128, 512x256 or 1024x512, written only when it differs from the set's own |
-| Показывать кадр сразу (tearing) | `LEONIDA_TEARING=1` (G-SYNC/FreeSync screens; off by default) |
-| Экспериментальные ускорения | each `LEONIDA_*` switch that `d3d12\docs\switches.md` lists at the time (`LEONIDA_SEND_THREAD`, `LEONIDA_PRELUDE_ASIDE`, `LEONIDA_BAR_POOL`, `LEONIDA_CAST_QUICK`), off by default, «измеряется», with that row's text. `config.py` reads the doc at run time: on the evening of 2026-12-02 it listed `LEONIDA_SEND_THREAD`, `LEONIDA_PRELUDE_ASIDE` and `LEONIDA_CAST_QUICK` (shown), not `LEONIDA_BAR_POOL` (hidden) |
-| Диагностика | `-Log` instead of `-QuietLog`, `-Capture`, `-Measure`, `-NoPrecompile`, `-SkipMemoryCheck`, `-Build play` |
+| Console profile | `-SeriesS` (1280x720 rendered, 1920x1080 output; about 27 GB of commit) or `-SeriesX` (2560x1440 output, about 34 GB; warned on under 48 GB of RAM) |
+| Full screen, Fill the screen | `-Fullscreen` (borderless over the monitor; the runtime scales the picture itself), `-PresentScale fit\|stretch` |
+| Scaling, Regime DLSS | `-Dlss quality` (Series S); `balanced`/`performance` with `-SeriesX` only (greyed on Series S, with the reason); `-NoDlss` is the plain stretch (jagged, diagnostic only) |
+| Smoothing | read-only: DLSS is the only anti-aliasing (the title renders jittered and leaves it to its upscaler) |
+| Dynamic resolution | Series X only (`-Lowest`); on Series S unavailable: it renders a fixed 1280x720 |
+| Sharpness | `-Sharpen 0..1` (0.4 suits DLSS, 0.2 the stretch) |
+| Set of game settings | `-TitleGraphics performance\|lite\|balanced\|quality\|original\|keep` (the title's `settings.xml`, the first file kept as `settings.xml.original`). With `original` or `keep` only the keys picked here (not «Like a kit») are written over the file |
+| Anisotropic filtration | «Like a kit» (no switch: the named sets write 16, `original`/`keep` leave the file's value), or `-Anisotropy 0\|2\|4\|8\|16`, passed only when it differs from what the set writes. 0 writes a zero (the script calls it the title's own filtering) |
+| Drawing range, grass, shading in corners, particle shadows, long shadows, reflections on water, displacement mip, high-detailed | `-TitleSet "lodScale=..;grassLod=..;ssroSampleCount=..;shadowParticleShadows=..;shadowLongShadows=..;waterReflectionSSR=..;manualMipBias=..;vehicleHDCount=.."` (cost not measured yet: marked experimentally) |
+| Blurring in motion | `-MotionBlur` |
+| Lighting (ray tracing off) | `LEONIDA_AMBIENT` 0.5..1.2, `LEONIDA_AMBIENT_FLOOR` 0..0.6, `LEONIDA_AMBIENT_AIR` 1..3, `LEONIDA_REFLECT_MOST` 0.3..1 |
+| Radiation tracing | `-RayTracing` (a red warning and a confirmation: 3 to 7 FPS measured on an RTX 4060 Ti, up to 4 GB more video memory, minutes of shader builds) |
+| Restriction of frames | `-FpsCap 0\|10..240` |
+| Restriction on rollers | `LEONIDA_FPS_CAP_CUTSCENE=20\|24\|25\|30` (the runtime's letterbox detector, `frame.rs`/`letterbox.rs`; not yet in `switches.md`) |
+| Sampler anisotropy, smoothed shadows | `LEONIDA_SAMPLER_MIN_ANISO=4\|8\|16`, `LEONIDA_SHADOW_BILINEAR=1` (`sampler.rs`; not yet in `switches.md`) |
+| Reflections on water (permission)) | `-TitleSet "waterReflectionResX=..;waterReflectionResY=.."`: 256x128, 512x256 or 1024x512, written only when it differs from the set's own |
+| Show the frame right away (tearing) | `LEONIDA_TEARING=1` (G-SYNC/FreeSync screens; off by default) |
+| Experimental accelerations | each `LEONIDA_*` switch that `d3d12\docs\switches.md` lists at the time (`LEONIDA_SEND_THREAD`, `LEONIDA_PRELUDE_ASIDE`, `LEONIDA_BAR_POOL`, `LEONIDA_CAST_QUICK`), off by default, «measured», with that row's text. `config.py` reads the doc at run time: on the evening of 2026-12-02 it listed `LEONIDA_SEND_THREAD`, `LEONIDA_PRELUDE_ASIDE` and `LEONIDA_CAST_QUICK` (shown), not `LEONIDA_BAR_POOL` (hidden) |
+| Diagnostics | `-Log` instead of `-QuietLog`, `-Capture`, `-Measure`, `-NoPrecompile`, `-SkipMemoryCheck`, `-Build play` |
 
 The command can be tried without starting anything (`POST /api/config/dry-run`): the start script with `-DryRun
 -SkipMemoryCheck` prints the memory check, the `@leonida picture ...` line and every `LEONIDA_` setting.
 
-### Управление (Controls)
+### Controls
 
 The runtime's keyboard-and-mouse pad and its gamepads (`d3d12\README.md` "Keyboard and mouse",
 `gameinput.rs`, `gameinput\kbm.rs`, [gameinput.md](gameinput.md)). Gamepads (Xbox, DualSense, DualShock) need no
@@ -346,10 +346,10 @@ settings; the runtime sees which device is in use itself.
 
 | Control | Variable |
 | --- | --- |
-| Чувствительность мыши, инверсия, кривая, мёртвая зона, обзор мышью | `LEONIDA_MOUSE_SENSITIVITY` 0.1..10, `LEONIDA_MOUSE_INVERT_Y`, `LEONIDA_MOUSE_CURVE` 0.2..2.0, `LEONIDA_MOUSE_DEADZONE` 0..0.9, `LEONIDA_MOUSE_LOOK` |
-| Раскладка | `LEONIDA_KBM=classic` (the old single table) or unset (tables for on foot and driving), `LEONIDA_KBM_DRIVE on\|off\|auto` |
-| Подсказки кнопок | `LEONIDA_PROMPTS auto\|keyboard\|xbox\|playstation` |
-| Переназначение клавиш | `LEONIDA_KBM_REMAP="<key>:<as>,..."`: pressing `<key>` counts as the built-in layout's key `<as>`; a key named on the left is no longer itself; `<key>:None` makes it do nothing |
+| Mouse sensitivity, inversion, curve, dead zone, mouse view | `LEONIDA_MOUSE_SENSITIVITY` 0.1..10, `LEONIDA_MOUSE_INVERT_Y`, `LEONIDA_MOUSE_CURVE` 0.2..2.0, `LEONIDA_MOUSE_DEADZONE` 0..0.9, `LEONIDA_MOUSE_LOOK` |
+| Layout | `LEONIDA_KBM=classic` (the old single table) or unset (tables for on foot and driving), `LEONIDA_KBM_DRIVE on\|off\|auto` |
+| Button hints | `LEONIDA_PROMPTS auto\|keyboard\|xbox\|playstation` |
+| Reassignment of keys | `LEONIDA_KBM_REMAP="<key>:<as>,..."`: pressing `<key>` counts as the built-in layout's key `<as>`; a key named on the left is no longer itself; `<key>:None` makes it do nothing |
 
 Remapping is a table of keys, not of actions: W walks on foot and accelerates in a vehicle, and the key that takes
 its place takes both meanings, so the page shows one binding per layout key with both meanings side by side. The
@@ -358,12 +358,12 @@ affected.
 
 The settings are kept in `controls.json` in the launcher's settings folder (`%APPDATA%\Leonida\cognac`). Only the
 values that differ from the runtime's defaults are passed: `controls.more_text(ctx)` gives them as `LEONIDA_X=value`
-words and `config.play_command` merges them into its one `-MoreText`, so the page's «Что получит игра при запуске»
+words and `config.play_command` merges them into its one `-MoreText`, so the page's «What the game will get at launch»
 is the command's own. Routes: `GET /api/controls/schema`, `/state`, `/devices` (the four XInput slots: connected or
 not), `/glyphs`; `POST /api/controls/option`, `/bind`, `/unbind`, `/reset`, `/remap` (each with `dry_run` to see the
 result first).
 
-### Моды, Сохранения (Mods, Saves)
+### Mods, Saves
 
 Mods are the folders of the mods folder with a `mod.json` (`tools/leonida_mods.py`): enable or disable each; two
 enabled mods that swap the same model (or both set the camera) are shown as a conflict. leonida.exe (the D3D12
@@ -375,31 +375,31 @@ the runtime's save containers (`tools/leonida_saves.py`): back up, restore, dupl
 folder, not erased), export and import. Every change to the saves asks for a confirmation and is refused while the
 game runs: one this launcher started, one whose `run-status.json` names a live process, or any `leonida.exe` in the
 process list (a direct run writes no status file; `ctx.game_running`, one NtQuerySystemInformation call), and while
-this launcher prepares the shaders (said as «Идёт подготовка шейдеров»).
+this launcher prepares the shaders (said as «Shader training in progress»).
 
 With a Cognac package as the active runtime both pages are about that package (`backend/cognac_package.py`): the saves
 are those of `<package>\data\7952987A\saves`, with the backups in `<package>\data\save-backups`; Mods lists the `.dll`
-and `.asi` files `Cognac.exe` loads from its `mods` folder and says when the switch «Моды» is off. The launcher installs,
+and `.asi` files `Cognac.exe` loads from its `mods` folder and says when the switch «Mods» is off. The launcher installs,
 changes and checks none of those files, and `mod.json` mods are left to the runtime that reads them.
 
-### Мониторинг (Monitor)
+### Monitor
 
 This PC's facts (processor, cards with their memory and driver, RAM, commit, page files, drives) and a sample every
 second (each processor's load, memory, the card through `nvidia-smi`, and while a run is live the run's own
 `run-status.json`), kept for 15 minutes; the programs holding the most memory. Nothing on the PC is changed.
 
-«Последний сеанс» shows the figures of the newest session a Cognac package saved (`logs\runs\<session>\frames.csv`).
+«Last session» shows the figures of the newest session a Cognac package saved (`logs\runs\<session>\frames.csv`).
 A hitch there is a frame longer than 100 ms **and** longer than two medians of its scene (`hitches` in
 `backend/compare.py`), so the ordinary frames of a heavy scene are not called hitches.
 
-### Журналы (Logs)
+### Logs
 
 The start script's logs in `%LOCALAPPDATA%\Leonida\logs` (`play-*.log`, the newest kept by the script itself),
 newest first, with the verdict of the run when this launcher started it; the end of the chosen log (200, 1000 or
 5000 lines, or only its errors and warnings) with its last error line, and the last error of this session's output.
 Read only: old logs are cleaned on the Storage page.
 
-### Инструменты, Хранилище (Tools, Storage)
+### Tools, Storage
 
 Checking the game folder against the package manifest `game\xbox-*.json` (quick: names and sizes; full: SHA-256),
 the shader and pipeline cache with its certainly broken files moved to `<data>\cache-quarantine`
@@ -409,20 +409,20 @@ launcher's own settings (copied to `cognac\backup-<time>` first). Every long or 
 job with progress and cancel, and is refused while the game runs where the first launcher refuses it; the backend
 also refuses each destructive route without `confirm: true` from the page. A clean-up never goes through a symbolic
 link or an NTFS junction: one is not listed, one met inside a folder is removed as the link itself, and an item is
-removed only when its real path (`os.path.realpath`) lies inside the folder. «Вернуть графику игры к исходной» puts
+removed only when its real path (`os.path.realpath`) lies inside the folder. «Return the game schedule to the original» puts
 the title's file back to its first values at the next start (`config.restore_title_file`: `-TitleGraphics original`
-with the anisotropy and every single key «Как в наборе» and no motion blur, so nothing is written over it).
+with the anisotropy and every single key «Like a kit» and no motion blur, so nothing is written over it).
 
-The report for a bug names the game, data, mods and settings folders (`<папка игры>`, `<папка данных>`, ...) and the
+The report for a bug names the game, data, mods and settings folders (`<game-box>`, `<data-box>`, ...) and the
 home folder as `~`, and leaves out the line of the programs that run on this PC.
 
 With a Cognac package as the active runtime the cards are the package's: its cache is only counted (it is filled by
-play and by `-WarmCache`), the logs are `<package>\logs` with the kept sessions, «Сборки рантайма» shows `Cognac.exe`
-with its version and «Исходники Cognac» (`runtime-src` beside the launcher). «Собрать Cognac.exe» runs
+play and by `-WarmCache`), the logs are `<package>\logs` with the kept sessions, «Rentime assembly» shows `Cognac.exe`
+with its version and «Sources Cognac» (`runtime-src` beside the launcher). «Collect Cognac.exe» runs
 `runtime-src\build-city.ps1` after a confirmation; a ready-made package without the sources says that building needs
 them. A build never replaces the files of the package that is in use.
 
-**Сравнить A/B** (`#/tools/compare`, `backend/compare.py`) judges a change by figures. It prepares two sides, two
+**Comparison A/B** (`#/tools/compare`, `backend/compare.py`) judges a change by figures. It prepares two sides, two
 runtimes or two profiles of one, with the same settings; a start button writes that side's `cognac-settings.json`,
 starts the game with a label (`launch.ps1 -Label`) and puts the former settings and the former active runtime back
 when the game has ended (after a power cut: at the launcher's next start). Two profiles differ in the profile, in the
@@ -435,34 +435,34 @@ listed and not counted; one shorter than 2.5 minutes is counted with the remark 
 The route is the player's to repeat: same save, time, weather, 3 to 5 minutes. A package whose script saves no
 `frames.csv` (Cognac Next today) cannot be a side.
 
-### Настройки (Settings)
+### Settings
 
 `backend\appearance.py`, `web\js\pages\settings.js`.
 
-- **Папки**: the game folder (it must hold `game_scarlett_master.exe`; a folder without it is refused with that
+- **Folders**: the game folder (it must hold `game_scarlett_master.exe`; a folder without it is refused with that
   reason), the data folder (a new install: `%LOCALAPPDATA%\CognacData`, which is also what **Reset** gives back; an
   older data folder stays in use until it is copied on the Installation page; it must be creatable and
   writable, `core.data_dir_problem`; not changed while the game runs) and the mods folder (default `<repo>\mods`).
   Each is chosen in Windows' own folder dialog (a path is never typed into the page), shows the free room of its
   drive, opens in Explorer, and the data and mods folders go back to their default with one click. They are kept in
   `%APPDATA%\Leonida\launcher.json`, the first launcher's file, so both launchers use the same folders.
-- **Внешний вид**: the accent (violet, pink, cyan, green, orange, gold, red, blue; hovering a swatch previews it, a
+- **Appearance**: the accent (violet, pink, cyan, green, orange, gold, red, blue; hovering a swatch previews it, a
   click keeps it), the background (the COGNAC banner by default, the dusk glow, the sunset, a plain dark one, or a
   picture of your own: PNG, JPEG or WebP up to 40 MB, chosen in Windows' file dialog; only its path is kept and it is
   never copied), animations on or off (Windows' own "animation effects" switch turns them off as well), the
   interface scale (90 to 150 %, on top of Windows' scaling) and the compact rail (icons only at any width; the shell
   sets `html[data-rail="compact"]`, and folds the rail that way by itself under 1100 px). Reset puts all of it back.
-- **Поведение**: a message on every page of the launcher when a shader compile of a start that took longer than 30
+- **Conduct**: a message on every page of the launcher when a shader compile of a start that took longer than 30
   seconds has ended (on by default; the backend watches the runner's `run` events), and the same message as a Windows
   notification while the launcher's window is minimised or in the background. That one needs the permission of the
-  window's browser, asked with «Разрешить» (the page shows what the browser says: allowed, refused, or not asked);
+  window's browser, asked with «Permission» (the page shows what the browser says: allowed, refused, or not asked);
   each start of the launcher has an address of its own, so the browser may ask again.
 - **Runtime** (first): the runtimes the launcher knows, each with its status, identity, problems and limits; see
   [Runtimes](#runtimes).
-- **Язык**: English (the default) or Russian. The page reloads in the language chosen; the backend's texts follow
+- **Language**: English (the default) or Russian. The page reloads in the language chosen; the backend's texts follow
   it at once (`appearance.json`, `language`).
 
-### О лаунчере (About)
+### About
 
 The emblem and wordmark, the launcher's version (`appearance.VERSION`, 1.2.1), the checkout's commit and its date,
 the runtime's builds (`d3d12\target\play` and `diag`: when built, size, the features of `built-with.txt`), whether
@@ -477,17 +477,17 @@ shown there (paths are relative to the checkout or written with `%APPDATA%`).
 
 ## Words
 
-The interface names each thing one way: «рантайм» for the runtime (About defines it once: «рантайм Leonida
-Continued (слой совместимости, d3d12)»), «сборка шейдеров» for the pipeline compile (with «конвейеры (PSO)» in hints
-only), «выделяемая память» for Windows' commit (each page that shows it says once that it is RAM plus the page file),
-«1 % худших кадров» and «0,1 % худших кадров» for the lows, «журнал» for a log, «старый лаунчер Leonida» for the first
-launcher, «Масштабирование» for the upscaler, «Ограничение кадров» for the frame cap, «Набор настроек игры» for the
+The interface names each thing one way: «runtime» for the runtime (About defines it once: «runtime Leonida
+Continued (compatibility layer, d3d12)»), «shader-making» for the pipeline compile (with «conveyor-lines (PSO)» in hints
+only), «memory» for Windows' commit (each page that shows it says once that it is RAM plus the page file),
+«1 % worst-personnel» and «0,1 % worst-personnel» for the lows, «journal» for a log, «lounge Leonida» for the first
+launcher, «Upscaling» for the upscaler, «Restriction of frames» for the frame cap, «Set of game settings» for the
 title's own set. The words of a start's picture come from one place (`format.js`: `upscaler`, `titleSet`,
 `picture`), so the Play, Graphics and Tools pages say the same.
 
 ## What is shown as unavailable, and why
 
-A feature the runtime does not have is shown in place of its control as «Недоступно» with the true reason, never as
+A feature the runtime does not have is shown in place of its control as «Unavailable» with the true reason, never as
 a working control and never silently left out:
 
 | Feature | Reason |
@@ -500,7 +500,7 @@ a working control and never silently left out:
 | HDR | the runtime presents SDR only |
 | Exclusive fullscreen, a resolution list | there is only borderless fullscreen, and the output is the console profile's (1920x1080 on Series S) |
 | Windows notification at the end of a compile (Settings), when the window's browser has refused it or cannot show one | the browser's own answer is shown; the message still appears inside the launcher |
-| Экспериментальные ускорения (Graphics) | a switch `d3d12\docs\switches.md` does not list is hidden, not greyed (`LEONIDA_BAR_POOL` on 2026-12-02; see the Graphics table) |
+| Experimental accelerations (Graphics) | a switch `d3d12\docs\switches.md` does not list is hidden, not greyed (`LEONIDA_BAR_POOL` on 2026-12-02; see the Graphics table) |
 
 Not offered at all, because nothing would honour them yet: "start the game after preparing" (Play already prepares
 the shaders and then starts in one go; Prepare is a separate button) and "check the game files before every start"

@@ -1,4 +1,4 @@
-// Cognac Launcher — page "Играть" (owner: HOME).
+// Cognac Launcher — page "Play" (owner: HOME).
 // The start of the game and what it is at: the hero with the one primary button (start, or stop while it runs), the
 // console and PC profiles, the six stages of a start with the progress of the two shader stages, the live numbers of
 // the run (the scene's FPS only: logos and menus are said to be what they are), the last measured run from the
@@ -82,7 +82,7 @@ function upscalerName(fmt, id) {
   return id ? fmt.upscaler(id) : null;
 }
 
-/** "Series S · DLSS «Качество» 1280×720 → 1920×1080 · до 30 кадров/с · без трассировки лучей" from config.describe. */
+/** "Series S · DLSS «Quality» 1280×720 → 1920×1080 · before 30 FPS · rayless" from config.describe. */
 function summaryText(fmt, d) {
   if (!d) {
     return null;
@@ -179,7 +179,7 @@ export default {
       ? [...d.summary, ...(d.ray_tracing === false ? [t("without ray tracing")] : [])].join(" · ")
       : summaryText(fmt, d));
     const runnerSlice = () => obj(model.state.runner);
-    /** A Cognac package is the active runtime: it keeps its settings itself (the page "Графика"), so the two
+    /** A Cognac package is the active runtime: it keeps its settings itself (the page "Graphics"), so the two
      *  pickers here, which change the settings of the script runtime, would change nothing of its start. */
     const cognacPackage = () => obj(obj(model.state.runtimes).active).adapter === "cognac-package";
     const runnerLoaded = () => {
@@ -215,7 +215,7 @@ export default {
       onClick: () => ctx.go("graphics") });
 
     const settingsBtn = ui.button({ label: t("Graphics settings"), icon: "sliders", kind: "secondary", size: "l",
-      title: "Профиль, разрешение, апскейлер и лимит кадров запуска — на странице «Графика»",
+      title: "Profile, resolution, upscaler and launch frame limit - on the page «Graphics»",
       onClick: () => ctx.go("graphics") });
     settingsBtn.hidden = true;
 
@@ -231,7 +231,7 @@ export default {
       picker(t("PC profile"), profileSelect));
     const hero = h("section", { class: "home-hero", "aria-labelledby": "home-title" },
       h("div", { class: "home-hero__content" },
-        h("h1", { class: "home-hero__title", id: "home-title" }, "Сеанс"),
+        h("h1", { class: "home-hero__title", id: "home-title" }, "Session"),
         summaryEl,
         h("p", { class: "home-hero__note home-hero__unofficial" },
           t("Unofficial project: COGNAC is not affiliated with or endorsed by the game's publisher.")),
@@ -782,20 +782,20 @@ export default {
         tone: known(pipelines.queued) && pipelines.queued > 0 ? "warn" : null,
       });
       const commitLeft = memory.commit_left_mb;
-      setStat(live.commit, known(commitLeft) ? fmt.gb(commitLeft, 1).replace(/\s?ГБ$/, "") : null, {
+      setStat(live.commit, known(commitLeft) ? fmt.gb(commitLeft, 1).replace(/\s?GB$/, "") : null, {
         unit: t("GB"), why: t("No data"),
         hint: known(memory.commit_cushion_mb) && memory.commit_cushion_mb > 0
           ? t`+ headroom ${fmt.gb(memory.commit_cushion_mb, 1)}` : "",
         tone: known(commitLeft) && commitLeft < 1536 ? "bad" : (known(commitLeft) && commitLeft < 4096 ? "warn" : null),
       });
-      setStat(live.ram, known(memory.physical_free_mb) ? fmt.gb(memory.physical_free_mb, 1).replace(/\s?ГБ$/, "") : null, {
+      setStat(live.ram, known(memory.physical_free_mb) ? fmt.gb(memory.physical_free_mb, 1).replace(/\s?GB$/, "") : null, {
         unit: t("GB"), why: t("No data"),
         hint: known(memory.working_set_mb) ? t`the game holds ${fmt.gb(memory.working_set_mb, 1)}` : "",
         tone: known(memory.physical_free_mb) && memory.physical_free_mb < 2048 ? "warn" : null,
       });
       const vramUsed = memory.card_used_mb;
       const vramBudget = memory.card_budget_mb;
-      setStat(live.vram, known(vramUsed) ? fmt.gb(vramUsed, 1).replace(/\s?ГБ$/, "") : null, {
+      setStat(live.vram, known(vramUsed) ? fmt.gb(vramUsed, 1).replace(/\s?GB$/, "") : null, {
         unit: known(vramBudget) ? t`of ${fmt.gb(vramBudget, 1)}` : t("GB"), why: t("No data"),
         tone: known(vramUsed) && known(vramBudget) && vramUsed > vramBudget * 0.95 ? "warn" : null,
       });
@@ -870,12 +870,12 @@ export default {
         if (mark) {
           from = t("According to the launch script");
         } else if (pack) {
-          from = "Следующий запуск — по настройкам страницы «Графика»";
+          from = "The next launch – according to page settings «Graphics»";
         }
         pictureBody.append(h("p", { class: "home-picture__source" }, from),
         ui.kv([
-          [t("Output"), !d.output && pack ? "размер выбирает игра" : fmt.resolution(d.output)],
-          [t("Render"), !d.render && pack ? "размер выбирает игра" : fmt.resolution(d.render),
+          [t("Output"), !d.output && pack ? "game-size" : fmt.resolution(d.output)],
+          [t("Render"), !d.render && pack ? "game-size" : fmt.resolution(d.render),
             known(d.scale) ? t`scale ${fmt.num(d.scale, 3, { trim: true })}` : null],
           [t("Scaling"), d.words || upscalerName(fmt, d.upscaler)],
           [t("Window"), describe && describe.fullscreen === true ? t("fullscreen (borderless)")
@@ -1003,7 +1003,7 @@ export default {
           unit: t("fps"), size: "l", why: t("this launch's build did not write this number"),
           hint: known(scene.fps_01_percent_low) ? t("average FPS of the slowest 0.1 % of scene frames") : "" }),
         ui.stat({ label: t("Longest frame"), value: known(scene.frame_ms_longest)
-          ? fmt.ms(scene.frame_ms_longest).replace(/\s?(мс|с)$/, "") : null,
+          ? fmt.ms(scene.frame_ms_longest).replace(/\s?(ms|s)$/, "") : null,
         unit: known(scene.frame_ms_longest) ? (scene.frame_ms_longest >= 1000 ? t("s") : t("ms")) : "",
         size: "l", why: absent, tone: known(scene.frame_ms_longest) && scene.frame_ms_longest >= 1000 ? "warn" : null }),
         ui.stat({ label: t("Frames longer than 250 ms"), value: known(scene.frames_of_250_ms_or_more)

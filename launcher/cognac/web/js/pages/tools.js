@@ -1,10 +1,10 @@
-// Cognac Launcher — page "Инструменты" (owner: TOOLS).
+// Cognac Launcher — page "Tools" (owner: TOOLS).
 // File verification against the package manifest, the shader cache, a dry run, the diagnostics report, the runtime's
 // builds and NVIDIA's DLSS files, the A/B comparison (compare-section.js), the logs, and the resets. Everything long is
 // a job of backend/maintenance.py: the cards follow it (ctx.trackJob) with a progress bar and a cancel button, and show
 // its last result. #/tools/compare opens the page at the comparison. With a Cognac package as the active runtime (`own`)
 // the cards are about that package: its cache is only counted, its libraries are the Components page's, the launch is
-// checked on the page "Подбор настроек", and Cognac.exe is built only where its sources are.
+// checked on the page "Tuning", and Cognac.exe is built only where its sources are.
 
 import { t, pl } from "../i18n.js";
 import { compareSection } from "./compare-section.js";
@@ -108,7 +108,7 @@ export default {
       return made;
     }
 
-    /** `what` is the whole clause: "Сборка не запускалась". */
+    /** `what` is the whole clause: "The assembly didn’t start". */
     function showPreview(answer, what) {
       const words = (answer.would_run || []).map((word) => (/\s/.test(word) ? `"${word}"` : word)).join(" ");
       return dialog({
@@ -147,7 +147,7 @@ export default {
 
     const dateText = (unix) => (Number.isFinite(unix) ? `${fmt.date(unix)} (${fmt.ago(unix)})` : fmt.DASH);
     const files = (n) => fmt.count(n, ...pl("file|files"));
-    // What a clean-up plan removes, in words: "3 папки", "5 файлов", "2 файла и 1 папку".
+    // What a clean-up plan removes, in words: "3 folder", "5 file", "2 file 1 folder".
     const planWhat = (plan) => fmt.list([
       plan.files ? files(plan.files) : null,
       plan.folders ? fmt.count(plan.folders, ...pl("folder|folders", 1)) : null,
@@ -242,7 +242,7 @@ export default {
       }
     }
 
-    // ---------------------------------------------------------------- Проверка файлов
+    // ---------------------------------------------------------------- File verification
 
     const verifyBody = h("div", { class: "stack" });
     const verifyJob = jobBar();
@@ -367,7 +367,7 @@ export default {
       await reload();
     }
 
-    // ---------------------------------------------------------------- Шейдеры и кэш
+    // ---------------------------------------------------------------- Shaders and cash
 
     const cacheBody = h("div", { class: "stack" });
     const cacheJob = jobBar();
@@ -376,7 +376,7 @@ export default {
     const moveBtn = ui.button({ label: t("Move damaged files"), icon: "archive", onClick: () => quarantine() });
     const clearBtn = ui.button({ label: t("Clear shader cache"), icon: "trash", kind: "danger",
       onClick: () => clearShaderCache() });
-    // The Shader Center («Шейдеры») prepares, checks and repairs this cache; this card counts it and clears it.
+    // The Shader Center («Shaders») prepares, checks and repairs this cache; this card counts it and clears it.
     const cacheCard = ui.card({
       title: t("Shader cache"), icon: "layers",
       subtitle: own
@@ -540,7 +540,7 @@ export default {
       }
     }
 
-    // Подготовка шейдеров: the runner's own -PrepareOnly start (its "run" events), else a job of this module.
+    // Shader training: the runner's own -PrepareOnly start (its "run" events), else a job of this module.
     const prepBar = ui.progress({ size: "s" });
     const prepState = h("div", { class: "tl-job", hidden: true }, h("div", { class: "tl-job__bar" }, prepBar));
     const prepJob = jobBar();
@@ -612,7 +612,7 @@ export default {
       }
     }
 
-    // ---------------------------------------------------------------- Диагностика
+    // ---------------------------------------------------------------- Diagnostics
 
     const dryBody = h("div", { class: "stack" });
     const dryJob = jobBar();
@@ -703,7 +703,7 @@ export default {
       output.append(Array.isArray(lines) ? lines : [String(lines)]);
     });
 
-    // ---------------------------------------------------------------- Рантайм
+    // ---------------------------------------------------------------- rantheim
 
     const buildBody = h("div", { class: "stack" });
     const buildJob = jobBar();
@@ -906,7 +906,7 @@ export default {
       await reload();
     }
 
-    // ---------------------------------------------------------------- Журналы
+    // ---------------------------------------------------------------- Magazines
 
     const logsBody = h("div", { class: "stack" }, ui.skeleton({ lines: 3 }));
     const logsCard = ui.card({
@@ -1004,7 +1004,7 @@ export default {
       }).open();
     }
 
-    // ---------------------------------------------------------------- Сброс
+    // ---------------------------------------------------------------- Dumping
 
     const resetBtn = ui.button({ label: t("Reset launcher settings"), icon: "undo", kind: "danger",
       onClick: () => resetSettings() });

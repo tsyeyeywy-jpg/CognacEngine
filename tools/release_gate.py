@@ -14,10 +14,10 @@ same steps at the same moments in every session), the others are played by hand 
 `images` plays the turn once more on each side and keeps a picture of every 60th frame: these sessions are slower and
 are never measured. `check` starts nothing: it reads the saved sessions and says one of three things:
 
-    можно выпускать    every scenario has its repeats, nothing got worse beyond the spread, nothing broke
-    нельзя выпускать   a crash, a lost card, a freeze that repeats, a figure worse beyond the spread of the repeats,
+    ready to release    every scenario has its repeats, nothing got worse beyond the spread, nothing broke
+    blocked   a crash, a lost card, a freeze that repeats, a figure worse beyond the spread of the repeats,
                        a failed test, a picture the owner called a defect
-    данных не хватает  a scenario without its repeats, no pictures looked at, no test logs: not a pass
+    lack of data  a scenario without its repeats, no pictures looked at, no test logs: not a pass
 
 Exit codes: 0, 1 and 3 in that order; 2 for a comparison that would mean nothing (other picture settings, another
 card, driver or game build on the two sides). Either side may be Cognac Next (runtime-next): what its log and its kept
@@ -51,7 +51,7 @@ from typing import NamedTuple
 HERE = Path(__file__).resolve().parent
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 PASS, BLOCK, REFUSED, INCOMPLETE = 0, 1, 2, 3
-WORDS = {PASS: "можно выпускать", BLOCK: "нельзя выпускать", INCOMPLETE: "данных не хватает"}
+WORDS = {PASS: "ready to release", BLOCK: "blocked", INCOMPLETE: "insufficient data"}
 REPEATS = 3
 
 
@@ -92,18 +92,18 @@ def turn_steps() -> tuple[list[tuple[float, str]], list[Phase]]:
         now += length
 
     for number in (1, 2):
-        mark = "первый" if number == 1 else "повторный"
-        phase(f"стоим, {mark} проход", 8.0, [])
-        phase(f"медленно вправо, {mark} проход", 15.0, [(0.0, "stick r 0.35 0"), (13.0, "stick r 0 0")])
-        phase(f"быстро влево, {mark} проход", 4.0, [(0.0, "stick r -1 0"), (2.5, "stick r 0 0")])
+        mark = "first" if number == 1 else "repeat"
+        phase(f"stationary, {mark} pass", 8.0, [])
+        phase(f"slow to the right, {mark} pass", 15.0, [(0.0, "stick r 0.35 0"), (13.0, "stick r 0 0")])
+        phase(f"fast left, {mark} pass", 4.0, [(0.0, "stick r -1 0"), (2.5, "stick r 0 0")])
         moves = []
         for turn in range(8):
             moves += [(1.5 * turn, "stick r 1 0"), (1.5 * turn + 0.8, "stick r 0 0")]
-        phase(f"резкие развороты, {mark} проход", 13.0, moves)
+        phase(f"pivot, {mark} pass", 13.0, moves)
         moves = []
         for turn in range(12):
             moves += [(0.7 * turn, "stick r 1 0"), (0.7 * turn + 0.35, "stick r -1 0")]
-        phase(f"влево-вправо, {mark} проход", 10.0, moves + [(8.4, "stick r 0 0")])
+        phase(f"left-right, {mark} pass", 10.0, moves + [(8.4, "stick r 0 0")])
     return steps, phases
 
 
@@ -116,22 +116,22 @@ class Scenario(NamedTuple):
 
 
 SCENARIOS = (
-    Scenario("turn", "Повороты камеры", 60.0,
-             "Загрузите сохранение на оживлённой улице, выйдите из машины и встаньте на точке старта. Дальше камеру "
-             "две минуты ведёт программа: стоим, медленный круг, быстрый круг обратно, восемь резких разворотов, "
-             "двенадцать движений влево-вправо, и всё это второй раз. Мышь и клавиатуру не трогайте.", True),
-    Scenario("drive", "Быстрая поездка", 150.0,
-             "То же сохранение, машина на точке старта. 3–5 минут по одному кругу на полной скорости: два плотных "
-             "квартала, мост, возврат к старту. Круг один и тот же во всех заездах."),
-    Scenario("cars", "Появление машин и разворот", 90.0,
-             "От точки старта 300 метров по прямой, резкий разворот на 180° ручником, обратно до старта. Пять раз."),
-    Scenario("indoor", "Вход в здание и выход на улицу", 90.0,
-             "Войдите в одно и то же здание, постойте 15 секунд, выйдите на улицу, постойте 15 секунд. Три раза."),
+    Scenario("turn", "Camera turns", 60.0,
+             "Download the save on a busy street, get out of the car and stand at the starting point "
+             "Two minutes is the program: stand, slow lap, fast lap back, eight sharp turns, "
+             "Twelve left-right movements, all for the second time.", True),
+    Scenario("drive", "Quick trip", 150.0,
+             "Same save, car at start point. 3–5 one round at full speed: two tight "
+             "It’s the same circuit, the bridge, the back to start."),
+    Scenario("cars", "The appearance of machines and the reversal", 90.0,
+             "From the starting point 300 in a straight line, a sharp turn on the 180° back to liftoff, five times."),
+    Scenario("indoor", "Entrance to the building and exit to the street", 90.0,
+             "Enter the same building, wait 15 Wait a second, go outside, wait a minute 15 three times."),
 )
 BY_KEY = {s.key: s for s in SCENARIOS}
-CONDITIONS = ("Одинаковые для обеих сторон: сохранение, погода и время суток (ясно, 12:00, через F10), профиль, "
-              "генерация кадров выключена, фоновые программы закрыты. Перед первым заездом каждой стороны один раз "
-              "дойдите до управления и выйдите: так кэши обеих сборок прогреты.")
+CONDITIONS = ("The same for both parties: preservation, weather and time of day (clear), 12:00, through F10), profile, "
+              "Frame generation is turned off, background programs are closed, once before each side’s first race "
+              "Go to the control and exit: so the caches of both assemblies are warmed up.")
 
 
 # ------------------------------------------------------------------------------------------------- the sessions
@@ -164,8 +164,8 @@ def conditions(run: Path) -> dict:
         cold = without > 1000 or misses > hits
     if cold is not None:
         unused = re.search(r"pipeline warm manifest: (.*?; not used|no entries)", text)
-        found["cache"] = ("холодный" if cold else
-                          "прогрет, список прогрева составлен заново" if unused else "прогрет")
+        found["cache"] = ("cold" if cold else
+                          "The warm-up, the warm-up list is re-composed" if unused else "warm up")
     if re.search(r"0x887a000[0-9a-f]", text, re.I) and re.search(r"device (was )?removed|Present did not plainly succeed", text, re.I):
         found["lost_card"] = True
     errors: dict[str, int] = {}
@@ -174,7 +174,7 @@ def conditions(run: Path) -> dict:
         errors[line] = errors.get(line, 0) + 1
     found["errors"] = sorted(errors.items(), key=lambda item: -item[1])[:5]
     if "panicked at" in text:
-        found["errors"].insert(0, ("внутренняя ошибка программы (panicked)", text.count("panicked at")))
+        found["errors"].insert(0, ("faultyness (panicked)", text.count("panicked at")))
     return found
 
 
@@ -245,11 +245,11 @@ def measure(run: Path, scenario: Scenario) -> dict:
 # ------------------------------------------------------------------------------------------------- the verdict
 
 # (key, title, digits, more is better, smallest difference that counts: a share of the baseline, or an absolute one)
-FIGURES = (("dense", "FPS в мире", 2, True, 0.02, 0.0), ("low1", "1 % low, FPS", 2, True, 0.04, 0.0),
-           ("p95", "p95, мс", 1, False, 0.03, 0.0), ("p99", "p99, мс", 1, False, 0.04, 0.0),
-           ("hitch66", "кадров > 66,7 мс в минуту", 1, False, 0.10, 3.0),
-           ("hitch100", "кадров > 100 мс в минуту", 1, False, 0.10, 1.0),
-           ("hitch250", "кадров > 250 мс в минуту", 2, False, 0.0, 0.3))
+FIGURES = (("dense", "FPS", 2, True, 0.02, 0.0), ("low1", "1 % low, FPS", 2, True, 0.04, 0.0),
+           ("p95", "p95, ms", 1, False, 0.03, 0.0), ("p99", "p99, ms", 1, False, 0.04, 0.0),
+           ("hitch66", "Frames > 66.7 ms per minute", 1, False, 0.10, 3.0),
+           ("hitch100", "Frames > 100 ms per minute", 1, False, 0.10, 1.0),
+           ("hitch250", "Frames > 250 ms per minute", 2, False, 0.0, 0.3))
 
 
 def worse(a: list[float], b: list[float], more: bool, share: float, floor: float) -> bool | None:
@@ -281,67 +281,67 @@ def judge(sides: dict, repeats: int = REPEATS, scenarios=SCENARIOS) -> Result:
     if every:
         picture, _other = ab.differences(every)
         if picture:
-            raise Refused("настройки картинки в заездах различались:\n  " + "\n  ".join(picture))
+            raise Refused("The settings of the picture in the races were different:\n  " + "\n  ".join(picture))
         notes += ab.between_runtimes(every)
-        for key, title in (("gpu", "видеокарта"), ("driver", "драйвер"), ("game", "сборка игры"), ("console", "консольный режим"),
-                           ("render", "внутреннее разрешение"), ("output", "выходное разрешение")):
+        for key, title in (("gpu", "videocard"), ("driver", "driver"), ("game", "play-assembly"), ("console", "console mode"),
+                           ("render", "permitting"), ("output", "discharge")):
             values = {s["conditions"].get(key) for s in every} - {None}
             if len(values) > 1:
-                raise Refused(f"в заездах различалось: {title} ({', '.join(sorted(values))})")
-    for side, word in (("A", "проверенная версия"), ("B", "кандидат")):
+                raise Refused(f"races were different: {title} ({', '.join(sorted(values))})")
+    for side, word in (("A", "tested"), ("B", "candidate")):
         programs = {s["conditions"].get("exe") for runs in sides[side].values() for s in runs} - {None}
         if len(programs) > 1:
-            raise Refused(f"{word}: заезды сделаны разными Cognac.exe ({', '.join(sorted(p[:12] for p in programs))})")
+            raise Refused(f"{word}: races are different Cognac.exe ({', '.join(sorted(p[:12] for p in programs))})")
     heaps = {side: {s["conditions"].get("heap") for runs in sides[side].values() for s in runs} - {None} for side in "AB"}
     if heaps["A"] and heaps["B"] and heaps["A"] != heaps["B"]:
-        notes.append(f"профиль NVIDIA (куча шейдеров) у сторон разный: A — {', '.join(sorted(heaps['A']))}; "
+        notes.append(f"profile NVIDIA (a lot of shaders on the sides: A — {', '.join(sorted(heaps['A']))}; "
                      f"B — {', '.join(sorted(heaps['B']))}")
     # What the verified version writes too is no news: only a line it never wrote blocks the candidate.
     known = {line for runs in sides["A"].values() for s in runs for line, _count in s["conditions"]["errors"]}
     for scenario in scenarios:
         good = {}
-        for side, word in (("A", "проверенная версия"), ("B", "кандидат")):
+        for side, word in (("A", "tested"), ("B", "candidate")):
             good[side] = []
             for s in sides[side].get(scenario.key, []):
                 where, what = f"{scenario.title}, {word}, {s['run'].name}", s["conditions"]
                 broken = None
                 if what["lost_card"]:
-                    broken = "потеряна видеокарта (0x887A…)"
+                    broken = "lost video card (0x887A…)"
                 elif what.get("exit") not in (None, "0"):
-                    broken = f"игра завершилась с кодом {what['exit']}"
+                    broken = f"game ended with code {what['exit']}"
                 if broken:
                     (blocks if side == "B" else notes).append(f"{where}: {broken}")
                     continue
                 if side == "B":
                     for line, count in what["errors"]:
                         (notes if line in known else blocks).append(
-                            f"{where}: ошибка в журнале{', такая же есть у проверенной версии' if line in known else ''}: "
-                            f"{line} ({count} раз)")
+                            f"{where}: journalism{', The same is true of the verified version' if line in known else ''}: "
+                            f"{line} ({count} once)")
                 if s["seconds"] < scenario.seconds:
-                    notes.append(f"{where}: заезд короткий ({s['seconds']:.0f} с в мире), не засчитан")
+                    notes.append(f"{where}: short-run ({s['seconds']:.0f} (c) in the world), not counted")
                     continue
                 good[side].append(s)
             if len(good[side]) < repeats:
-                missing.append(f"{scenario.title}: {word} — {len(good[side])} из {repeats} заездов")
+                missing.append(f"{scenario.title}: {word} — {len(good[side])} of {repeats} races")
         a, b = good["A"], good["B"]
         if not a or not b:
             continue
         caches = {s["conditions"].get("cache") for s in a + b} - {None}
         if len(caches) > 1:
-            notes.append(f"{scenario.title}: состояние кэша в заездах разное ({', '.join(sorted(caches))})")
+            notes.append(f"{scenario.title}: cache state in races different ({', '.join(sorted(caches))})")
         for key, title, digits, more, share, floor in FIGURES:
             left, right = [s[key] for s in a], [s[key] for s in b]
             bad = worse(left, right, more, share, floor)
             good_change = worse(right, left, more, share, floor)
-            word = "мало заездов" if bad is None else "хуже" if bad else "лучше" if good_change else "без разницы"
+            word = "run-in" if bad is None else "worse" if bad else "better" if good_change else "no matter"
             table.append((scenario.title, title, ab.spread(left, digits), ab.spread(right, digits), word))
             if bad:
-                blocks.append(f"{scenario.title}: {title} хуже: {ab.spread(left, digits)} → {ab.spread(right, digits)}")
+                blocks.append(f"{scenario.title}: {title} worse: {ab.spread(left, digits)} → {ab.spread(right, digits)}")
         # A freeze that repeats: in at least two sessions of the candidate, and in none of the verified version's.
         frozen = [s for s in b if s["hitch250"] > 0]
         if len(frozen) >= 2 and not any(s["hitch250"] > 0 for s in a):
-            blocks.append(f"{scenario.title}: паузы дольше 250 мс в {len(frozen)} из {len(b)} заездов кандидата, "
-                          "у проверенной версии их нет")
+            blocks.append(f"{scenario.title}: pause longer 250 ms {len(frozen)} of {len(b)} run-in, "
+                          "The verified version doesn’t have them")
         if scenario.scripted:
             for phase in turn_steps()[1]:
                 left = [s["phases"][phase.name] for s in a if phase.name in s["phases"]]
@@ -349,14 +349,14 @@ def judge(sides: dict, repeats: int = REPEATS, scenarios=SCENARIOS) -> Result:
                 if not left or not right:
                     continue
                 bad = worse([p["p99"] for p in left], [p["p99"] for p in right], False, 0.06, 4.0)
-                word = "мало заездов" if bad is None else "хуже" if bad else "не хуже"
-                table.append((f"{scenario.title}: {phase.name}", "p99, мс", ab.spread([p["p99"] for p in left], 1),
+                word = "run-in" if bad is None else "worse" if bad else "worse"
+                table.append((f"{scenario.title}: {phase.name}", "p99, ms", ab.spread([p["p99"] for p in left], 1),
                               ab.spread([p["p99"] for p in right], 1), word))
                 if bad:
-                    blocks.append(f"{scenario.title}, {phase.name}: p99 хуже: {ab.spread([p['p99'] for p in left], 1)} → "
-                                  f"{ab.spread([p['p99'] for p in right], 1)} мс")
+                    blocks.append(f"{scenario.title}, {phase.name}: p99 worse: {ab.spread([p['p99'] for p in left], 1)} → "
+                                  f"{ab.spread([p['p99'] for p in right], 1)} ms")
             if any(s["phases"] == {} for s in a + b):
-                notes.append(f"{scenario.title}: не для всех заездов записано начало движения камеры, фазы не разделены")
+                notes.append(f"{scenario.title}: not all races recorded the beginning of the movement of the camera, the phases are not separated")
     verdict = BLOCK if blocks else INCOMPLETE if missing else PASS
     return Result(verdict, blocks, missing, notes, table, sides)
 
@@ -365,20 +365,20 @@ def test_logs(files: list[Path]) -> tuple[list[str], list[str], list[str]]:
     """(blocks, missing, notes) from the saved output of `cargo test` and `python -m unittest`."""
     blocks, notes = [], []
     if not files:
-        return [], ["журналы автономных тестов не переданы (--test-log)"], []
+        return [], ["Autonomous test logs not transferred (--test-log)"], []
     for path in files:
         text = ANSI.sub("", _text(path))
         passed = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", text))
         python = re.search(r"(?m)^Ran (\d+) tests? in", text)
         failed = bool(re.search(r"test result: FAILED|(?m:^FAILED \()|(?m:^error(\[E\d+\])?: )|panicked at .*\n.*test .* failed", text))
         if failed:
-            blocks.append(f"тесты не прошли: {path.name}")
+            blocks.append(f"tests failed: {path.name}")
         elif python and re.search(r"(?m)^OK", text):
-            notes.append(f"{path.name}: {python.group(1)} тестов, все прошли")
+            notes.append(f"{path.name}: {python.group(1)} Tests, all passed")
         elif passed:
-            notes.append(f"{path.name}: {passed} тестов, все прошли")
+            notes.append(f"{path.name}: {passed} Tests, all passed")
         else:
-            blocks.append(f"{path.name}: в журнале нет итога тестов")
+            blocks.append(f"{path.name}: No test results in the journal")
     return blocks, [], notes
 
 
@@ -394,7 +394,7 @@ def read_png(path: Path) -> Picture:
     """An 8-bit RGB or RGBA PNG without interlace (what the runtime's captures and the usual tools write)."""
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise Refused(f"{path.name}: не PNG")
+        raise Refused(f"{path.name}: not PNG")
     at, body, header = 8, [], None
     while at + 8 <= len(data):
         length, kind = struct.unpack(">I4s", data[at:at + 8])
@@ -404,7 +404,7 @@ def read_png(path: Path) -> Picture:
             body.append(data[at + 8:at + 8 + length])
         at += 12 + length
     if header is None or header[2] != 8 or header[3] not in (2, 6) or header[6]:
-        raise Refused(f"{path.name}: нужен PNG 8 бит RGB или RGBA без чересстрочной развёртки")
+        raise Refused(f"{path.name}: needle PNG 8 bit RGB or RGBA interlaced")
     width, height, step = header[0], header[1], 3 if header[3] == 2 else 4
     raw, stride = zlib.decompress(b"".join(body)), width * step
     rows, before = [], bytes(stride)
@@ -509,15 +509,15 @@ def captured(folder: Path, run: Path, phases: list[Phase]) -> dict[str, Path]:
 
 def picture_page(pairs: list[tuple[str, Path, Path]], into: Path) -> Path:
     """A page with the two sides one above the other, to be looked at by eye."""
-    lines = ["<!doctype html><meta charset='utf-8'><title>Cognac: снимки до и после</title>",
+    lines = ["<!doctype html><meta charset='utf-8'><title>Cognac: pre-and-after</title>",
              "<style>body{background:#111;color:#eee;font:16px sans-serif;margin:24px}img{width:100%;display:block}"
              "figure{margin:0 0 32px}figcaption{padding:8px 0}</style>",
-             "<h1>Снимки до и после</h1><p>Сверху проверенная версия, снизу кандидат. Когда посмотрите, создайте рядом файл "
-             "<b>verdict.txt</b>: слово <b>ok</b>, если новых дефектов нет, или строка <b>дефект: что и где</b>.</p>"]
+             "<h1>Before and after pictures</h1><p>On the top, the verified version, on the bottom, the candidate "
+             "<b>verdict.txt</b>: word-word <b>ok</b>, if there are no new defects, or the line <b>defect: what and where</b>.</p>"]
     for name, a, b in pairs:
-        lines.append(f"<figure><figcaption>{html.escape(name)}: проверенная версия</figcaption>"
+        lines.append(f"<figure><figcaption>{html.escape(name)}: tested</figcaption>"
                      f"<img src='{html.escape(os.path.relpath(a, into).replace(os.sep, '/'))}'></figure>"
-                     f"<figure><figcaption>{html.escape(name)}: кандидат</figcaption>"
+                     f"<figure><figcaption>{html.escape(name)}: candidate</figcaption>"
                      f"<img src='{html.escape(os.path.relpath(b, into).replace(os.sep, '/'))}'></figure>")
     path = into / "index.html"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -527,28 +527,28 @@ def picture_page(pairs: list[tuple[str, Path, Path]], into: Path) -> Path:
 def picture_check(folder: Path | None) -> tuple[list[str], list[str], list[str]]:
     """(blocks, missing, notes) from the folder `images` made: the owner's word decides, the figures only point."""
     if folder is None:
-        return [], ["контрольные снимки не сделаны (release_gate.py images)"], []
+        return [], ["No control pictures taken (release_gate.py images)"], []
     try:
         taken = json.loads(_text(folder / "pictures.json"))
         pairs, render = taken["pairs"], tuple(taken["render"]) if taken.get("render") else None
     except (ValueError, KeyError, TypeError):
-        return [], [f"{folder}: нет pictures.json от команды images"], []
+        return [], [f"{folder}: no pictures.json teammate images"], []
     notes, missing, blocks = [], [], []
     for pair in pairs:
         a = picture_figures(read_png(folder / pair["a"]), render)
         b = picture_figures(read_png(folder / pair["b"]), render)
         if b["blocks"] > 0.8 and b["blocks"] > 2 * a["blocks"]:
-            notes.append(f"снимок «{pair['name']}»: у кандидата видна сетка 16×16 около точки {b['blocks_at']}, посмотрите")
+            notes.append(f"snapshot «{pair['name']}»: the candidate has a grid 16×16 near-point {b['blocks_at']}, look at this")
         if b["black"] > a["black"] + 1.0:
-            notes.append(f"снимок «{pair['name']}»: чёрных блоков {a['black']:.1f} → {b['black']:.1f} %, посмотрите")
+            notes.append(f"snapshot «{pair['name']}»: blackblock {a['black']:.1f} → {b['black']:.1f} %, look at this")
         if b["white"] > a["white"] + 1.0:
-            notes.append(f"снимок «{pair['name']}»: белых блоков {a['white']:.1f} → {b['white']:.1f} %, посмотрите")
-        notes.append(f"снимок «{pair['name']}»: мелкие детали {a['detail']:.3f} → {b['detail']:.3f}")
+            notes.append(f"snapshot «{pair['name']}»: white-block {a['white']:.1f} → {b['white']:.1f} %, look at this")
+        notes.append(f"snapshot «{pair['name']}»: detail {a['detail']:.3f} → {b['detail']:.3f}")
     word = _text(folder / "verdict.txt").strip()
     if not word:
-        missing.append(f"снимки не просмотрены: откройте {folder / 'index.html'} и запишите verdict.txt")
-    elif word.splitlines()[0].strip().lower() not in ("ok", "ок"):
-        blocks.append(f"дефект на снимках: {word.splitlines()[0].strip()}")
+        missing.append(f"Photos not viewed: Open {folder / 'index.html'} and write it down verdict.txt")
+    elif word.splitlines()[0].strip().lower() not in ("ok", "ok"):
+        blocks.append(f"picture defect: {word.splitlines()[0].strip()}")
     return blocks, missing, notes
 
 
@@ -590,17 +590,17 @@ def session(root: Path, scenario: Scenario, label: str, sets: list[str], ask=inp
         live.parent.mkdir(parents=True, exist_ok=True)
         live.write_text("", encoding="ascii")
         if re.search(r"[,;]", str(live)):
-            raise Refused(f"в пути {live} есть запятая или точка с запятой: launch.ps1 её не примет")
+            raise Refused(f"way {live} semicolon: launch.ps1 She won’t accept it")
         sets = sets + [f"COGNAC_INPUT_LIVE={live}"]
-    ask("Enter — запустить игру, Ctrl+C — закончить. ")
+    ask("Enter — play out, Ctrl+C — finish. ")
     process = starter(root, label, sets)
     if scenario.scripted:
-        ask("Когда стоите на точке старта, нажмите здесь Enter и за 12 секунд вернитесь в окно игры. ")
+        ask("When you are at the starting point, click here Enter behind 12 Go back to the game window. ")
         wait(12)
         steps, phases = turn_steps()
         began = player(live, steps)
         wait(phases[-1].end - steps[-1][0])
-        say("Камера отпущена. Выйдите из игры обычным способом.")
+        say("Camera released, exit the game in the normal way.")
     code = process.wait()
     run = newest(root, label)
     if began is not None and run is not None:
@@ -627,19 +627,19 @@ def order(repeats: int) -> str:
 def report(result: Result, extra: tuple[list[str], list[str], list[str]], roots: dict) -> tuple[int, str]:
     blocks, missing, notes = result.blocks + extra[0], result.missing + extra[1], result.notes + extra[2]
     verdict = BLOCK if blocks else INCOMPLETE if missing else PASS
-    lines = [f"# Проверка перед выпуском: {WORDS[verdict]}", "",
-             f"Составлено {datetime.datetime.now():%d.%m.%Y %H:%M}. A — проверенная версия ({roots['A']}), "
-             f"B — кандидат ({roots['B']}).", ""]
-    for title, items in (("Что не даёт выпустить", blocks), ("Чего не хватает", missing), ("Замечания", notes)):
+    lines = [f"# Pre-release check: {WORDS[verdict]}", "",
+             f"Compiled {datetime.datetime.now():%d.%m.%Y %H:%M}. A — tested ({roots['A']}), "
+             f"B — candidate ({roots['B']}).", ""]
+    for title, items in (("What keeps you from releasing", blocks), ("What’s missing", missing), ("Comments", notes)):
         if items:
             lines += [f"## {title}", ""] + [f"- {item}" for item in items] + [""]
     if result.table:
-        lines += ["## Замеры", "", "В ячейке медиана по заездам и в скобках разброс.", "",
-                  "| Сценарий | Показатель | A | B | Вывод |", "|---|---|---:|---:|---|"]
+        lines += ["## Measurements", "", "In the median cell by races and in brackets scatter.", "",
+                  "| Script | Indicator | A | B | Output |", "|---|---|---:|---:|---|"]
         lines += [f"| {' | '.join(row)} |" for row in result.table] + [""]
     used = [(side, key, s) for side in ("A", "B") for key, runs in result.measured[side].items() for s in runs]
     if used:
-        lines += ["## Заезды", "", "| Сторона | Сценарий | Сеанс | Cognac.exe | Драйвер | Рендер → вывод | Кэш | Код выхода |",
+        lines += ["## Runs", "", "| Party | Script | Session | Cognac.exe | Driver | Render → output | Cash | Exit code |",
                   "|---|---|---|---|---|---|---|---|"]
         for side, key, s in used:
             c = s["conditions"]
@@ -661,7 +661,7 @@ def collect(root: Path, given: list[str], label: str) -> dict:
     for item in given:
         key, separator, path = item.partition("=")
         if not separator or key not in BY_KEY:
-            raise Refused(f"нужно сценарий=папка, сценарии: {', '.join(BY_KEY)}; получено {item}")
+            raise Refused(f"need a script=folder, scripts: {', '.join(BY_KEY)}; received {item}")
         chosen.setdefault(key, []).append(Path(path))
     found = {}
     for scenario in SCENARIOS:
@@ -715,9 +715,9 @@ def main(argv=None) -> int:
             render = tuple(int(n) for n in args.render.split("x")) if args.render else None
             for path in args.files:
                 found = picture_figures(read_png(path), render)
-                where = f", сильнее всего около {found['blocks_at']}" if found["blocks_at"] else ""
-                print(f"{path.name}: сетка 16×16 {found['blocks']:.2f}{where}; детали {found['detail']:.3f}; "
-                      f"чёрных блоков {found['black']:.1f} %, белых {found['white']:.1f} %")
+                where = f", nearer {found['blocks_at']}" if found["blocks_at"] else ""
+                print(f"{path.name}: net 16×16 {found['blocks']:.2f}{where}; detail {found['detail']:.3f}; "
+                      f"blackblock {found['black']:.1f} %, white-white {found['white']:.1f} %")
             return 0
         roots = {"A": args.baseline.resolve(), "B": args.candidate.resolve()}
         if args.command == "check":
@@ -733,7 +733,7 @@ def main(argv=None) -> int:
             return verdict
         for side, root in roots.items():
             if not (root / "bin" / "launch.ps1").is_file() or not (root / "bin" / "Cognac.exe").is_file():
-                raise Refused(f"{root}: не рантайм Cognac (нет bin\\launch.ps1 или bin\\Cognac.exe)")
+                raise Refused(f"{root}: free-time Cognac (no bin\\launch.ps1 or bin\\Cognac.exe)")
         print(CONDITIONS)
         if args.command == "images":
             return take_pictures(roots, args.into.resolve(), args.label, args.every)
@@ -744,13 +744,13 @@ def main(argv=None) -> int:
             for side in order(args.repeats):
                 root = roots[side]
                 session(root, BY_KEY[key], f"{args.label}-{key}-{next_number(root, key, args.label)}", [])
-        print("\nЗаезды записаны. Итог: release_gate.py check с теми же --baseline и --candidate")
+        print("\nThe races are recorded: release_gate.py check same --baseline and --candidate")
         return 0
     except KeyboardInterrupt:
-        print("\nпрервано", file=sys.stderr)
+        print("\ninterrupted", file=sys.stderr)
         return 130
     except Refused as err:
-        print(f"сравнение невозможно: {err}", file=sys.stderr)
+        print(f"comparison: {err}", file=sys.stderr)
         return REFUSED
 
 
@@ -764,18 +764,18 @@ def take_pictures(roots: dict, into: Path, label: str, every: int) -> int:
                                             f"COGNAC_CAPTURE_WORLD_EVERY={every}", "COGNAC_CAPTURE_FULL=1"])
         runs[side] = newest(root, name)
         if runs[side] is None:
-            raise Refused(f"{root}: сеанс {name} не сохранён")
+            raise Refused(f"{root}: session {name} unsaved")
     phases = turn_steps()[1]
     taken = {side: captured(folders[side], runs[side], phases) for side in roots}
     pairs = [(p.name, taken["A"][p.name], taken["B"][p.name]) for p in phases if p.name in taken["A"] and p.name in taken["B"]]
     if not pairs:
-        raise Refused("ни одной пары снимков: нет начала движения камеры (steps.json) или снимки не записаны")
+        raise Refused("No pair of images: no camera movement (steps.json) or no pictures recorded")
     size = conditions(runs["B"]).get("render")
     (into / "pictures.json").write_text(json.dumps({
         "render": [int(n) for n in size.split("x")] if size else None,
         "pairs": [{"name": n, "a": os.path.relpath(a, into), "b": os.path.relpath(b, into)} for n, a, b in pairs]},
         ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Снимки готовы: откройте {picture_page(pairs, into)}, посмотрите пары и запишите рядом verdict.txt")
+    print(f"Pictures ready. Open up {picture_page(pairs, into)}, Check out the pairs and write down next to each other verdict.txt")
     return 0
 
 

@@ -8,7 +8,7 @@ for by name. Standard library only.
 """
 from __future__ import annotations
 
-NOTE = "Тестовые данные (fixture), а не оборудование этого ПК"
+NOTE = "Sample hardware for testing"
 
 
 def _adapter(index: int, name: str, vendor: int, device: int, subsys: int, dedicated: int, shared: int, luid: str,
@@ -78,26 +78,26 @@ UNKNOWN = _adapter(0, "Fixture Display Adapter X1", 0x1ED5, 0x0201, 0, 0, 0, "00
                    driver="1.0.0.1", d3d12=False)
 
 FIXTURES = {
-    "rtx3060": {"title": "RTX 3060 12 ГБ (эталон владельца)", **_pc(
+    "rtx3060": {"title": "RTX 3060 12 GB (reference system)", **_pc(
         [RTX3060], [_nvml("NVIDIA GeForce RTX 3060", 0x2504, "ampere", 12288)],
         cpu="AMD Ryzen 7 5700X 8-Core Processor", cores=8, threads=16, ram=31.9)},
-    "rtx4060": {"title": "RTX 4060 8 ГБ", **_pc(
+    "rtx4060": {"title": "RTX 4060 8 GB", **_pc(
         [RTX4060], [_nvml("NVIDIA GeForce RTX 4060", 0x2882, "ada", 8188)],
         cpu="Intel(R) Core(TM) i5-13400F", cores=10, threads=16, ram=31.8)},
-    "rtx4060-laptop": {"title": "Ноутбук: RTX 4060 Laptop и встроенная Iris Xe", **_pc(
+    "rtx4060-laptop": {"title": "Laptop with RTX 4060 and integrated Iris Xe", **_pc(
         [IRIS_XE, RTX4060_LAPTOP], [_nvml("NVIDIA GeForce RTX 4060 Laptop GPU", 0x28E0, "ada", 8188)],
         display=(1920, 1080, 144), battery=True, cpu="Intel(R) Core(TM) i7-12700H", cores=14, threads=20, ram=15.7)},
-    "radeon": {"title": "Radeon RX 7800 XT 16 ГБ", **_pc(
+    "radeon": {"title": "Radeon RX 7800 XT 16 GB", **_pc(
         [RADEON], None, cpu="AMD Ryzen 5 7600 6-Core Processor", cores=6, threads=12, ram=31.2, driver=None)},
-    "arc": {"title": "Intel Arc A770 16 ГБ", **_pc(
+    "arc": {"title": "Intel Arc A770 16 GB", **_pc(
         [ARC], None, display=(1920, 1080, 60), cpu="Intel(R) Core(TM) i5-12400", cores=6, threads=12, ram=31.8,
         driver=None)},
-    "integrated": {"title": "Только встроенная графика (Radeon Graphics)", **_pc(
+    "integrated": {"title": "Integrated graphics only (Radeon Graphics)", **_pc(
         [RADEON_APU], None, display=(1920, 1080, 60), cpu="AMD Ryzen 5 5600G with Radeon Graphics", cores=6, threads=12,
         ram=15.4, driver=None)},
-    "unknown": {"title": "Неизвестный адаптер", **_pc(
+    "unknown": {"title": "Unknown adapter", **_pc(
         [UNKNOWN], None, display=(1920, 1080, 60), cpu="Fixture CPU", cores=4, threads=8, ram=15.9, driver=None)},
-    "two-discrete": {"title": "Две дискретные карты: RTX 4060 8 ГБ и RTX 3060 12 ГБ", **_pc(
+    "two-discrete": {"title": "Two discrete GPUs: RTX 4060 8 GB and RTX 3060 12 GB", **_pc(
         [RTX4060, dict(RTX3060, index=1, outputs=[])],
         [_nvml("NVIDIA GeForce RTX 4060", 0x2882, "ada", 8188, 0), _nvml("NVIDIA GeForce RTX 3060", 0x2504, "ampere", 12288, 1)],
         cpu="AMD Ryzen 9 5900X 12-Core Processor", cores=12, threads=24, ram=63.9)},

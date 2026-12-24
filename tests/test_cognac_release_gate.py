@@ -152,12 +152,12 @@ class Verdict(Case):
         self.fill(self.b)
         result = self.judged()
         self.assertEqual((result.verdict, result.blocks, result.missing), (gate.PASS, [], []))
-        self.assertTrue(all(row[4] in ("без разницы", "не хуже") for row in result.table), result.table)
+        self.assertTrue(all(row[4] in ("no matter", "worse") for row in result.table), result.table)
         log = self.base / "tests.log"
         log.write_text("running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\n", encoding="utf-8")
         verdict, text = gate.report(result, gate.test_logs([log]), {"A": self.a, "B": self.b})
         self.assertEqual(verdict, gate.PASS)
-        self.assertIn("# Проверка перед выпуском: можно выпускать", text)
+        self.assertIn("# Pre-release check: ready to release", text)
         self.assertIn("2026-12-16_11-00-00_gate-drive-1", text)
         self.assertIn("1712x960 → 2560x1440", text)
 
@@ -166,8 +166,8 @@ class Verdict(Case):
         self.fill(self.b, {"drive": (56.0, 56.5, 57.0), "cars": (50.2, 51.0, 51.5)})
         result = self.judged()
         self.assertEqual(result.verdict, gate.BLOCK)
-        self.assertTrue(any(line.startswith("Быстрая поездка: FPS в мире хуже") for line in result.blocks), result.blocks)
-        self.assertFalse(any(line.startswith("Появление машин") for line in result.blocks), result.blocks)
+        self.assertTrue(any(line.startswith("Quick trip: FPS worse") for line in result.blocks), result.blocks)
+        self.assertFalse(any(line.startswith("The emergence of machines") for line in result.blocks), result.blocks)
 
     def test_a_difference_below_the_floor_does_not_block(self):
         self.fill(self.a, {"drive": (50.0, 50.1, 50.2)})
@@ -180,7 +180,7 @@ class Verdict(Case):
         for number in (4, 5):
             session(self.b, "indoor", number, 50.5, freezes=1, exe="B" * 64)
         result = self.judged()
-        self.assertTrue(any("паузы дольше 250 мс в 2 из 5 заездов кандидата" in line for line in result.blocks), result.blocks)
+        self.assertTrue(any("pause longer 250 ms 2 of 5 run-in" in line for line in result.blocks), result.blocks)
         other = self.base / "third"
         self.fill(other, exe="B" * 64)
         session(other, "indoor", 4, 50.5, freezes=1, exe="B" * 64)
@@ -196,10 +196,10 @@ class Verdict(Case):
         session(self.a, "drive", 4, 50.5, exit_code="3")
         result = self.judged()
         self.assertEqual(result.verdict, gate.BLOCK)
-        self.assertTrue(any("игра завершилась с кодом -1073741819" in line for line in result.blocks))
-        self.assertTrue(any("потеряна видеокарта" in line for line in result.blocks))
+        self.assertTrue(any("game ended with code -1073741819" in line for line in result.blocks))
+        self.assertTrue(any("lost video card" in line for line in result.blocks))
         self.assertEqual(len(result.blocks), 2, result.blocks)
-        self.assertTrue(any("проверенная версия" in line and "кодом 3" in line for line in result.notes))
+        self.assertTrue(any("tested" in line and "code 3" in line for line in result.notes))
 
     def test_an_error_line_blocks_only_when_the_old_version_never_wrote_it(self):
         self.fill(self.a)
@@ -209,7 +209,7 @@ class Verdict(Case):
         session(self.b, "drive", 4, 50.5, exe="B" * 64, log=old.replace("12", "40"))
         result = self.judged()
         self.assertEqual(result.verdict, gate.PASS, result.blocks)
-        self.assertTrue(any("такая же есть у проверенной версии" in line for line in result.notes))
+        self.assertTrue(any("The same is true of the verified version" in line for line in result.notes))
         session(self.b, "drive", 5, 50.5, exe="B" * 64, log="2026-12-16T10:01:00Z  ERROR larp_gpu::rt: no scratch\nthread 'x' panicked at y\n")
         result = self.judged()
         self.assertEqual(len(result.blocks), 2, result.blocks)
@@ -221,14 +221,14 @@ class Verdict(Case):
         session(self.b, "drive", 3, 50.5, seconds=40, exe="B" * 64)
         result = self.judged()
         self.assertEqual(result.verdict, gate.INCOMPLETE)
-        self.assertIn("Быстрая поездка: кандидат — 2 из 3 заездов", result.missing)
-        self.assertTrue(any("заезд короткий" in line for line in result.notes))
+        self.assertIn("Quick trip: candidate — 2 of 3 races", result.missing)
+        self.assertTrue(any("short-run" in line for line in result.notes))
 
     def test_other_conditions_are_refused(self):
         self.fill(self.a)
         self.fill(self.b)
         session(self.b, "drive", 4, 50.5, exe="B" * 64, driver="32.0.16.1100")
-        with self.assertRaisesRegex(gate.Refused, "драйвер"):
+        with self.assertRaisesRegex(gate.Refused, "driver"):
             self.judged()
         self.b = self.base / "third"
         self.fill(self.b, exe="B" * 64)
@@ -238,7 +238,7 @@ class Verdict(Case):
         self.b = self.base / "fourth"
         self.fill(self.b, exe="B" * 64)
         session(self.b, "drive", 4, 50.5, exe="C" * 64)
-        with self.assertRaisesRegex(gate.Refused, "разными Cognac.exe"):
+        with self.assertRaisesRegex(gate.Refused, "different Cognac.exe"):
             self.judged()
 
     def test_a_session_that_never_reached_the_world_still_tells_how_it_ended(self):
@@ -247,7 +247,7 @@ class Verdict(Case):
         run = session(self.b, "drive", 4, 50.5, exe="B" * 64, exit_code="1")
         (run / "frames.csv").write_text(",".join(HEADER) + "\n", encoding="utf-8")
         result = self.judged()
-        self.assertTrue(any("игра завершилась с кодом 1" in line for line in result.blocks), result.blocks)
+        self.assertTrue(any("game ended with code 1" in line for line in result.blocks), result.blocks)
 
     def test_the_logs_of_the_tests(self):
         def said(text):
@@ -255,11 +255,11 @@ class Verdict(Case):
             path.write_text(text, encoding="utf-8")
             blocks, missing, notes = gate.test_logs([path])
             return bool(blocks), bool(missing), notes
-        self.assertEqual(said("test result: ok. 5 passed; 0 failed\ntest result: ok. 7 passed; 0 failed\n"), (False, False, ["x.log: 12 тестов, все прошли"]))
+        self.assertEqual(said("test result: ok. 5 passed; 0 failed\ntest result: ok. 7 passed; 0 failed\n"), (False, False, ["x.log: 12 Tests, all passed"]))
         self.assertTrue(said("test result: ok. 5 passed\ntest result: FAILED. 1 passed; 1 failed\n")[0])
         self.assertTrue(said("error[E0433]: failed to resolve\n")[0])
         self.assertTrue(said("")[0])                                   # an empty log proves nothing
-        self.assertEqual(said("Ran 9 tests in 0.1s\n\nOK (skipped=1)\n"), (False, False, ["x.log: 9 тестов, все прошли"]))
+        self.assertEqual(said("Ran 9 tests in 0.1s\n\nOK (skipped=1)\n"), (False, False, ["x.log: 9 Tests, all passed"]))
         self.assertTrue(said("Ran 9 tests in 0.1s\n\nFAILED (failures=1)\n")[0])
         self.assertTrue(gate.test_logs([])[1])
 
@@ -301,14 +301,14 @@ gpu            NVIDIA GeForce RTX 3060 (vendor 0x10de, device 0x2504), driver 32
         a, b = gate.conditions(self.one(self.a, self.COGNAC)), gate.conditions(self.one(self.b, self.NEXT))
         for key in ("game", "console", "gpu", "driver", "render", "output", "cache"):
             self.assertEqual(a[key], b[key], key)
-        self.assertEqual((a["game"], a["cache"], a["render"], a["output"]), (self.GAME, "прогрет", "1712x960", "2560x1440"))
+        self.assertEqual((a["game"], a["cache"], a["render"], a["output"]), (self.GAME, "warm up", "1712x960", "2560x1440"))
         self.assertEqual(b["errors"], [])
         cold = self.NEXT.replace("shader_hits=9120 shader_misses=3", "shader_hits=40 shader_misses=9083")
-        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "холодный")
+        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "cold")
         cold = self.NEXT.replace("made_without=2 ", "made_without=5200 ")
-        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "холодный")
+        self.assertEqual(gate.conditions(self.one(self.b, cold))["cache"], "cold")
         anew = self.NEXT.replace("loaded, pipelines with a blob on disk are passed over undescribed entries=79573", "no entries")
-        self.assertEqual(gate.conditions(self.one(self.b, anew))["cache"], "прогрет, список прогрева составлен заново")
+        self.assertEqual(gate.conditions(self.one(self.b, anew))["cache"], "The warm-up, the warm-up list is re-composed")
         lost = ("2026-12-16T10:01:00.1Z ERROR larp_gpu::host: host GPU device removed after a submission of 3 lists; device removed: "
                 "The GPU device instance has been suspended. (0x887A0005)\n")
         self.assertTrue(gate.conditions(self.one(self.b, self.NEXT, more=lost))["lost_card"])
@@ -319,11 +319,11 @@ gpu            NVIDIA GeForce RTX 3060 (vendor 0x10de, device 0x2504), driver 32
             self.one(self.b, self.NEXT)
         result = self.judged()
         self.assertEqual(result.blocks, [])
-        self.assertTrue(any(row[0] == "Быстрая поездка" for row in result.table), result.table)
-        self.assertIn("рантаймы разные: Cognac и Cognac Next", result.notes)
+        self.assertTrue(any(row[0] == "Quick trip" for row in result.table), result.table)
+        self.assertIn("different: Cognac and Cognac Next", result.notes)
         self.assertTrue(any("Cognac — NIS 0.4, Cognac Next — RCAS 1" in line for line in result.notes), result.notes)
         self.one(self.b, self.NEXT.replace(self.GAME, "0" * 64))
-        with self.assertRaisesRegex(gate.Refused, "сборка игры"):
+        with self.assertRaisesRegex(gate.Refused, "play-assembly"):
             self.judged()
 
     def test_the_clock_of_the_log_is_found_in_cognac_nexts_lines(self):
@@ -369,9 +369,9 @@ class Turn(Case):
         self.assertEqual(gate.phase_frames(run, rows, gate.turn_steps()[1]), {})      # no moment written: no phases
         (run / "steps.json").write_text(json.dumps({"began": BEGAN.timestamp() + 40.0}), encoding="utf-8")
         phases = gate.phase_frames(run, rows, gate.turn_steps()[1])
-        first = phases["стоим, первый проход"]
+        first = phases["stationary, first pass"]
         self.assertAlmostEqual(first[0].t_us / 1e6, 40.0, delta=0.06)
-        self.assertAlmostEqual(len(phases["медленно вправо, первый проход"]), 15 * 1000 / 50.1, delta=3)
+        self.assertAlmostEqual(len(phases["slow to the right, first pass"]), 15 * 1000 / 50.1, delta=3)
         self.assertEqual(len(gate.measure(run, gate.BY_KEY["turn"])["phases"]), 10)
 
     def test_a_phase_that_got_worse_blocks_although_the_whole_session_hardly_moved(self):
@@ -389,8 +389,8 @@ class Turn(Case):
                     lines[i] = ",".join(cells)
                 (run / "frames.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
         result = self.judged()
-        self.assertTrue(any("быстро влево, первый проход: p99 хуже" in line for line in result.blocks), result.blocks)
-        self.assertFalse(any("резкие развороты" in line for line in result.blocks), result.blocks)
+        self.assertTrue(any("fast left, first pass: p99 worse" in line for line in result.blocks), result.blocks)
+        self.assertFalse(any("pivot" in line for line in result.blocks), result.blocks)
 
     def test_the_steps_are_written_at_their_moments(self):
         live, clock, waits = self.base / "turn.steps", [100.0], []
@@ -443,7 +443,7 @@ class Driving(Case):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             code = gate.main(["run", "--baseline", str(self.a), "--candidate", str(self.b)])
         self.assertEqual(code, gate.REFUSED)
-        self.assertIn("не рантайм Cognac", err.getvalue())
+        self.assertIn("free-time Cognac", err.getvalue())
 
     def test_the_whole_check_from_the_command_line(self):
         self.fill(self.a)
@@ -452,8 +452,8 @@ class Driving(Case):
         with contextlib.redirect_stdout(io.StringIO()) as said:
             code = gate.main(["check", "--baseline", str(self.a), "--candidate", str(self.b), "--out", str(out)])
         self.assertEqual(code, gate.INCOMPLETE)                        # no pictures, no test logs: not a pass
-        self.assertIn("данных не хватает", said.getvalue())
-        self.assertIn("контрольные снимки не сделаны", out.read_text(encoding="utf-8"))
+        self.assertIn("insufficient data", said.getvalue())
+        self.assertIn("No control pictures taken", out.read_text(encoding="utf-8"))
 
 
 class Pictures(Case):
@@ -505,18 +505,18 @@ class Pictures(Case):
         for side, picture in (("A", self.shown()), ("B", self.shown(block=16))):
             (self.base / side).mkdir()
             png(self.base / side / "frame-100.png", picture.green)
-        pairs = [("резкие развороты", self.base / "A" / "frame-100.png", self.base / "B" / "frame-100.png")]
+        pairs = [("pivot", self.base / "A" / "frame-100.png", self.base / "B" / "frame-100.png")]
         page = gate.picture_page(pairs, self.base)
         self.assertIn("A/frame-100.png", page.read_text(encoding="utf-8"))
         (self.base / "pictures.json").write_text(json.dumps({"render": list(self.RENDER), "pairs": [
-            {"name": "резкие развороты", "a": "A/frame-100.png", "b": "B/frame-100.png"}]}), encoding="utf-8")
+            {"name": "pivot", "a": "A/frame-100.png", "b": "B/frame-100.png"}]}), encoding="utf-8")
         blocks, missing, notes = gate.picture_check(self.base)
         self.assertEqual((blocks, len(missing)), ([], 1))
-        self.assertTrue(any("видна сетка 16×16" in line for line in notes), notes)
+        self.assertTrue(any("grid 16×16" in line for line in notes), notes)
         (self.base / "verdict.txt").write_text("ok\n", encoding="utf-8")
         self.assertEqual(gate.picture_check(self.base)[:2], ([], []))
-        (self.base / "verdict.txt").write_text("дефект: квадраты у фонаря\n", encoding="utf-8")
-        self.assertEqual(gate.picture_check(self.base)[0], ["дефект на снимках: дефект: квадраты у фонаря"])
+        (self.base / "verdict.txt").write_text("defect: squares at the lamp\n", encoding="utf-8")
+        self.assertEqual(gate.picture_check(self.base)[0], ["picture defect: defect: squares at the lamp"])
         self.assertTrue(gate.picture_check(None)[1])
 
     def test_the_picture_of_a_phase_is_the_one_nearest_to_its_middle(self):
@@ -530,7 +530,7 @@ class Pictures(Case):
         found = gate.captured(folder, run, gate.turn_steps()[1])
         self.assertEqual(len(found), 10)
         middle = (40.0 + 8.0 + 7.5) * 1000 / 50.12
-        self.assertLess(abs(int(found["медленно вправо, первый проход"].stem[6:]) - middle), 34)
+        self.assertLess(abs(int(found["slow to the right, first pass"].stem[6:]) - middle), 34)
 
 
 if __name__ == "__main__":

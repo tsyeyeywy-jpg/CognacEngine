@@ -1,3 +1,4 @@
+import {t as localText} from "./i18n.js";
 // Cognac Launcher — the shell (owner: FOUNDATION).
 // Boots the page: asks GET /api/state, loads the page modules (web/js/pages/<id>.js), builds the navigation rail,
 // routes by the address's hash (#/graphics, #/controls/keyboard), keeps the one event stream (/api/events) and fans
@@ -19,9 +20,9 @@ const { h } = ui;
 
 /** The pages, in the order of the rail; a module's own title/icon/order win, these stand in when it fails. */
 export const PAGES = [
-  {id:"health", title:"Диагностика", icon:"shield-check", order:67},
-  {id:"transfers", title:"Загрузки", icon:"download", order:69},
-  {id:"releases", title:"Обновления", icon:"refresh", order:71},
+  {id:"health", title:localText("Diagnostics"), icon:"shield-check", order:67},
+  {id:"transfers", title:localText("Downloads"), icon:"download", order:69},
+  {id:"releases", title:localText("Updates"), icon:"refresh", order:71},
   { id: "home", title: t("Play"), icon: "play", order: 10 },
   { id: "install", title: t("Installation"), icon: "package", order: 14 },
   { id: "components", title: t("Components"), icon: "package", order: 15 },
@@ -209,8 +210,8 @@ function buildFrame() {
   dom.nav = h("nav", { class: "nav", "aria-label": t("Launcher sections") });
   dom.statusText = h("span", { class: "rail__status-text" });
   dom.status = h("div", { class: "rail__status", role: "status" }, h("span", { class: "rail__dot" }), dom.statusText);
-  dom.version = h("button", { type:"button", class:"rail__version", title:"Обновления и версии",
-    "aria-label":"Обновления и версии", onclick:()=>go("releases") });
+  dom.version = h("button", { type:"button", class:"rail__version", title:localText("Updates and versions"),
+    "aria-label":localText("Updates and versions"), onclick:()=>go("releases") });
   dom.rail = h("aside", { class: "rail", "aria-label": APP_TITLE },
     h("a", { class: "rail__brand", href: `#/${DEFAULT_PAGE}`, "aria-label": t`${APP_TITLE}: home` },
       icon("engine",{class:"rail__mark"}),
@@ -221,7 +222,10 @@ function buildFrame() {
   dom.notices = h("div", { class: "banners", "aria-live": "polite" });
   dom.host = h("div", { class: "page-host" });
   dom.main = h("main", { class: "main", id: "main", tabindex: "-1" }, dom.banners, dom.notices, dom.host);
-  dom.bar = desktop({shell, go, on, renderNav, markNav, theme:()=>editTheme(api,refresh)});
+  dom.bar = desktop({shell, go, on, renderNav, markNav, changeLanguage:async code=>{
+    await api.post("/api/appearance/set",{language:code});
+    if(setLanguage(code))window.location.reload();
+  }, theme:()=>editTheme(api,refresh)});
   document.getElementById("app").replaceChildren(dom.rail, dom.bar, dom.main);
 }
 
@@ -231,9 +235,9 @@ function renderNav() {
   dom.navItems = new Map();
   const full = document.documentElement.dataset.mode === "full";
   const groups = [
-    ["Игра", ["home","graphics","controls","tuning","mods","saves"]],
-    ["Система", ["components","monitor","health","transfers","releases"]],
-    ["Инструменты", ["system","shaders","install","logs","tools","storage"]],
+    [localText("Game"), ["home","graphics","controls","tuning","mods","saves"]],
+    [localText("System"), ["components","monitor","health","transfers","releases"]],
+    [localText("Tools"), ["system","shaders","install","logs","tools","storage"]],
     ["", ["settings","about"]]
   ];
   for (const [name,ids] of groups) {
@@ -848,7 +852,7 @@ async function show(id, rest) {
 }
 
 async function loadPages() {
-  const titles={home:"Обзор",monitor:"Мониторинг",system:"Оборудование",tuning:"Подбор настроек",settings:"Настройки",install:"Установка",storage:"Хранилище",about:"О программе"};
+  const titles={home:localText("Home"),monitor:localText("Monitor"),system:localText("Hardware"),tuning:localText("Tuning"),settings:localText("Settings"),install:localText("Installation"),storage:localText("Storage"),about:localText("About")};
   for(const page of PAGES) shell.pages.set(page.id, {...page,
     title: lang==="ru" ? titles[page.id] || page.title : page.title,
     icon:page.id==="home"?"dashboard":page.icon, module:null, error:null});

@@ -400,7 +400,7 @@ class Prepare(Case):
         shown = compare.state(self.ctx, {})["current"]
         self.assertIn({"name": "Sharpness", "a": "0.4 (NIS)", "b": "1 (RCAS)"}, shown["differ"])
         self.assertNotIn("Sharpness", {row["name"] for row in shown["settings"]})
-        self.assertIn('has 0.4 (NIS), "Metro+ 2К" has 1 (RCAS); to the eye they are about equal.', self.notes())
+        self.assertIn('has 0.4 (NIS), "Metro+ 2K" has 1 (RCAS); to the eye they are about equal.', self.notes())
         self.assertNotIn("Kept the same", self.notes())
         # The other way round, and for a profile that says nothing of sharpness: 1 goes back to 0.4 with the filter.
         b = self.package("two", settings={**METRO, "profile": "metro-plus", "sharp": "1", **features.PROFILE_EXTRAS["metro-plus"]})

@@ -118,11 +118,11 @@ def trust(verdicts=VERDICTS):
     def signature(path):
         signer=(verdicts.get(Path(path).read_bytes()) or ("unsigned",))[0]
         if signer=="unsigned":
-            return {"state":"unsigned","signer":"","detail":"подписи Authenticode нет"}
+            return {"state":"unsigned","signer":"","detail":"missing Authenticode signature"}
         if signer=="invalid":
             return {"state":"invalid","signer":NVIDIA,
-                    "detail":"подпись не принята Windows: файл изменён после подписания (TRUST_E_BAD_DIGEST)"}
-        return {"state":"valid","signer":signer,"detail":"подпись действительна, подписал "+signer}
+                    "detail":"signature not accepted Windows: File changed after signing (TRUST_E_BAD_DIGEST)"}
+        return {"state":"valid","signer":signer,"detail":"The signature is valid, signed "+signer}
 
     def described(path):
         found=verdicts.get(Path(path).read_bytes())
@@ -280,10 +280,10 @@ class Downloads(unittest.TestCase):
             root=package(tmp)
             (root/"demo").mkdir()
             (root/"demo/demo.dll").write_bytes(b"what was there")
-            self.refused(root,{address:archive[:len(archive)//2]},"Не удалось установить файлы")     # cut short
-            self.refused(root,{address:b"PK\x03\x04 not an archive"},"Не удалось установить файлы")
-            self.refused(root,{address:zipped({"bin/demo.dll":GOOD[::-1]})},"Ошибка SHA-256 для demo.dll")
-            self.refused(root,{address:zipped({"bin/other.dll":GOOD})},"Не удалось установить файлы")   # no such member
+            self.refused(root,{address:archive[:len(archive)//2]},"Failed to install files")     # cut short
+            self.refused(root,{address:b"PK\x03\x04 not an archive"},"Failed to install files")
+            self.refused(root,{address:zipped({"bin/demo.dll":GOOD[::-1]})},"Mistake SHA-256 for demo.dll")
+            self.refused(root,{address:zipped({"bin/other.dll":GOOD})},"Failed to install files")   # no such member
             with download({address:archive}):
                 c.install(launcher(root),{"id":"demo"})
             self.assertEqual((root/"demo/demo.dll").read_bytes(),GOOD)
@@ -296,7 +296,7 @@ class Downloads(unittest.TestCase):
             with mock.patch.object(c.urllib.request,"urlopen",lambda request,timeout: answer):
                 with self.assertRaises(c.Error) as stopped:
                     c.install(launcher(root),{"id":"demo"})
-            self.assertIn("SHA-256 загруженного файла не совпадает",stopped.exception.message)
+            self.assertIn("The downloaded file failed SHA-256 verification",stopped.exception.message)
             self.assertEqual((tree(root),staged(root)),({},[]))
 
     def test_a_failure_in_commit_restores_what_was_there(self):
@@ -390,8 +390,8 @@ class Imported(unittest.TestCase):
                 # The pin is the rule; the signature is shown beside it where the entry names a signer (NVIDIA's
                 # original), and an openNR build has none by its nature.
                 self.assertEqual({f["id"]:f["lines"] for f in answer["neural"]["files"]}[key],
-                                 ["Подпись NVIDIA действительна (NVIDIA Corporation)."] if key=="nr" else [])
-                # "Проверить" hashes the file anew; a plain look may keep the hash of a file that looks unchanged.
+                                 ["Signed NVIDIA real (NVIDIA Corporation)."] if key=="nr" else [])
+                # "Check it out" hashes the file anew; a plain look may keep the hash of a file that looks unchanged.
                 target=root/folder/"nvngx_dlssnr.dll"
                 stamp=target.stat()
                 target.write_bytes(GOOD[::-1])
@@ -399,7 +399,7 @@ class Imported(unittest.TestCase):
                 look=lambda fresh: {f["id"]:f for f in c.experimental(ctx,fresh)["neural"]["files"]}[key]     # noqa: E731
                 self.assertEqual(look(True)["state"],"changed")
                 self.assertEqual(look(True)["found"],digest(GOOD[::-1]))
-                self.assertEqual(look(True)["lines"],["Подписи Authenticode нет."] if key=="nr" else [])
+                self.assertEqual(look(True)["lines"],["Missing Authenticode signature."] if key=="nr" else [])
 
     def test_a_truncated_file_is_refused_and_nothing_changes(self):
         with tempfile.TemporaryDirectory() as tmp, pinned("nr",GOOD):
@@ -411,7 +411,7 @@ class Imported(unittest.TestCase):
             short.write_bytes(GOOD[:-9])
             with self.assertRaises(c.Error) as stopped:
                 c.bring(launcher(root,pick=short),{"id":"nr"})
-            for words in (c.spaced(len(GOOD)-9),c.spaced(len(GOOD)),"неполный"):
+            for words in (c.spaced(len(GOOD)-9),c.spaced(len(GOOD)),"incomplete"):
                 self.assertIn(words,stopped.exception.message)
             self.assertEqual((tree(root.parent),staged(root)),(before,[]))
             # The copy itself cut short: what is checked is the staged file, which is the one that would be installed.
@@ -442,7 +442,7 @@ class Imported(unittest.TestCase):
                     c.bring(launcher(root,pick=source),{"id":key})
                 self.assertEqual(stopped.exception.status,400)
                 text=stopped.exception.message
-                self.assertIn("отклонён",text)
+                self.assertIn("rejected",text)
                 self.assertIn(digest(other)[:16],text)                      # what was found
                 self.assertIn(digest(GOOD)[:16],text)                       # what is expected
                 self.assertIn(c.IMPORTS[key]["title"],text)
@@ -456,8 +456,8 @@ class Imported(unittest.TestCase):
             source.write_bytes(GOOD)
             with self.assertRaises(c.Error) as stopped:
                 c.bring(launcher(root,pick=source),{"id":"nr-compat"})
-            self.assertIn("Это «"+c.IMPORTS["nr"]["title"]+"»",stopped.exception.message)
-            self.assertIn("в своей строке",stopped.exception.message)
+            self.assertIn("It’s «"+c.IMPORTS["nr"]["title"]+"»",stopped.exception.message)
+            self.assertIn("matching entry",stopped.exception.message)
             self.assertEqual((tree(root.parent),staged(root)),({},[]))
 
     def test_a_reinstall_over_an_existing_install(self):
@@ -488,7 +488,7 @@ class Imported(unittest.TestCase):
             (root/"dlss-nr-compat").write_bytes(b"a file where the folder must be")
             with self.assertRaises(c.Error) as stopped:
                 c.bring(launcher(root,pick=source),{"id":"nr-compat"})
-            self.assertIn("Не удалось установить файлы",stopped.exception.message)
+            self.assertIn("Failed to install files",stopped.exception.message)
             self.assertEqual(tree(root),{"dlss-nr-compat":b"a file where the folder must be"})
             self.assertEqual((staged(root),(root.parent/"backup").exists(),c.LOCK.locked()),([],False,False))
         with tempfile.TemporaryDirectory() as tmp, pinned("nr",GOOD):
@@ -504,7 +504,7 @@ class Imported(unittest.TestCase):
                 c.os,"replace",side_effect=PermissionError(13,"Permission denied"))
             with busy, self.assertRaises(c.Error) as stopped:
                 c.bring(launcher(root,pick=source),{"id":"nr"})
-            self.assertIn("Не удалось установить файлы",stopped.exception.message)
+            self.assertIn("Failed to install files",stopped.exception.message)
             self.assertEqual(tree(root),{"dlss/nvngx_dlssnr.dll":b"what was there"})
             self.assertEqual((staged(root),c.LOCK.locked()),([],False))
             c.bring(launcher(root,pick=source),{"id":"nr"})                 # once it lets go, the import goes through
@@ -545,7 +545,7 @@ class Imported(unittest.TestCase):
             library=next(f for f in card["checks"] if f["id"]=="library")
             self.assertEqual({f["id"]:f["state"] for f in card["files"]}["nr"],"link")
             self.assertEqual((library["state"],card["ready"]),("warn",False))
-            self.assertIn("ссылка",library["text"])
+            self.assertIn("link",library["text"])
         with tempfile.TemporaryDirectory() as tmp, pinned("nr",GOOD):
             # `within` refuses the place (made up here, so that this runs on every PC): the cards say so, no error.
             root=package(tmp)
@@ -554,7 +554,7 @@ class Imported(unittest.TestCase):
 
             def refusing(folder, child):
                 if str(child).endswith("nvngx_dlssnr.dll"):
-                    raise c.Error("Путь выходит за пределы выбранной папки.")
+                    raise c.Error("The path goes beyond the selected folder.")
                 return real(folder,child)
             with mock.patch.object(c,"within",refusing):
                 look(ctx)
@@ -613,7 +613,7 @@ class Imported(unittest.TestCase):
 
     def test_nothing_is_touched_in_preview_or_while_the_game_runs(self):
         def running(what):
-            raise c.Error("Игра запущена.",status=409)
+            raise c.Error("Game on.",status=409)
         with tempfile.TemporaryDirectory() as tmp, pinned("nr",GOOD):
             root=package(tmp)
             source=Path(tmp)/"nvngx_dlssnr.dll"
@@ -668,20 +668,20 @@ class Warp(unittest.TestCase):
     def test_it_is_taken_by_the_signature_of_nvidia(self):
         answer=c.bring(self.pick(WARP),{"id":"latewarp"})
         self.assertEqual((answer["imported"],self.target.read_bytes(),staged(self.root)),("latewarp",WARP,[]))
-        kept=self.record()["latewarp"]                                      # what "Проверить" compares with later
+        kept=self.record()["latewarp"]                                      # what "Check it out" compares with later
         self.assertEqual((kept["sha"],kept["size"],kept["signer"],kept["picked"]),
                          (digest(WARP),len(WARP),NVIDIA,"nvngx_latewarp.dll"))
         self.assertIn("ProductName: NVIDIA Reflex Latewarp",kept["said"])
         card=answer["frame_warp"]
         row=card["files"][0]
         self.assertEqual((row["state"],row["found"],row["why"]),("ok",digest(WARP),None))
-        for words in ("Подпись NVIDIA действительна (NVIDIA Corporation)","Не менялся с импорта","SHA-256 тот же",
-                      "Ресурс версии: ProductName: NVIDIA Reflex Latewarp"):
+        for words in ("Signed NVIDIA real (NVIDIA Corporation)","Imports haven’t changed","SHA-256 same",
+                      "Resource version: ProductName: NVIDIA Reflex Latewarp"):
             self.assertIn(words," ".join(row["lines"]))
-        self.assertEqual((card["ready"],card["state_text"],card["checks"][2]["state"]),(True,"Можно включить","ok"))
-        self.assertIn("Найдена в сборке: bin\\dlss\\nvngx_latewarp.dll",card["checks"][2]["text"])
-        self.assertIn("рантайм возьмёт её сам",card["checks"][2]["text"])
-        self.assertEqual((row["named"],"подтвердить не может" in card["checks"][2]["text"]),(True,False))
+        self.assertEqual((card["ready"],card["state_text"],card["checks"][2]["state"]),(True,"Ready to enable","ok"))
+        self.assertIn("Found in the package: bin\\dlss\\nvngx_latewarp.dll",card["checks"][2]["text"])
+        self.assertIn("The runtime will load this file",card["checks"][2]["text"])
+        self.assertEqual((row["named"],"cannot confirm" in card["checks"][2]["text"]),(True,False))
         # The version resource need not name it: NVIDIA's own libraries carry a changelist number there. Such a file
         # is taken, and the card says what it cannot confirm.
         answer=c.bring(self.pick(BARE),{"id":"latewarp"})
@@ -690,7 +690,7 @@ class Warp(unittest.TestCase):
         card=answer["frame_warp"]
         self.assertEqual((card["files"][0]["state"],card["files"][0]["named"],card["checks"][2]["state"],card["ready"]),
                          ("ok",False,"note",True))                          # found and usable, but not called fitting
-        for words in ("нет слов Frame Warp, latewarp или Reflex","лаунчер подтвердить не может","принята по подписи"):
+        for words in ("does not mention Frame Warp, latewarp or Reflex","The launcher cannot confirm","signed"):
             self.assertIn(words,card["checks"][2]["text"])
         # So is any other 64-bit library NVIDIA signed that is none of the named ones (the rule as it was decided:
         # refused are only the signature, the machine type and a name of another library). What it calls itself is
@@ -698,11 +698,11 @@ class Warp(unittest.TestCase):
         answer=c.bring(self.pick(NVML),{"id":"latewarp"})
         row=answer["frame_warp"]["files"][0]
         self.assertEqual((row["state"],row["named"]),("ok",False))
-        self.assertIn("Ресурс версии: ProductName: NVIDIA Management Library 610.88",row["lines"][1])
-        self.assertIn("лаунчер подтвердить не может",answer["frame_warp"]["checks"][2]["text"])
+        self.assertIn("Resource version: ProductName: NVIDIA Management Library 610.88",row["lines"][1])
+        self.assertIn("The launcher cannot confirm",answer["frame_warp"]["checks"][2]["text"])
         self.assertEqual(answer["frame_warp"]["checks"][2]["state"],"note")
-        self.assertIn("файл с подписью NVIDIA на месте: Frame Warp можно включить, хотя",answer["frame_warp"]["enable"])
-        self.assertNotIn("библиотека на месте",answer["frame_warp"]["enable"])
+        self.assertIn("The launcher could not identify the signed file",answer["frame_warp"]["enable"])
+        self.assertNotIn("library",answer["frame_warp"]["enable"])
         self.assertIn("NVIDIA Management Library",self.record()["latewarp"]["said"])
         # (its own file name, in whatever case, is no other library's)
         called=Path(self.tmp)/"called.dll"
@@ -720,63 +720,63 @@ class Warp(unittest.TestCase):
         self.target.write_bytes(b"what was there")
         before=tree(self.root.parent)
         for data,name,words in (
-                (PLAIN,"nvngx_latewarp.dll","подписи Authenticode нет"),
-                (BROKEN,"nvngx_latewarp.dll","файл изменён после подписания"),
-                (ALIEN,"nvngx_latewarp.dll","файл подписал «Somebody Else Ltd», а нужна подпись «NVIDIA Corporation»"),
-                (X86,"nvngx_latewarp.dll","это не 64-разрядная библиотека DLL (x86, DLL)"),
-                (TOOL,"nvngx_latewarp.dll","это не 64-разрядная библиотека DLL (x64, EXE)"),
-                (b"only text","nvngx_latewarp.dll","это не 64-разрядная библиотека DLL (не программа Windows)"),
-                (DLSS,"nvngx_latewarp.dll","это другая библиотека NVIDIA (ProductName: NVIDIA Deep Learning SuperSampling"),
-                (STREAM,"nvngx_latewarp.dll","это другая библиотека NVIDIA (ProductName: NVIDIA STREAMLINE PRODUCTION"),
-                (NVAPI,"nvngx_latewarp.dll","это другая библиотека NVIDIA (OriginalFilename: nvapi64.dll"),
-                (WARP,"nvngx_dlss.dll","это другая библиотека NVIDIA NGX (nvngx_dlss.dll)"),
-                (BARE,"nvngx_dlssg.dll","это другая библиотека NVIDIA NGX (nvngx_dlssg.dll)"),
-                (b"","nvngx_latewarp.dll","его размер 0 байт")):
+                (PLAIN,"nvngx_latewarp.dll","missing Authenticode signature"),
+                (BROKEN,"nvngx_latewarp.dll","File changed after signing"),
+                (ALIEN,"nvngx_latewarp.dll","file signed «Somebody Else Ltd», You need a signature «NVIDIA Corporation»"),
+                (X86,"nvngx_latewarp.dll","That’s not it 64-rank-library DLL (x86, DLL)"),
+                (TOOL,"nvngx_latewarp.dll","That’s not it 64-rank-library DLL (x64, EXE)"),
+                (b"only text","nvngx_latewarp.dll","That’s not it 64-rank-library DLL (program Windows)"),
+                (DLSS,"nvngx_latewarp.dll","This is another library NVIDIA (ProductName: NVIDIA Deep Learning SuperSampling"),
+                (STREAM,"nvngx_latewarp.dll","This is another library NVIDIA (ProductName: NVIDIA STREAMLINE PRODUCTION"),
+                (NVAPI,"nvngx_latewarp.dll","This is another library NVIDIA (OriginalFilename: nvapi64.dll"),
+                (WARP,"nvngx_dlss.dll","This is another library NVIDIA NGX (nvngx_dlss.dll)"),
+                (BARE,"nvngx_dlssg.dll","This is another library NVIDIA NGX (nvngx_dlssg.dll)"),
+                (b"","nvngx_latewarp.dll","size 0 byte")):
             with self.subTest(words), self.assertRaises(c.Error) as stopped:
                 c.bring(self.pick(data,name),{"id":"latewarp"})
             self.assertEqual(stopped.exception.status,400)
-            self.assertIn("Файл отклонён",stopped.exception.message)
+            self.assertIn("File rejected",stopped.exception.message)
             self.assertIn(words,stopped.exception.message)
             self.assertEqual((tree(self.root.parent),staged(self.root),c.LOCK.locked()),(before,[],False))
         with mock.patch.dict(c.IMPORTS["latewarp"],limit=100), self.assertRaises(c.Error) as stopped:
             c.bring(self.pick(WARP),{"id":"latewarp"})                      # larger than any such library is
-        self.assertIn("это не nvngx_latewarp.dll",stopped.exception.message)
+        self.assertIn("it’s not nvngx_latewarp.dll",stopped.exception.message)
         self.assertEqual((tree(self.root.parent),self.record()),(before,{}))
         # Where Windows cannot be asked (not Windows) nothing is taken: the signature is the only rule there is.
-        nowhere=dict(state="unavailable",signer="",detail="подпись Authenticode проверяет только Windows")
+        nowhere=dict(state="unavailable",signer="",detail="signature Authenticode check out Windows")
         with mock.patch.object(c.authenticode,"signature",lambda path: nowhere), self.assertRaises(c.Error) as stopped:
             c.SIGNED.clear()
             c.bring(self.pick(WARP),{"id":"latewarp"})
-        self.assertIn("проверяет только Windows",stopped.exception.message)
+        self.assertIn("check out Windows",stopped.exception.message)
         self.assertEqual(tree(self.root.parent),before)
 
     def test_check_says_whether_it_is_still_the_imported_file(self):
         ctx=self.pick(WARP)
         c.bring(ctx,{"id":"latewarp"})
         look=lambda: c.experimental(ctx,True)["frame_warp"]                 # noqa: E731
-        self.assertIn("Не менялся с импорта",look()["files"][0]["lines"][2])
+        self.assertIn("Imports haven’t changed",look()["files"][0]["lines"][2])
         self.target.write_bytes(BARE)                                       # another file NVIDIA signed, put by hand
         row=look()["files"][0]
         self.assertEqual((row["state"],row["why"]),("ok",None))
-        self.assertIn("Изменён после импорта",row["lines"][2])
+        self.assertIn("Modified after importation",row["lines"][2])
         self.target.write_bytes(PLAIN)                                      # a file nobody signed
         card=look()
         self.assertEqual((card["files"][0]["state"],card["files"][0]["why"],card["ready"],card["checks"][2]["state"]),
-                         ("changed","подписи Authenticode нет",False,"warn"))
-        self.assertIn("этот файл рантайму не подойдёт: подписи Authenticode нет",card["checks"][2]["text"])
+                         ("changed","missing Authenticode signature",False,"warn"))
+        self.assertIn("This file cannot be loaded by the runtime: missing Authenticode signature",card["checks"][2]["text"])
         self.target.write_bytes(WARP)
         (self.root.parent/"backup/components-imports.json").unlink()        # no word of any import
         row=look()["files"][0]
         self.assertEqual(row["state"],"ok")
-        self.assertIn("Записи об импорте нет",row["lines"][2])
+        self.assertIn("No import record",row["lines"][2])
         for junk in ("[1, 2]",'{"latewarp": "text"}','{"latewarp": {"sha": 5, "when": "then"}}',"\0\0\0\0","{"):
             (self.root.parent/"backup/components-imports.json").write_text(junk,encoding="utf8")
             row=look()["files"][0]                                          # what a power cut or a hand left there
             self.assertEqual(row["state"],"ok",junk)
-            self.assertNotIn("Не менялся с импорта",row["lines"][2],junk)
+            self.assertNotIn("Imports haven’t changed",row["lines"][2],junk)
         c.bring(ctx,{"id":"latewarp"})                                      # the same file again: its record is back
         self.assertEqual(self.record()["latewarp"]["sha"],digest(WARP))
-        self.assertRegex(look()["files"][0]["lines"][2],r"^Не менялся с импорта \d\d\.\d\d\.\d{4} \d\d:\d\d: SHA-256 тот же\.$")
+        self.assertRegex(look()["files"][0]["lines"][2],r"^Imports haven’t changed \d\d\.\d\d\.\d{4} \d\d:\d\d: SHA-256 same\.$")
         # Remove: only when confirmed; moved into the backup; the record goes with it.
         with self.assertRaises(c.Error) as stopped:
             c.remove(ctx,{"id":"latewarp"})
@@ -802,29 +802,29 @@ class Warp(unittest.TestCase):
             found.write_bytes(WARP)                                         # three down, in any case of letters
             card=look()
             self.assertEqual((card["checks"][2]["state"],card["ready"],card["files"][0]["state"]),("ok",True,"missing"))
-            self.assertIn(f"Найдена в папке моделей NGX драйвера NVIDIA: {found}. Подпись NVIDIA действительна: рантайм "
-                          "возьмёт её сам.",card["checks"][2]["text"])
+            self.assertIn(f"Found in the NVIDIA NGX model folder: {found}. Valid NVIDIA signature. The runtime "
+                          "will load this file.",card["checks"][2]["text"])
             # bin\streamline comes before that folder, a file beside the EXE before both, and bin\dlss, which the
             # package's launch script names to the runtime, before everything.
             (self.root/"streamline").mkdir()
             (self.root/"streamline/nvngx_latewarp.dll").write_bytes(BARE)
             self.assertEqual((look()["checks"][2]["state"],look()["ready"]),("note",True))
             text=look()["checks"][2]["text"]
-            self.assertIn("Найдена в сборке: bin\\streamline\\nvngx_latewarp.dll.",text)
-            self.assertIn("лаунчер подтвердить не может",text)                 # that one says nothing of itself
-            self.assertIn("Рантайм берёт первую найденную; есть ещё в папке моделей NGX драйвера NVIDIA: ",text)
+            self.assertIn("Found in the package: bin\\streamline\\nvngx_latewarp.dll.",text)
+            self.assertIn("The launcher cannot confirm",text)                 # that one says nothing of itself
+            self.assertIn("The runtime loads the first match. Another file was found in the NVIDIA NGX model folder: ",text)
             (self.root/"nvngx_latewarp.dll").write_bytes(PLAIN)             # nobody signed the first one it finds
             card=look()
-            self.assertEqual((card["checks"][2]["state"],card["ready"],card["state_text"]),("warn",False,"Проверить · 1"))
-            self.assertIn("Найдена в сборке: bin\\nvngx_latewarp.dll. Но этот файл рантайму не подойдёт: подписи "
-                          "Authenticode нет.",card["checks"][2]["text"])
-            self.assertIn("есть ещё в сборке: bin\\streamline\\nvngx_latewarp.dll; в папке моделей NGX",card["checks"][2]["text"])
+            self.assertEqual((card["checks"][2]["state"],card["ready"],card["state_text"]),("warn",False,"Check it out · 1"))
+            self.assertIn("Found in the package: bin\\nvngx_latewarp.dll. This file cannot be loaded by the runtime: missing "
+                          "Authenticode signature.",card["checks"][2]["text"])
+            self.assertIn("Another file was found in the package: bin\\streamline\\nvngx_latewarp.dll; in the NVIDIA NGX model folder",card["checks"][2]["text"])
             self.target.parent.mkdir()
             self.target.write_bytes(WARP)                                   # the imported one comes first
             card=look()
-            self.assertEqual((card["checks"][2]["state"],card["ready"],card["state_text"]),("ok",True,"Можно включить"))
-            self.assertIn("Найдена в сборке: bin\\dlss\\nvngx_latewarp.dll. Подпись NVIDIA действительна",card["checks"][2]["text"])
-            self.assertIn("есть ещё в сборке: bin\\nvngx_latewarp.dll; в сборке: bin\\streamline\\",card["checks"][2]["text"])
+            self.assertEqual((card["checks"][2]["state"],card["ready"],card["state_text"]),("ok",True,"Ready to enable"))
+            self.assertIn("Found in the package: bin\\dlss\\nvngx_latewarp.dll. Valid NVIDIA signature",card["checks"][2]["text"])
+            self.assertIn("Another file was found in the package: bin\\nvngx_latewarp.dll; in the package: bin\\streamline\\",card["checks"][2]["text"])
             self.assertEqual(found.read_bytes(),WARP)                       # that folder is only read
             self.assertEqual(sorted(p.name for p in models.rglob("*") if p.is_file()),["NVNGX_LateWarp.dll","nvngx_latewarp.dll"])
         self.assertIsNone(c.lurking(Path(self.tmp)/"no such folder","nvngx_latewarp.dll"))
@@ -861,8 +861,8 @@ class Signatures(unittest.TestCase):
                 self.skipTest("this Python is not signed by the Python Software Foundation: nothing signed to try")
             found=self.a.signature(self.signed)
             self.assertEqual((found["state"],found["signer"]),("valid","Python Software Foundation"))
-            (Path(tmp)/"папка с пробелом").mkdir()                              # a path as a Russian Windows has them
-            whole=Path(tmp)/"папка с пробелом"/("копия "+self.signed.name)
+            (Path(tmp)/"space-folder").mkdir()                              # a path as a Russian Windows has them
+            whole=Path(tmp)/"space-folder"/("copy "+self.signed.name)
             whole.write_bytes(self.signed.read_bytes())
             self.assertEqual(self.a.signature(whole)["state"],"valid")          # the same bytes under another name
             self.assertEqual(self.a.signature(str(whole))["signer"],"Python Software Foundation")
@@ -875,7 +875,7 @@ class Signatures(unittest.TestCase):
             with mock.patch.object(self.a,"_api",(Faulty(),self.a._libraries()[1])):
                 failed=self.a.signature(whole)
             self.assertEqual((failed["state"],failed["signer"]),("unavailable",""))
-            self.assertIn("не ответила",failed["detail"])
+            self.assertIn("didn’t answer",failed["detail"])
             self.assertEqual(self.a.signature(whole)["state"],"valid")          # and the next question is answered
             data=bytearray(self.signed.read_bytes())
             data[len(data)//2]^=0xFF                                            # one byte in the middle
@@ -883,7 +883,7 @@ class Signatures(unittest.TestCase):
             changed.write_bytes(data)
             found=self.a.signature(changed)
             self.assertEqual((found["state"],found["signer"]),("invalid","Python Software Foundation"))
-            self.assertIn("изменён после подписания",found["detail"])
+            self.assertIn("changed after signing",found["detail"])
             if self.library is not None:
                 # components.judged with Windows itself, on a real signed DLL (the signer it asks for being this
                 # Python's and the file the DLL's own for the test): the DLL as it is passes, a copy with one byte
@@ -895,13 +895,13 @@ class Signatures(unittest.TestCase):
                 spoiled.write_bytes(data)
                 c.SIGNED.clear()
                 with mock.patch.dict(c.IMPORTS["latewarp"],signer="Python Software Foundation"):
-                    self.assertIn("это другая библиотека NVIDIA",c.judged(c.IMPORTS["latewarp"],self.library)[0])
+                    self.assertIn("This is another library NVIDIA",c.judged(c.IMPORTS["latewarp"],self.library)[0])
                 own=self.a.described(self.library)["names"].get("OriginalFilename") or self.library.name
                 with mock.patch.dict(c.IMPORTS["latewarp"],signer="Python Software Foundation",file=own):
                     why,found=c.judged(c.IMPORTS["latewarp"],self.library)
                     self.assertEqual((why,found["signature"]["state"]),(None,"valid"))
-                    self.assertIn("изменён после подписания",c.judged(c.IMPORTS["latewarp"],spoiled)[0])
-                self.assertIn("а нужна подпись «NVIDIA Corporation»",c.judged(c.IMPORTS["latewarp"],self.library)[0])
+                    self.assertIn("changed after signing",c.judged(c.IMPORTS["latewarp"],spoiled)[0])
+                self.assertIn("You need a signature «NVIDIA Corporation»",c.judged(c.IMPORTS["latewarp"],self.library)[0])
 
     def test_what_kind_of_program_a_file_is(self):
         nothing={"machine":"","dll":None,"names":{}}
@@ -941,32 +941,32 @@ class Cards(unittest.TestCase):
         self.assertEqual([r["id"] for r in card["matrix"]],["rtx50","rtx40","rtx30","rtx20","other"])
         self.assertEqual([r["backend"] for r in card["matrix"]],["nr","nr-compat","nr-compat","nr-compat",None])
         for row in card["matrix"][:4]:
-            self.assertEqual((row["state_text"],row["verified"]),("не проверено",False))
-        self.assertEqual([r["driver"] for r in card["matrix"][:4]],["610.88 или новее"]*4)
+            self.assertEqual((row["state_text"],row["verified"]),("untested",False))
+        self.assertEqual([r["driver"] for r in card["matrix"][:4]],["610.88 or newer"]*4)
         self.assertEqual([r["first"] for r in card["matrix"]],[None,"nr","nr","nr",None])
         for row in card["matrix"][1:4]:                                     # NVIDIA's signed file first, when imported
-            self.assertIn("рантайм сначала пробует его",row["backend_text"])
+            self.assertIn("runtime tries this first",row["backend_text"])
             self.assertIn(c.IMPORTS["nr"]["title"],row["backend_text"])
-        self.assertNotIn("сначала",card["matrix"][0]["backend_text"])
-        self.assertEqual((card["matrix"][4]["state_text"],card["matrix"][4]["verified"]),("бэкенда нет",False))
+        self.assertNotIn("first",card["matrix"][0]["backend_text"])
+        self.assertEqual((card["matrix"][4]["state_text"],card["matrix"][4]["verified"]),("no backend",False))
         self.assertIn("bin\\dlss",card["matrix"][0]["backend_text"])
         self.assertIn("bin\\dlss-nr-compat",card["matrix"][2]["backend_text"])
-        self.assertIn("нет данных до замера",card["cost"])
-        self.assertIn("«Графика»",card["enable"])
-        self.assertIn("ничего не включает",card["enable"])
+        self.assertIn("no performance measurements",card["cost"])
+        self.assertIn("«Graphics»",card["enable"])
+        self.assertIn("nothing",card["enable"])
         for text in (card["signature"],card["facts"][1]):                   # said plainly, on the card and in the answer
-            self.assertIn("Подпись Authenticode лаунчер проверяет средствами Windows, без сети",text)
-            self.assertIn("по размеру и SHA-256",text)
-            self.assertIn("openNR не подписана по своей природе",text)
+            self.assertIn("Windows verifies Authenticode signatures offline",text)
+            self.assertIn("file sizes and SHA-256",text)
+            self.assertIn("unsigned openNR",text)
         self.assertEqual([(f["id"],f["path"],f["size"]) for f in card["files"]],
                          [("nr","bin\\dlss\\nvngx_dlssnr.dll",266424944),
                           ("nr-compat","bin\\dlss-nr-compat\\nvngx_dlssnr.dll",None)])      # not the library of Frame Warp
-        self.assertIn("266 424 944 байт · SHA-256 "+NVIDIA_SHA.lower(),card["files"][0]["spec"])
-        # "проверено" comes from the catalog alone: a combination somebody verified is listed there.
+        self.assertIn("266 424 944 byte · SHA-256 "+NVIDIA_SHA.lower(),card["files"][0]["spec"])
+        # "tested" comes from the catalog alone: a combination somebody verified is listed there.
         with mock.patch.dict(c.IMPORTS["nr-compat"],verified=["rtx30"]):
             states={r["id"]:r["state_text"] for r in self.card(pc())["matrix"]}
-        self.assertEqual(states,{"rtx50":"не проверено","rtx40":"не проверено","rtx30":"проверено",
-                                 "rtx20":"не проверено","other":"бэкенда нет"})
+        self.assertEqual(states,{"rtx50":"untested","rtx40":"untested","rtx30":"tested",
+                                 "rtx20":"untested","other":"no backend"})
 
     def test_the_backend_follows_the_architecture_not_the_model_number(self):
         for cls,arch,backend in (("rtx50","blackwell","nr"),("rtx40","ada","nr-compat"),("rtx30","ampere","nr-compat"),
@@ -976,8 +976,8 @@ class Cards(unittest.TestCase):
             self.assertEqual([r["id"] for r in card["matrix"] if r["current"]],[cls])
             self.assertEqual([f["id"] for f in card["files"] if f["mine"]],[backend])
             self.assertEqual({f["id"]:f["tag"] for f in card["files"]},
-                             {"nr":"Для этой видеокарты","nr-compat":None} if backend=="nr" else
-                             {"nr":"Рантайм пробует первым","nr-compat":"Для этой видеокарты"})
+                             {"nr":"For this video card","nr-compat":None} if backend=="nr" else
+                             {"nr":"Rantheim tries first","nr-compat":"For this video card"})
             self.assertEqual((card["checks"][0]["id"],card["checks"][0]["state"]),("gpu","ok"))
         # An RTX 5000 Ada is no RTX 50: a class guessed from the model's number chooses no backend (nor does a class
         # said to come from the driver without the architecture it would come from).
@@ -986,17 +986,17 @@ class Cards(unittest.TestCase):
             card=self.card(pc(cls,"name",None,model="RTX 5000 Ada Generation"))
             self.assertEqual((card["current"],card["backend"],card["ready"]),(None,None,False))
             self.assertEqual((card["checks"][0]["state"],card["state"]),("warn","warn"))
-            self.assertIn("архитектура не прочитана",card["checks"][0]["text"])
+            self.assertIn("Architecture not read",card["checks"][0]["text"])
             self.assertFalse(any(r["current"] for r in card["matrix"]))
         for cls,vendor,model in (("radeon","amd","Radeon RX 7800 XT"),("arc","intel","Arc A770"),
                                  ("nvidia","nvidia","GTX 1660"),("integrated","intel","Iris Xe")):
             card=self.card(pc(cls,"vendor",None,None,model,vendor))
-            self.assertEqual((card["current"],card["backend"],card["state_text"]),("other",None,"Нужна GeForce RTX"))
+            self.assertEqual((card["current"],card["backend"],card["state_text"]),("other",None,"I need it GeForce RTX"))
         # No hardware module, an answer that fails, no adapter: unknown, never an error of the page.
-        for facts,words in ((None,"Нет данных"),(RuntimeError("the probe is being rewritten"),"Нет данных"),
-                            ({"adapter":None,"runtime":{"active":False},"error":None},"Нет в активном рантайме"),
+        for facts,words in ((None,"No data"),(RuntimeError("the probe is being rewritten"),"No data"),
+                            ({"adapter":None,"runtime":{"active":False},"error":None},"No in active runtime"),
                             ({"adapter":None,"runtime":{"active":True,"features":["neural-rendering"]},"error":None},
-                             "Видеокарта не определена")):
+                             "Video card undefined")):
             answer=c.experimental(launcher(None,facts))
             card=answer["neural"]
             self.assertEqual((card["current"],card["backend"],card["ready"]),(None,None,False))
@@ -1004,11 +1004,11 @@ class Cards(unittest.TestCase):
             self.assertEqual(len(card["matrix"]),5)
             if not isinstance(facts,dict):
                 self.assertTrue(answer["pc"]["error"])
-                self.assertIn("Нет данных",answer["frame_warp"]["checks"][0]["text"])
-                self.assertEqual(answer["frame_warp"]["state_text"],"Нет данных")
+                self.assertIn("No data",answer["frame_warp"]["checks"][0]["text"])
+                self.assertEqual(answer["frame_warp"]["state_text"],"No data")
         # A card that suits, a runtime without the feature: nothing to fix here, whatever file is missing.
         card=self.card(pc(features=("frame-warp",)))
-        self.assertEqual((card["backend"],card["state"],card["state_text"]),("nr-compat","note","Нет в активном рантайме"))
+        self.assertEqual((card["backend"],card["state"],card["state_text"]),("nr-compat","note","No in active runtime"))
         self.assertIn("RuntimeError",c.experimental(launcher(None,RuntimeError("x")))["pc"]["error"])
         # The real answer always has an "error" key: the hardware probe's own word, not a missing answer. With the
         # probe silent the adapter is known from the registry alone: by its name, so no backend is chosen.
@@ -1017,7 +1017,7 @@ class Cards(unittest.TestCase):
             answer=c.experimental(launcher(None,facts))
             self.assertIsNone(answer["pc"]["error"])
             self.assertEqual(answer["pc"]["adapter"],"NVIDIA GeForce RTX 3060")
-            self.assertNotIn("Нет данных"," ".join(f["text"] for f in answer["frame_warp"]["checks"]+answer["neural"]["checks"]))
+            self.assertNotIn("No data"," ".join(f["text"] for f in answer["frame_warp"]["checks"]+answer["neural"]["checks"]))
             self.assertEqual((answer["neural"]["backend"],answer["neural"]["checks"][0]["state"]),(None,"warn"))
         json.dumps(c.experimental(launcher(None,pc(features=None))))
 
@@ -1040,7 +1040,7 @@ class Cards(unittest.TestCase):
             root=package(tmp)
             log={"when":1797300000.0,"features":{"neural-rendering":"openNR init failed (0xbad0000c). Check driver"}}
             card=self.card(pc(log=log),root)
-            self.assertEqual((state(card,"library"),card["ready"],card["state_text"]),("warn",False,"Проверить · 1"))
+            self.assertEqual((state(card,"library"),card["ready"],card["state_text"]),("warn",False,"Check it out · 1"))
             self.assertIn("openNR init failed (0xbad0000c). Check driver",card["checks"][-1]["text"])    # as written
             target=root/"dlss-nr-compat/nvngx_dlssnr.dll"
             target.parent.mkdir()
@@ -1052,36 +1052,36 @@ class Cards(unittest.TestCase):
             card=self.card(pc(),root)
             self.assertEqual([f["state"] for f in card["checks"]],["ok","ok","ok","ok","ok","note"])
             # Everything this PC needs is there, and still nobody has verified that the combination works.
-            self.assertEqual((card["ready"],card["state"],card["state_text"]),(True,"ok","Условия выполнены · не проверено"))
-            self.assertEqual(next(r for r in card["matrix"] if r["current"])["state_text"],"не проверено")
+            self.assertEqual((card["ready"],card["state"],card["state_text"]),(True,"ok","Conditions met · untested"))
+            self.assertEqual(next(r for r in card["matrix"] if r["current"])["state_text"],"untested")
             with mock.patch.dict(c.IMPORTS["nr-compat"],verified=["rtx30"]):
-                self.assertEqual(self.card(pc(),root)["state_text"],"Условия выполнены · проверено")
+                self.assertEqual(self.card(pc(),root)["state_text"],"Conditions met · tested")
             # NVIDIA's signed original beside it: on this card the runtime tries that one first, and the card says so.
             library=lambda: next(f for f in self.card(pc(),root)["checks"] if f["id"]=="library")     # noqa: E731
-            self.assertNotIn("сначала пробует",library()["text"])
+            self.assertNotIn("try first",library()["text"])
             with pinned("nr",BARE):
                 (root/"dlss").mkdir()
                 (root/"dlss/nvngx_dlssnr.dll").write_bytes(BARE)
-                self.assertIn("«"+c.IMPORTS["nr"]["title"]+"» импортирован: рантайм сначала пробует его",library()["text"])
-                self.assertEqual((library()["state"],self.card(pc(),root)["state_text"]),("ok","Условия выполнены · не проверено"))
+                self.assertIn("«"+c.IMPORTS["nr"]["title"]+"» was imported. The runtime tries this file first",library()["text"])
+                self.assertEqual((library()["state"],self.card(pc(),root)["state_text"]),("ok","Conditions met · untested"))
             # After a run the runtime's own word counts: "not there", its words for a thing it could not use.
             refused={"when":1797300000.0,"features":{"neural-rendering":"not there: Update the NVIDIA driver to 610.88 or newer"}}
             card=self.card(pc(log=refused),root)
             self.assertEqual((state(card,"log"),card["ready"],card["state"],card["state_text"]),
-                             ("warn",False,"warn","Проверить · 1"))
+                             ("warn",False,"warn","Check it out · 1"))
             self.assertIn("Update the NVIDIA driver to 610.88 or newer",card["checks"][-1]["text"])
             other={"when":1797300000.0,"features":{"neural-rendering":"feature made (experimental)"}}
             self.assertEqual((state(self.card(pc(log=other),root),"log"),self.card(pc(log=other),root)["ready"]),("note",True))
             # The words the runtime's header line begins with: switched off is no refusal, refused is one.
             for line,expected,words in (
-                    ("not there: switched off (neural_rendering = off in settings.ini: not asked for)","note","функция была выключена в настройках"),
-                    ("not there: refused: asked for, but the NVIDIA NGX core did not start","warn","рантайм её не запустил"),
-                    ("available: asked for: the runtime check selected the openNR build","note","всё нужное для неё нашлось"),
-                    ("available: working","note","функция работала")):
+                    ("not there: switched off (neural_rendering = off in settings.ini: not asked for)","note","The function was turned off in the settings"),
+                    ("not there: refused: asked for, but the NVIDIA NGX core did not start","warn","runtime did not start it"),
+                    ("available: asked for: the runtime check selected the openNR build","note","everything necessary"),
+                    ("available: working","note","function")):
                 card=self.card(pc(log={"when":1797300000.0,"features":{"neural-rendering":line}}),root)
                 self.assertEqual((state(card,"log"),card["ready"]),(expected,expected=="note"),line)
                 self.assertIn(words,card["checks"][-1]["text"])
-                self.assertIn("Строка рантайма: "+line,card["checks"][-1]["text"])     # as written, whatever is said of it
+                self.assertIn("The line of runtime: "+line,card["checks"][-1]["text"])     # as written, whatever is said of it
             for change in ({"driver":"566.03"},{"features":("frame-warp",)},{"features":None},{"source":"name"}):
                 self.assertFalse(self.card(pc(**change),root)["ready"],change)
             with mock.patch.object(c,"system",lambda: "wine"):
@@ -1094,94 +1094,94 @@ class Cards(unittest.TestCase):
             (root/"dlss/nvngx_latewarp.dll").write_bytes(WARP)              # the library is there
             card=self.card(pc(),root,"frame_warp")
             self.assertEqual((card["title"],card["download"],card["declared"],card["ready"],card["state"],card["state_text"]),
-                             ("Reflex 2 Frame Warp",True,True,True,"ok","Можно включить"))
+                             ("Reflex 2 Frame Warp",True,True,True,"ok","Ready to enable"))
             self.assertEqual([(f["id"],f["state"]) for f in card["checks"]],
                              [("runtime","ok"),("gpu","ok"),("library","ok"),("fps","note"),("pairs","note"),("log","note")])
             self.assertIn("«frame-warp»",card["checks"][0]["text"])
-            self.assertIn("Видеокарта, рантайм и библиотека на месте: Frame Warp можно включить.",card["enable"])
-            self.assertIn("лаунчер заранее не знает",card["enable"])            # no promise that it works here
-            for words in ("«Графика»","Экспериментальные функции","Reflex 2 Frame Warp","ничего не включает"):
+            self.assertIn("The GPU, runtime and Frame Warp library are available.",card["enable"])
+            self.assertIn("The launcher does not know in advance",card["enable"])            # no promise that it works here
+            for words in ("«Graphics»","Experimental features","Reflex 2 Frame Warp","nothing"):
                 self.assertIn(words,card["enable"])                             # where the switch is: not on this card
             facts=" ".join(card["facts"])
-            for words in ("nvngx_latewarp.dll (NGX, функция 15)", "Автоустановка", "SHA-256", "подпись NVIDIA"):
+            for words in ("nvngx_latewarp.dll (NGX, function 15)", "Automatic installation", "SHA-256", "NVIDIA signature"):
                 self.assertIn(words,facts)
-            self.assertNotIn("реализует её сам",facts)                         # the first brief was wrong about that
+            self.assertNotIn("implements it himself",facts)                         # the first brief was wrong about that
             for words in ("VODKA v0.7.4","tomk134/vodka-fw","Build 21","GPL-3.0-or-later"):
                 self.assertIn(words,card["credit"])
-            for words in ("70 FPS","20–30 FPS","артефакты по краям"):
+            for words in ("70 FPS","20–30 FPS","edges of the frame"):
                 self.assertIn(words,card["checks"][3]["text"])
-            for words in ("FSR и XeSS Frame Warp приостанавливается","С DLSS Frame Generation он работает экспериментально",
-                          "этот её не объявляет","Нужно включённое масштабирование"):
+            for words in ("FSR and XeSS frame generation disable Frame Warp","Support for DLSS Frame Generation is experimental",
+                          "This runtime does not declare frame-warp-with-dlss-fg","Scaling needs to be enabled"):
                 self.assertIn(words,card["checks"][4]["text"])
             both=self.card(pc(features=("frame-warp","frame-warp-with-dlss-fg")),root,"frame_warp")
-            self.assertIn("этот рантайм объявляет такую пару",both["checks"][4]["text"])
+            self.assertIn("This runtime supports the combination",both["checks"][4]["text"])
             row=card["files"][0]                                                # the file's own row, as on the NR card
             self.assertEqual((row["id"],row["path"],row["state"],row["tag"],row["sha"],row["size"]),
-                             ("latewarp","bin\\dlss\\nvngx_latewarp.dll","ok","Для вашей RTX можно установить",None,None))
-            self.assertIn("по подписи Authenticode «NVIDIA Corporation»",row["spec"])
+                             ("latewarp","bin\\dlss\\nvngx_latewarp.dll","ok","For yours RTX installable",None,None))
+            self.assertIn("signature Authenticode «NVIDIA Corporation»",row["spec"])
             # without the declared feature: the stable runtime, another runtime, no answer at all
-            for facts,words,header in ((pc(features=("neural-rendering",)),"Не объявляет функцию «frame-warp»","Нет в активном рантайме"),
-                                       (pc(features=()),"Не объявляет функцию «frame-warp»","Нет в активном рантайме"),
-                                       (pc(features=None),"Не пакет Cognac","Нет в активном рантайме"),
-                                       (None,"Нет данных","Нет данных")):
+            for facts,words,header in ((pc(features=("neural-rendering",)),"Doesn’t declare a function «frame-warp»","No in active runtime"),
+                                       (pc(features=()),"Doesn’t declare a function «frame-warp»","No in active runtime"),
+                                       (pc(features=None),"Not a package Cognac","No in active runtime"),
+                                       (None,"No data","No data")):
                 card=self.card(facts,root,"frame_warp")
                 self.assertEqual((card["declared"],card["ready"],card["state"],card["state_text"]),(False,False,"note",header))
                 self.assertIn(words,card["checks"][0]["text"])
-                self.assertNotIn("можно включить",card["enable"])
-                self.assertIn("«Графика»",card["enable"])
+                self.assertNotIn("plug in",card["enable"])
+                self.assertIn("«Graphics»",card["enable"])
                 self.assertTrue(card["download"])
             # declared, but the card is no GeForce RTX; any RTX generation will do, however it was told
             card=self.card(pc("radeon","vendor",None,None,"Radeon RX 7800 XT","amd"),root,"frame_warp")
             self.assertEqual((card["declared"],card["ready"],card["state_text"],card["files"][0]["tag"]),
-                             (True,False,"Нужна GeForce RTX",None))
+                             (True,False,"I need it GeForce RTX",None))
             self.assertEqual(self.card(pc("radeon","vendor",None,None,"Radeon RX 7800 XT","amd",features=()),root,
-                                       "frame_warp")["state_text"],"Нужна GeForce RTX")         # the card comes first
+                                       "frame_warp")["state_text"],"I need it GeForce RTX")         # the card comes first
             card=self.card(pc("unknown","none",None,None,"Display Adapter X1","other"),root,"frame_warp")
-            self.assertEqual((card["ready"],card["state_text"],card["checks"][1]["state"]),(False,"Видеокарта не определена","note"))
-            self.assertIn("не распознана",card["checks"][1]["text"])               # not called "not a GeForce RTX"
+            self.assertEqual((card["ready"],card["state_text"],card["checks"][1]["state"]),(False,"Video card undefined","note"))
+            self.assertIn("unrecognized",card["checks"][1]["text"])               # not called "not a GeForce RTX"
             for cls,source in (("rtx20","nvml"),("rtx50","nvml"),("rtx","name"),("rtx40","name")):
                 self.assertTrue(self.card(pc(cls,source),root,"frame_warp")["ready"])
             # the runtime's own line of its last run, and made-up hardware said as such
             log={"when":1797300000.0,"features":{"frame-warp":"NVIDIA Reflex 2 NGX backend initialized"}}
-            answer=c.experimental(launcher(root,pc(log=log,fixture={"name":"rtx3060","title":"RTX 3060 12 ГБ"})))
+            answer=c.experimental(launcher(root,pc(log=log,fixture={"name":"rtx3060","title":"RTX 3060 12 GB"})))
             self.assertIn("NVIDIA Reflex 2 NGX backend initialized",answer["frame_warp"]["checks"][5]["text"])
             self.assertEqual((answer["frame_warp"]["checks"][5]["state"],answer["frame_warp"]["ready"]),("note",True))
             refused={"when":1797300000.0,"features":{"frame-warp":"not there: nvngx_latewarp.dll"}}
             card=self.card(pc(log=refused),root,"frame_warp")
             self.assertEqual((card["checks"][5]["state"],card["ready"],card["state"],card["state_text"]),
-                             ("warn",False,"warn","Проверить · 1"))
-            self.assertNotIn("можно включить",card["enable"])
+                             ("warn",False,"warn","Check it out · 1"))
+            self.assertNotIn("plug in",card["enable"])
             self.assertEqual(self.card(pc(features=(),log=refused),root,"frame_warp")["state"],"note")    # not declared at all
             # The runtime's header line as it writes it today: a feature that was not asked for is no refusal.
             for line,expected,header in (
                     ("not there: switched off (frame_warp = off in settings.ini: not asked for); NVIDIA's "
-                     "nvngx_latewarp.dll is in place at D:\\pkg\\bin\\dlss\\nvngx_latewarp.dll","note","Можно включить"),
-                    ("not there: switched off by safe mode (COGNAC_SAFE_MODE=1)","note","Можно включить"),
+                     "nvngx_latewarp.dll is in place at D:\\pkg\\bin\\dlss\\nvngx_latewarp.dll","note","Ready to enable"),
+                    ("not there: switched off by safe mode (COGNAC_SAFE_MODE=1)","note","Ready to enable"),
                     ("not there: refused: asked for, but NVIDIA's nvngx_latewarp.dll was not found (looked in "
-                     "D:\\pkg\\bin\\dlss); it is not part of this package","warn","Проверить · 1"),
+                     "D:\\pkg\\bin\\dlss); it is not part of this package","warn","Check it out · 1"),
                     ("available: asked for: NVIDIA's nvngx_latewarp.dll is at D:\\pkg\\bin\\dlss\\nvngx_latewarp.dll","note",
-                     "Можно включить")):
+                     "Ready to enable")):
                 card=self.card(pc(log={"when":1797300000.0,"features":{"frame-warp":line}}),root,"frame_warp")
                 self.assertEqual((card["checks"][5]["state"],card["state_text"]),(expected,header),line)
-                self.assertIn("Строка рантайма: "+line,card["checks"][5]["text"])
-            self.assertIn("тестовые данные",answer["pc"]["fixture"])
-            self.assertIn("RTX 3060 12 ГБ",answer["pc"]["fixture"])
+                self.assertIn("The line of runtime: "+line,card["checks"][5]["text"])
+            self.assertIn("test data",answer["pc"]["fixture"])
+            self.assertIn("RTX 3060 12 GB",answer["pc"]["fixture"])
             self.assertIsNone(c.experimental(launcher(root,pc()))["pc"]["fixture"])
-            self.assertIn("ничего не написал",self.card(pc(log={"when":None,"features":{}}),root,"frame_warp")["checks"][5]["text"])
+            self.assertIn("No entry for",self.card(pc(log={"when":None,"features":{}}),root,"frame_warp")["checks"][5]["text"])
         with tempfile.TemporaryDirectory() as tmp, trust():
             # Declared and an RTX card, but no library anywhere: that is to be fixed. In the stable runtime it is not.
             root=package(tmp)
             card=self.card(pc(),root,"frame_warp")
             self.assertEqual((card["ready"],card["state"],card["state_text"],card["checks"][2]["state"],card["files"][0]["state"]),
-                             (False,"warn","Проверить · 1","warn","missing"))
-            self.assertIn("Установить и включить",card["checks"][2]["text"])
-            self.assertNotIn("можно включить",card["enable"])
+                             (False,"warn","Check it out · 1","warn","missing"))
+            self.assertIn("Install and enable",card["checks"][2]["text"])
+            self.assertNotIn("plug in",card["enable"])
             card=self.card(pc(features=()),root,"frame_warp")
-            self.assertEqual((card["state"],card["state_text"],card["checks"][2]["state"]),("note","Нет в активном рантайме","note"))
+            self.assertEqual((card["state"],card["state_text"],card["checks"][2]["state"]),("note","No in active runtime","note"))
         card=self.card(pc(),None,"frame_warp")                                  # no Cognac package: nothing can be said
         self.assertEqual((card["ready"],card["state"],card["state_text"],card["files"][0]["state"]),
-                         (False,"note","Сборка не выбрана","unknown"))
-        self.assertIn("Сборка Cognac не выбрана",card["checks"][2]["text"])
+                         (False,"note","Assembly not selected","unknown"))
+        self.assertIn("Build Cognac unselected",card["checks"][2]["text"])
 
     def test_the_routes_of_the_cards(self):
         with tempfile.TemporaryDirectory() as tmp:

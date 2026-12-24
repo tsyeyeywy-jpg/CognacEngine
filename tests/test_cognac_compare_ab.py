@@ -66,31 +66,31 @@ class Compare(unittest.TestCase):
         (b / "options.ini").unlink()
         picture, other = ab.differences([ab.measure(a), ab.measure(b)])
         self.assertEqual(picture, [])
-        self.assertIn("записан не во всех заездах", other[0])
+        self.assertIn("not recorded in every run", other[0])
 
     def test_a_clear_gain_and_the_thresholds(self):
         a = [session(self.base, f"a{i}", ms, hitches=4) for i, ms in enumerate((60.0, 61.0, 62.0))]
         b = [session(self.base, f"b{i}", ms) for i, ms in enumerate((48.0, 47.5, 49.0))]
         text = ab.report([ab.measure(r) for r in a], [ab.measure(r) for r in b])
         fps = next(line for line in text.splitlines() if line.startswith("| FPS"))
-        self.assertTrue(fps.endswith("| лучше |"), fps)
-        self.assertIn("| Первый рубеж: 20 FPS (p95 ≤ 50,00 мс, 1 % low ≥ 17) | 0 из 3 | 3 из 3 |", text)
-        self.assertIn("| Основная цель: 25 FPS (p95 ≤ 40,00 мс, 1 % low ≥ 20) | 0 из 3 | 0 из 3 |", text)
-        self.assertIn("кадров > 250 мс в минуту", text)
-        self.assertNotIn("Для подтверждения нужно", text)
+        self.assertTrue(fps.endswith("| better |"), fps)
+        self.assertIn("| The first frontier: 20 FPS (p95 ≤ 50,00 ms, 1 % low ≥ 17) | 0 of 3 | 3 of 3 |", text)
+        self.assertIn("| Main objective: 25 FPS (p95 ≤ 40,00 ms, 1 % low ≥ 20) | 0 of 3 | 0 of 3 |", text)
+        self.assertIn("Frames > 250 ms per minute", text)
+        self.assertNotIn("We need confirmation", text)
 
     def test_a_difference_inside_the_spread_is_not_a_result(self):
         a = [session(self.base, f"a{i}", ms) for i, ms in enumerate((60.0, 64.0))]
         b = [session(self.base, f"b{i}", ms) for i, ms in enumerate((59.0, 62.0))]
         text = ab.report([ab.measure(r) for r in a], [ab.measure(r) for r in b])
-        self.assertIn("в пределах разброса", next(line for line in text.splitlines() if line.startswith("| FPS")))
-        self.assertIn("не меньше трёх", text)
+        self.assertIn("within the spread", next(line for line in text.splitlines() if line.startswith("| FPS")))
+        self.assertIn("at least three", text)
 
     def test_one_session_a_side_says_so(self):
         delta, words = ab.verdict([16.0], [20.0], True)
         self.assertAlmostEqual(delta, 4.0)
-        self.assertIn("разброс неизвестен", words)
-        self.assertEqual(ab.verdict([50.0, 51.0], [60.0, 61.0], False)[1], "хуже")
+        self.assertIn("Unknown spread", words)
+        self.assertEqual(ab.verdict([50.0, 51.0], [60.0, 61.0], False)[1], "worse")
 
     def test_other_picture_settings_are_refused(self):
         a = session(self.base, "a", 60.0)
@@ -99,13 +99,13 @@ class Compare(unittest.TestCase):
         with self.assertRaises(ab.Refused) as caught:
             ab.report(*measured)
         self.assertIn("UPSCALER_SCALE", str(caught.exception))
-        self.assertIn("Настройки картинки различались", ab.report(*measured, allow_different=True))
+        self.assertIn("The settings of the picture were different", ab.report(*measured, allow_different=True))
 
     def test_the_prefix_of_a_fork_is_no_difference_and_other_switches_are_listed(self):
         a = session(self.base, "a", 60.0)
         b = session(self.base, "b", 59.0, settings=SETTINGS.replace("COGNAC_", "VICTORIA_") + " COGNAC_KEPT_MIPS_MB=2048")
         text = ab.report([ab.measure(a)], [ab.measure(b)])
-        self.assertIn("KEPT_MIPS_MB: a = не задано, b = 2048", text)
+        self.assertIn("KEPT_MIPS_MB: a = not set, b = 2048", text)
 
     def test_a_session_without_the_world_is_refused(self):
         run = session(self.base, "menu", 8.0, seconds=3)
@@ -184,8 +184,8 @@ class TwoRuntimes(unittest.TestCase):
                 # The launcher asks for the switches' differences alone as well.
                 self.assertEqual(ab.differences([dict(s, options=None) for s in sessions]), ([], [self.NUMBERS]))
                 text = ab.report(sessions[:1], sessions[1:])
-                self.assertIn("- рантаймы разные: Cognac и Cognac Next\n- фильтры резкости разные: Cognac — NIS 0.4, "
-                              "Cognac Next — RCAS 1; по замеру это примерно одна сила", text)
+                self.assertIn("- different: Cognac and Cognac Next\n- sharpness filters are different: Cognac — NIS 0.4, "
+                              "Cognac Next — RCAS 1; Similar sharpening strength", text)
 
     def test_an_option_of_the_title_that_differs_is_refused_under_one_name(self):
         picture, _other = self.differences(rows_b={"vehicle_max_texture_quality": "low", "max_tex_upgrades_per_frame": "20"})
@@ -194,7 +194,7 @@ class TwoRuntimes(unittest.TestCase):
     def test_a_switch_cognac_next_does_not_read_counts_as_not_set(self):
         both = "COGNAC_CITY_DETAIL=1 COGNAC_KEPT_MIPS_MB=2560 COGNAC_RR= "
         found = self.differences(set_a=both, set_b=both, unread="COGNAC_CITY_DETAIL COGNAC_CITY_FPS")
-        self.assertEqual(found, ([], ["CITY_DETAIL: a = 1, b = не задано", self.NUMBERS]))
+        self.assertEqual(found, ([], ["CITY_DETAIL: a = 1, b = not set", self.NUMBERS]))
 
     def test_what_the_script_wrote_from_a_switch_is_said_once(self):
         warp = "COGNAC_FRAME_WARP=1 COGNAC_NEURAL_RENDERING=1 COGNAC_NEURAL_RENDERING_SCALE=50"
@@ -202,17 +202,17 @@ class TwoRuntimes(unittest.TestCase):
         self.assertEqual(self.differences(set_a=warp, set_b=warp, rows_b=rows)[0], [])
         # Turned on in the game's own menu (F10 writes the file): no switch says it.
         self.assertEqual(self.differences(rows_b=rows)[0],
-                         ["options.ini, frame_warp: a = не задано, b = on", "options.ini, neural_rendering: a = не задано, b = on",
-                          "options.ini, neural_rendering_scale: a = не задано, b = 50%"])
+                         ["options.ini, frame_warp: a = not set, b = on", "options.ini, neural_rendering: a = not set, b = on",
+                          "options.ini, neural_rendering_scale: a = not set, b = 50%"])
 
     def test_the_same_sharpness_by_two_filters_is_accepted_and_another_is_refused(self):
         def told(sessions):
-            return (*ab.differences(sessions), [line for line in ab.between_runtimes(sessions) if "фильтры" in line])
+            return (*ab.differences(sessions), [line for line in ab.between_runtimes(sessions) if "filter" in line])
         # One number on both sides, as before the two packages had numbers of their own: accepted, and said.
         picture, other, notes = told(self.sides(set_b="COGNAC_SHARPENING=0.4"))
         self.assertEqual((picture, other), ([], []))
-        self.assertEqual(notes, ["фильтры резкости разные: Cognac — NIS 0.4, Cognac Next — RCAS 0.4; шкалы у них разные, "
-                                 "NIS 0.4 примерно равно RCAS 1: на одной из сторон картинка мягче"])
+        self.assertEqual(notes, ["sharpness filters are different: Cognac — NIS 0.4, Cognac Next — RCAS 0.4; They have different scales, "
+                                 "NIS 0.4 roughly RCAS 1: on one side the picture is softer"])
         # Neither the same number nor the pair that was measured.
         self.assertEqual(told(self.sides(set_b="COGNAC_SHARPENING=0.6"))[0], ["SHARPENING: a = 0.4, b = 0.6"])
         # RCAS on both sides: its 0.4 is not its 1, and 1 on both is the same.
@@ -250,9 +250,9 @@ class TwoRuntimes(unittest.TestCase):
         quiet = {"anisotropy_all": "off", "texture_pace": "off"}
         self.assertEqual(self.differences(rows_b=quiet), ([], [self.NUMBERS]))
         picture, other = self.differences(rows_b={"anisotropy_all": "on", "texture_pace": "on", "async_compute_enabled": "on"})
-        self.assertEqual(picture, ["options.ini, anisotropy_all: a = не задано, b = on"])
+        self.assertEqual(picture, ["options.ini, anisotropy_all: a = not set, b = on"])
         self.assertEqual(other, [self.NUMBERS, "options.ini, async_compute_enabled: a = off, b = on",
-                                 "options.ini, texture_pace: a = не задано, b = on"])
+                                 "options.ini, texture_pace: a = not set, b = on"])
 
     def test_the_names_of_the_rows_are_the_packages_own_table(self):
         spec = importlib.util.spec_from_file_location("cognac_package_next", REPO / "runtime-next" / "package-next.py")
