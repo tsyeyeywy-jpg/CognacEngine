@@ -24,7 +24,7 @@ You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own g
 
 ## Language
 
-The screenshots and language controls shown here reflect the main branch. The v1.6.4 downloads predate this update.
+[Download City 1.4.2.2 with Launcher 1.6.6](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.6/Cognac-1.6.6-with-runtime-1.4.2.2-win64.zip). Matching City sources are attached to the release.
 
 New installations built from main start in English. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
 
