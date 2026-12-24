@@ -683,3 +683,22 @@ html[data-theme=copper] .main{background:radial-gradient(80% 45% at 35% 0%,#1734
   .ce-launch{padding:1rem}
   .ce-overview .build-line{gap:.48rem}
 }
+
+.ce-detail{padding:1rem 1.14rem;border-radius:1.1rem;border:1px solid color-mix(in srgb,var(--profile-tone) 33%,transparent);background:linear-gradient(125deg,color-mix(in srgb,var(--profile-tone) 12%,transparent),transparent),var(--surface)}
+.ce-live{display:grid;gap:.28rem;overflow-wrap:anywhere}
+.ce-live small{color:var(--profile-tone);font-size:.68rem;letter-spacing:.12em;font-weight:650}
+.ce-live strong{font:normal 1.6rem/1.1 var(--serif);color:var(--text)}
+.ce-live span{font-size:.83rem;color:var(--text-2)}
+.ce-level{display:flex;gap:.33rem;margin-top:.85rem}
+.ce-level i{flex:1;height:.35rem;border-radius:5px;background:var(--line-strong);overflow:hidden}
+.ce-level i:before{content:"";display:block;height:100%;background:var(--profile-tone);transform:scaleX(0);transform-origin:left}
+.ce-level i.active:before{transform:scaleX(1)}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-motion=off]) .ce-level i:before{transition:transform .36s ease,background .32s ease}
+  html:not([data-motion=off]) .ce-level i:nth-child(3):before{transition-delay:65ms}
+}
+@container(max-width:45rem){.ce-detail{flex:1;min-width:min(100%,13rem)}}
+
+.ce-linkscreen{display:flex;align-items:center;gap:.48rem;font-size:.8rem;color:var(--text-2);cursor:pointer}
+.ce-linkscreen input{accent-color:var(--sea);width:1rem;height:1rem}
+.ce-consoles button small{white-space:normal}

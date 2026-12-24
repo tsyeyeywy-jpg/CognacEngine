@@ -219,6 +219,27 @@ export async function options(el,ctx) {
       actions:[{label:"Закрыть",value:false},{label:"Вернуть исходные",value:true}]}).open();
     if(result===true)await save(Object.fromEntries(keys.map(k=>[k,initial[k]])));
   }
+  let linked=true;
+  const kits={
+    "series-s":["1920x1080","0.667","1080p · 67%"],
+    "series-x":["2560x1440","0.667","1440p · 67%"],
+    "ps5-pro":["2560x1440","1","1440p · 100%"]
+  };
+  const profiles={
+    "series-s":["Series S","Экономный","Меньше","Компактный профиль для экономии видеопамяти. Снижает нагрузку на видеокарту.",1,"#7de0cb"],
+    "series-x":["Series X","Детальный","Средний расход","Повышает детализацию окружения по сравнению с Series S. Тяжёлые сцены требуют больше ресурсов.",2,"#90bfff"],
+    "ps5-pro":["PS5 Pro","Максимальный","Желательно 12 ГБ","Усиливает тени, геометрию и эффекты на базе Series X. Самый требовательный профиль.",3,"#f1c38c"]
+  };
+  const profileInfo=()=>profiles[data.values.console]||[data.values.console,"Свой","Зависит от сцены","",0,"var(--sea)"];
+  const live=h("div",{class:"ce-live","aria-live":"polite"});
+  const steps=[1,2,3].map(()=>h("i"));
+  const detail=h("section",{class:"ce-detail"},live,h("div",{class:"ce-level","aria-hidden":"true"},steps));
+  let previousChoice="";
+  function reveal(node){
+    if(document.documentElement.dataset.motion==="off"||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+    node.getAnimations().forEach(a=>a.cancel());
+    node.animate([{opacity:.35,transform:"translateY(6px)"},{opacity:1,transform:"translateY(0)"}],{duration:260,easing:"ease-out"});
+  }
   function drawPresets(){
     const v=data.values,m=data.graphics_memory||{};
     const index=manual?-1:matchMode();
@@ -255,15 +276,28 @@ export async function options(el,ctx) {
     const fmt=x=>Number(x).toLocaleString("ru-RU",{maximumFractionDigits:1,minimumFractionDigits:1});
     const low=m.last_low_mb, high=m.last_high_mb, budget=m.budget_mb;
     const range=high&&budget;
-    const percent=range?Math.round(high/budget*100):0;
+    const [consoleName,detailName,,,tier,tint]=profileInfo();
+    const signature=[v.console,selected,renderSize(),v.upscaler,v.af,v.profile].join("|");
+    if(signature!==previousChoice){
+      detail.style.setProperty("--profile-tone",tint);
+      live.replaceChildren(h("small",{},"ДЕТАЛИЗАЦИЯ"),h("strong",{},consoleName),
+        h("span",{},detailName+" · "+selected),
+        h("span",{},"Рендер "+renderSize()),h("span",{},"Вывод "+v.output.replace("x"," × ")));
+      steps.forEach((step,i)=>step.classList.toggle("active",i<tier));
+      if(previousChoice)reveal(live);
+      previousChoice=signature;
+    }
+    const target=v.console==="ps5-pro"?Math.max(12,need||0):need;
+    const percent=gb&&target?Math.round(target/gb*100):0;
     memory.replaceChildren(h("summary",{},
-      h("div",{class:"ce-gauge",style:{"--used":Math.min(100,percent)+"%"}},
-        h("b",{},range?percent+"%":"—")),
-      h("div",{class:"ce-capacity"},h("small",{},range?"VRAM  ·  ИЗ ЖУРНАЛА":"ВИДЕОПАМЯТЬ"),
-        h("strong",{},range?(low===high?"":fmt(low/1024)+"–")+fmt(high/1024)+" ГиБ":gb?fmt(gb)+" ГиБ":"Нет данных"),
-        h("span",{},range?"Бюджет DXGI  ·  "+fmt(budget/1024)+" ГиБ":"Объём видеокарты")),ui.icon("chevron-down")),
-      h("p",{},range?"Диапазон последних показаний из play.log. При смене настроек обновится после игры.":"В журнале ещё нет показаний DXGI."),
-      need?h("p",{},"Ориентир для "+v.output.replace("x"," × ")+" по таблице Cognac — "+fmt(need)+" ГиБ. Расход зависит от сцены и качества."):null);
+      h("div",{class:"ce-gauge",style:{"--used":Math.min(100,percent)+"%","--sea":tint}},
+        h("b",{},percent?percent+"%":"—")),
+      h("div",{class:"ce-capacity"},h("small",{},"VRAM · ОРИЕНТИР"),
+        h("strong",{},target?fmt(target)+" ГиБ":"Нет оценки"),
+        h("span",{},gb?"На карте "+fmt(gb)+" ГиБ":"Объём неизвестен")),ui.icon("chevron-down")),
+      h("p",{},"Ориентир по разрешению вывода из таблицы Cognac. Для PS5 Pro рекомендовано от 12 ГиБ. Кольцо показывает долю от объёма карты. Это не замер расхода."),
+      h("p",{},range?"Последний запуск: "+fmt(low/1024)+"–"+fmt(high/1024)+" ГиБ. Бюджет DXGI "+fmt(budget/1024)+" ГиБ.":"Нет показаний DXGI."));
+    reveal(memory);
   }
   const impact={
     console:["Зависит от профиля","Геометрия и эффекты"],scale:["Высокое","Буферы рендера"],
@@ -274,15 +308,20 @@ export async function options(el,ctx) {
     texture_detail:["Зависит от сцены","Текстуры"]
   };
   function showHelp(k){
+    const changedKey=focusKey!==k;
     focusKey=k;
     const v=data.values,opt=data.optional.find(r=>r.key===k);
     const note=labels[k]?.[1]||opt?.hint||opt?.note||"";
     const pair=(a,b)=>h("div",{class:"ce-pair"},h("span",{},a),h("b",{},b));
     const load=impact[k];
-    advice.replaceChildren(h("small",{},"ПАРАМЕТР"),h("h3",{},labelFor(k)),h("p",{},note),
+    const [consoleName,,memoryHint,description]=profileInfo();
+    const isConsole=k==="console";
+    advice.replaceChildren(h("small",{},isConsole?"ПРОФИЛЬ КОНСОЛИ":"ПАРАМЕТР"),
+      h("h3",{},isConsole?consoleName:labelFor(k)),h("p",{},isConsole?description:note),
       load?pair("Влияние на FPS",k==="console"?({"series-s":"Ниже","series-x":"Умеренное","ps5-pro":"Высокое"})[v.console]:load[0]):null,
-      load?pair("VRAM",k==="console"&&v.console==="ps5-pro"?"Желательно 12 ГБ":load[1]):null,
+      load?pair("VRAM",isConsole?memoryHint:load[1]):null,
       h("hr"),pair("Рендер",renderSize()),pair("Вывод",v.output.replace("x"," × ")));
+    if(changedKey||isConsole)reveal(advice);
   }
   function wireHelp(row,key){
     row.dataset.param=key;
@@ -316,7 +355,7 @@ export async function options(el,ctx) {
     if(!names.length){ctx.toast("На этой вкладке всё по умолчанию.","info");return;}
     if(await ui.confirm({title:"Сбросить вкладку «"+name+"»?",text:"Эти значения вернутся к значениям по умолчанию. Остальные вкладки не изменятся.",items:names,confirmLabel:"Сбросить"}))await save(patch);
   };
-  const side=h("aside",{class:"ce-side"},memory,advice,changes,
+  const side=h("aside",{class:"ce-side"},detail,memory,advice,changes,
     h("button",{type:"button",class:"ce-text",onclick:reset},"Сбросить раздел"));
   body.className="ce-options";
   const wrapper=h("section",{class:"ve-panel profile-editor ce-studio"},
@@ -390,10 +429,21 @@ export async function options(el,ctx) {
       if(key==="console") {
         const descriptions={"series-s":"Экономный","series-x":"Детальный","ps5-pro":"Максимум"};
         const buttons=h("div",{class:"ce-consoles",role:"group","aria-label":name},options.map(x=>h("button",{
-          type:"button","aria-pressed":String(x===v[key]),onclick:()=>save({console:x,...(consoleMode()?{profile:"console"}:{})})},
-          h("i",{class:"ce-device "+x,"aria-hidden":"true"}),h("b",{},pretty[x]||x),h("small",{},descriptions[x]||""))));
+          type:"button","aria-pressed":String(x===v[key]),onclick:()=>{
+            focusKey="console";
+            const patch={console:x,...(consoleMode()?{profile:"console"}:{})};
+            if(linked&&consoleMode()&&kits[x]){
+              const [output,scale]=kits[x];
+              if(!data.preset_scaler||!data.choices.output.includes(output)||!data.choices.scale.includes(scale))
+                return ctx.toast("Комплект недоступен. Проверьте апскейлер или отключите связь с экраном.","warn");
+              Object.assign(patch,{output,scale,upscaler:data.preset_scaler,af:"16x"});
+            }
+            return save(patch);
+          }},
+          h("i",{class:"ce-device "+x,"aria-hidden":"true"}),h("b",{},pretty[x]||x),h("small",{},linked&&consoleMode()?kits[x]?.[2]:descriptions[x]||""))));
         const consoleCard=wireHelp(h("section",{class:"ce-console"},h("header",{},h("strong",{},name),
-          h("small",{},"Детализация")),buttons),key);
+          h("small",{},linked&&consoleMode()?"Комплект":"Детализация")),buttons,
+          consoleMode()?h("label",{class:"ce-linkscreen"},h("input",{type:"checkbox",checked:linked,onchange:e=>{linked=e.target.checked;render();}}),"Менять разрешение и масштаб"):null),key);
         const qualityCard=h("section",{class:"ce-quality"},h("header",{},headline,resolution),profileBar);
         qualityCard.onfocusin=qualityCard.onmouseenter=()=>showHelp("scale");
         body.append(h("div",{class:"ce-profiles"},consoleCard,qualityCard));
