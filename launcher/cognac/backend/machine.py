@@ -84,7 +84,7 @@ TIERS = (
 # The general conservative profile of an adapter nothing is known of.
 GENERAL = {"1920x1080": ("performance", "0.5", "512", "1"), "2560x1440": ("performance", "0.42", "512", "1"),
            "3840x2160": ("performance", "0.333", "512", "2")}
-PROFILE_NAMES = {"series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
+PROFILE_NAMES = {"console": "По профилю консоли", "series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
                  "1440p-quality": "1440p Quality", "street": "Город · 7 ГиБ", "metro": "Город · Metro", "clear": "City Clear", "quality": "Качество", "balanced": "Баланс",
                  "performance": "Производительность", "stable25": "Стабильные 25 FPS", "city": "City (прежний)",
                  "classic": "Classic (прежний)"}
@@ -833,7 +833,7 @@ def summary(values: dict) -> str:
     """The values in one line, as a confirm dialog says them."""
     parts = []
     if values.get("console"):
-        parts.append("Series S" if values["console"] == "series-s" else "Series X")
+        parts.append({"series-s": "Series S", "ps5-pro": "PS5 Pro"}.get(values["console"], "Series X"))
     if values.get("output"):
         parts.append(OUTPUT_NAMES.get(values["output"], values["output"]))
     if values.get("profile"):

@@ -20,7 +20,7 @@ def main():
             shutil.copytree(fixtures/name,dest/name,ignore=shutil.ignore_patterns("target","__pycache__"))
         for name in ("launcher","docs","viewer","tests","tools"):
             shutil.copytree(ROOT/name,dest/name,ignore=shutil.ignore_patterns("__pycache__","build","*.pyc"))
-        for name in ("README.md","AUTOUPDATE.md","RELEASE-GUIDE.md","LICENSE","CognacLauncher.bat"):
+        for name in ("README.md","LICENSE","CognacLauncher.bat"):
             shutil.copy2(ROOT/name,dest/name)
         return subprocess.call([sys.executable,"-B","-X","utf8","-m","unittest","discover",
                                 "-s","tests","-p","test_cognac*.py"],cwd=dest)

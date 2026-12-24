@@ -39,7 +39,8 @@ import zipfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 APP_TREES = ("launcher/cognac", "launcher/native/fonts")
-APP_FILES = ("tools/leonida_launcher.py", "tools/leonida_mods.py", "tools/leonida_saves.py", "tools/report_paths.py",
+APP_FILES = ("docs/img/cognac-editor.png", "docs/img/cognac-overview.png",
+             "tools/leonida_launcher.py", "tools/leonida_mods.py", "tools/leonida_saves.py", "tools/report_paths.py",
              "tools/analyze_frames.py", "tools/adopt_install.py", "tools/compare_ab.py", "tools/release_gate.py",
              "viewer/serve.py", "LICENSE", "README.md", "CognacLauncher.bat")
 DOCS = ("cognac_1.6.md", "cognac_install.md", "cognac_runtimes.md", "cognac_troubleshooting.md", "cognac_launcher.md",
@@ -279,7 +280,9 @@ def main() -> int:
         count += 1
     os.makedirs(os.path.join(package, "docs"), exist_ok=True)
     for doc in DOCS:
-        shutil.copy2(os.path.join(REPO, "docs", doc), os.path.join(package, "docs", doc))
+        # The portable help viewer and older clients use the original guide names.
+        source = os.path.splitext(doc)[0] + ".txt"
+        shutil.copy2(os.path.join(REPO, "docs", source), os.path.join(package, "docs", doc))
         count += 1
     os.makedirs(os.path.join(package, "mods"), exist_ok=True)
     os.makedirs(os.path.join(package, "runtime"), exist_ok=True)

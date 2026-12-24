@@ -1356,7 +1356,8 @@ _VE_BASE_KEYS = tuple(_VE_DEFAULTS)
 # file of before them reads, and starts, exactly as it did.
 _VE_DEFAULTS = {**_VE_DEFAULTS, **features.defaults(), "menu_layout":"compact"}
 _VE_ALLOWED = {**_VE_ALLOWED, **features.allowed(), "menu_layout":["compact","wide"]}
-_VE_ALLOWED["profile"][:0] = [*features.FULL_POOL, "street"]
+_VE_ALLOWED["profile"][:0] = ["console", *features.FULL_POOL, "street"]
+_VE_ALLOWED["console"].append("ps5-pro")
 _VE_ALLOWED["mips"].insert(0, "256")
 SETTINGS_FILE = "cognac-settings.json"
 # A profile whose options file a package may lack (an older package): offered only where the file is.
@@ -1375,7 +1376,7 @@ _VE_PROFILE_FILES = {"metro": "settings-metro.ini", "metro-plus": "settings-metr
 # _ve_profile_sharp.
 _VE_PROFILE_SETS = {
     "series-x-performance": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
-                             "af": "16x", "pacing": "1", "fg": "off", "mips": "1024"},
+                             "af": "16x", "pacing": "1", "fg": "off", "mips": "512"},
     "1440p-balanced": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
                        "af": "16x", "pacing": "1", "fg": "off", "mips": "1024"},
     "1440p-quality": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.3",
@@ -1421,7 +1422,18 @@ def _ve_choices(root) -> dict:
         choices["menu_layout"] = []
     choices["profile"] = [p for p in choices["profile"] if p not in _VE_PROFILE_FILES
                           or os.path.isfile(os.path.join(root, "tools", "presets", _VE_PROFILE_FILES[p]))]
+    if "ps5-pro" in choices["console"] and not os.path.isfile(os.path.join(root, "tools", "presets", "settings-ps5-pro.ini")):
+        choices["console"].remove("ps5-pro")
+    if "console" in choices["profile"] and not all(os.path.isfile(os.path.join(root, "tools", "presets", n))
+                                                   for n in ("settings-series-x-performance.ini", "settings-city-clear.ini")):
+        choices["profile"].remove("console")
     return choices
+
+
+def _series_x_native(root, values):
+    if values.get("console") != "series-x" or values.get("profile") != "series-x-performance" or values.get("output") != "2560x1440":
+        return False
+    return "$nativeSeriesX1440 =" in (_ve_script(root) or "")
 
 
 def _ve_file(root) -> dict:
@@ -1455,6 +1467,9 @@ def _ve_file(root) -> dict:
             out["refused"][key] = value
             if isinstance(value, str) and value in _VE_ALLOWED[key]:
                 out["newer"].append(key)        # a value this launcher knows and this package's script does not
+    if _series_x_native(root, out["raw"]):
+        out["raw"]["scale"] = "1"
+        out["refused"].pop("scale", None)
     return out
 
 
@@ -1510,7 +1525,8 @@ def _ve_context(ctx, root) -> dict:
         except Exception:   # another module's mistake: the card is then not known, and nothing is refused for it
             traceback.print_exc()
             card = {}
-        context.update({"class": card.get("class"), "vendor": card.get("vendor")})
+        context.update({"class": card.get("class"), "vendor": card.get("vendor"),
+                        "adapter": {k: card.get(k) for k in ("name", "vram_mb", "vram_gb")}})
         if "city-nr-ngx" in _ve_declared(root) and card.get("class") in ("rtx30", "rtx40", "rtx50"):
             check = getattr(ctx.module("components"), "city_neural_problem", None)
             if callable(check):
@@ -1583,6 +1599,26 @@ def _ve_optional_values(declared, context, key) -> list:
     return [value for value, reason in info["values"].items() if info["available"] and reason is None]
 
 
+def _graphics_memory(root, context, output):
+    """Show observations separately from the existing per-resolution planning figures."""
+    result = dict(context.get("adapter") or {})
+    result["baseline_gb"] = _machine().NEED_VRAM_GB.get(output)
+    try:
+        with open(os.path.join(root, "logs", "play.log"), "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 524288))
+            data = log.read().decode("utf-8", errors="replace")
+    except OSError:
+        return result
+    samples = [(int(used), int(budget)) for used, budget in
+               re.findall(r"the card's own in use (\d+) MB of a budget of (\d+) MB", data)
+               if int(budget) > 0 and int(used) > 0][-8:]
+    if samples:
+        readings = [used for used, _ in samples]
+        result.update(last_low_mb=min(readings), last_high_mb=max(readings), budget_mb=samples[-1][1])
+    return result
+
+
 def _ve_settings(ctx, patch=None, force=False):
     """The Cognac package's settings (cognac-settings.json), read; with `patch` changed first. `force`: the launcher's
     own tests of the write path in an isolated folder (never a page's request)."""
@@ -1615,8 +1651,27 @@ def _ve_settings(ctx, patch=None, force=False):
                                file=file["path"])
             before = features.problems(current, declared, context)
             previous = current["profile"]
+            # Follow the selected resolution only on the stock pair. Keep manual scales.
+            if previous == patch.get("profile", previous) == "series-x-performance" and "scale" not in patch:
+                scales = {"2560x1440": "0.5", "1920x1080": "0.667"}
+                if patch.get("output") in scales and current["scale"] == scales.get(current["output"]):
+                    manifest = common.read_json_file(os.path.join(root, CognacRuntime.MANIFEST), {})
+                    if isinstance(manifest, dict) and manifest.get("version") in ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0"):
+                        if "$nativeSeriesX1440 =" not in (_ve_script(root) or ""):
+                            current["scale"] = scales[patch["output"]]
             if patch.get("profile") in _VE_PROFILE_SETS and patch.get("profile") != previous:
-                current.update({k: v for k, v in _VE_PROFILE_SETS[patch["profile"]].items()
+                defaults = _VE_PROFILE_SETS[patch["profile"]]
+                if patch["profile"] == "series-x-performance":
+                    manifest = common.read_json_file(os.path.join(root, CognacRuntime.MANIFEST), {})
+                    if isinstance(manifest, dict) and manifest.get("version") in ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0"):
+                        output = patch.get("output", current["output"])
+                        scale = "1" if "$nativeSeriesX1440 =" in (_ve_script(root) or "") else (
+                            "0.5" if output == "2560x1440" else "0.667")
+                        if output == "2560x1440" and scale == "1":
+                            defaults = dict(defaults, sharp="0", af="8x")
+                        defaults = dict(defaults, scale=scale,
+                                        mips="1024", cap="60")
+                current.update({k: v for k, v in defaults.items()
                                 if k not in patch and v in choices[k]})
             if "profile" in patch and patch["profile"] != previous:
                 # A profile's extras (Metro+: the new picture rows) come on with it, as far as the active runtime
@@ -1624,6 +1679,8 @@ def _ve_settings(ctx, patch=None, force=False):
                 extras = features.profile_extras(patch["profile"], declared, previous)
                 current.update({k: v for k, v in extras.items() if k not in patch})
             current.update(patch)
+            if _series_x_native(root, current):
+                current["scale"] = "1"
             if "city-ampere-fg" in declared:
                 if patch.get("mfg_unlocker") == "0" and current["fg_gen"] == "dlss" and context["class"] == "rtx30":
                     current.update(fg="off", fg_gen="auto")
@@ -1685,7 +1742,9 @@ def _ve_settings(ctx, patch=None, force=False):
                      and _ve_library(ctx, root, name, rel) == "ok"]
         scaler = current["upscaler"] if current["upscaler"] in available else next(iter(available), None)
         return {"active":True, "values":current, "defaults":_VE_DEFAULTS, "choices":choices,
+                "native_series_x": _series_x_native(root, current),
                 "preset_scaler": scaler,
+                "graphics_memory": _graphics_memory(root, context, current["output"]),
                 "game":ctx.game_dir(), "root":root, "features": declared,
                 "features_file": {"state": declared_file["state"], "label": declared_file["label"],
                                   "experimental": declared_file["experimental"]},
@@ -2174,9 +2233,14 @@ class CognacRuntime:
         size = features.render_size(cfg["output"], cfg["scale"]) if known and cfg["upscaler"] != "off" else None
         render = [int(side) for side in size.split("x")] if size else None
         upscaler = {"dlss": f"DLSS, пресет {cfg['preset']}", "fsr": "FSR"}.get(cfg["upscaler"], "апскейлер игры")
-        words = [{"series-s": "Series S", "series-x": "Series X"}[cfg["console"]], f"профиль «{_ve_profile_name(cfg['profile'])}»",
+        console_name = {"series-s": "Series S", "series-x": "Series X", "ps5-pro": "PS5 Pro"}[cfg["console"]]
+        custom_console = cfg["console"] == "ps5-pro" or cfg["profile"] == "console"
+        profile_name = console_name if custom_console else _ve_profile_name(cfg["profile"])
+        words = [console_name, f"профиль «{profile_name}»",
                  f"{upscaler}: {render[0]}×{render[1]} → {output[0]}×{output[1]}" if render
                  else f"{upscaler}, вывод " + (f"{output[0]}×{output[1]}" if output else "выберет игра")]
+        if custom_console:
+            words.pop(1)
         if generated:
             words.append(f"генерация кадров {generated}×"
                          + (f" ({features.VALUE_NAMES['fg_gen'].get(generator, generator)})" if generator else ""))
@@ -2184,8 +2248,9 @@ class CognacRuntime:
         if safe:
             words.append("безопасный запуск: экспериментальные функции выключены")
         return {"runtime": self.id, "profile_id": "cognac-" + cfg["profile"],
-                "profile_name": "Cognac: " + _ve_profile_name(cfg["profile"]),
-                "console": cfg["console"], "upscaler": cfg["upscaler"], "upscaler_text": upscaler,
+                "profile_name": "Cognac: " + profile_name,
+                "console_profile": cfg["console"],
+                "console": "series-x" if cfg["console"] == "ps5-pro" else cfg["console"], "upscaler": cfg["upscaler"], "upscaler_text": upscaler,
                 "output": output, "render": render, "render_scale": float(cfg["scale"]) if render else None,
                 "anisotropy": cfg["af"], "fullscreen": cfg["mode"] == "borderless",
                 "frame_gen": generated, "frame_generator": generator, "fps_cap": int(cfg["cap"]),

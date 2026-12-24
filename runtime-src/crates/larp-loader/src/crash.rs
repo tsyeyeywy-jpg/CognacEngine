@@ -973,7 +973,7 @@ fn known_end_lines(at: usize) -> Option<[String; 2]> {
     Some([
         format!("  known cause: {}", end.cause),
         format!(
-            "  what helps: {} (docs/troubleshooting-and-crashes.md, +{rva:#x})",
+            "  what helps: {} (docs/troubleshooting-and-crashes.txt, +{rva:#x})",
             end.what_helps
         ),
     ])

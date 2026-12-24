@@ -1,122 +1,83 @@
-# CognacEngine
+<div align="center">
 
-**Cognac Launcher 1.6.2 и City 1.4.1.2** · Автоустановка DLSS 5 и Frame Warp, уведомления о новых версиях из GitHub Releases. [Установка, требования и восстановление](docs/cognac_1.6.md). [Исходники City](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/runtime-v1.4.1.2/runtime-src).
+# Cognac Engine
 
-Лаунчер и графический рантайм для Windows x64. Раньше проект назывался VictoriaEngine: это он же, под новым именем.
+**Лаунчер и графический слой совместимости для Windows x64**
 
-A launcher and a graphics runtime for Windows x64. Formerly VictoriaEngine; same project, new name.
+[Скачать релиз](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) · [Установка](#установка) · [Профили](#профили) · [Для разработчиков](#для-разработчиков) · [GPL-3.0+](LICENSE)
 
-**[Скачать последний релиз · Download the latest release](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest)**
+![Главная страница Cognac с панорамой города, параметрами изображения и проверкой готовности](docs/img/cognac-overview.png)
+
+</div>
+
+Cognac объединяет запуск City, настройку изображения и диагностику. На главной видны версия сборки, готовность компонентов и два разрешения. **Рендер** показывает, сколько пикселей обрабатывает игра. **Вывод** показывает размер итогового изображения на экране.
+
+> На снимках показан интерфейс ветки `main` с тестовыми данными. В опубликованном релизе набор функций может отличаться. Состав каждого выпуска указан на [странице релизов](https://github.com/tsyeyeywy-jpg/CognacEngine/releases).
 
 ## Установка
 
-1. На странице релиза скачайте `Cognac-<версия>-with-runtime-<версия>-win64.zip`: в нём лаунчер вместе с рантаймом.
-2. Распакуйте архив в новую папку и откройте `CognacLauncher.exe`. Это обычное окно Windows: адрес `127.0.0.1` и
-   браузер больше не нужны.
-3. В «Настройках» укажите папку своей игры. Вложенный рантайм лаунчер найдёт сам.
-4. Дождитесь установки нужных файлов. По умолчанию выбран NVIDIA DLSS. В «Компонентах» можно выбрать FSR или нажать «Установить и включить» у DLSS 5 или Frame Warp.
-5. Страница «Подбор настроек» читает видеокарту, процессор, память и экран вашего ПК и предлагает профиль именно для
-   него.
+1. Скачайте сборку **win64 с runtime**. Распакуйте её в отдельную папку с правом записи.
+2. Запустите `CognacLauncher.exe` и укажите в настройках папку своей игры. Если скачали только лаунчер, выберите также папку City с файлом `cognac-runtime.json`.
+3. Откройте **Компоненты** и проверьте библиотеки нужного апскейлера. Вернитесь на главную и проверьте блок **Перед запуском**.
 
-Игра, моды, сохранения, готовые кэши и библиотеки NVIDIA, AMD и Intel в архивы не входят.
+Понадобятся Windows 10 или 11 x64, процессор с AVX2 и видеокарта с поддержкой Direct3D 12. Файлы игры в проект не входят. Для обновления сохраните прежнюю папку, пока не убедитесь, что новая сборка работает.
 
-### Переход с VictoriaEngine (лаунчер 1.3.0, рантайм 1.3.1.5)
+## Профили
 
-Один раз, вручную: проект переименован, и кнопка обновления в 1.3.0 новые выпуски не находит. Рантайм 1.3.1.5 новый
-лаунчер не запускает, поэтому нужен архив вместе с рантаймом.
+![Студия графики с отдельным выбором консоли и качества, подсказками и показаниями видеопамяти](docs/img/cognac-editor.png)
 
-1. Распакуйте `Cognac-<версия>-with-runtime-<версия>-win64.zip` в новую папку. **Старую папку не удаляйте: ваши
-   сохранения лежат в ней, в `runtime\data`.**
-2. Закройте игру и старый лаунчер и откройте `CognacLauncher.exe` из новой папки: папка игры уже указана, новый рантайм
-   выбран. Вверху страницы будет карточка «Найден прежний VictoriaEngine». Нажмите «Перенести» **до первой игры**.
+В **Студии графики** выбор консоли задаёт детализацию. Шкала справа меняет масштаб рендера и фильтрацию текстур. Разрешение экрана и генерация кадров настраиваются отдельно.
 
-   Если карточки нет, то же делает команда. Откройте PowerShell в новой папке и подставьте путь к старой:
+| Консоль | Как работает | Когда выбирать |
+| --- | --- | --- |
+| **Series S** | Профиль Series S с настройками City Clear | Для меньшей нагрузки на видеопамять |
+| **Series X** | Профиль Series X Performance | Для более детализированной сцены |
+| **PS5 Pro** | Дополнительные параметры теней, геометрии и эффектов поверх Series X | Для проверки максимальной детализации при достаточном запасе GPU и VRAM |
 
-   ```powershell
-   .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
-   ```
+PS5 Pro — экспериментальный профиль графики City. Он использует существующий рантайм Series X. Эмуляции PlayStation в проекте нет. Для этого режима желательно 12 ГБ видеопамяти. Доступность профилей зависит от версии скрипта запуска и установленных файлов настроек.
 
-   Копируются сохранения, настройки, моды, компоненты и кэш. Старая папка только читается. Значения настроек, которых
-   новый рантайм не знает, будут названы и останутся по умолчанию.
+### Пример для 1080p
 
-Когда убедитесь, что сохранения на месте, старую папку можно удалить.
+В разделе **Экран** выберите **1920 × 1080**. В разделе **Графика** установите **Series S**, **DLSS** и **Качество**. При масштабе 66,7 % внутренняя картинка составит **1280 × 720**. Для измерения реальных кадров оставьте генерацию выключенной.
 
-## Installing
+Изменения сохраняются для следующего запуска. Кнопка **Отменить** возвращает последнюю правку, **История** открывает предыдущие конфигурации. На панели VRAM показаны последние доступные значения из журнала DXGI. После смены параметров цифры обновятся по результатам следующего сеанса.
 
-1. From the release page download `Cognac-<version>-with-runtime-<version>-win64.zip` (launcher and runtime).
-2. Extract it to a new folder and open `CognacLauncher.exe`. It is an ordinary Windows window; there is no local web
-   server and no browser any more.
-3. Choose your game folder in Settings. The launcher finds the runtime in the archive by itself.
-4. In Components install Direct3D 12 Agility and the library of your upscaler (NVIDIA DLSS by default, or AMD
-   FidelityFX for FSR).
-5. The tuning page reads your graphics card, processor, memory and display and suggests a profile for that PC.
+## Диагностика
 
-No game files, mods, saves, ready-made caches or NVIDIA, AMD or Intel libraries are in the archives.
-
-### Coming from VictoriaEngine (launcher 1.3.0, runtime 1.3.1.5)
-
-Once, by hand: the project was renamed, and the update button of 1.3.0 does not find the new releases. The new launcher
-does not start runtime 1.3.1.5, so take the archive with the runtime.
-
-1. Extract `Cognac-<version>-with-runtime-<version>-win64.zip` to a new folder. **Do not delete the old folder: your
-   saves are in it, in `runtime\data`.**
-2. Close the game and the old launcher and open `CognacLauncher.exe` in the new folder: your game folder is set already,
-   and the new runtime is chosen. A card at the top says "A former VictoriaEngine was found". Click "Take over" **before
-   the first game**.
-
-   Without the card, a command does the same. Open PowerShell in the new folder and give the path of your old one:
-
-   ```powershell
-   .\python\python.exe -I tools\adopt_install.py --from "D:\Games\VictoriaEngine\runtime" --to runtime
-   ```
-
-   Saves, settings, mods, components and the cache are copied. The old folder is only read. Values of settings the new
-   runtime does not know are named and keep their defaults.
-
-Once you have seen that your saves are there, the old folder can be deleted.
-
-## What is in this repository
-
-| Folder | What |
-|---|---|
-| [launcher/cognac](launcher/cognac) | the launcher: Python standard library and a JavaScript page |
-| [launcher/native/host](launcher/native/host) | its native window, C++20 with WebView2 ([how far the C++ port is](docs/cpp-port.md)) |
-| [runtime-src](runtime-src) | the runtime, Rust: a modified fork of [LarpCity](https://github.com/larpcity/larp) |
-| [tools](tools) | release tools, session measurements, the A/B comparison of two runtimes |
-| [tests](tests) | tests that need no game, GPU or network |
-| [docs](docs) | [installing](docs/cognac_install.md), [runtimes](docs/cognac_runtimes.md), [troubleshooting](docs/cognac_troubleshooting.md), [the launcher in detail](docs/cognac_launcher.md) |
-
-Changes by version: [CHANGELOG.md](CHANGELOG.md).
-
-## Working on it
-
-The launcher from the source needs Windows 10 or 11 x64 and Python 3.12 or newer: run `CognacLauncher.bat`. A preview
-that starts nothing:
+Если запуск недоступен, откройте **Диагностика** и проверьте папку игры, сборку и библиотеки. Для разбора задержек найдите в `runtime/logs/runs/` нужную сессию. В `play.log` записаны события запуска и показания памяти, в `frames.csv` — данные кадров, если их сбор включён.
 
 ```powershell
+python -I tools\analyze_frames.py "runtime\logs\runs\ИМЯ_СЕССИИ"
+```
+
+Сравнивайте одинаковые сцены с тем же разрешением, масштабом и режимом генерации кадров. Для поиска рывков полезны медиана и 95-й процентиль времени кадра.
+
+## Для разработчиков
+
+| Каталог | Содержимое |
+| --- | --- |
+| [launcher/cognac](launcher/cognac) | Интерфейс, настройки и локальный сервер |
+| [runtime-src](runtime-src) | Исходники City, Rust и D3D12 |
+| [runtime-next](runtime-next) | Экспериментальное направление разработки |
+| [tests](tests) | Проверки интерфейса, запуска и совместимости |
+| [tools](tools) | Сборка релиза и анализ сеансов |
+
+Для запуска лаунчера из исходников нужен Python 3.12 или новее. Первые две команды проверяют профили и открывают локальный сервер в режиме предпросмотра без запуска игры. Адрес для просмотра — [127.0.0.1:8791](http://127.0.0.1:8791).
+
+```powershell
+python -I tests\test_city_console_profiles.py
 python -I launcher\cognac\server.py --no-run --no-window --port 8791
 ```
 
-Tests: `python -I tests\test_cognac_<area>.py`. The portable release: `python -I tools\build_release.py` (see the
-file's header). The runtime: [runtime-src/README.md](runtime-src/README.md).
+Портативную сборку создаёт [build_release.py](tools/build_release.py). Требования к входным файлам приведены в начале скрипта. [Правила работы с рантаймом](runtime-src/AGENTS.txt) · [Архив прежней документации](https://github.com/tsyeyeywy-jpg/CognacEngine/tree/05e1d53058cdcfad2e63b6c2c46681e83db1d94c)
 
-## Measuring a session
+## Credits
 
-```powershell
-python -I tools\analyze_frames.py <runtime>\logs\runs\<session>
-python -I tools\compare_ab.py --a <old runtime> --b <new runtime>
-```
+- **Leonida by NotRexed and contributors** — основа лаунчера.
+- [LarpCity](https://github.com/larpcity/larp) и [VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) — основа рантайма.
+- [VODKA](https://github.com/skuza-oss/vodka) и авторы связанных форков — отдельные доработки рантайма и исходные параметры `proDetail` для PS5 Pro. Происхождение параметров указано [в профиле](runtime-src/package/tools/presets/settings-ps5-pro.ini).
+- Шрифты в `launcher/native/fonts` распространяются по SIL Open Font License. [Лицензии сторонних компонентов](THIRD-PARTY-NOTICES.txt) · [Об источниках Cognac Next](runtime-next/UPSTREAM-VODKA.txt)
 
-The first prints frames per second, percentiles, 1 % and 0.1 % lows and the long frames of a recorded session; the
-second starts two runtimes in turn on the same route and says which differences are larger than the spread.
+## Лицензия
 
-## Licence and credits
-
-GPL-3.0-or-later, see [LICENSE](LICENSE). The runtime builds on [LarpCity](https://github.com/larpcity/larp) and
-VIctory; fixes adapted from [VODKA](https://github.com/skuza-oss/vodka) and other forks are named with their authors in
-the commits and in the code. The launcher builds on Leonida by NotRexed and its contributors. The fonts in
-`launcher/native/fonts` are under the SIL Open Font License, with their licence files beside them. The portable
-release bundles Python (PSF License) and the WebView2 loader; see `THIRD-PARTY-NOTICES.md` in the release.
-
-CognacEngine is an independent experimental project. It is not affiliated with, endorsed by or sponsored by Rockstar
-Games, Take-Two Interactive, NVIDIA, AMD or Intel. The repository contains no game files or game assets.
+[GPL-3.0-or-later](LICENSE). Cognac Engine — независимый экспериментальный проект. Он не связан с Rockstar Games, Take-Two Interactive, NVIDIA, AMD, Intel, Microsoft или Sony. Названия продуктов принадлежат их правообладателям.

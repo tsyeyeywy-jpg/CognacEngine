@@ -257,7 +257,7 @@ try {
             }
         }
         $allowed = @{
-            profile='metro|metro-plus|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x'; output='1600x900|1920x1080|2560x1440|3840x2160'
+            profile='console|metro|metro-plus|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x|ps5-pro'; output='1600x900|1920x1080|2560x1440|3840x2160'
             scale='0.333|0.375|0.42|0.45|0.5|0.58|0.667|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
             sharp='0|0.2|0.3|0.4|0.5|0.6|0.8|1'; af='8x|16x'
@@ -346,7 +346,15 @@ try {
         # lowers those for frame time and keeps full textures (City Clear, Balanced, Performance, Stable 25, City).
         # The render scale, frame cap and pacing come from cognac-settings.json (the launcher sets them with a profile).
         $cityPreset = $cfg.profile -notin @('quality', 'classic')
-        $presetName = if ($cfg.profile -eq 'metro') {
+        $pro = $cfg.console -ceq 'ps5-pro'
+        $consoleDetails = $cfg.profile -ceq 'console'
+        $presetName = if ($pro) {
+            'settings-ps5-pro.ini'
+        } elseif ($consoleDetails -and $cfg.console -ceq 'series-s') {
+            'settings-city-clear.ini'
+        } elseif ($consoleDetails) {
+            'settings-series-x-performance.ini'
+        } elseif ($cfg.profile -eq 'metro') {
             'settings-metro.ini'
         } elseif ($cfg.profile -eq 'metro-plus') {
             # Metro with the new picture rows of the layer (not verified in the game yet).
@@ -366,6 +374,8 @@ try {
         # COGNAC_CITY_DETAIL replaces the sharpening pass the player chose (`sharp`) with a filter that hardly
         # sharpens and dims small highlights: no profile turns it on any more. It is the optional key `detail`.
         $profileSwitches = @()
+        if ($pro) { $profileSwitches += 'COGNAC_PROFILE_NAME=PS5-Pro' }
+        elseif ($consoleDetails) { $profileSwitches += "COGNAC_PROFILE_NAME=$($cfg.console)" }
         $optionLines = @{ picture = @(); untested = @() }
         $skipRows = @()
         if ($SafeMode) { $skipRows = @($featureRows | Where-Object { $_.experimental -eq '1' } | ForEach-Object { $_.key }) }
@@ -406,7 +416,7 @@ try {
                 }
             }
         }
-        if ($CognacMode -eq 'fast') {
+        if ($CognacMode -eq 'fast' -and -not $pro) {
             $scale = '0.375'
             if (-not $cityPreset) {
                 Add-Content -LiteralPath $profile -Value 'water_reflection_res_x = 256', 'water_reflection_res_y = 128' -Encoding ascii
@@ -472,6 +482,7 @@ try {
     $started = Get-Date
     $args_ = @('run', "`"$title`"", '--execute')
     if ($SeriesS) { $args_ += @('--console', 'series-s') }
+    elseif ($CognacMode -and ($pro -or $consoleDetails)) { $args_ += @('--console', 'series-x') }
     if ($opt['stream_budget'] -ne 'default') { $args_ += @('--stream-budget', $opt['stream_budget']) }
     $args_ += '--'
     if (-not $Intro) { $args_ += '-skipToIIS' }

@@ -286,7 +286,7 @@ SHARP_MEASURED = {("0.4", "1"), ("1", "0.4")}
 FULL_POOL = ("series-x-performance", "1440p-balanced", "1440p-quality")
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
-NEWER_VALUES = {"sharp": ("0.8", "1"), "profile": ("metro-plus", "street", *FULL_POOL), "mips": ("256",)}
+NEWER_VALUES = {"console": ("ps5-pro",), "sharp": ("0.8", "1"), "profile": ("console", "metro-plus", "street", *FULL_POOL), "mips": ("256",)}
 METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки и обычной дальностью деталей. "
                    "Строки картинки можно переключать прямо в игре (F10), чтобы сравнить; анизотропия всех поверхностей "
                    "меняется только после перезапуска.")
@@ -714,13 +714,48 @@ def user_env(root: str | None) -> dict:
 
 
 def preset_file(settings: dict) -> str:
+    console = settings.get("console")
+    if console == "ps5-pro":
+        return "settings-ps5-pro.ini"
+    if settings.get("profile") == "console":
+        return PRESET_FILES["quality" if console == "series-s" else "series-x-performance"]
+    if console == "series-s" and settings.get("profile") in FULL_POOL:
+        return PRESET_FILES["quality"]
     return PRESET_FILES.get(settings.get("profile"), DEFAULT_PRESET)
 
 
-def arguments(settings: dict) -> list[str]:
+def arguments(settings: dict, root: str | None = None) -> list[str]:
     """What the settings put on Cognac.exe's command line (bin\\launch.ps1): the console and the intro."""
     out = ["--console", "series-s"] if settings.get("console", "series-s") == "series-s" else []
-    if settings.get("profile") in ("street", *FULL_POOL):
+    if settings.get("console") == "ps5-pro" or settings.get("profile") == "console" or (
+            root and settings.get("profile") == "series-x-performance"):
+        try:
+            with open(os.path.join(root or "", "cognac-runtime.json"), encoding="utf-8-sig") as f:
+                manifest = json.load(f)
+        except (OSError, ValueError):
+            manifest = {}
+        if settings.get("console") == "ps5-pro" or settings.get("profile") == "console" or (
+                isinstance(manifest, dict) and manifest.get("version") in ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0")):
+            # Mirror launch.ps1. The default uses the live DXGI grant.
+            series_s = settings.get("console") == "series-s"
+            out = ["--console", "series-s" if series_s else "series-x"]
+            opt = {}
+            try:
+                with open(os.path.join(root or "", "options.ini"), encoding="utf-8-sig") as f:
+                    for line in f:
+                        key, _, value = re.split(r"[;#]", line, maxsplit=1)[0].partition("=")
+                        value = value.strip()
+                        opt[key.strip().lower()] = int(value) if re.fullmatch(r"[1-9][0-9]{0,6}", value) else 0
+            except (OSError, ValueError):
+                pass
+            if opt.get("stream_budget", 0) >= 3977:
+                out += ["--stream-budget", str(opt["stream_budget"])]
+            if opt.get("card_budget") and isinstance(manifest, dict) and manifest.get("version") in (
+                    "1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0"):
+                out += ["--card-budget", str(max(6144, min(8192, opt["card_budget"])))]
+        else:
+            out += ["--card-budget", "9216"]
+    elif settings.get("profile") in ("street", *FULL_POOL):
         out += ["--card-budget", "9216"]
     return out + ["--"] + ([] if settings.get("intro") == "1" else ["-skipToIIS"])
 
@@ -733,7 +768,7 @@ def render_size(output: str, scale: str) -> str | None:
         factor = float(scale)
     except ValueError:
         return None
-    return "x".join(str(max(16, round(side * factor / 16) * 16)) for side in (width, height))
+    return "x".join(str(max(1, min(side // 16, int(side * factor / 16 + 0.5))) * 16) for side in (width, height))
 
 
 def predict(settings: dict, declared, safe: bool = False, root: str | None = None) -> dict:
@@ -758,6 +793,10 @@ def predict(settings: dict, declared, safe: bool = False, root: str | None = Non
             value = make(settings[key], settings)
             if value is not None:
                 decided[name] = value
+    if settings.get("console") == "ps5-pro":
+        decided["COGNAC_PROFILE_NAME"] = "PS5-Pro"
+    elif settings.get("profile") == "console":
+        decided["COGNAC_PROFILE_NAME"] = settings.get("console", "series-x")
     pairs, lines, notes = emitted(settings, declared, safe, root)
     decided.update(pairs)
     env.update(decided)
@@ -768,7 +807,7 @@ def predict(settings: dict, declared, safe: bool = False, root: str | None = Non
                 env[name] = value
     upscaled = settings.get("upscaler", "off") != "off"
     return {"env": env, "options": lines, "preset": preset_file(settings), "profile": settings.get("profile"),
-            "arguments": arguments(settings),
+            "arguments": arguments(settings, root),
             "output": settings.get("output"),
             "render": render_size(settings.get("output", ""), settings.get("scale", "1")) if upscaled else None,
             "own": {name: value for name, value in own.items() if env.get(name) == value and name not in decided},

@@ -447,7 +447,7 @@ def _value_text(features, key: str, value: str) -> str:
     if key == "profile":
         return profile_name(value)
     if key == "console":
-        return {"series-s": "Xbox Series S", "series-x": "Xbox Series X"}.get(value, value)
+        return {"series-s": "Xbox Series S", "series-x": "Xbox Series X", "ps5-pro": "PS5 Pro"}.get(value, value)
     if key == "upscaler":
         return {"dlss": "DLSS", "fsr": "FSR"}.get(value) or tr('off')
     if key in ("output", "af"):

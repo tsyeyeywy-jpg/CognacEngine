@@ -509,8 +509,9 @@ def read_doc(ctx, key: str) -> dict:
     relative, title = DOCS[key]
     # the guides are the launcher's own documents: beside it first, then in the active runtime's checkout
     places = [getattr(ctx, "app_root", None) or ctx.repo, ctx.repo]
-    path = next((p for p in (os.path.join(place, *relative.split("/")) for place in places) if os.path.isfile(p)),
-                os.path.join(places[0], *relative.split("/")))
+    names = [relative, os.path.splitext(relative)[0] + ".txt"]
+    paths = (os.path.join(place, *name.split("/")) for place in places for name in names)
+    path = next((p for p in paths if os.path.isfile(p)), os.path.join(places[0], *relative.split("/")))
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read(512 * 1024)

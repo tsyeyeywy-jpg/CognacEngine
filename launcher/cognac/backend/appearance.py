@@ -692,6 +692,9 @@ def about(ctx) -> dict:
     repo = _repo_facts(ctx)
     builds = runtime_builds(ctx.repo)
     licence_present = os.path.isfile(_licence_path(ctx))
+    guide = "cognac_launcher.md"
+    if os.path.isfile(os.path.join(getattr(ctx, "app_root", None) or ctx.repo, "docs", "cognac_launcher.txt")):
+        guide = "cognac_launcher.txt"
     return {
         "launcher": {"name": common.APP_NAME, "version": VERSION,
                      "python": ".".join(str(part) for part in sys.version_info[:3]),
@@ -706,7 +709,7 @@ def about(ctx) -> dict:
         "what_it_is": list(WHAT_IT_IS),
         "credits": credits(ctx),
         "licence": {"id": LICENCE_ID, "notice": LICENCE_NOTICE, "file": "LICENSE", "present": licence_present},
-        "docs": [_rel("docs", "cognac_launcher.md"), _rel("d3d12", "README.md")],
+        "docs": [_rel("docs", guide), "README.md"],
     }
 
 

@@ -4,6 +4,7 @@ import {editEdition,editionLabel} from "../editions.js";
 export default {
   id:"home",
   async mount(el,ctx){
+    el.classList.add("ce-overview");
     const {ui,icon,api,go,signal}=ctx,{h,button}=ui;
     const link=(label,id,rest=[])=>button({label,kind:"ghost",size:"s",iconRight:"chevron-right",onClick:()=>go(id,rest)});
     const head=(title,action)=>h("div",{class:"block-head"},h("h2",{},title),action);
@@ -11,12 +12,12 @@ export default {
     const checks=h("div",{class:"setup-list"}),profile=h("div",{class:"config-grid"});
     const gpu=h("span",{class:"gpu-title"});
     const meters=["CPU","GPU","ОЗУ","VRAM"].map(title=>{
-      const value=h("strong",{},"—"),bar=h("i");
-      return {node:h("div",{class:"meter"},h("div",{},title,value),h("div",{class:"track"},bar)),
+      const value=h("strong",{},"—"),bar=h("i",{class:"dial","aria-hidden":"true"});
+      return {node:h("div",{class:"meter"},bar,h("div",{},h("small",{},title),value)),
         set(n,tooltip){
           value.textContent=Number.isFinite(n)?Math.round(n)+" %":"—";
           value.title=tooltip||"";
-          bar.style.width=Number.isFinite(n)?Math.min(100,Math.max(0,n))+"%":"0%";
+          bar.style.setProperty("--used",Number.isFinite(n)?Math.min(100,Math.max(0,n))+"%":"0%");
         }};
     });
     function sample(s){
@@ -37,12 +38,14 @@ export default {
     async function openEdition(){
       await editEdition(ctx,async prefs=>{showEdition(prefs);await load();});
     }
-    el.append(hero,
-      h("div",{class:"overview-columns"},
-        h("section",{class:"block"},head("Готовность",link("Диагностика","health")),checks),
-        h("section",{class:"block"},head("Профиль графики",link("Изменить","graphics")),profile)),
-      h("section",{class:"block telemetry"},head(h("span",{},"Система",gpu),link("Мониторинг","monitor")),
-        h("div",{class:"meters"},meters.map(m=>m.node))),
+    const summary=h("div",{class:"ce-summary"});
+    const launchBar=h("div",{class:"ce-launch"});
+    el.append(h("div",{class:"ce-cover"},hero,launchBar),
+      h("div",{class:"ce-dashboard"},
+        h("section",{class:"block ce-setup"},head("Перед запуском",link("Диагностика","health")),checks),
+        h("section",{class:"block ce-config"},head("Параметры изображения",link("Настроить","graphics")),summary,profile),
+        h("section",{class:"block telemetry"},head(h("span",{},"Система",gpu),link("Мониторинг","monitor")),
+          h("div",{class:"meters"},meters.map(m=>m.node)))),
       h("div",{class:"quick-row"},editions,
         [["history","История запусков","home",["session"]],["target","Подбор настроек","tuning"],["layers","Шейдеры","shaders"],["folder","Папки","settings"]]
         .map(([ic,label,id,rest])=>button({label,icon:ic,kind:"ghost",size:"s",onClick:()=>go(id,rest)}))));
@@ -71,13 +74,23 @@ export default {
         !game?["Выбрать папку игры","folder-open",pick]:!libs?["Проверить компоненты","package",()=>go("components")]:
         !ready?["Открыть диагностику","shield",()=>go("health")]:
         [s.app.can_run?"Запустить":"Показать команду","play",launch];
-      const heading=rt?.adapter==="cognac-package"?"Cognac "+(rt.build||"Engine"):rt?.label||"Cognac Engine";
+      const heading=rt?.adapter==="cognac-package"?"Cognac Engine":rt?.label||"Cognac Engine";
+      const consoleLabel={"series-s":"Series S","series-x":"Series X","ps5-pro":"PS5 Pro"}[d.console_profile||d.console];
+      const render=d.render?.join(" × "),output=d.output?.join(" × ");
+      const modes={"0.42":"Макс. FPS","0.5":"Производительность","0.58":"Баланс","0.667":"Качество","1":d.upscaler==="dlss"?"DLAA":"Нативное"};
+      const mode=modes[String(d.render_scale)] || (d.render_scale?Math.round(d.render_scale*100)+"%":"Авто");
+      const cells=[["Консоль",consoleLabel,"console"],["Рендер",render,"scale"],["Вывод",output,"output"],
+        ["Масштабирование",d.upscaler&&d.upscaler!=="off"?d.upscaler.toUpperCase()+" · "+mode:mode,"upscaler"]];
+      summary.hidden=!d.output;
+      summary.replaceChildren(...cells.map(([key,val,target])=>h("button",{type:"button",onclick:()=>go("graphics",[target])},
+        h("small",{},key),h("strong",{},val||"Авто"))));
       const status=busy?"Активный сеанс":ready?"Всё готово":!ok?"Нужна сборка":!game?"Укажите папку игры":!libs?"Нужны библиотеки":"Проверьте настройки";
       hero.replaceChildren(h("div",{class:"mesh","aria-hidden":"true"}),
         h("div",{class:"hero-text"},
-          h("div",{class:"build-line"},icon("layers"),"Сборка",rt?.version?h("span",{},"v"+rt.version):null),
-          h("h1",{},heading),
-          h("div",{class:"launch-status "+(busy||ready?"ready":"attention")},icon(ready?"check-circle":busy?"activity":"alert"),status)),
+          h("div",{class:"build-line"},"CITY",h("i"),"WINDOWS",rt?.version?h("span",{},"v"+rt.version):null),
+          h("h1",{},heading==="Cognac Engine"?["Cognac",h("em",{},"Engine")]:heading)));
+      launchBar.replaceChildren(
+        h("div",{class:"launch-status "+(busy||ready?"ready":"attention")},icon(busy?"activity":ready?"check-circle":"alert"),status),
         h("div",{class:"hero-actions"},button({label,icon:ic,kind:"primary",size:"l",onClick:action}),
           ui.iconButton({icon:"more",label:"Действия запуска",kind:"secondary",size:"l",onClick:more})));
       async function more(){
@@ -96,8 +109,10 @@ export default {
       checks.replaceChildren(line("Сборка",rt?.version||rt?.status_text||"Не выбрана",ok,()=>go("settings")),
         line("Файлы игры",game?"Найдены":"Выбрать папку",game,pick),
         line("Компоненты",needed.length?good.length+" из "+needed.length:"Нет данных",libs&&needed.length,()=>go("components")));
-      const values=[["Профиль",d.profile_name?.replace(/^Cognac: /,""),"profile"],["Разрешение",d.output?.join(" × "),"output"],
-        ["Масштабирование",d.upscaler_text||d.upscaler,"upscaler"],["Лимит кадров",d.fps_cap?d.fps_cap+" FPS":null,"cap"]];
+      const values=[d.profile_id==="cognac-console"||d.console_profile==="ps5-pro"?
+          ["Режим окна",d.fullscreen?"Без рамки":"В окне","mode"]:["Детализация",d.profile_name?.replace(/^Cognac: /,""),"profile"],
+        ["Фильтрация",d.anisotropy,"af"],["Генерация кадров",d.frame_gen?d.frame_gen+"×":"Выкл","fg"],
+        ["Лимит кадров",d.fps_cap?d.fps_cap+" FPS":null,"cap"]];
       profile.replaceChildren(...values.map(([name,v,key])=>h("button",{type:"button",onclick:()=>go("graphics",[key])},h("small",{},name),h("strong",{},v||"—"))));
       gpu.textContent=f.facts?.gpus?.[0]?.name||"";
       sample(f.latest);

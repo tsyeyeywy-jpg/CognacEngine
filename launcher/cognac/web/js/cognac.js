@@ -5,18 +5,18 @@
 const path = "/api/runtimes/cognac";
 // A tab's own settings, then the optional switches of that group (backend/features.py OPTIONAL "group").
 const groups = [
-  ["Графика", ["menu_layout","profile","console","mode","output","hdr","tearing","vsync","cap","pacing","af"], "picture"],
-  ["Апскейлинг и кадры", ["upscaler","scale","preset","sharp"], "frames"],
+  ["Графика", ["console","upscaler","scale","preset","sharp","af"], "picture"],
+  ["Экран", ["output","mode","hdr","tearing","vsync","cap","pacing"], null],
   ["Экспериментальные функции", [], "experimental"],
   ["Мир игры", [], "world"],
   ["Управление", ["controls","prompts","triggers"], null],
   ["Игра и пути", ["intro","mods"], null],
-  ["Дополнительно", ["mips","warm"], null]
+  ["Дополнительно", ["profile","menu_layout","mips","warm"], null]
 ];
 export const labels = {
   menu_layout:["Меню F10","Компактная панель справа. Tab или Q и E меняют вкладку. Стрелки меняют значение. В City 1.4.0.4 клавиша M переключает Simple и Advanced. Также работают G и L3."],
   profile:["Профиль графики","Metro сохраняет масштаб 0,667 и фильтрацию 16×, снижает нагрузку от теней, воды и света; резкость — та, что выбрана ниже. В «Качестве» действуют стандартные эффекты игры."],
-  console:["Профиль консоли","Series S использует меньше памяти. Series X повышает нагрузку."],
+  console:["Профиль консоли","Series S экономит память. Series X повышает детализацию. PS5 Pro добавляет эффекты и тени поверх Series X. Рекомендуется от 12 ГБ VRAM."],
   mode:["Окно игры","Разворачивать на весь экран или открывать в отдельном окне."],
   output:["Разрешение","Размер изображения после апскейлинга, до вывода на монитор."],
   hdr:["HDR10","Для HDR включите этот режим и в Windows."],
@@ -25,8 +25,8 @@ export const labels = {
   cap:["Лимит FPS","Верхняя граница частоты кадров: это цель, а не замер. 25 FPS соответствует 40 мс на кадр."],
   pacing:["Равномерная подача кадров","После задержки движок не пытается догнать пропущенный кадр."],
   af:["Фильтрация текстур","Чёткость дорог и фасадов, видимых под углом."],
-  upscaler:["Масштабирование","При отключении игра рендерит в ⅔ размера по каждой оси. Для полного разрешения выберите «Нативное»."],
-  scale:["Масштаб рендера","Чем больше доля, тем больше деталей и нагрузка на GPU."],
+  upscaler:["Апскейлер","DLSS и FSR восстанавливают изображение до разрешения экрана. При отключении масштаб выбирает игра."],
+  scale:["Режим масштабирования","Чем больше доля, тем больше деталей и нагрузка на GPU."],
   sharp:["Резкость","Слишком высокая резкость усиливает рябь мелких деталей."],
   preset:["Модель DLSS","K используется по умолчанию."],
   controls:["Устройство ввода","Выбор между клавиатурой и геймпадом."],
@@ -37,7 +37,7 @@ export const labels = {
   mips:["Кэш текстур, МиБ","Верхний предел для сохранённых уровней детализации текстур."],
   warm:["Прогрев по индексу","Повторное использование списка известных пайплайнов."]
 };
-const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X","series-x-performance":"Series X Performance","1440p-balanced":"1440p Balanced","1440p-quality":"1440p Quality",street:"Город · 7 ГиБ",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
+const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X","ps5-pro":"PS5 Pro","console":"По профилю консоли","series-x-performance":"Series X Performance","1440p-balanced":"1440p Balanced","1440p-quality":"1440p Quality",street:"Город · 7 ГиБ",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
   clear:"City Clear",quality:"Качество",balanced:"Баланс",
   performance:"Производительность",stable25:"Стабильные 25 FPS",city:"City (прежний)",classic:"Classic (прежний)",
   windowed:"В окне",borderless:"Без рамки",auto:"Авто",mnk:"Клавиатура",pad:"Геймпад",
@@ -179,44 +179,135 @@ export async function options(el,ctx) {
         changes.length?changes.map(line=>h("small",{},line)):h("small",{},"Текущие значения")),
         ui.button({label:"Вернуть",size:"s",disabled:!changes.length,onClick:async()=>{
           data=await api.post("/api/runtimes/profiles",{id:item.id,diff:item.diff});
-          dialog.el.close();render();ctx.toast("Профиль восстановлен","ok");await ctx.refresh();
+          manual=false;undo=null;dialog.el.close();render();ctx.toast("Профиль восстановлен","ok");await ctx.refresh();
         }})));
     }
     await dialog.open();
   };
-  const presets=[
-    ["Series X Performance",{profile:"series-x-performance",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1024",texture_detail:"0",pacing:"1",fg:"off"},"Рендер 1080p. Меньше нагрузка на видеокарту: полные текстуры, лёгкие тени и свет."],
-    ["1440p Balanced",{profile:"1440p-balanced",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1024",texture_detail:"0",pacing:"1",fg:"off"},"Рендер 1080p. Свет, тени и отражения уровня Series X, чёткие материалы."],
-    ["1440p Quality",{profile:"1440p-quality",console:"series-x",output:"2560x1440",scale:"0.75",cap:"40",af:"16x",mips:"1536",texture_detail:"0",pacing:"1",fg:"off"},"Трассировка теней, свет и отражения выше Series X. Для сцен и скриншотов: RTX 3060 не держит 25 FPS в городе."],
-    ["Город · 1080p",{profile:"street",console:"series-x",scale:"0.75",cap:"40",af:"8x",pacing:"0",vsync:"0",mips:"256",texture_detail:"1",fg:"off",frame_warp:"0",neural:"0",warm:"1"},"Рендер 1080p при выводе 1440p, меньше деталей вдали. Полный пул подгрузки игры: без мерцания текстур."],
-    ["Нативное",{profile:"street",console:"series-x",scale:"1",cap:"40",af:"8x",pacing:"0",vsync:"0",mips:"256",texture_detail:"1",fg:"off",frame_warp:"0",neural:"0",warm:"1"},"Полное разрешение со сглаживанием, без увеличения изображения и генерации кадров. Нагрузка на GPU выше."],
-    ["Макс. FPS",{profile:"performance",scale:"0.42",cap:"120",af:"8x",pacing:"0",vsync:"0"},"Меньше пикселей, ниже чёткость. Лимит 120 FPS."],
-    ["Скорость",{profile:"performance",scale:"0.5",cap:"60",af:"8x",pacing:"0"},"Рендер в половинном разрешении по каждой оси."],
-    ["Баланс",{profile:"balanced",scale:"0.58",cap:"60",af:"16x",pacing:"0"},"Умеренная нагрузка, фильтрация 16×."],
-    ["Качество",{profile:"quality",scale:"0.667",cap:"60",af:"16x",pacing:"0"},"Стандартные эффекты и более чёткая картинка."],
-    ["Ультра",{profile:"quality",scale:"1",cap:"60",af:"16x",mips:"2560",pacing:"0"},"Полное разрешение. Повышенная нагрузка на GPU и память."],
+  // Rendering and console detail are separate. Neither action changes the display or enables FG.
+  const modes=[
+    ["Макс. FPS","0.42","8x"],["Производительность","0.5","8x"],
+    ["Баланс","0.58","16x"],["Качество","0.667","16x"]
   ];
-  const presetBar=h("div",{class:"profile-presets","aria-label":"Быстрый выбор профиля"});
-  const symbols=["bolt","gauge","sparkles","activity","monitor","bolt","gauge","sliders","image","sparkles"];
-  function drawPresets(){
-    const choices=presets.filter(([,patch])=>Object.entries(patch).every(([k,v])=>data.choices[k]?.includes(v)));
-    const selected=data.values.upscaler===data.preset_scaler && choices.find(([,patch])=>Object.entries(patch).every(([k,v])=>data.values[k]===v));
-    presetBar.replaceChildren(...choices.map(preset=>{
-      const [name,patch,hint]=preset,i=presets.indexOf(preset);
-      const spec=patch.scale==="1" && data.preset_scaler==="dlss" ? "100% · DLAA" : Math.round(Number(patch.scale)*100)+"% · до "+patch.cap+" FPS";
-      return h("button",{type:"button",title:hint,"aria-label":name,
-      "aria-pressed":selected?.[0]===name,onclick:()=>{
-        if(!data.preset_scaler) return ctx.toast("Установите DLSS или FSR в разделе «Компоненты», чтобы применять масштаб профиля.","warn");
-        return save({...patch,upscaler:data.preset_scaler});
-      }},
-        ui.icon(symbols[i]),h("span",{},h("strong",{},name),h("small",{},spec)));
-    }),
-      h("small",{},data.values.profile==="street"?"Рендер 1080p · Полный пул подгрузки игры · Снижена детализация вдали":selected?"":"Свой профиль"));
+  const modeLabels={"0.42":"Макс. FPS","0.5":"Производительность","0.58":"Баланс","0.667":"Качество","0.75":"Ультракачество"};
+  const consoleMode=()=>data.choices.profile.includes("console");
+  const matchMode=()=>modes.findIndex(([,scale,af])=>data.values.upscaler!=="off" &&
+    data.values.scale===scale && data.values.af===af && data.values.profile===(consoleMode()?"console":({"0.42":"performance","0.5":"performance","0.58":"balanced","0.667":"quality"})[scale]));
+  const renderSize=()=>data.values.upscaler==="off"?"Выбирает игра":data.values.output.split("x")
+    .map(x=>Math.min(Math.floor(+x/16),Math.max(1,Math.round(+x*Number(data.values.scale)/16)))*16).join(" × ");
+  const profileBar=h("div",{class:"ce-modes","aria-label":"Качество изображения",role:"group"});
+  const title=h("h2",{},"Студия графики"), subtitle=h("small");
+  const hero=h("div",{class:"ce-lead"},title,subtitle);
+  const headline=h("strong"), resolution=h("small");
+  const advice=h("section",{class:"ce-advice"}), memory=h("details",{class:"ce-memory"});
+  const undoBtn=h("button",{type:"button",class:"ce-text",disabled:true,onclick:async()=>{
+    if(undo)await save(undo,true);
+  }},"Отменить");
+  const changes=h("button",{type:"button",class:"ce-changes",onclick:showChanges});
+  let focusKey="console", manual=false, undo=null;
+  const initial={...data.values};
+  const changed=()=>Object.keys(initial).filter(k=>initial[k]!==data.values[k]);
+  const printValue=(k,v)=>data.optional.find(r=>r.key===k)?.values?.find(o=>o.value===v)?.label ||
+    valueName(k,data.choices[k]||[],v);
+  const labelFor=k=>labels[k]?.[0]||data.optional.find(r=>r.key===k)?.label||k;
+  async function showChanges(){
+    const keys=changed();
+    if(!keys.length)return;
+    const lines=h("div",{class:"ce-diff"},keys.map(k=>h("div",{},h("strong",{},labelFor(k)),
+      h("span",{},printValue(k,initial[k])+" → "+printValue(k,data.values[k])))));
+    const result=await ui.modal({title:"Изменения с открытия страницы",body:lines,
+      actions:[{label:"Закрыть",value:false},{label:"Вернуть исходные",value:true}]}).open();
+    if(result===true)await save(Object.fromEntries(keys.map(k=>[k,initial[k]])));
   }
+  function drawPresets(){
+    const v=data.values,m=data.graphics_memory||{};
+    const index=manual?-1:matchMode();
+    const model=(m.name||"").replace(/^(NVIDIA\s+)?GeForce\s+/i,"").replace(/^AMD\s+/i,"");
+    const need=m.baseline_gb,gb=m.vram_gb||m.vram_mb/1024;
+    const selected=index<0?"Свой вариант":modes[index][0];
+    const heavy=v.console==="ps5-pro"&&gb<11.5;
+    headline.textContent=selected;
+    resolution.textContent=renderSize();
+    const fit=heavy?"Для PS5 Pro желательно 12 ГБ":gb&&need&&gb<need?"Проверьте запас VRAM":
+      v.console==="ps5-pro"?"Высокая нагрузка на GPU":index<0?"Ручная настройка":gb&&need?"Достаточно VRAM для выбранного разрешения":"Режим графики";
+    subtitle.textContent=[model,fit].filter(Boolean).join("  ·  ");
+    undoBtn.disabled=!undo;
+    changes.disabled=!changed().length;
+    changes.textContent="Изменения ("+changed().length+")";
+    profileBar.replaceChildren(...[...modes,["Свой вариант"]].map(([name,scale,af],i)=>{
+      const profile=consoleMode()?"console":["performance","performance","balanced","quality"][i];
+      const own=i===4;
+      const blocked=!own&&(!data.choices.scale.includes(scale)||!data.choices.profile.includes(profile));
+      return h("button",{type:"button",disabled:blocked,"aria-pressed":String(own?index<0:index===i),
+        title:own?"Открыть ручную настройку масштаба и фильтрации":name+" · "+Math.round(Number(scale)*100)+"% · "+af,
+        onclick:()=>{
+          tab=0;focusKey="scale";
+          if(own){
+            manual=true;render();
+            body.querySelector('[data-param="scale"] select')?.focus({preventScroll:true});return;
+          }
+          if(!data.preset_scaler)return ctx.toast("Установите DLSS или FSR в разделе «Компоненты».","warn");
+          manual=false;
+          return save({profile,scale,af,upscaler:data.preset_scaler,console:v.console});
+        },"aria-label":name},h("i",{"aria-hidden":"true"}),h("b",{},own?"Вручную":name==="Производительность"?"Скорость":name),
+          h("small",{},own?"Свой вариант":Math.round(+scale*100)+" %"));
+    }));
+    const fmt=x=>Number(x).toLocaleString("ru-RU",{maximumFractionDigits:1,minimumFractionDigits:1});
+    const low=m.last_low_mb, high=m.last_high_mb, budget=m.budget_mb;
+    const range=high&&budget;
+    const percent=range?Math.round(high/budget*100):0;
+    memory.replaceChildren(h("summary",{},
+      h("div",{class:"ce-gauge",style:{"--used":Math.min(100,percent)+"%"}},
+        h("b",{},range?percent+"%":"—")),
+      h("div",{class:"ce-capacity"},h("small",{},range?"VRAM  ·  ИЗ ЖУРНАЛА":"ВИДЕОПАМЯТЬ"),
+        h("strong",{},range?(low===high?"":fmt(low/1024)+"–")+fmt(high/1024)+" ГиБ":gb?fmt(gb)+" ГиБ":"Нет данных"),
+        h("span",{},range?"Бюджет DXGI  ·  "+fmt(budget/1024)+" ГиБ":"Объём видеокарты")),ui.icon("chevron-down")),
+      h("p",{},range?"Диапазон последних показаний из play.log. При смене настроек обновится после игры.":"В журнале ещё нет показаний DXGI."),
+      need?h("p",{},"Ориентир для "+v.output.replace("x"," × ")+" по таблице Cognac — "+fmt(need)+" ГиБ. Расход зависит от сцены и качества."):null);
+  }
+  const impact={
+    console:["Зависит от профиля","Геометрия и эффекты"],scale:["Высокое","Буферы рендера"],
+    output:["Высокое","Буферы вывода"],upscaler:["Высокое","Зависит от режима"],
+    af:["Низкое","Небольшой расход"],sharp:["Низкое","Буфер резкости"],
+    mips:["Зависит от сцены","Кэш текстур"],reflex:["Задержка ввода","Небольшой расход"],
+    fg:["Выходная частота","Доп. буферы"],neural:["Высокое","Модель и буферы"],
+    texture_detail:["Зависит от сцены","Текстуры"]
+  };
+  function showHelp(k){
+    focusKey=k;
+    const v=data.values,opt=data.optional.find(r=>r.key===k);
+    const note=labels[k]?.[1]||opt?.hint||opt?.note||"";
+    const pair=(a,b)=>h("div",{class:"ce-pair"},h("span",{},a),h("b",{},b));
+    const load=impact[k];
+    advice.replaceChildren(h("small",{},"ПАРАМЕТР"),h("h3",{},labelFor(k)),h("p",{},note),
+      load?pair("Влияние на FPS",k==="console"?({"series-s":"Ниже","series-x":"Умеренное","ps5-pro":"Высокое"})[v.console]:load[0]):null,
+      load?pair("VRAM",k==="console"&&v.console==="ps5-pro"?"Желательно 12 ГБ":load[1]):null,
+      h("hr"),pair("Рендер",renderSize()),pair("Вывод",v.output.replace("x"," × ")));
+  }
+  function wireHelp(row,key){
+    row.dataset.param=key;
+    const activate=()=>{if(focusKey!==key)showHelp(key);};
+    row.addEventListener("mouseenter",activate);
+    row.addEventListener("focusin",activate);
+    row.addEventListener("pointerdown",activate);
+    return row;
+  }
+  function choice(key,name,list,disabled){
+    const text=x=>key==="scale"?(x==="1"?(data.values.upscaler==="dlss"?"DLAA":"Нативное"):modeLabels[x]||"Масштаб")+" · "+Math.round(+x*100)+"%":valueName(key,list,x);
+    const change=x=>{
+      if(key==="scale")manual=true;
+      return save({[key]:x,...(key==="scale"&&consoleMode()&&data.native_series_x?{profile:"console"}:{})});
+    };
+    return h("div",{class:"ce-choice"},
+      h("select",{"aria-label":name,disabled,onchange:e=>change(e.target.value)},
+        list.map(x=>h("option",{value:x,selected:x===data.values[key]},text(x)))),ui.icon("chevron-down"));
+  }
+  const onTab=(r,group)=>r.group===group||(group==="picture"&&r.group==="frames");
   // «Сбросить вкладку»: only what differs, said before anything is written (it used to write 1920x1080 at once).
   const reset=async()=>{
     const [name,keys,group]=shown()[tab];
-    const all=[...keys,...data.optional.filter(r=>r.group===group&&r.available).map(r=>r.key)];
+    const all=[...keys,...data.optional.filter(r=>onTab(r,group)&&r.available).map(r=>r.key)];
+    if(group==="picture"&&consoleMode())all.push("profile");
     const patch=Object.fromEntries(all.filter(k=>data.values[k]!==data.defaults[k]&&data.choices[k].includes(data.defaults[k])).map(k=>[k,data.defaults[k]]));
     const names=Object.entries(patch).map(([k,v])=>{
       const row=data.optional.find(r=>r.key===k);
@@ -225,16 +316,24 @@ export async function options(el,ctx) {
     if(!names.length){ctx.toast("На этой вкладке всё по умолчанию.","info");return;}
     if(await ui.confirm({title:"Сбросить вкладку «"+name+"»?",text:"Эти значения вернутся к значениям по умолчанию. Остальные вкладки не изменятся.",items:names,confirmLabel:"Сбросить"}))await save(patch);
   };
-  const wrapper=h("section",{class:"ve-panel profile-editor"},
-    h("div",{class:"ve-head"},h("strong","Быстрые профили"),feedback,ui.button({label:"История",icon:"history",size:"s",onClick:history}),ui.button({label:"Сбросить вкладку",size:"s",onClick:reset})),presetBar,top,tabs,body);
+  const side=h("aside",{class:"ce-side"},memory,advice,changes,
+    h("button",{type:"button",class:"ce-text",onclick:reset},"Сбросить раздел"));
+  body.className="ce-options";
+  const wrapper=h("section",{class:"ve-panel profile-editor ce-studio"},
+    h("div",{class:"ce-top"},hero,undoBtn,feedback,ui.button({label:"История",icon:"history",size:"s",onClick:history})),
+    top,tabs,h("div",{class:"ce-split"},body,side));
   el.append(wrapper);
   let busy=false;
-  async function save(patch) {
+  async function save(patch,reverting=false) {
     if(busy)return;
     busy=true; feedback.textContent="Сохранение…";
     wrapper.inert=true;
     try {
+      const previous=data.values;
       data=await api.post(path,patch);
+      const changes=Object.keys(previous).filter(k=>previous[k]!==data.values[k] && data.choices[k]?.includes(previous[k]));
+      if(changes.length)undo=reverting?null:Object.fromEntries(changes.map(k=>[k,previous[k]]));
+      if(reverting||("console" in patch && !("scale" in patch)))manual=false;
       feedback.textContent="Сохранено · со следующего запуска";
     } catch(e) {feedback.textContent="Не сохранено";ui.report(e);}
     finally {busy=false;wrapper.inert=false;render();ctx.refresh&&ctx.refresh().catch(()=>{});}
@@ -269,10 +368,11 @@ export async function options(el,ctx) {
     for(const key of keys) {
       if(!data.choices[key]?.length)continue;
       let [name,note]=labels[key];
-      const lost=gone[key]||{}, options=data.choices[key].filter(x=>!lost[x]||x===v[key]), disabled=(key==="preset" && v.upscaler!=="dlss") ||
-        (["scale","sharp"].includes(key) && v.upscaler==="off");
+      const lost=gone[key]||{}, options=data.choices[key].filter(x=>!lost[x]||x===v[key]), disabled=(key==="profile"&&v.console==="ps5-pro") || (key==="preset" && v.upscaler!=="dlss") ||
+        (["scale","sharp"].includes(key) && v.upscaler==="off") || (key==="scale" && data.native_series_x && !consoleMode());
+      if(key==="scale"&&data.native_series_x&&consoleMode())note="Сейчас активно нативное разрешение. Изменение масштаба переключит базовый профиль на консольный.";
       if (key==="scale" && !disabled && !gone.output[v.output]) {
-        note+=" Примерно "+v.output.split("x").map(n=>Math.round(+n*+v.scale/16)*16).join(" × ")+" пикселей.";
+        note+=" Примерно "+v.output.split("x").map(n=>Math.max(1,Math.min(Math.floor(+n/16),Math.round(+n*+v.scale/16)))*16).join(" × ")+" пикселей.";
       }
       if (lost[v[key]]) note="Размера "+v[key].replace("x"," × ")+" нет ни у одного рантайма Cognac: игра запустится со своим размером. Ближайший из доступных — "+lost[v[key]]+".";
       if (key==="sharp" && v.detail==="1") note+=" Сейчас включён фильтр City Detail: резкость почти не действует.";
@@ -282,13 +382,31 @@ export async function options(el,ctx) {
       const offer=key==="sharp"&&!disabled?data.sharp_offer:null;
       const extra=key==="profile"&&data.profile_notes&&data.profile_notes["metro-plus"]?h("small",{},data.profile_notes["metro-plus"]):
         offer?h("small",{class:"ve-missing"},offer.text+" ",ui.button({label:offer.label,size:"s",onClick:()=>save({sharp:offer.value})})):null;
+      if(key==="profile"&&v.console==="ps5-pro"){
+        name="Базовая детализация";
+        note="PS5 Pro использует свои настройки. Для базовых профилей выберите Series S или Series X.";
+      }
+      if(key==="upscaler")body.append(h("h3",{class:"ce-section"},"Качество изображения"));
+      if(key==="console") {
+        const descriptions={"series-s":"Экономный","series-x":"Детальный","ps5-pro":"Максимум"};
+        const buttons=h("div",{class:"ce-consoles",role:"group","aria-label":name},options.map(x=>h("button",{
+          type:"button","aria-pressed":String(x===v[key]),onclick:()=>save({console:x,...(consoleMode()?{profile:"console"}:{})})},
+          h("i",{class:"ce-device "+x,"aria-hidden":"true"}),h("b",{},pretty[x]||x),h("small",{},descriptions[x]||""))));
+        const consoleCard=wireHelp(h("section",{class:"ce-console"},h("header",{},h("strong",{},name),
+          h("small",{},"Детализация")),buttons),key);
+        const qualityCard=h("section",{class:"ce-quality"},h("header",{},headline,resolution),profileBar);
+        qualityCard.onfocusin=qualityCard.onmouseenter=()=>showHelp("scale");
+        body.append(h("div",{class:"ce-profiles"},consoleCard,qualityCard));
+        continue;
+      }
       const control=options.join("")==="01"?ui.toggle({checked:v[key]==="1",disabled,ariaLabel:name,
-        onChange:value=>save({[key]:value?"1":"0"})}):["sharp","scale"].includes(key)?
+        onChange:value=>save({[key]:value?"1":"0"})}):["upscaler","scale","preset","af","output","cap"].includes(key)?
+        choice(key,name,options,disabled):key==="sharp"?
         ui.slider({min:0,max:options.length-1,step:1,value:options.indexOf(v[key]),ariaLabel:name,disabled,
           format:i=>key==="scale"?Math.round(100*Number(options[i]))+" %":options[i],onChange:i=>save({[key]:options[i]})}):
         ui.select({ariaLabel:name,value:v[key],disabled,options:options.map(x=>({value:x,label:valueName(key,options,x)})),
           onChange:x=>save({[key]:x})});
-      const resetOne=()=>save({[key]:data.defaults[key]});
+      const resetOne=()=>save({[key]:data.defaults[key],...(key==="scale"&&data.native_series_x&&consoleMode()?{profile:"console"}:{})});
       const reset=ui.iconButton({label:"Сбросить · "+name,icon:"undo",size:"s",disabled:v[key]===data.defaults[key],onClick:resetOne});
       const row=field(h,name,note,h("div",{class:"param-controls"},control,reset),extra);
       row.dataset.param=key;
@@ -310,20 +428,28 @@ export async function options(el,ctx) {
         menu.ontoggle=e=>{if(e.newState==="closed")menu.remove();};
         document.body.append(menu);menu.showPopover();menu.querySelector("button:enabled")?.focus();
       };
-      body.append(row);
+      body.append(wireHelp(row,key));
     }
     // The optional switches of this tab. Weather and time of day are not drawn at all while the runtime has no such
     // selector: one honest line says so, nothing looks as if it worked.
-    const rows=data.optional.filter(r=>r.group===group&&visible(r));
+    const order=["fg","fg_gen","reflex","texture_detail","native_math","detail"];
+    const rank=k=>order.includes(k)?order.indexOf(k):order.length;
+    const rows=data.optional.filter(r=>onTab(r,group)&&visible(r));
+    if(group==="picture")rows.sort((a,b)=>rank(a.key)-rank(b.key));
     let noWorld=false;
     for(const row of rows) {
       if((row.key==="weather"||row.key==="time")&&!row.available){noWorld=true;continue;}
       if(row.key==="fg_gen"&&v.fg==="off")continue;
-      body.append(optionalRow(h,ui,row,v,save));
+      if(group==="picture"&&["fg","reflex","texture_detail"].includes(row.key))
+        body.append(h("h3",{class:"ce-section"},{fg:"Генерация кадров",reflex:"Задержка ввода",texture_detail:"Детализация"}[row.key]));
+      const entry=row.key==="fg"&&!advanced()?{...row,values:row.values.filter(q=>!q.reason||q.value===v.fg)}:row;
+      const opt=optionalRow(h,ui,entry,v,save);
+      body.append(wireHelp(opt,row.key));
       if(row.key==="fg"&&v.fg!=="off") body.append(field(h,"Базовый и выходной FPS",
         "Базовый FPS — кадры самой игры: его показывает «Мониторинг». Выходной FPS с генерацией "+v.fg.replace("x","×")+" — базовый, умноженный на "+v.fg.replace("x","")+": это расчёт, а не замер.",
         h("span",{class:"ve-flag note"},"не замер")));
     }
+    showHelp(body.querySelector('[data-param="'+focusKey+'"]')?focusKey:(body.querySelector("[data-param]")?.dataset.param||"console"));
     if(noWorld) body.append(field(h,"Погода и время суток","В этом рантайме нет выбора погоды и времени.",h("span",{class:"ve-flag note"},"нет в рантайме")));
     if (group==="picture"&&advanced()) body.append(field(h,"Меню F10 в игре","Изменения в F10 действуют до выхода из игры: каждый запуск из лаунчера начинается с настроек, выбранных здесь. Строку, которой нужен перезапуск, проверяйте кнопкой «Перезапустить игру» в самом F10 — выбор сохранится до выхода.",h("span",{class:"ve-flag note"},"на один сеанс")));
     if (tabName==="Игра и пути") body.append(field(h,"Игра",data.game||"Папка не выбрана",ui.button({label:"Настройки",onClick:()=>ctx.go("settings")})),
@@ -331,13 +457,13 @@ export async function options(el,ctx) {
   }
   function navigate(){
     const key=ctx.route()[0];
-    tab=Math.max(0,shown().findIndex(([,keys])=>keys.includes(key)));
+    tab=Math.max(0,shown().findIndex(([,keys,g])=>keys.includes(key)||data.optional.some(r=>r.key===key&&onTab(r,g))));
     render();
     requestAnimationFrame(()=>{
       if(ctx.signal.aborted)return;
       if(key==="history"){ctx.setRoute([]);history().catch(ui.report);return;}
-      const row=Array.from(body.children).find(r=>r.dataset.param===key&&key);
-      if(row){row.scrollIntoView({block:"center"});row.querySelector(".param-controls button,.param-controls input")?.focus({preventScroll:true});}
+      const row=Array.from(body.querySelectorAll("[data-param]")).find(r=>r.dataset.param===key&&key);
+      if(row){showHelp(key);row.scrollIntoView({block:"center"});row.querySelector("select,button:enabled,input")?.focus({preventScroll:true});}
     });
   }
   ctx.on("route",navigate);

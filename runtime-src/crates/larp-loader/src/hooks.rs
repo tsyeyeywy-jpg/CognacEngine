@@ -58,7 +58,7 @@ pub(crate) struct KnownEnd {
 }
 
 /// The ends of 1.0.2.1 whose cause is known: the table of
-/// `docs/troubleshooting-and-crashes.md` (section 3), one entry per heading
+/// `docs/troubleshooting-and-crashes.txt` (section 3), one entry per heading
 /// there, so the crash report can say it where the user reads the address.
 /// A test holds the two to the same addresses.
 const KNOWN_ENDS: &[KnownEnd] = &[
@@ -172,7 +172,7 @@ mod tests {
     /// The addresses in the headings of section 3 of the troubleshooting
     /// page (`### `+0x3e42541` — ...`, with `or` between two).
     fn documented() -> Vec<usize> {
-        let page = include_str!("../../../docs/troubleshooting-and-crashes.md");
+        let page = include_str!("../../../docs/troubleshooting-and-crashes.txt");
         let mut rvas = Vec::new();
         for heading in page.lines().filter(|l| l.starts_with("### `+0x")) {
             let title = heading.split('\u{2014}').next().unwrap();
@@ -198,7 +198,7 @@ mod tests {
         );
         assert_eq!(
             known, documented,
-            "an address is in KNOWN_ENDS or in docs/troubleshooting-and-crashes.md (section 3) but not in both"
+            "an address is in KNOWN_ENDS or in docs/troubleshooting-and-crashes.txt (section 3) but not in both"
         );
     }
 }

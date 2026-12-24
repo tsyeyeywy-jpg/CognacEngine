@@ -1,18 +1,18 @@
 import {h,button,modal} from "./ui.js";
 
 const THEMES=[
-  ["copper","Медь","#101114","#1a1b20","cognac"],
+  ["copper","Марина","#0b141c","#12212c","cognac"],
   ["graphite","Графит","#101216","#1b1e24","green"],
   ["ocean","Океан","#081727","#112c44","cyan"],
   ["forest","Хвоя","#091b16","#15362c","green"],
-  ["ember","Янтарь","#1b110d","#35241b","cognac"],
+  ["ember","Янтарь","#1b110d","#35241b","orange"],
   ["vice","Vice City","#181026","#342044","pink"],
   ["amethyst","Аметист","#120e26","#282045","violet"],
   ["black","Чёрный","#030405","#111214","gold"],
   ["wine","Вишня","#1f0e14","#3e1a27","red"]
 ];
 const COLORS={
-  cognac:"#ffac6b",violet:"#af82ff",pink:"#ff68b5",cyan:"#22d3ee",green:"#67e0b0",
+  cognac:"#7de0cb",violet:"#af82ff",pink:"#ff68b5",cyan:"#22d3ee",green:"#67e0b0",
   orange:"#ff8a3d",gold:"#ffce57",red:"#ff6c77",blue:"#61a2ff"
 };
 const custom=v=>/^#[\da-f]{6}$/i.test(v||"");
