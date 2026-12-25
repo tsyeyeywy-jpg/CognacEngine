@@ -66,7 +66,11 @@ def audit(path: Path, prefix: str, allow_dirs=()) -> list[str]:
             if info.is_dir() or info.file_size > 64 << 20:
                 continue
             if rel.endswith((".py", ".ps1", ".cmd", ".bat", ".json", ".txt", ".md", ".ini", ".js", ".html", ".css")):
-                if LOCAL_PATH.search(z.read(info)):
+                content = z.read(info)
+                if rel == "python/Lib/ntpath.py":
+                    # CPython's splitroot documentation contains a fictional path.
+                    content = content.replace(b"splitroot('C:/Users/Barney') == ('C:', '/', 'Users/Barney')", b"")
+                if LOCAL_PATH.search(content):
                     problems.append(f"{path.name}: {rel} holds a local profile path")
     return problems
 
@@ -171,6 +175,9 @@ def main(argv=None) -> int:
         problems += audit(args.launcher, "Cognac/", allow_dirs=("runtime/README.txt",))
         data["launcher"] = {"version": version, "min_version_for_update": args.min_launcher_update,
                             "asset": asset(args.tag, args.launcher)}
+        with zipfile.ZipFile(args.launcher) as archive:
+            if "Cognac/launcher/desktop/CognacUI.exe" in archive.namelist():
+                data["launcher"]["desktop"] = True
         assets.append(args.launcher)
     if args.runtime:
         version, exe = runtime_identity(u, args.runtime)

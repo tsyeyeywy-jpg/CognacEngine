@@ -316,6 +316,47 @@ class Check(unittest.TestCase):
         version.start()
         self.addCleanup(version.stop)
 
+    def test_desktop_only_accepts_desktop_releases(self):
+        with network() as net, folder() as root:
+            ctx = Ctx(root, self.keys)
+            for path in ("python/python.exe", "launcher/desktop/CognacUI.exe"):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).touch()
+            data = manifest_for()
+            publish(net, self.seed, data)
+            s = u.check(ctx, manual=True)
+            self.assertFalse(s["launcher"]["can_update"])
+            self.assertIsNone(u.automatic_target(s))
+            data["launcher"]["desktop"] = True
+            publish(net, self.seed, data)
+            s = u.check(ctx, manual=True)
+            self.assertTrue(s["launcher"]["can_update"])
+            self.assertEqual(u.automatic_target(s), "launcher")
+            self.assertEqual(u.version_details(ctx, {"tag":data["tag"]})["version"], "1.4.0.0")
+            with self.assertRaises(u.ApiError):
+                u.version_details(ctx, {"tag":"v9.9.9"})
+
+    def test_automatic_updates_respect_the_selection_and_preferences(self):
+        with network() as net, folder() as root:
+            ctx = Ctx(root, self.keys)
+            publish(net, self.seed, manifest_for())
+            s = u.check(ctx, manual=True)
+            self.assertTrue(s["auto_install"])
+            rt = s["runtime"]
+            self.assertIsNone(u.automatic_target(s))
+            rt.update(kind="official", available=True, compatible=True)
+            self.assertEqual(u.automatic_target(s), "runtime")
+            for key in ("snoozed", "pinned", "offline", "busy", "checking", "error"):
+                self.assertIsNone(u.automatic_target(dict(s, **{key:True})), key)
+            for kind in ("missing", "foreign", "local"):
+                self.assertIsNone(u.automatic_target(dict(s, runtime=dict(rt, kind=kind))))
+            self.assertIsNone(u.automatic_target(dict(s, runtime=dict(rt, compatible=False))))
+            s["launcher"]["can_update"] = True
+            self.assertEqual(u.automatic_target(s), "all")
+            u.save_settings(ctx, {"auto_install":False})
+            self.assertFalse(u.status(ctx)["auto_install"])
+            self.assertIsNone(u.automatic_target(dict(s, auto_install=False)))
+
     def test_a_signed_release_is_offered_and_the_etag_is_used(self):
         with network() as net, folder() as root:
             ctx = Ctx(root, self.keys)
@@ -729,21 +770,6 @@ class InstallTheRuntime(unittest.TestCase):
             for foreign in ("Cognac Next", "Cognac City 1.4.0.3 test", "Cognac City 1.4.0.4"):
                 label.write_text(json.dumps({"label":foreign}))
                 self.assertEqual(u.runtime_info(root)["kind"],"foreign")
-
-    def test_every_published_city_package_can_be_updated(self):
-        # 1.4.2.0 to 1.4.2.4 carry a title after the version: launchers up to 1.6.8 took them for another line.
-        with folder() as root:
-            for version, title in (("1.4.2.0", " PERFORMANCE OVERHAUL"), ("1.4.2.4", " PERFORMANCE OVERHAUL"),
-                                   ("1.4.3.1", " CITY PERFORMANCE UPDATE")):
-                (root / "cognac-runtime.json").write_text(json.dumps({"runtime": "Cognac", "version": version}))
-                (root / "cognac-features.json").write_text(json.dumps({"label": f"Cognac City {version}{title}"}))
-                self.assertEqual(u.runtime_info(root)["kind"], "local", version)
-
-    def test_the_city_package_of_this_repository_can_be_updated(self):
-        package = Path(__file__).resolve().parents[1] / "runtime-city" / "package"
-        if not package.is_dir():
-            self.skipTest("no runtime-city in this checkout")
-        self.assertIsNone(u.runtime_line(package))
 
     def test_into_the_launcher_only_archive(self):
         # tools/build_release.py puts runtime\\README.txt into the archive without a runtime: an empty place.

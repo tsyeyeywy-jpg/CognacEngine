@@ -1,3 +1,4 @@
+import {consoles,consolePatch,consoleArt,linkDisplay,platform} from "./presets.js";
 import {LOCALE} from "./i18n.js";
 // Cognac Launcher: the Cognac runtime package's own panels (the settings of cognac-settings.json, the PC check, the
 // optional switches a runtime declares in cognac-features.json, the notices every page shows). They talk only to
@@ -188,12 +189,12 @@ export async function options(el,ctx) {
   // Rendering and console detail are separate. Neither action changes the display or enables FG.
   const modes=[
     ["Макс. FPS","0.42","8x"],["Производительность","0.5","8x"],
-    ["Баланс","0.58","16x"],["Качество","0.667","16x"]
+    ["Баланс","0.58","16x"],["Качество","0.667","16x"],["Ультра","0.75","16x"]
   ];
   const modeLabels={"0.42":"Макс. FPS","0.5":"Производительность","0.58":"Баланс","0.667":"Качество","0.75":"Ультракачество"};
   const consoleMode=()=>data.choices.profile.includes("console");
   const matchMode=()=>modes.findIndex(([,scale,af])=>data.values.upscaler!=="off" &&
-    data.values.scale===scale && data.values.af===af && data.values.profile===(consoleMode()?"console":({"0.42":"performance","0.5":"performance","0.58":"balanced","0.667":"quality"})[scale]));
+    data.values.scale===scale && data.values.af===af && data.values.profile===(consoleMode()?"console":({"0.42":"performance","0.5":"performance","0.58":"balanced","0.667":"quality","0.75":"quality"})[scale]));
   const cardProfiles=[
     ["city-stable-25","Город · 1536 × 864 → 2560 × 1440 (60 %) · детали подстраиваются под 40 мс, текстуры чётче вдали","Цель 23–25 FPS","Цель 23–25 FPS, без гарантии"],
     ["city-stable-20","Город · 1536 × 864 → 2560 × 1440 (60 %) · отражения с лучами, тени солнца по карте","Лимит 20 FPS","Лимит 20 FPS, без гарантии"],
@@ -232,12 +233,7 @@ export async function options(el,ctx) {
       actions:[{label:"Закрыть",value:false},{label:"Вернуть исходные",value:true}]}).open();
     if(result===true)await save(Object.fromEntries(keys.map(k=>[k,initial[k]])));
   }
-  let linked=true;
-  const kits={
-    "series-s":["1920x1080","0.667","1080p · 67%"],
-    "series-x":["2560x1440","0.667","1440p · 67%"],
-    "ps5-pro":["2560x1440","1","1440p · 100%"]
-  };
+  let linked=linkDisplay();
   const profiles={
     "series-s":["Series S","Экономный","Меньше","Компактный профиль для экономии видеопамяти. Снижает нагрузку на видеокарту.",1,"#7de0cb"],
     "series-x":["Series X","Детальный","Средний расход","Повышает детализацию окружения по сравнению с Series S. Тяжёлые сцены требуют больше ресурсов.",2,"#90bfff"],
@@ -251,7 +247,7 @@ export async function options(el,ctx) {
   function reveal(node){
     if(document.documentElement.dataset.motion==="off"||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
     node.getAnimations().forEach(a=>a.cancel());
-    node.animate([{opacity:.35,transform:"translateY(6px)"},{opacity:1,transform:"translateY(0)"}],{duration:260,easing:"ease-out"});
+    node.animate([{opacity:.35,transform:"translateY(6px)"},{opacity:1,transform:"translateY(0)"}],{duration:170,easing:"ease-out"});
   }
   function drawPresets(){
     const v=data.values,m=data.graphics_memory||{};
@@ -269,8 +265,8 @@ export async function options(el,ctx) {
     changes.disabled=!changed().length;
     changes.textContent="Изменения ("+changed().length+")";
     profileBar.replaceChildren(...[...modes,["Свой вариант"]].map(([name,scale,af],i)=>{
-      const profile=consoleMode()?"console":["performance","performance","balanced","quality"][i];
-      const own=i===4;
+      const profile=consoleMode()?"console":["performance","performance","balanced","quality","quality"][i];
+      const own=i===modes.length;
       const blocked=!own&&(!data.choices.scale.includes(scale)||!data.choices.profile.includes(profile));
       return h("button",{type:"button",disabled:blocked,"aria-pressed":String(own?index<0:index===i),
         title:own?"Открыть ручную настройку масштаба и фильтрации":name+" · "+Math.round(Number(scale)*100)+"% · "+af,
@@ -293,7 +289,7 @@ export async function options(el,ctx) {
     const signature=[v.console,selected,renderSize(),v.upscaler,v.af,v.profile].join("|");
     if(signature!==previousChoice){
       detail.style.setProperty("--profile-tone",tint);
-      live.replaceChildren(h("small",{},"ДЕТАЛИЗАЦИЯ"),h("strong",{},consoleName),
+      live.replaceChildren(consoleArt(h,v.console),h("small",{},"ДЕТАЛИЗАЦИЯ"),h("strong",{},consoleName),
         h("span",{},detailName+" · "+selected),
         h("span",{},"Рендер "+renderSize()),h("span",{},"Вывод "+v.output.replace("x"," × ")));
       steps.forEach((step,i)=>step.classList.toggle("active",i<tier));
@@ -408,9 +404,10 @@ export async function options(el,ctx) {
         text:file.refused.map(r=>r.key+" = "+r.value+(r.newer?" (эта сборка рантайма такого значения не принимает)":"")).join(", ")+". Лаунчер их не меняет, пока вы сами не выберете значение; запуск с ними остановится."}):null,
       data.problems&&data.problems.length?ui.banner({kind:"warn",title:"Часть настроек не дойдёт до игры",text:data.problems.join(" ")}):null].filter(Boolean));
     const short={"Апскейлинг и кадры":"Кадры","Экспериментальные функции":"Технологии","Игра и пути":"Игра","Дополнительно":"Ещё"};
+    const tabIcons={"Графика":"shader","Экран":"monitor","Экспериментальные функции":"bolt","Мир игры":"sun","Управление":"gamepad","Игра и пути":"folder","Дополнительно":"sliders"};
     tabs.replaceChildren(...list.map(([name],i)=>h("button",{type:"button",title:name,"aria-label":name,"aria-pressed":String(tab===i),
       onclick:()=>{tab=i;render();}},
-      h("span",{class:"tab-long"},name),h("span",{class:"tab-short"},short[name]||name))));
+      ui.icon(tabIcons[name]||"layers"),h("span",{class:"tab-long"},name),h("span",{class:"tab-short"},short[name]||name))));
     const v=data.values;
     const [tabName,keys,group]=list[tab];
     body.replaceChildren();
@@ -444,19 +441,15 @@ export async function options(el,ctx) {
         const buttons=h("div",{class:"ce-consoles",role:"group","aria-label":name},options.map(x=>h("button",{
           type:"button","aria-pressed":String(x===v[key]),onclick:()=>{
             focusKey="console";
-            const patch={console:x,...(consoleMode()?{profile:"console"}:{})};
-            if(linked&&consoleMode()&&kits[x]){
-              const [output,scale]=kits[x];
-              if(!data.preset_scaler||!data.choices.output.includes(output)||!data.choices.scale.includes(scale))
-                return ctx.toast("Комплект недоступен. Проверьте апскейлер или отключите связь с экраном.","warn");
-              Object.assign(patch,{output,scale,upscaler:data.preset_scaler,af:"16x"});
-            }
+            const patch=consolePatch(data,x,linked);
+            if(!patch)return ctx.toast("Комплект недоступен. Проверьте апскейлер или отключите связь с экраном.","warn");
             return save(patch);
           }},
-          h("i",{class:"ce-device "+x,"aria-hidden":"true"}),h("b",{},pretty[x]||x),h("small",{},linked&&consoleMode()?kits[x]?.[2]:descriptions[x]||""))));
+          consoleArt(h,x),h("b",{},ui.icon(platform(x)),pretty[x]||x),
+          h("small",{},linked&&consoleMode()&&consoles[x]?consoles[x].output.split("x")[1]+"p · "+Math.round(+consoles[x].scale*100)+"%":descriptions[x]||""))));
         const consoleCard=wireHelp(h("section",{class:"ce-console"},h("header",{},h("strong",{},name),
           h("small",{},linked&&consoleMode()?"Комплект":"Детализация")),buttons,
-          consoleMode()?h("label",{class:"ce-linkscreen"},h("input",{type:"checkbox",checked:linked,onchange:e=>{linked=e.target.checked;render();}}),"Менять разрешение и масштаб"):null),key);
+          consoleMode()?h("label",{class:"ce-linkscreen"},h("input",{type:"checkbox",checked:linked,onchange:e=>{linked=linkDisplay(e.target.checked);render();}}),"Менять разрешение и масштаб"):null),key);
         const qualityCard=h("section",{class:"ce-quality"},h("header",{},headline,resolution),profileBar);
         qualityCard.onfocusin=qualityCard.onmouseenter=()=>showHelp("scale");
         body.append(h("div",{class:"ce-profiles"},consoleCard,qualityCard));
@@ -544,11 +537,12 @@ export async function options(el,ctx) {
   navigate(); return true;
 }
 
-export async function pc(el,ctx) {
+export async function pc(el,ctx,onRefresh) {
   const {api,ui}=ctx, {h}=ui;
   async function load(refresh) {
     el.replaceChildren(ui.skeleton({height:"9rem"}));
     const info=await api.get("/api/runtimes/pc",refresh?{refresh:1}:null,{signal:ctx.signal});
+    if(refresh && onRefresh)await onRefresh();
     if(!info.active){el.replaceChildren();return;}
     const n=info.checks.filter(c=>c.state==="warn").length;
     const advice=info.recommendation||{};
@@ -561,9 +555,6 @@ export async function pc(el,ctx) {
         await api.post(path,info.recommended);ctx.toast("Настройки сохранены","ok");await load(false);
       }
     };
-    const pick=info.adapters.length>1?h("select",{"aria-label":"Видеокарта для расчёта",
-      onchange:async e=>{await api.post("/api/hardware/pc/select",{adapter:e.target.value});await load(false);}},
-      info.adapters.map(a=>h("option",{value:a.id,selected:a.id===info.selected},a.name+" · "+a.kind_name+(a.vram_gb?" · "+a.vram_gb+" ГБ":"")))):null;
     el.replaceChildren(...[
       info.fixture?ui.banner({kind:"info",title:"Тестовые данные оборудования",text:info.fixture.note+": "+info.fixture.title}):null,
       advice.prompt?ui.banner({kind:"warn",title:advice.label,text:advice.prompt,
@@ -575,10 +566,10 @@ export async function pc(el,ctx) {
         ui.button({label:"Подбор настроек",size:"s",onClick:()=>ctx.go("tuning")}),
         info.changes.length?ui.button({label:advice.label||"Рекомендация",kind:"primary",size:"s",onClick:apply}):
           h("span",{class:"ve-flag"},(advice.label||"Рекомендация")+" · уже применено")),
-      pick?field(h,"Видеокарта для расчёта","В системе несколько видеоадаптеров. Рантайм сам берёт тот, который Windows считает высокопроизводительным; здесь выбирается, для какого подбирать настройки.",pick):null,
       info.checks.map(c=>field(h,c.label,c.text,h("span",{class:"ve-flag "+c.state},
         {ok:"Готово",note:"Инфо",warn:"Проверить"}[c.state]))))].filter(Boolean));
   }
+  ctx.on("changed",event=>{if(event?.module==="hardware")load(false).catch(ui.report);});
   await load(false);
 }
 

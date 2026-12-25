@@ -12,8 +12,10 @@ export default {
     function draw(data){
       if(signal.aborted)return;
       if(!data.items.length){
+        rows.clear();
         host.replaceChildren(h("div",{class:"ve-head"},h("div",{class:"ve-copy"},h("strong",{},"Очередь пуста"),
           h("small",{},"Здесь появятся пакеты компонентов и обновлений после начала загрузки.")),
+          button({label:"Версии",icon:"layers",onClick:()=>ctx.go("releases")}),
           button({label:"Компоненты",icon:"package",onClick:()=>ctx.go("components")})));
         return;
       }

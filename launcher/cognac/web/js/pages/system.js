@@ -5,6 +5,7 @@
 // профиль" (Auto Detect & Optimize), which says why it picks a profile and applies it only when asked.
 // Backend: GET /api/hardware/capabilities, POST /api/hardware/capabilities/refresh and /api/hardware/optimize.
 
+import { words as w } from "../presets.js";
 import { t } from "../i18n.js";
 
 const KIND_TEXT = { nvme: "NVMe", ssd: "SSD", hdd: t("HDD (hard disk)"), unknown: t("not detected") };
@@ -27,14 +28,44 @@ export default {
     const applyBtn = ui.button({ label: t("Pick and apply"), icon: "sparkles", kind: "primary", onClick: apply });
     const ve = await api.get("/api/runtimes/cognac",null,{signal:ctx.signal});
     el.append(ui.pageHeader({
-      title: "Настройка ПК",
+      title: w("My PC","Мой ПК"),
       subtitle: ve.active ? "Диагностика драйвера, памяти, шейдеров и файлов сборки. Настройки Windows не меняются." : t("What the graphics card, processor, memory and drives of this PC can do — from the system's own answers, not from ")
         + t("the model name — and which graphics profile suits them."),
       actions: ve.active ? null : ui.row(refreshBtn, applyBtn),
     }));
-    const setup = h("div");
-    el.append(setup);
-    if (ve.active) { await (await import("../cognac.js")).pc(setup,ctx); return; }
+    const summary=h("div",{class:"hardware-summary"}),setup=h("div");
+    el.append(summary,setup);
+    let serial=0;
+    async function describe(){
+      const index=++serial;
+      const [pc,info]=await Promise.all([api.get("/api/hardware/pc",null,{signal:ctx.signal}),
+        api.get("/api/hardware/facts",null,{signal:ctx.signal})]);
+      if(ctx.signal.aborted||index!==serial)return;
+      const os=info.facts?.os||{},adapter=pc.adapter;
+      const gb=n=>Number.isFinite(n)?fmt.num(n,1)+" "+w("GiB","ГиБ"):null;
+      const row=(ic,title,text,sub)=>h("div",{class:"hw-line"},ui.icon(ic),h("div",{},
+        h("small",{},title),h("strong",{},text||"—"),h("small",{},sub.filter(Boolean).join(" · "))));
+      const select=pc.adapters.length>1?ui.select({value:pc.selected_by==="auto"?"":pc.selected,
+        ariaLabel:w("GPU for recommendations","Видеокарта для подбора"),
+        options:[{label:w("Automatic","Автоматически"),value:""},...pc.adapters.map(a=>({value:a.id,label:a.name,hint:a.kind_name}))],
+        onChange:async adapter=>{
+          await api.post("/api/hardware/pc/select",{adapter});
+          await describe();
+        }}):null;
+      summary.replaceChildren(
+        h("div",{class:"hw-summary-head"},h("strong",{},w("Detected hardware","Обнаруженные устройства")),
+          h("small",{},pc.fixture?w("Test data","Тестовые данные"):pc.source==="registry"?w("Windows registry","Реестр Windows"):pc.source.toUpperCase()),
+          ...(select?[h("span",{},w("Recommendations for","Подбор настроек для")),select]:[])),
+        row("gpu",w("Graphics card","Видеокарта"),adapter?.name,[gb(adapter?.vram_gb),adapter?.driver&&w("Driver ","Драйвер ")+adapter.driver]),
+        row("cpu",w("Processor","Процессор"),pc.cpu.name,[pc.cpu.cores&&pc.cpu.cores+w(" cores"," ядер"),pc.cpu.threads&&pc.cpu.threads+w(" threads"," потоков")]),
+        row("memory",w("Memory","Оперативная память"),gb(pc.ram.total_gb),[gb(pc.ram.free_gb)&&w("Free ","Свободно ")+gb(pc.ram.free_gb)]),
+        row("windows",w("Operating system","Операционная система"),os.name,[os.version,os.build]));
+      if(pc.adapters.length>1)summary.append(h("p",{},w("The selection guides recommendations. Windows chooses the GPU for the game.",
+        "Этот выбор влияет на рекомендации. Карту для игры выбирает Windows.")));
+    }
+    ctx.on("changed",event=>{if(event?.module==="hardware")describe().catch(ui.report);});
+    await describe();
+    if (ve.active) { await (await import("../cognac.js")).pc(setup,ctx,describe); return; }
     const body = h("div", { class: "stack" }, ui.skeleton({ height: "12rem" }));
     el.append(body);
 

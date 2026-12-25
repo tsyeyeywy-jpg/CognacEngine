@@ -3,5 +3,7 @@ __pycache__/
 *.part
 *.corrupt
 dist/
+.work-cognac/
+node_modules/
 logs/
 launcher/native/host/build/

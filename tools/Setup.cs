@@ -64,16 +64,17 @@ class Setup {
         var window = new Form { Text="Cognac Engine   /   Установка", StartPosition=FormStartPosition.CenterScreen,
             ClientSize=new Size(568,256), FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false,
             Font=new Font("Segoe UI",10), AutoScaleMode=AutoScaleMode.Font,
+            BackColor=Color.FromArgb(17,18,22), ForeColor=Color.WhiteSmoke,
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath) };
         var path = new TextBox {Left=24, Top=106, Width=427,
             Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","Cognac-"+Version)};
-        var browse = new Button {Left=460,Top=104,Width=84,Height=30,Text="Обзор…"};
+        var browse = new Button {Left=460,Top=104,Width=84,Height=30,FlatStyle=FlatStyle.Flat,Text="Обзор…"};
         var run = new CheckBox {Left=24,Top=150,Width=455, Text="Открыть лаунчер после установки", Checked=true};
-        var start = new Button {Left=394,Top=197,Width=150,Height=35,Text="Установить"};
+        var start = new Button {Left=394,Top=197,Width=150,Height=35,BackColor=Color.FromArgb(212,52,33),FlatStyle=FlatStyle.Flat,Text="Установить"};
         var status = new Label {Left=24,Top=204,Width=365,Text="Windows x64   ·   Установка в новую папку"};
         window.Controls.AddRange(new Control[] {
-            new Label{Left=21,Top=19,Width=520,Height=38,Text="Cognac Launcher   "+Version,Font=new Font("Segoe UI",17,FontStyle.Bold)},
-            new Label{Left=22,Top=63,Width=532,Height=32,Text="Лаунчер без игры и рантайма. Существующую City можно подключить позже."},
+            new Label{Left=21,Top=19,Width=520,Height=38,Text="Cognac Desktop   "+Version,Font=new Font("Segoe UI",17,FontStyle.Bold)},
+            new Label{Left=22,Top=63,Width=532,Height=32,Text="@EDITION@"=="City included" ? "Cognac Desktop и City. После установки выберите папку с файлами игры." : "Cognac Desktop. Сборку City можно установить в разделе «Версии»."},
             path,browse,run,start,status });
         browse.Click += delegate {
             using(var picker = new FolderBrowserDialog {Description="Выберите расположение для папки Cognac-"+Version}) {
@@ -103,6 +104,8 @@ class Setup {
                 MessageBox.Show(window,e.Message,window.Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
             }
         };
+        start.FlatAppearance.BorderSize=0;
+        browse.FlatAppearance.BorderColor=Color.DimGray;
         window.AcceptButton=start;
         Application.Run(window);
         return 0;

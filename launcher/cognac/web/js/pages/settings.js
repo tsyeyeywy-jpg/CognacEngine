@@ -6,7 +6,7 @@
 // pick-folder, reset-folder, open-folder.
 
 import { t, pl, lang, setLanguage, LANGUAGES } from "../i18n.js";
-import { runtimeSection } from "./runtimes-section.js";
+import { words as w } from "../presets.js";
 
 const FOLDER_TEXT = {
   game_dir: {
@@ -46,10 +46,10 @@ export default {
     }));
     const host = h("div", { class: "settings" },
       ui.card({}, ui.skeleton({ lines: 4 })), ui.card({}, ui.skeleton({ height: "12rem" })));
-    const panel = h("div");
-    el.append(panel, host);
-    import("../cognac.js").then(m => m.options(panel, ctx)).catch(ui.report);
-    const runtimes = runtimeSection(ctx);
+    el.append(host);
+    const runtimes = ui.card({title:w("Versions & updates","Версии и обновления"),icon:"layers",
+      subtitle:w("Select City builds and manage automatic installation.","Выбор сборки City и автоматическая установка обновлений."),
+      actions:ui.button({label:w("Versions","Версии"),iconRight:"chevron-right",onClick:()=>ctx.go("releases")})});
 
     let prefs = null;           // GET /api/appearance/prefs
     let folders = null;         // GET /api/appearance/folders

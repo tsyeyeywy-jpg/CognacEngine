@@ -274,6 +274,13 @@ export default {
       actions: [spanControl, pauseButton, resumeButton, exportButton],
     }));
 
+    const meters = ["cpu", "gpu", "ram", "vram", "temp", "power"].map(id => {
+      const spec = SPECS.find(item => item.id === id);
+      const value = h("b", {}, "—");
+      const label = {cpu:"CPU", gpu:"GPU", ram:"RAM", vram:"VRAM"}[id] || spec.title;
+      return {spec, value, el:h("div", {}, h("small", {}, label), value)};
+    });
+    el.append(h("section", {class:"monitor-summary", "aria-label":t("Monitoring")}, ...meters.map(item => item.el)));
     const lab=h("div");
     el.append(lab);
     import("../lab.js").then(m=>m.lab(lab,ctx)).catch(ui.report);
@@ -540,6 +547,12 @@ export default {
       frame = 0;
       const { last, start, end, shown } = view();
       const current = paused ? last : (latest || last);
+      for (const {spec, value} of meters) {
+        const v = current && spec.series[0].get(current);
+        const text = isNum(v) ? spec.text(v) + " " + spec.unit : "—";
+        if (value.textContent !== text) value.textContent = text;
+        value.title = isNum(v) ? spec.hint?.(current) || spec.subtitle : spec.why(current);
+      }
       for (const item of cards) {
         const { spec } = item;
         const why = spec.why(current);

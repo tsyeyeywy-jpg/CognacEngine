@@ -233,6 +233,9 @@ class Bridge:
                     print("cognac: pipe: a frame header is too long or cut off; stopping", file=sys.stderr, flush=True)
                     break
                 words = line.split()
+                if words == [b"CTL", b"mounted"]:
+                    self.server.report_update_health(self.app)
+                    continue
                 if words == [b"QRY", b"busy"]:
                     self._send(f"CTL busy {1 if self.app.busy() else 0}")
                     continue
@@ -289,11 +292,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"cognac: backend module {name} did not load: {error}", file=sys.stderr, flush=True)
     app.start()
     try:
-        server.report_update_health(app)
+        if "COGNAC_DESKTOP_LANGUAGE" not in os.environ:
+            server.report_update_health(app)
     except Exception:
         traceback.print_exc()
     exit_event = threading.Event()
     app.ctx.update_exit = exit_event
+    desktop_pid = os.environ.pop("COGNAC_DESKTOP_PID", "")
+    if desktop_pid.isdecimal():
+        app.ctx.desktop_pid = int(desktop_pid)
     bridge = Bridge(server, app, reader, writer)
     try:
         bridge.run(exit_event)

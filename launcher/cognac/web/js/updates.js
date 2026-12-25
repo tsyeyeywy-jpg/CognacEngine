@@ -10,6 +10,7 @@
 //
 // The page never asks GitHub itself and never installs anything the backend did not verify (size, SHA-256, the
 // manifest's Ed25519 signature).
+import { words as w } from "./presets.js";
 import { t, lang } from "./i18n.js";
 import fmt from "./format.js";
 
@@ -104,7 +105,7 @@ export function whatsNew(ui, s) {
   if (s.release && s.release.released) {
     body.push(h("small", {}, t`Released ${fmt.date(Date.parse(s.release.released) / 1000)}`));
   }
-  if (s.release && s.release.notes_url) {
+  if (s.release && s.release.notes_url && !window.cognacDesktop) {
     body.push(h("p", {}, h("a", { href: s.release.notes_url, target: "_blank", rel: "noopener noreferrer" },
       t("Release notes on GitHub"))));
   }
@@ -131,7 +132,7 @@ export async function runUpdate(api, ui, place, s, what) {
   if (what === "rollback") {
     const ok = await ui.confirm({
       title: t("Return to the previous runtime?"),
-      text: t`The runtime files are replaced with the backup ${(s.runtime.rollback && s.runtime.rollback.name) || ""}. The current ones are kept in a backup of their own.`,
+      text: t`The runtime files are replaced with the backup ${(s.runtime.rollback && s.runtime.rollback.name) || ""}. The current ones are kept in a backup of their own.` + w(" Automatic installation will be turned off."," Автоустановка обновлений будет отключена."),
       confirmLabel: t("Roll back"),
     });
     if (!ok) {
@@ -448,7 +449,7 @@ function ago(seconds) {
 }
 
 /** The Components page's update centre. */
-export function updateCentre(el, ctx) {
+export function updateCentre(el, ctx, onStatus) {
   const { api, ui } = ctx;
   const { h } = ui;
   const box = h("section", { class: "ve-panel ve-updates" });
@@ -489,10 +490,11 @@ export function updateCentre(el, ctx) {
   }
 
   function row(label, value, ...extra) {
-    return h("div", { class: "ve-row" }, h("span", {}, label), h("strong", {}, value), ...extra);
+    return h("div", { class: "ve-row release-row" }, typeof label==="string"?h("span",{},label):label, h("strong", {}, value), ...extra);
   }
 
   function draw(s) {
+    onStatus?.(s);
     const L = s.launcher, R = s.runtime;
     const busy = s.busy;
     const what = updateTarget(s);
@@ -504,7 +506,7 @@ export function updateCentre(el, ctx) {
         onClick: () => act("launcher") }) : null,
       what === "all" && R.available && R.compatible && R.kind !== "missing" ? ui.button({ label: t("Runtime only"), size: "s",
         disabled: busy || !s.keys, onClick: () => act("runtime") }) : null,
-      R.can_install && R.latest ? ui.button({ label: t("Install the runtime"), size: "s", disabled: busy || !s.keys,
+      R.can_install && R.latest && R.compatible ? ui.button({ label: t("Install the runtime"), size: "s", disabled: busy || !s.keys,
         onClick: () => act("install-runtime") }) : null,
       R.kind === "official" || R.kind === "local" ? ui.button({ label: t("Repair the runtime"), size: "s",
         disabled: busy, onClick: () => act("repair") }) : null,
@@ -517,24 +519,30 @@ export function updateCentre(el, ctx) {
       : s.checking ? t("checking…")
       : t`checked ${ago(s.checked)}`;
     box.replaceChildren(...nodes(
-      h("div", { class: "ve-head" }, h("strong", {}, announcement(s) || t("Updates")), h("small", {}, status)),
-      row(t("Launcher"), L.available ? t`${L.current} → ${L.latest}` : L.current,
+      h("div", { class: "ve-head" }, h("strong", {}, ui.icon("refresh"),busy?w("Updating","Обновление"):announcement(s) || t("Updates")), h("small", {}, status)),
+      row(h("span",{},ui.icon("engine"),t("Launcher")), L.available ? t`${L.current} → ${L.latest}` : L.current,
         L.available ? h("small", {}, fmt.bytes(L.size)) : h("small", {}, L.latest ? t("up to date") : "Ожидание проверки")),
-      row(t("Runtime"), R.available && R.latest ? t`${R.current || "—"} → ${R.latest}` : (R.current || t("not installed")),
+      row(h("span",{},ui.icon("layers"),"City"), R.available && R.latest ? t`${R.current || "—"} → ${R.latest}` : (R.current || t("not installed")),
         h("small", {}, kindText(R.kind) + (R.path ? " · " + R.path : ""))),
-      s.components && s.components.available ? row(t("Components"),
+      s.components && s.components.available ? row(h("span",{},ui.icon("package"),t("Components")),
         t`${s.components.ok} of ${s.components.total} verified`,
         s.components.missing.length ? h("small", { class: "ve-flag warn" }, t`missing: ${s.components.missing.join(", ")}`) : null)
         : null,
+      s.pinned ? h("small",{class:"ve-flag note"},w("This build is pinned. Only manual updates apply.","Версия закреплена. Обновляется только вручную.")) : null,
       s.pending_runtime ? h("small", { class: "ve-flag note" },
         t`Runtime ${s.pending_runtime} is waiting: install it with "Runtime only".`) : null,
       notices(h, s, what),
       h("div", { class: "ve-update__actions" }, buttons),
       work,
+      h("div",{class:"auto-info"},h("strong",{},w("Automatic updates","Автоматическое обновление")),
+        h("small",{},w("Installs verified releases while the game is closed. The launcher may restart. Local builds are kept.",
+          "Проверенные обновления устанавливаются при закрытой игре. Возможен перезапуск лаунчера. Локальные сборки сохраняются."))),
       h("div", { class: "ve-row ve-update__settings" },
         ui.toggle({ checked: s.settings.auto, label: "Проверять при запуске и далее",
           onChange: (on) => setting({ auto: on }) }),
-        ui.toggle({checked:s.settings.prefetch,label:"Скачивать заранее",onChange:on=>setting({prefetch:on})}),
+        ui.toggle({checked:s.auto_install&&s.settings.auto,label:w("Install automatically","Устанавливать автоматически"),
+          disabled:busy,onChange:on=>setting(on?{auto:true,auto_install:true}:{auto_install:false})}),
+        !s.auto_install&&s.settings.auto?ui.toggle({checked:s.settings.prefetch,label:"Скачивать заранее",onChange:on=>setting({prefetch:on})}):null,
         ui.select({ value: s.settings.channel, options: [
           { value: "stable", label: t("Stable releases") },
           { value: "beta", label: "Beta" },
@@ -558,6 +566,9 @@ export function updateCentre(el, ctx) {
     }
   }
 
+  ctx.on?.("job",j=>{
+    if(j.name==="updates"&&j.state!=="running")load();
+  });
   listeners.add(load);
   load();
   return () => listeners.delete(load);

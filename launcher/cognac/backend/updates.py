@@ -87,12 +87,12 @@ KEYS_FILE = HERE / "update_keys.json"
 SETTINGS_FILE = "updates"
 CACHE_FILE = "updates-cache"
 CHANNELS = ("stable", "beta", "nightly", "experimental")
-DEFAULTS = {"auto": True, "prefetch": False, "channel": "stable", "interval_min": 45, "snoozed": {}, "pending_runtime": None}
+DEFAULTS = {"auto": True, "auto_install": True, "prefetch": False, "channel": "stable", "interval_min": 45, "snoozed": {}, "pending_runtime": None}
 FIRST_CHECK_DELAY = 3.0           # seconds after the start: the launcher's window is up by then
 NETWORK_TIMEOUT = 12.0
 ATTEMPTS = 3
 MANIFEST_LIMIT = 256 << 10
-LAUNCHER_LIMIT = 160 << 20
+LAUNCHER_LIMIT = 240 << 20
 RUNTIME_LIMIT = 512 << 20
 UNPACKED_LIMIT = 1536 << 20
 ENTRY_LIMIT = 30000
@@ -452,6 +452,8 @@ def validate_manifest(data: object) -> dict:
             out["launcher"] = {"version": version, "min_version_for_update": minimum,
                                "asset": _asset(launcher.get("asset"), f"Cognac-{version}-win64-portable.zip",
                                                LAUNCHER_LIMIT)}
+        if launcher is not None and launcher.get("desktop") is True:
+            out["launcher"]["desktop"] = True
         runtime = data.get("runtime")
         if runtime is not None:
             version = runtime.get("version")
@@ -514,6 +516,7 @@ def load_settings(ctx) -> dict:
     if isinstance(data, dict):
         if isinstance(data.get("auto"), bool):
             out["auto"] = data["auto"]
+        out["auto_install"] = data.get("auto_install", True) is True
         out["prefetch"]=data.get("prefetch") is True
         if data.get("channel") in CHANNELS:
             out["channel"] = data["channel"]
@@ -534,6 +537,8 @@ def save_settings(ctx, body: dict) -> dict:
 
     def change(data):
         data = data if isinstance(data, dict) else {}
+        if "auto_install" in body:
+            data["auto_install"] = common.arg_bool(body, "auto_install")
         if "prefetch" in body:
             data["prefetch"]=common.arg_bool(body,"prefetch")
         if "auto" in body:
@@ -548,7 +553,7 @@ def save_settings(ctx, body: dict) -> dict:
     if "channel" in body:
         with _state_lock:
             _state.pop("manifest", None)
-    if {"auto", "channel", "interval_min", "prefetch"} & body.keys():
+    if {"auto", "channel", "interval_min", "prefetch", "auto_install"} & body.keys():
         _recheck.set()
     return status(ctx)
 
@@ -693,6 +698,75 @@ def cached_manifest(ctx, channel: str) -> dict | None:
         return None
 
 
+# Desktop builds have a separate publisher. A local feed can never replace the City manifest or its trust keys.
+DESKTOP_PIN = HERE / "desktop_publisher.json"
+DESKTOP_FILES = {"launcher/desktop/CognacUI.exe", "launcher/desktop/resources/app/main.cjs",
+                 "launcher/desktop/resources/app/preload.cjs", "launcher/cognac/backend/desktop_publisher.json"}
+
+
+def desktop_index():
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Cognac Desktop" / "Releases" / "desktop-release.json"
+
+
+def desktop_release(include_current=False):
+    index = desktop_index()
+    if not index.is_file() or not DESKTOP_PIN.is_file():
+        return None
+    try:
+        if index.stat().st_size > 8192:
+            raise ValueError("size")
+        pin = json.loads(DESKTOP_PIN.read_text(encoding="ascii"))
+        envelope = json.loads(index.read_text(encoding="ascii"))
+        raw = base64.b64decode(envelope["payload"], validate=True)
+        verify_signature(raw, envelope["signature"], [{"id":pin["id"], "public":bytes.fromhex(pin["public"])}])
+        data = json.loads(raw)
+        version, size, digest = data["version"], data["size"], data["sha256"]
+        if (data["product"] != "Cognac Desktop" or data["format"] != 1 or
+                not re.fullmatch(r"[0-9]{1,5}(?:[.][0-9]{1,5}){2}", version) or
+                not re.fullmatch("[a-f0-9]{64}", digest) or type(size) is not int or not 0 < size <= LAUNCHER_LIMIT):
+            raise ValueError("schema")
+        if not include_current and compare_versions(version, common.VERSION) <= 0:
+            return None
+        name = f"Cognac-{version}-win64-portable.zip"
+        asset = {"size":size, "sha256":digest, "name":name}
+        return {"format":1, "channel":"stable", "tag":"desktop-" + version, "released":data["released"],
+                "changes":{"ru":["Обновление Cognac Desktop. Сборки City, настройки и сохранения остаются на месте."],
+                           "en":["Cognac Desktop update. City builds, settings and saves stay in place."]},
+                "caches":{}, "notes_url":None, "runtime":None, "desktop_source":True,
+                "launcher":{"version":version, "min_version_for_update":"1.6.9", "desktop":True, "asset":asset}}
+    except (KeyError, ValueError, TypeError, OSError, AttributeError) as err:
+        raise UpdateError(tr("Invalid Desktop release index.")) from err
+
+
+def _copy_desktop(manifest, dest, progress):
+    if desktop_release() != manifest:
+        raise UpdateError(tr("The Desktop release changed. Check again."))
+    asset = manifest["launcher"]["asset"]
+    src = desktop_index().parent / asset["name"]
+    size = asset["size"]
+    if not src.is_file() or src.stat().st_size != size:
+        raise UpdateError(tr("Invalid Desktop release index."))
+    done = 0
+    with src.open("rb") as stream, dest.open("xb") as out:
+        while block := stream.read(1 << 20):
+            done += len(block)
+            if done > size or _stop.is_set():
+                raise UpdateError(tr("Automatic update deferred."))
+            out.write(block)
+            progress("download", done, size)
+    if done != size or sha256_file(dest) != asset["sha256"]:
+        raise UpdateError(tr("Invalid Desktop release index."))
+
+
+def _desktop_stamp(ctx):
+    if not desktop_build(ctx) or not portable(ctx):
+        return None
+    try:
+        return desktop_index().stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def check(ctx, manual: bool = False) -> dict:
     """Asks GitHub (see find_manifest) and returns the status. Never raises for the network: the error is in the
     status, with the last verified manifest kept. In preview (an isolated launcher) nothing asks the network."""
@@ -707,7 +781,10 @@ def check(ctx, manual: bool = False) -> dict:
         error, offline = None, False
         manifest = None
         try:
-            manifest = find_manifest(ctx, settings["channel"], cache)
+            if _desktop_stamp(ctx) and settings["channel"] == "stable":
+                manifest = desktop_release()
+            if not manifest:
+                manifest = find_manifest(ctx, settings["channel"], cache)
         except Offline:
             offline = True
             error = Msg('No internet connection: the last checked release is shown.')
@@ -864,6 +941,46 @@ def _components_summary(ctx, fresh: bool = False) -> dict:
     return summary
 
 
+def desktop_build(ctx) -> bool:
+    return (app_root(ctx) / "launcher/desktop/CognacUI.exe").is_file()
+
+
+def pinned_runtime(ctx, root) -> bool:
+    return root is not None and root.parent.resolve() == (app_root(ctx) / "versions").resolve()
+
+
+def release_history(ctx):
+    """Only metadata from the last check. No network, no install URLs from the page."""
+    return [{"tag": r["tag"], "published": str(r.get("published") or "")[:10],
+             "prerelease": bool(r.get("prerelease"))}
+            for r in _cache(ctx).get("releases", []) if isinstance(r, dict)
+            and r.get("manifest") and r.get("signature")
+            and re.fullmatch(r"v?[0-9][A-Za-z0-9._-]{0,63}", str(r.get("tag","")))]
+
+
+def version_manifest(ctx, body):
+    tag = common.arg_str(body, "tag", max_len=64)
+    if not ctx.can_run or ctx.isolated or tag not in {r["tag"] for r in release_history(ctx)}:
+        raise ApiError(Msg("Check for updates first."), status=409)
+    base = DOWNLOAD_PREFIX + tag + "/"
+    try:
+        manifest, _, _ = _fetch_manifest(base + MANIFEST_NAME, base + SIGNATURE_NAME, trusted_keys(ctx))
+    except (Offline, UpdateError) as exc:
+        raise ApiError(str(exc) or tr("Cannot connect to GitHub."), status=502) from None
+    if manifest["tag"] != tag:
+        raise ApiError(tr("The tag does not match the signed manifest."), status=409)
+    return manifest
+
+
+def version_details(ctx, body):
+    m = version_manifest(ctx, body)
+    r = m.get("runtime")
+    return {"tag": m["tag"], "channel": m["channel"], "changes": m["changes"],
+            "version": r["version"] if r else None, "size": r["asset"]["size"] if r else None,
+            "sha256": r["asset"]["sha256"] if r else None,
+            "compatible": bool(r and compare_versions(common.VERSION, r["min_launcher"]) >= 0)}
+
+
 def status(ctx) -> dict:
     """What the page shows. Cheap: no network (the last check's manifest)."""
     settings = load_settings(ctx)
@@ -887,12 +1004,15 @@ def status(ctx) -> dict:
     if manifest is not None:
         lm, rm = manifest.get("launcher"), manifest.get("runtime")
         if lm:
-            launcher.update(latest=lm["version"], size=lm["asset"]["size"],
+            launcher.update(source="desktop" if manifest.get("desktop_source") else "github",
+                            latest=lm["version"], size=lm["asset"]["size"],
                             available=compare_versions(lm["version"], common.VERSION) > 0)
             if launcher["available"]:
                 if compare_versions(common.VERSION, lm["min_version_for_update"]) < 0:
                     launcher["reason"] = tr('This launcher is too old to update itself to {0}: download the release '
                                             'archive.', lm["version"])
+                elif desktop_build(ctx) and not lm.get("desktop"):
+                    launcher["reason"] = tr("Waiting for a Desktop release. This release requires WebView2.")
                 elif not launcher["portable"]:
                     launcher["reason"] = Msg('A launcher run from a source checkout is updated with Git.')
                 else:
@@ -913,11 +1033,13 @@ def status(ctx) -> dict:
     key = f"{launcher.get('latest')}+{rt.get('latest')}"
     snoozed = key in settings["snoozed"]
     last = _read_last_result(ctx)
-    return {"settings": {k: settings[k] for k in ("auto", "prefetch", "channel", "interval_min")},
+    return {"auto_install": settings["auto_install"], "history": release_history(ctx),
+            "pinned": pinned_runtime(ctx, root),
+            "settings": {k: settings[k] for k in ("auto", "prefetch", "channel", "interval_min")},
             "checking": bool(state.get("checking")), "checked": state.get("checked") or _cache(ctx).get("checked"),
             "next_check": state.get("next_check"), "error": state.get("error"), "offline": bool(state.get("offline")),
             "rate_limited_until": state.get("rate_limited_until"),
-            "keys": len(trusted_keys(ctx)), "launcher": launcher, "runtime": rt, "release": release,
+            "keys": (1 if launcher.get("source") == "desktop" else len(trusted_keys(ctx))), "launcher": launcher, "runtime": rt, "release": release,
             "components": _components_summary(ctx), "snooze_key": key, "snoozed": snoozed,
             "pending_runtime": settings.get("pending_runtime"), "last_result": last,
             "busy": bool(getattr(ctx, "update_pending", False)) or ctx.jobs.running("updates")}
@@ -1299,9 +1421,11 @@ def managed_download(ctx, url, dest, size, sha256, progress=None, limit=RUNTIME_
     ctx.transfers.wait(job,dest,progress)
 
 
-def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
+def stage_launcher_update(ctx, manifest: dict, progress, guard=None) -> dict:
     """Downloads and checks the launcher archive, then starts update_worker.py and asks the launcher to end."""
     lm = manifest["launcher"]
+    if desktop_build(ctx) and not lm.get("desktop"):
+        raise UpdateError(tr("Waiting for a Desktop release."))
     if not portable(ctx):
         raise UpdateError(Msg('A launcher run from a source checkout is updated with Git.'))
     if compare_versions(common.VERSION, lm["min_version_for_update"]) < 0:
@@ -1319,19 +1443,34 @@ def stage_launcher_update(ctx, manifest: dict, progress) -> dict:
     try:
         archive = worker / "release.zip"
         progress("download", 0, asset["size"])
-        managed_download(ctx,asset["url"], archive, asset["size"], asset["sha256"],
-                 lambda d, t, s, e: progress("download", d, t, s, e), limit=LAUNCHER_LIMIT)
+        if manifest.get("desktop_source"):
+            _copy_desktop(manifest, archive, progress)
+        else:
+            managed_download(ctx,asset["url"], archive, asset["size"], asset["sha256"],
+                     lambda d, t, s, e: progress("download", d, t, s, e), limit=LAUNCHER_LIMIT)
         progress("verify", None, None)
-        _worker_module().inspect_release(archive, asset["sha256"], lm["version"])
+        entries = _worker_module().inspect_release(archive, asset["sha256"], lm["version"])
+        if desktop_build(ctx):
+            paths = {name for _, name, _ in entries}
+            if manifest.get("desktop_source"):
+                if not DESKTOP_FILES <= paths:
+                    raise UpdateError(tr("This package is missing the Cognac Desktop window."))
+                with zipfile.ZipFile(archive) as bundle:
+                    if bundle.read("Cognac/launcher/cognac/backend/desktop_publisher.json") != DESKTOP_PIN.read_bytes():
+                        raise UpdateError(tr("Invalid Desktop release index."))
+            if not {"launcher/desktop/CognacUI.exe", "launcher/desktop/resources/app/main.cjs"} <= paths:
+                raise UpdateError(tr("This package is missing the Cognac Desktop window."))
         progress("prepare", None, None)
         shutil.copytree(root / "python", worker / "python", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(HERE / "update_worker.py", worker / "update_worker.py")
         ctx.require_no_game(tr('update the launcher'))
         if other_job(ctx):                  # started while the archive was downloaded
             raise UpdateError(_wait_for(other_job(ctx)))
+        if guard:
+            guard()
         ctx.update_pending = True
         subprocess.Popen([str(worker / "python" / "python.exe"), "-I", str(worker / "update_worker.py"),
-                          str(root), str(os.getpid()), asset["sha256"], lm["version"], "--health"],
+                          str(root), str(getattr(ctx, "desktop_pid", os.getpid())), asset["sha256"], lm["version"], "--health"],
                          cwd=str(worker), creationflags=common.NO_WINDOW, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except BaseException:
@@ -1372,7 +1511,7 @@ def _need_manifest(ctx) -> dict:
     return manifest
 
 
-def _runtime_job(ctx, manifest: dict, root: Path, consent: bool, progress, register: bool) -> dict:
+def _runtime_job(ctx, manifest: dict, root: Path, consent: bool, progress, register: bool, guard=None) -> dict:
     rm = manifest.get("runtime")
     if not rm:
         raise UpdateError(Msg('This release has no runtime.'))
@@ -1396,39 +1535,66 @@ def _runtime_job(ctx, manifest: dict, root: Path, consent: bool, progress, regis
         report("verify", None, None)
         inspect_runtime_archive(archive, rm["version"])
         ctx.require_no_game(tr('update the runtime'))
+        if guard:
+            guard()
+            if runtime_info(root, manifest)["kind"] != "official":
+                raise UpdateError(Msg("The installed runtime is a local Cognac build: confirm its replacement."))
+        if register and runtime_info(root, manifest)["kind"] != "missing":
+            raise UpdateError(Msg("A runtime is already installed there: use Update instead."))
         result = install_runtime(root, archive, rm["version"], report, caches=manifest.get("caches"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     ctx.update_json(SETTINGS_FILE, {}, lambda d: {**(d if isinstance(d, dict) else {}), "pending_runtime": None})
     _set_state(components=None)
-    if register:
-        runtimes = ctx.module("runtimes")
-        if runtimes is not None:
-            with contextlib.suppress(Exception):
-                records = runtimes.identify_folder_or_below(str(root))
-                if records:
-                    runtimes.remember(ctx, records, "bundled", activate=True)
+    runtimes = ctx.module("runtimes")
+    if runtimes is not None and hasattr(runtimes, "identify_folder_or_below"):
+        records = runtimes.identify_folder_or_below(str(root))
+        if records:
+            runtimes.remember(ctx, records, "bundled", activate=register)
     _hash_cache.clear()
+    if hasattr(ctx, "changed"):
+        ctx.changed("runtimes")
     return result
 
 
-def apply(ctx, body: dict) -> dict:
+def apply(ctx, body: dict, *, automatic=False) -> dict:
     """Starts an update job: what = all | launcher | runtime | install-runtime | repair | rollback."""
     if not ctx.can_run or ctx.isolated and not getattr(ctx, "update_test_mode", False):
         raise ApiError(Msg('Preview mode: nothing is installed.'), status=409)
-    what = common.arg_choice(body, "what", ("all", "launcher", "runtime", "install-runtime", "repair", "rollback"))
+    what = common.arg_choice(body, "what", ("all", "launcher", "runtime", "install-runtime", "repair", "rollback", "install-version"))
     consent = common.arg_bool(body, "consent", False)
     if getattr(ctx, "update_pending", False):
         raise ApiError(Msg('The launcher update has already started.'), status=409)
     ctx.require_no_game(tr('install updates'))
     if (what in ("all", "launcher") or ctx.jobs.running("install-take-former")) and other_job(ctx):
         raise ApiError(_wait_for(other_job(ctx)), status=409)
-    manifest = None if what in ("rollback", "repair") else _need_manifest(ctx)
+    if what == "install-version":
+        manifest = version_manifest(ctx, body)
+        if not manifest.get("runtime") or manifest["runtime"]["asset"]["sha256"] != body.get("sha256"):
+            raise ApiError(tr("Refresh the details for the selected version."), status=409)
+    else:
+        manifest = None if what in ("rollback", "repair") else _need_manifest(ctx)
+    if automatic:
+        expected_root = active_runtime_root(ctx)
+        initial = load_settings(ctx)
+        verified = desktop_release() if manifest.get("desktop_source") else cached_manifest(ctx, initial["channel"])
+        if not accepts(initial["channel"], manifest) or verified != manifest:
+            raise ApiError(Msg("Check for updates first."), status=409)
+
+    def still_allowed():
+        prefs = load_settings(ctx)
+        if (_stop.is_set() or not prefs["auto"] or not prefs["auto_install"] or
+                prefs["channel"] != initial["channel"] or active_runtime_root(ctx) != expected_root or
+                other_job(ctx) or status(ctx)["snoozed"]):
+            raise UpdateError(tr("Automatic update deferred."))
 
     def work(progress):
         if not _install_lock.acquire(False):
             raise ApiError(Msg('An update is already being installed.'), status=409)
         try:
+            if automatic:
+                still_allowed()
+                return _work(ctx, what, False, manifest, progress, guard=still_allowed)
             return _work(ctx, what, consent, manifest, progress)
         except (UpdateError, Offline) as err:
             raise ApiError(str(err) if isinstance(err, UpdateError) else
@@ -1440,7 +1606,7 @@ def apply(ctx, body: dict) -> dict:
     return {"job": job}
 
 
-def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dict:
+def _work(ctx, what: str, consent: bool, manifest: dict | None, progress, guard=None) -> dict:
     root = active_runtime_root(ctx)
     result: dict = {"what": what}
     if what == "rollback":
@@ -1449,6 +1615,13 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
         _reporter(progress, "runtime")("rollback")
         ctx.require_no_game(tr('return to the previous version'))
         result["runtime"] = rollback_runtime(root)
+        runtimes = ctx.module("runtimes")
+        if runtimes and hasattr(runtimes, "identify_folder_or_below"):
+            runtimes.remember(ctx, runtimes.identify_folder_or_below(str(root)), "bundled")
+            ctx.changed("runtimes")
+        # Do not immediately undo a rollback at the next automatic check.
+        if load_settings(ctx)["auto_install"]:
+            save_settings(ctx, {"auto_install": False})
         return result
     if what == "repair":
         if root is None:
@@ -1474,6 +1647,12 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
                 shutil.rmtree(folder, ignore_errors=True)
         result["runtime"] = found
         return result
+    if what == "install-version":
+        target = app_root(ctx) / "versions" / ("City-" + manifest["runtime"]["version"])
+        if target.exists() or target.resolve().parent != app_root(ctx).resolve() / "versions":
+            raise UpdateError(tr("This version already has a folder. Add the folder from Installed builds."))
+        result["runtime"] = _runtime_job(ctx, manifest, target, False, progress, register=True)
+        return result
     if what == "install-runtime":
         target = install_target(ctx, root)
         if target is None:
@@ -1487,7 +1666,7 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
         rm = manifest["runtime"]
         newer = info.get("version") is None or compare_versions(rm["version"], info["version"]) > 0
         if newer and compare_versions(common.VERSION, rm["min_launcher"]) >= 0:
-            result["runtime"] = _runtime_job(ctx, manifest, root, consent, progress, register=False)
+            result["runtime"] = _runtime_job(ctx, manifest, root, consent, progress, register=False, guard=guard)
         elif newer and what == "all":
             # The runtime needs the new launcher: it is offered again by the new launcher after the restart.
             ctx.update_json(SETTINGS_FILE, {}, lambda d: {**(d if isinstance(d, dict) else {}),
@@ -1497,7 +1676,7 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
                                  rm["min_launcher"]))
     if what in ("launcher", "all") and manifest.get("launcher"):
         if compare_versions(manifest["launcher"]["version"], common.VERSION) > 0:
-            result["launcher"] = stage_launcher_update(ctx, manifest, _reporter(progress, "launcher"))
+            result["launcher"] = stage_launcher_update(ctx, manifest, _reporter(progress, "launcher"), guard=guard)
     if len(result) == 1:
         raise UpdateError(Msg('Everything is up to date.'))
     return result
@@ -1505,15 +1684,57 @@ def _work(ctx, what: str, consent: bool, manifest: dict | None, progress) -> dic
 
 # ---------------------------------------------------------------- the thread
 
+def automatic_target(s):
+    """First installs and local or manually pinned builds stay under the user's control."""
+    if (not s["settings"]["auto"] or not s["auto_install"] or not s.get("release") or
+            s["checking"] or s["offline"] or s["error"] or s["busy"] or s["snoozed"] or not s["keys"]):
+        return None
+    launcher, runtime = s["launcher"], s["runtime"]
+    previous = s.get("last_result") or {}
+    failed = previous.get("ok") is False and previous.get("to") == launcher.get("latest")
+    can_launcher = launcher["available"] and launcher["can_update"] and not failed
+    official = runtime["available"] and runtime["kind"] == "official" and not s["pinned"]
+    if can_launcher:
+        return "all" if official else "launcher"
+    if official and runtime["compatible"]:
+        return "runtime"
+    return None
+
+
+def auto_apply(ctx, checked):
+    target = automatic_target(checked)
+    if not target or ctx.isolated or not ctx.can_run:
+        return
+    # While playing, wait locally. Do not ask the release server every time we retry.
+    while not _stop.is_set() and not _recheck.is_set():
+        now = status(ctx)
+        if automatic_target(now) != target or now["snooze_key"] != checked["snooze_key"]:
+            return
+        try:
+            if not other_job(ctx):
+                apply(ctx, {"what": target}, automatic=True)
+                ctx.bus.publish("updates", status(ctx))
+                return
+        except ApiError as exc:
+            if exc.status != 409:
+                raise
+        if _recheck.wait(15):
+            return
+
+
 def _loop(ctx) -> None:
     _recheck.wait(FIRST_CHECK_DELAY)
     while not _stop.is_set():
         _recheck.clear()
         settings = load_settings(ctx)
+        stamp = _desktop_stamp(ctx)
         if settings["auto"] and ctx.can_run and not ctx.isolated:
             try:
                 status_now=check(ctx)
-                if settings["prefetch"] and hasattr(ctx,"transfers") and not status_now.get("error"):
+                if automatic_target(status_now):
+                    auto_apply(ctx, status_now)
+                elif (settings["prefetch"] and hasattr(ctx,"transfers") and not status_now.get("error")
+                      and status_now["launcher"].get("source") != "desktop"):
                     manifest=cached_manifest(ctx,settings["channel"]) or {}
                     for key,cap in (("launcher",LAUNCHER_LIMIT),("runtime",RUNTIME_LIMIT)):
                         if manifest.get(key) and status_now[key].get("available"):
@@ -1525,7 +1746,11 @@ def _loop(ctx) -> None:
         _set_state(next_check=time.time() + wait if settings["auto"] else None)
         if _stop.is_set():
             return
-        _recheck.wait(max(60.0, wait))
+        # Detect a new signed local release without repeatedly contacting GitHub.
+        until = time.monotonic() + max(60.0, wait)
+        while not _stop.is_set() and (left := until - time.monotonic()) > 0:
+            if _recheck.wait(min(30, left) if settings["auto"] else left) or _desktop_stamp(ctx) != stamp:
+                break
 
 
 def start(ctx) -> None:
@@ -1549,6 +1774,7 @@ def stop(ctx) -> None:
 def routes(ctx) -> dict:
     return {
         ("GET", "/api/updates/status"): lambda _q: status(ctx),
+        ("POST", "/api/updates/version"): lambda body: version_details(ctx, body),
         ("POST", "/api/updates/check"): lambda _b: check(ctx, manual=True),
         ("POST", "/api/updates/settings"): lambda body: save_settings(ctx, body),
         ("POST", "/api/updates/snooze"): lambda body: snooze(ctx, body),

@@ -1,15 +1,45 @@
 @echo off
 title Cognac Launcher
-rem Opens the Cognac Launcher: a window of its own, served on this PC only (127.0.0.1).
+rem Opens the Cognac Launcher: a desktop window with a private pipe. --no-window starts a developer HTTP session.
 rem It never downloads the game and never changes the game's files. The game is started through the runtime chosen
 rem in Settings -> Runtime (see docs\cognac_runtimes.md).
 rem Options (passed on to launcher\cognac\server.py): --port N, --no-window, --no-run, --stay, --settings-dir DIR,
 rem --runtime PATH (a runtime folder or .exe to add and make active).
 setlocal
 cd /d "%~dp0"
+if /i "%~1"=="--no-window" goto server
+if exist "%~dp0launcher\desktop\CognacUI.exe" (
+  start "" "%~dp0CognacLauncher.exe" %*
+  exit /b
+)
+if exist "%~dp0launcher\desktop\node_modules\electron\dist\electron.exe" (
+  start "" "%~dp0launcher\desktop\node_modules\electron\dist\electron.exe" "%~dp0launcher\desktop" %*
+  exit /b
+)
+if exist "%~dp0launcher\desktop\main.cjs" (
+  echo Run npm ci --prefix launcher\desktop and install Electron, or use the portable Cognac Desktop package.
+  pause
+  exit /b 1
+)
+:server
 set "PY="
 rem 1. the Python this package brings (the portable release)
-if exist "%~dp0python\python.exe" set "PY="%~dp0python\python.exe""
+if exist "%~dp0python\python.exe" if /i "%~1"=="--no-window" goto server
+if exist "%~dp0launcher\desktop\CognacUI.exe" (
+  start "" "%~dp0CognacLauncher.exe" %*
+  exit /b
+)
+if exist "%~dp0launcher\desktop\node_modules\electron\dist\electron.exe" (
+  start "" "%~dp0launcher\desktop\node_modules\electron\dist\electron.exe" "%~dp0launcher\desktop" %*
+  exit /b
+)
+if exist "%~dp0launcher\desktop\main.cjs" (
+  echo Run npm ci --prefix launcher\desktop and install Electron, or use the portable Cognac Desktop package.
+  pause
+  exit /b 1
+)
+:server
+set "PY="%~dp0python\python.exe""
 rem 2. otherwise a Python 3.12 or newer installed on this PC (a copy of the source repository)
 if not defined PY (
   for %%V in (3.14 3.13 3.12 3) do (

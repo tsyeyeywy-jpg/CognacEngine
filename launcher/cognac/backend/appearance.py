@@ -45,6 +45,7 @@ def _common():
 
 
 common = _common()
+steam = common.load_by_path("cognac_steam", os.path.join(common.HERE, "steam_shortcut.py"))
 ApiError = common.ApiError
 Msg, tr, pl = common.Msg, common.tr, common.pl
 
@@ -63,6 +64,8 @@ PICTURE_URL = "/media/appearance/background"
 UI_SCALES = (0.9, 1.0, 1.1, 1.25, 1.5)  # the shell accepts 0.8..1.5 (--ui-scale)
 
 STYLE_CHOICES = {
+    "font_set": ("manrope", "onest"),
+    "cursor": ("accent", "system"),
     "theme": ("copper", "graphite", "ocean", "forest", "ember", "vice", "amethyst", "black", "wine"),
     "button_shape": ("soft", "square", "pill"),
     "button_fill": ("solid", "outline", "tint"),
@@ -96,8 +99,8 @@ UNOFFICIAL = (Msg("Cognac Launcher is an unofficial community project. It is not
 WHAT_IT_IS = [
     Msg('The launcher runs your own copy of the Xbox Series game on this PC through the Leonida Continued runtime (a compatibility layer, d3d12): it chooses settings, shows preparation progress and measurements, keeps mods and saves.'),
     Msg('There is not a single game file in the launcher or the repository: no archives, no executables, no shaders, no textures. You point to the game yourself — the folder with your copy.'),
-    Msg('The launcher downloads nothing and does not go online: no updates, no accounts, no cloud, no telemetry. The only exception is the DLSS files from NVIDIA\'s GitHub, and only with your button on the "Tools" page after confirmation.'),
-    Msg("The launcher's server listens only on 127.0.0.1: it answers only requests from this PC that carry this run's token, and rejects requests from other sites."),
+    Msg("Cognac checks GitHub for releases and can install signed updates automatically. Change this under Versions. Download optional components such as DLSS from Components."),
+    Msg("Desktop uses a private communication channel with the launcher. The optional browser mode accepts local requests with a session token."),
 ]
 LICENCE_ID = "GPL-3.0-or-later"
 LICENCE_NOTICE = (Msg('The launcher is part of Leonida Continued and is distributed under the GNU General Public License version 3 or (at your option) any later version. The program comes with no warranty of any kind. The full license text is in the LICENSE file at the repository root.'))
@@ -794,8 +797,12 @@ _watch_thread: threading.Thread | None = None
 
 def _watch(ctx, stop: threading.Event) -> None:
     watch = CompileWatch()
+    steam_check = 0
     while not stop.wait(1.0):
         try:
+            if time.monotonic() >= steam_check:
+                steam_check = time.monotonic() + 5
+                steam.poll(ctx)
             notice = watch.feed(ctx.bus.last("run"), time.monotonic())
             if notice and load(ctx)["notify_shaders"]:
                 ctx.toast(f"{notice['title']}. {notice['text']}", "ok")
@@ -804,9 +811,19 @@ def _watch(ctx, stop: threading.Event) -> None:
             traceback.print_exc()
 
 
+def windows_language():
+    """The Windows locale supplied by the Desktop host for the first start."""
+    code = os.environ.get("COGNAC_DESKTOP_LANGUAGE", "").lower().split("-")[0].split("_")[0]
+    return code if code in common.LANGUAGES else "en"
+
+
 def start(ctx) -> None:
     global _watch_thread
-    # The interface's language as last chosen in Settings; until a choice is saved COGNAC_LANG's, else English.
+    # Desktop uses the system language only until the player chooses a language.
+    if os.environ.get("COGNAC_DESKTOP_LANGUAGE") and not ctx.isolated:
+        choice = os.environ.get("COGNAC_LANG") or windows_language()
+        DEFAULTS["language"] = choice if choice in common.LANGUAGES else "en"
+        common.set_language(DEFAULTS["language"])
     saved = ctx.read_json(PREFS_FILE, {})
     if isinstance(saved, dict) and saved.get("language") in common.LANGUAGES:
         common.set_language(saved["language"])
@@ -924,6 +941,8 @@ def editions(ctx, body=None):
 def routes(ctx) -> dict:
     """(METHOD, "/api/appearance/<action>") -> handler(body: dict) -> dict. GET handlers get the query as the dict."""
     return {
+        ("GET", "/api/appearance/steam"): lambda query: steam.request(ctx),
+        ("POST", "/api/appearance/steam"): lambda body: steam.request(ctx, body),
         ("GET", "/api/appearance/editions"): lambda query: editions(ctx),
         ("POST", "/api/appearance/editions"): lambda body: editions(ctx, body),
         ("GET", "/api/appearance/prefs"): lambda _query: prefs_answer(ctx),

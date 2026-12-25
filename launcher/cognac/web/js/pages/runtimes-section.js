@@ -7,6 +7,7 @@
 // folder or an executable) or found by a scan the user starts; one is active and can be switched at any time.
 // GET /api/runtimes/list; POST add, scan, activate, recheck, forget, open-folder.
 
+import { words as w } from "../presets.js";
 import { t } from "../i18n.js";
 
 const TONES = { supported: "ok", partial: "warn", unsupported: "bad" };
@@ -33,6 +34,7 @@ export function runtimeSection(ctx) {
         ctx.toast(t("Preview mode: nothing is changed."), "info");
         return null;
       }
+      if(answer && !answer.cancelled)await ctx.refresh?.();
       if (answer && answer.runtimes) {
         show(answer);
       }
@@ -122,6 +124,18 @@ export function runtimeSection(ctx) {
       onClick: () => call("/api/runtimes/recheck", { id: runtime.id }) }));
     actions.push(ui.button({ label: t("Open folder"), icon: "folder", size: "s",
       onClick: () => call("/api/runtimes/open-folder", { id: runtime.id }) }));
+    if (runtime.can_archive) {
+      actions.push(ui.button({label:w("Archive version","В архив"),icon:"package",size:"s",
+        onClick:async()=>{
+          const confirmed=await ui.confirm({title:w("Remove this version from installed builds?","Убрать версию из установленных?"),
+            text:w("The copy stays in versions under Archived. Use Add folder to restore it.",
+              "Сборка останется в папке versions с пометкой Archived. Её можно вернуть через «Добавить папку»."),
+            items:[runtime.path],confirmLabel:w("Archive","В архив")});
+          if(!confirmed)return;
+          const result=await call("/api/runtimes/forget",{id:runtime.id,archive:true});
+          if(result?.archived)ctx.toast(w("Archived in ","Копия сохранена в ")+result.archived,"ok");
+        }}));
+    }
     actions.push(ui.button({ label: t("Forget"), icon: "trash", size: "s", kind: "ghost",
       onClick: async () => {
         const sure = await ui.confirm({ title: t("Forget this runtime?"), text: t("The launcher stops listing it. Its files are not touched; it can be added again."),
@@ -138,11 +152,11 @@ export function runtimeSection(ctx) {
       actions: h("div", { class: "row" }, runtime.experimental ? ui.badge(t("experimental", 1), "warn") : null,
         ui.badge(runtime.status_text, tone)),
     },
-    ui.kv(facts),
+    h("details",{class:"version-info"},h("summary",{},w("Build details","Сведения о сборке")),ui.kv(facts),
     mappedBlock,
     limitsHeading,
     notes.length ? h("ul", { class: "runtime__notes" }, notes) : null,
-    infoBlock,
+    infoBlock),
     h("div", { class: "row runtime__actions" }, actions));
   }
 
@@ -154,7 +168,7 @@ export function runtimeSection(ctx) {
     shown = text;
     const list = data.runtimes || [];
     const children = [];
-    if (!list.some((r) => r.active)) {
+    if (list.length && !list.some((r) => r.active)) {
       children.push(ui.banner({
         kind: "warn", title: t("No runtime is selected"),
         text: t("The launcher has no runtime of its own. Add the folder of a runtime package (Leonida, VIctory, LARP or a fork of them), a Leonida or VIctory checkout, or a runtime executable, or scan the drives for one."),
@@ -190,8 +204,8 @@ export function runtimeSection(ctx) {
 
   load();
   return ui.section({
-    title: t("Runtime"),
-    description: t("What starts the game. A file name decides nothing: each runtime is checked by its contents (64-bit program, command line, settings prefix, DLLs), and a package is started the way its own starter starts it. Nothing is run while it is checked: starters are read, not run."),
+    title: w("Installed builds","Установленные сборки"),
+    description: w("Add a local build, scan for installations or switch the active version.","Добавьте локальную сборку, найдите установленную или смените активную версию."),
     actions,
   }, body);
 }

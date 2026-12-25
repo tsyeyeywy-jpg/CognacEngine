@@ -461,6 +461,7 @@ class Sweep(unittest.TestCase):
         c("POST", "/api/updates/settings", {"interval_min": 5}, expect=400)
         c("POST", "/api/updates/snooze", {"key": "1.4.1+1.4.0.0", "hours": 24})
         c("POST", "/api/updates/forget-result", {})
+        c("POST", "/api/updates/version", {"tag": "v1.6.9"}, expect=409)  # no archive installs in preview
         checked = c("POST", "/api/updates/check", {})       # in preview no thread runs: the check answers offline
         self.assertIn("launcher", checked)
 
@@ -561,6 +562,10 @@ class Sweep(unittest.TestCase):
         self.assertTrue(mods["passed_as_env"])
         c("GET", "/api/library/mods/check")
         c("GET", "/api/library/mods/guide")
+        c("GET", "/api/runtimes/frame")
+        self.assertIn("builds", c("GET", "/api/library/saves/builds"))
+        c("POST", "/api/library/saves/preview", {"kind": "build", "id": "missing"}, expect=404)
+        c("POST", "/api/library/saves/transfer", {"token": "expired"}, expect=409)
         saves = c("GET", "/api/library/saves/list")
         containers = {item["name"]: item for item in saves["containers"]}
         self.assertEqual(set(containers), {"Player", "SARC0015"})
@@ -583,6 +588,8 @@ class Sweep(unittest.TestCase):
             c("GET", "/api/maintenance/cleanup", {"kind": kind})
         c("GET", "/api/maintenance/cleanup", {"kind": "saves"}, expect=400)
         c("GET", "/api/appearance/prefs")
+        c("GET", "/api/appearance/steam")
+        c("POST", "/api/appearance/steam", {"action":"add"}, expect=409)
         c("GET", "/api/appearance/editions")
         c("POST", "/api/appearance/editions", {"ultimateEdition":True, "viceCityPack":True,"action":"select"}, expect=409)
         folders = c("GET", "/api/appearance/folders")

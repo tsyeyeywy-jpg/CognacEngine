@@ -2,6 +2,11 @@
 
 The Cognac Launcher is licensed GPL-3.0-or-later (`LICENSE`). The portable package also contains:
 
+## Cognac Desktop
+
+Electron is distributed under the MIT license. See launcher/desktop/LICENSE and
+launcher/desktop/LICENSES.chromium.html in the Windows package for Electron, Chromium and bundled libraries.
+
 ## Python 3.14.6
 
 `python\`: CPython for Windows (64-bit), copied from the python.org distribution, without its test suites, IDLE,
@@ -22,6 +27,9 @@ permitted under the conditions of the SDK's BSD-style licence (`docs\WebView2-LI
 itself is part of Windows and not of this package.
 
 ## Fonts
+
+Onest and Exo 2 variable font subsets are shipped locally in launcher/cognac/web/type.
+See onest-OFL.txt and exo-2-OFL.txt there for the SIL Open Font License.
 
 `launcher\native\fonts`: under the SIL Open Font License 1.1; each font's licence file is next to it.
 

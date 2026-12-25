@@ -2,20 +2,20 @@
 """Builds the portable release of the Cognac Launcher.
 
     python -I tools\\build_release.py [--out DIR] [--no-zip] [--bridge]
-        (--host CognacLauncher.exe | --webview2-nupkg FILE | --webview2-sdk DIR)
+        [--desktop | --host CognacLauncher.exe | --webview2-nupkg FILE | --webview2-sdk DIR]
 
 Run it with the Python that is to be bundled: a 64-bit CPython 3.12 or newer for Windows, installed from python.org
 (its files are copied as they are; the PSF License allows that, and the licence goes along). The result, in
 <out>\\Cognac-<version>-win64-portable\\Cognac (default <out>: dist beside this repository's tools):
 
-    CognacLauncher.exe       the launcher: a native window (launcher\\native\\host, C++20), no web server, no console
-    CognacLauncher.bat       the same launcher in a browser window, for a PC without the WebView2 Runtime
+    CognacLauncher.exe       Cognac Desktop with a bundled Electron window, no HTTP server or console
+    CognacLauncher.bat       starts the same desktop app unless --no-window is explicitly requested
     python\\                  the bundled Python, isolated by its ._pth file (no PATH, registry or user site)
     launcher\\, tools\\, viewer\\, docs\\, mods\\, runtime\\README.txt, LICENSE, README.md, THIRD-PARTY-NOTICES.md
     SHA256SUMS.txt           every file of the package with its SHA-256
 
 and beside it the zip and SHA256SUMS.txt for the zip. No runtime, no game file, nothing of this PC's settings goes
-in. Nothing is downloaded: the native window is taken ready made (--host) or built here with MSVC from the sources
+in. Install launcher/desktop dependencies before packaging. The legacy window can be taken ready made (--host) or built here with MSVC from the sources
 and Microsoft's WebView2 SDK package given on the command line (launcher\\native\\host\\build.ps1 checks its hash).
 
 --bridge also writes VictoriaEngine-<version>-win64-portable.zip: the same launcher in the layout that launcher 1.3.0
@@ -28,11 +28,14 @@ by hand, as README.md says.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+import json
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import zipfile
 
@@ -55,10 +58,11 @@ DLL_SKIP = re.compile(r"^(_test|_ctypes_test|xxlimited|_xxtestfuzz|_xxinterpchan
 
 RUNTIME_README = """A runtime may be put here.
 
-This launcher package contains no runtime. A runtime is what starts the game: the Cognac runtime of the same
+If this folder already holds cognac-runtime.json, City is ready to configure. Otherwise use Versions to install it.
+A runtime is what starts the game: the Cognac runtime of the same
 release (the folder with bin\\Cognac.exe and cognac-runtime.json), or the package of another project (Leonida,
 VIctory, a fork, or a runtime program with the .cmd it came with). Put its folder inside this one, and the launcher
-finds it at its next start. Or add it from anywhere in Settings -> Runtime.
+finds it at its next start. Or add it from anywhere in Versions.
 
 Each runtime comes from its own project, under its own licence. See docs\\cognac_runtimes.md.
 """
@@ -87,6 +91,9 @@ permitted under the conditions of the SDK's BSD-style licence (`docs\\WebView2-L
 itself is part of Windows and not of this package.
 
 ## Fonts
+
+Manrope, Onest and Exo 2 variable font subsets are shipped locally in launcher/cognac/web/type.
+See manrope-OFL.txt, onest-OFL.txt and exo-2-OFL.txt there for the SIL Open Font License.
 
 `launcher\\native\\fonts`: under the SIL Open Font License 1.1; each font's licence file is next to it.
 
@@ -158,6 +165,38 @@ def bundle_python(dst: str) -> str:
         f.write("Lib\nDLLs\n")
     say(f"python {sys.version.split()[0]}: {dlls} DLLs/pyd, {lib} Lib files, {tcl} tcl files")
     return sys.version.split()[0]
+
+
+def desktop_window(package, ver):
+    src = Path(REPO) / "launcher/desktop"
+    electron = src / "node_modules/electron/dist"
+    if not (electron / "electron.exe").is_file():
+        raise SystemExit("Run npm ci --prefix launcher/desktop and npm exec --prefix launcher/desktop -- electron --version first.")
+    target = Path(package) / "launcher/desktop"
+    shutil.copytree(electron, target, ignore=shutil.ignore_patterns("default_app.asar", "locales"))
+    (target / "locales").mkdir()
+    for locale in ("en-US", "ru"):
+        shutil.copy2(electron / "locales" / (locale + ".pak"), target / "locales")
+    (target / "electron.exe").rename(target / "CognacUI.exe")
+    app = target / "resources/app"
+    app.mkdir(parents=True)
+    for name in ("main.cjs", "preload.cjs"):
+        shutil.copy2(src / name, app / name)
+    meta = json.loads((src / "package.json").read_text(encoding="utf8"))
+    meta.pop("scripts", None)
+    meta.pop("devDependencies", None)
+    meta["version"] = ver
+    (app / "package.json").write_text(json.dumps(meta), encoding="utf8")
+    csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    boot = Path(package) / "CognacLauncher.exe"
+    icon = Path(package) / "launcher/cognac/web/img/desktop.ico"
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "Launcher.cs"
+        source.write_text((src / "Launcher.cs").read_text(encoding="utf8").replace("@VERSION@", ver), encoding="utf8")
+        subprocess.run([str(csc), "/nologo", "/target:winexe", "/optimize+", "/platform:x64",
+                    "/reference:System.Windows.Forms.dll", "/win32icon:" + str(icon),
+                    "/out:" + str(boot), str(source)], check=True)
+    say("Cognac Desktop: bundled Electron " + (target / "version").read_text().strip())
 
 
 def native_window(out_exe: str, host: str | None, nupkg: str | None, sdk: str | None, ver: str) -> None:
@@ -252,16 +291,44 @@ def sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def bundle_city(package: Path, archive: Path, city: Path, ver: str) -> Path:
+    """Check an official runtime's contents before adding them to the separate full package."""
+    match = re.fullmatch(r"Cognac-runtime-(\d+\.\d+\.\d+\.\d+)-win64\.zip", city.name)
+    if not match:
+        raise SystemExit("Expected Cognac-runtime-<version>-win64.zip")
+    sys.path.insert(0, os.path.join(REPO, "launcher", "cognac", "backend"))
+    import updates
+    version = match.group(1)
+    entries = updates.inspect_runtime_archive(city, version)
+    destination = package / "runtime"
+    updates._unpack(city, entries, destination)
+    bundle = archive.with_name(f"Cognac-{ver}-with-runtime-{version}-win64.zip")
+    shutil.copyfile(archive, bundle)
+    with zipfile.ZipFile(bundle, "a", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+        for name in sorted(entries):
+            output.write(destination / name, "Cognac/runtime/" + name)
+    return bundle
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build the portable Cognac Launcher release.")
     ap.add_argument("--out", default=os.path.join(REPO, "dist"))
     ap.add_argument("--no-zip", action="store_true")
+    ap.add_argument("--city", type=Path, help="also bundle a verified Cognac-runtime-V-win64.zip with Desktop")
     ap.add_argument("--bridge", action="store_true", help="also the archive launcher 1.3.0 updates itself from; it takes it only from a release of a "
                          "repository named VictoriaEngine, so it is not part of CognacEngine's releases")
+    ap.add_argument("--publish-desktop", action="store_true", help="sign and stage the Desktop update locally")
+    ap.add_argument("--desktop", action="store_true", help="bundle the Electron window instead of WebView2")
     ap.add_argument("--host", help="a built CognacLauncher.exe of this version")
     ap.add_argument("--webview2-nupkg", help="Microsoft.Web.WebView2 package (.nupkg) to build the window with")
     ap.add_argument("--webview2-sdk", help="the same package unpacked")
     args = ap.parse_args()
+    if not (args.host or args.webview2_nupkg or args.webview2_sdk):
+        args.desktop = True
+    if args.publish_desktop and (not args.desktop or args.no_zip):
+        ap.error("--publish-desktop requires Desktop ZIP output")
+    if args.city and args.no_zip:
+        ap.error("--city builds a second ZIP and requires ZIP output")
     ver = version()
     name = f"Cognac-{ver}-win64-portable"
     stage = os.path.join(os.path.abspath(args.out), name)
@@ -292,8 +359,16 @@ def main() -> int:
 
     python_version = bundle_python(os.path.join(package, "python"))
     with open(os.path.join(package, "THIRD-PARTY-NOTICES.md"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(NOTICES.format(python_version=python_version))
-    native_window(os.path.join(package, "CognacLauncher.exe"), args.host, args.webview2_nupkg, args.webview2_sdk, ver)
+        notices = NOTICES.format(python_version=python_version)
+        if args.desktop:
+            notices = notices[:notices.index("## Microsoft Edge")] + (
+                "## Electron and Chromium\n\nSee launcher/desktop/LICENSE and launcher/desktop/LICENSES.chromium.html.\n\n"
+                + notices[notices.index("## Fonts"):])
+        f.write(notices)
+    if args.desktop:
+        desktop_window(package, ver)
+    else:
+        native_window(os.path.join(package, "CognacLauncher.exe"), args.host, args.webview2_nupkg, args.webview2_sdk, ver)
 
     files = []
     for folder, _dirs, names in os.walk(package):
@@ -316,6 +391,8 @@ def main() -> int:
                     path = os.path.join(folder, file_name)
                     z.write(path, os.path.relpath(path, stage))
         archives = [archive]
+        if args.city:
+            archives.append(bundle_city(Path(package), Path(archive), args.city, ver))
         if args.bridge:
             archives.append(write_bridge(package, os.path.abspath(args.out), ver))
         with open(os.path.join(os.path.abspath(args.out), "SHA256SUMS.txt"), "w", encoding="utf-8", newline="\n") as f:
@@ -323,6 +400,9 @@ def main() -> int:
                 digest = sha256(path)
                 f.write(f"{digest}  {os.path.basename(path)}\n")
                 say(f"zip: {path} ({os.path.getsize(path) / 1048576:.1f} MB), SHA-256 {digest}")
+        if args.publish_desktop:
+            subprocess.run([sys.executable, "-I", "-B", str(Path(REPO) / "tools" / "publish_desktop.py"),
+                            "--archive", archive], check=True)
     return 0
 
 

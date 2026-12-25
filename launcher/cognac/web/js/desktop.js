@@ -1,4 +1,4 @@
-import {LOCALE} from "./i18n.js";
+import {LOCALE,lang,setLanguage,t} from "./i18n.js";
 import {say} from "./english.js";
 import {h,icon,button,modal} from "./ui.js";
 import {labels} from "./cognac.js";
@@ -15,8 +15,9 @@ export function recordNotice(text,kind="info"){
   keep("events",notices);
   if(bellCount)bellCount.hidden=false;
 }
-export function desktop({shell,go,on,renderNav,markNav,theme}){
+export function desktop({shell,api,go,on,renderNav,markNav,theme}){
   const root=document.documentElement;
+  if(window.cognacDesktop)root.dataset.desktop="true";
   root.dataset.mode=read("advanced",false)?"full":"simple";
   const mode=h("button",{type:"button",class:"top-icon mode"});
   function modeName(){
@@ -48,6 +49,7 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
   }},icon("bell"),bellCount);
   let previousRelease="";
   on("updates",s=>{
+    root.toggleAttribute("data-updating",!!s.busy);
     const title=announcement(s);
     if(title&&!s.snoozed&&!s.busy&&title!==previousRelease)recordNotice(title);
     previousRelease=title;
@@ -109,7 +111,14 @@ export function desktop({shell,go,on,renderNav,markNav,theme}){
       if(page){e.preventDefault();page.click();}
     }
   });
+  const language=button({label:lang.toUpperCase(),title:t("Interface language"),class:"top-icon language",kind:"ghost",
+    onClick:async()=>{
+      const language=lang==="en"?"ru":"en";
+      await api.post("/api/appearance/set",{language});
+      if(setLanguage(language))window.location.reload();
+    }});
   return h("header",{class:"desktop-bar"},h("span",{class:"crumb"}),
+    h("span",{class:"preview-mode",hidden:true},lang==="en"?"Preview":"Просмотр"),
     h("button",{class:"open-search",title:"Поиск настроек · Ctrl+K","aria-label":"Поиск настроек",onclick:palette},icon("search"),h("span",{},"Поиск настроек"),h("kbd",{},"Ctrl K")),
-    button({class:"top-icon theme-open",kind:"ghost",icon:"palette",title:"Оформление",ariaLabel:"Оформление",iconOnly:true,onClick:theme}),mode,bell);
+    language,button({class:"top-icon theme-open",kind:"ghost",icon:"palette",title:"Оформление",ariaLabel:"Оформление",iconOnly:true,onClick:theme}),mode,bell);
 }

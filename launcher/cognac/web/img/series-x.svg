@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 112">
+<defs>
+ <linearGradient id="face" x2=".55" y2="1"><stop stop-color="#474950"/><stop offset=".6" stop-color="#292a2d"/><stop offset="1" stop-color="#18191b"/></linearGradient>
+ <linearGradient id="side" x2="0" y2="1"><stop stop-color="#27282d"/><stop offset="1" stop-color="#070709"/></linearGradient>
+ <radialGradient id="air"><stop stop-color="#74f033"/><stop offset="1" stop-color="#182615"/></radialGradient>
+ <pattern id="holes" width="5" height="5" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="1.83" fill="#090c0a"/></pattern>
+</defs>
+<ellipse cx="59" cy="100" rx="37" ry="6" fill="#000" opacity=".6"/>
+<path d="M24 15 50 4 94 11 68 24Z" fill="#51565a"/>
+<g transform="matrix(1 .18 -.61 .28 50 4)">
+ <rect width="43" height="40" fill="url(#air)"/><rect width="43" height="40" fill="url(#holes)"/>
+</g>
+<path d="M68 24 94 11V90L68 104Z" fill="url(#side)" stroke="#45484b" stroke-width=".6"/>
+<path d="M24 15 68 23v81l-44-9z" fill="url(#face)" stroke="#616469" stroke-width=".65"/>
+<path stroke="#09090a" stroke-width="2" d="M30 62v27"/><path stroke="#686a6e" stroke-width=".6" d="M31.2 62v27"/>
+<circle cx="30" cy="57" r="1.45" fill="#131414"/><circle cx="61" cy="30" r="3.1" fill="#f5f7f8"/>
+<path d="m58.6 27.8 4.8 4.4m0-4.4-4.8 4.4" stroke="#303537" stroke-width="1"/>
+<circle cx="61" cy="82" r="1.45" fill="#0b0b0b"/><path d="M60 86h2.4v9H60z" fill="#090a0b"/>
+<path fill="#090a0b" d="M70 94 93 82v5L70 99Z"/>
+</svg>

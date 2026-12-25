@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 112">
+<defs>
+ <linearGradient id="pearl" x1=".06" y1="0" x2=".97" y2=".32"><stop stop-color="#9b9fac"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="#c3c6d0"/></linearGradient>
+ <linearGradient id="lip" x2=".9" y2=".1"><stop stop-color="#f5f6ff"/><stop offset=".8" stop-color="#757a8d"/><stop offset="1" stop-color="#353a4c"/></linearGradient>
+ <linearGradient id="core" x2="1" y2=".25"><stop stop-color="#171a22"/><stop offset=".62" stop-color="#030408"/><stop offset="1" stop-color="#242831"/></linearGradient>
+</defs>
+<ellipse cx="58" cy="102" rx="37" ry="5" fill="#000" opacity=".48"/>
+<ellipse cx="59" cy="99" rx="28" ry="4" fill="#0c0d10" stroke="#737681" stroke-width="1.8"/>
+<path fill="url(#lip)" d="M26 17 64 3Q62 48 79 92L47 100Q38 43 26 17"/>
+<path fill="url(#core)" d="M32 20 65 9 83 18Q72 53 84 94L48 101Q40 48 32 20"/>
+<path fill="#708fff" d="M31 21Q43 48 46 80Q40 43 31 21M42 23 46 21Q49 39 49 61Q47 37 42 23"/>
+<path d="M25 16Q40 41 47 101L40 98Q38 54 25 16" fill="url(#pearl)"/>
+<path fill="url(#pearl)" d="M44 22 89 8Q83 24 82 42L48 55Q48 39 44 22M49 66 82 53Q81 73 88 94L57 103Q49 84 49 66"/>
+<path d="M48.5 57 82 44m-33 17 33-13m-33 17 33-13" stroke="url(#pearl)" stroke-width="1.7"/>
+<path d="M44 22Q50 39 48 55M49 66Q50 90 57 103" stroke="#f5f8ff" stroke-width="1.3" fill="none"/>
+<path d="M48 83v4m1 2v4" stroke="#a0a6b4" stroke-width="1.35"/>
+</svg>

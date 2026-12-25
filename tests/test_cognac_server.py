@@ -810,19 +810,25 @@ def _ru(english: str) -> str:
 
 
 class ShellRegistrationTest(unittest.TestCase):
-    """The fourteen pages of the shell and the ten backend modules: the Shader Center's page («Шейдеры») stands
+    """Desktop pages and backend modules. The Shader Center stands
     between «Графика» and «Управление» on the rail, its module between maintenance and appearance."""
 
     def test_the_ten_modules_in_their_order(self):
         self.assertEqual(common.MODULES, MODULES)
 
-    def test_the_shell_lists_fourteen_pages(self):
+    def test_the_shell_lists_desktop_pages(self):
         app_js = _read_web("js", "app.js")
         # The titles are English in the code, t("Shaders"), and Russian on the page by the catalog.
         entries = [(page, title, icon, order) for page, title, icon, order in
                    re.findall(r'\{ id: "([a-z]+)", title: t\("([^"]+)"\), icon: "([a-z-]+)", order: (\d+) \}', app_js)]
         self.assertEqual(tuple(entry[0] for entry in entries), PAGES)
-        self.assertIn(("shaders", "Shaders", "layers", "25"), entries)
+        self.assertIn(("shaders", "Shaders", "shader", "25"), entries)
+        extensions = re.findall(r'\{id:"([a-z]+)", title:"([^"]+)", icon:"([a-z-]+)", order:(\d+)\}', app_js)
+        self.assertEqual(tuple(row[0] for row in extensions), ("health", "transfers", "releases"))
+        entries += extensions
+        self.assertEqual(len({row[0] for row in entries}), 19)
+        for name, _, _, _ in entries:
+            self.assertTrue(os.path.isfile(os.path.join(WEB, "js", "pages", name + ".js")), name)
         orders = [int(entry[3]) for entry in entries]
         self.assertEqual(len(set(orders)), len(orders), "two pages share an order")
         rail = [entry[1] for entry in sorted(entries, key=lambda entry: int(entry[3]))]
@@ -834,11 +840,11 @@ class ShellRegistrationTest(unittest.TestCase):
         shaders = re.search(r'\bshaders: t\("([^"]+)"\)', names.group(1))
         self.assertIsNotNone(shaders)
         self.assertEqual(shaders.group(1), "Shaders")
-        self.assertRegex(_read_web("js", "icons.js"), r"\blayers: '", "the rail's icon is drawn")
+        self.assertRegex(_read_web("js", "icons.js"), r"\bshader: '", "the rail's icon is drawn")
 
     def test_index_links_every_page_style_once(self):
         index = _read_web("index.html")
-        self.assertEqual(tuple(re.findall(r'href="/css/pages/([a-z]+)\.css"', index)), PAGES)
+        self.assertEqual(tuple(re.findall(r'href="/css/pages/([a-z]+)\.css"', index)), PAGES + ("overview", "releases"))
 
     def test_the_page_module_says_its_place(self):
         # app.js takes a page module's own title, icon and order over its list's: the two must agree.

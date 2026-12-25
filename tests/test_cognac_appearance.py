@@ -322,7 +322,7 @@ class AboutTest(Isolated):
         self.assertIn("GNU General Public License", info["licence"]["notice"])
         self.assertTrue(info["licence"]["present"])
         self.assertIn("not affiliated with", info["unofficial"])
-        self.assertTrue(any("downloads nothing" in line for line in info["what_it_is"]))
+        self.assertTrue(any("signed updates" in line for line in info["what_it_is"]))
         text = " ".join(item["text"] for item in info["credits"])
         # The original Leonida project and its author, the runtime's direct origin, the VIctory tree, NVIDIA.
         for name in ("NotRexed", "trustno1-coder/VIctory-NVIDIA", "Marvisak", "avatarmanz/VIctory-7900XTX",
@@ -331,9 +331,8 @@ class AboutTest(Isolated):
         self.assertIn("NotRexed", info["credits"][0]["text"], "the project this one continues comes first")
         sources = {item["source"] for item in info["credits"]}
         self.assertEqual(sources, {"README.md", "d3d12/README.md", "tools/leonida_launcher.py"})
-        # What the About page says of itself is true: one download exists, and the server answers this PC's
-        # requests that carry this run's token (not only the window it opened).
-        self.assertTrue(any("DLSS" in line and "exception" in line for line in info["what_it_is"]))
+        # The About page covers signed releases, optional libraries and token-based browser mode.
+        self.assertTrue(any("DLSS" in line and "Components" in line for line in info["what_it_is"]))
         self.assertTrue(any("token" in line for line in info["what_it_is"]))
         self.assertFalse(any("лишь окну" in line for line in info["what_it_is"]))
         for item in info["credits"]:
@@ -420,6 +419,12 @@ class FirstLanguage(Isolated):
         self.assertEqual(self.language_after_start("ru"), ("en", "en"), "the texts and what the settings show")
         self.assertEqual(self.language_after_start("en"), ("en", "en"))
         self.assertEqual(self.language_after_start(None), ("en", "en"), "a language the interface does not have")
+
+    def test_desktop_language_respects_a_saved_choice(self):
+        env = {"COGNAC_DESKTOP_LANGUAGE": "ru-RU"}
+        self.assertEqual(self.language_after_start("ru", env=env), ("ru", "ru"))
+        self.ctx.write_json(appearance.PREFS_FILE, {"language":"en"})
+        self.assertEqual(self.language_after_start("ru", env=env), ("en", "en"))
 
     def test_a_choice_made_before_wins(self):
         self.ctx.write_json(appearance.PREFS_FILE, {"language": "en"})

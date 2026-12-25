@@ -12,8 +12,7 @@ settings folder (`%APPDATA%\Leonida\cognac`) and the data folder you choose.
 - A **runtime**: the program that actually starts the game. The archive
   `Cognac-<version>-with-runtime-<version>-win64.zip` brings the Cognac runtime; the launcher-only archive brings none
   (it also works with Leonida or VIctory builds and compatible forks). See [cognac_runtimes.md](cognac_runtimes.md).
-- The Microsoft Edge WebView2 runtime, which Windows 11 has and Windows 10 gets with Edge. Without it the launcher
-  says so and offers the old way, a page in your browser.
+- Cognac Desktop includes its own window and Python. Keep the whole folder together.
 
 ## Install
 
@@ -32,9 +31,7 @@ settings folder (`%APPDATA%\Leonida\cognac`) and the data folder you choose.
 4. Double-click `CognacLauncher.exe`. The launcher opens in a window of its own. There is no local web server: the
    window talks to the bundled Python through a private pipe.
 
-   Windows SmartScreen may say the app is unrecognised because the program is not code-signed: choose **More info →
-   Run anyway**. `CognacLauncher.bat` starts the launcher from a console instead, as a page in your browser at an
-   address on `127.0.0.1` that only this PC can reach: use it when the window does not open.
+   This local build is unsigned. Verify its origin and compare the archive checksum before installing.
 
    (`runtime\bin\Cognac.exe` is the runtime, not the launcher.)
 
@@ -104,7 +101,7 @@ folder is still there: the launcher never deletes it.
 | Path | What |
 | --- | --- |
 | `CognacLauncher.exe` | the launcher's window: starts the bundled Python with the launcher and shows its pages |
-| `CognacLauncher.bat` | the launcher from a console, in your browser |
+| `CognacLauncher.bat` | another entry point for the same Desktop app |
 | `python\` | Python 3 for Windows (PSF License, `python\LICENSE.txt`), trimmed: no tests, no pip, no IDLE |
 | `launcher\cognac\` | the launcher (server, backend, web page) |
 | `tools\`, `viewer\` | helper modules the launcher reads (settings, mods, saves, report paths) |

@@ -4,7 +4,7 @@
 
 **A Windows launcher and Direct3D 12 compatibility layer for City**
 
-[Download for Windows x64](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) · [Quick start](#quick-start) · [Graphics profiles](#graphics-profiles) · [Development](#development) · [License](LICENSE)
+[Windows x64 builds](#development) · [Quick start](#quick-start) · [Graphics profiles](#graphics-profiles) · [Development](#development) · [License](LICENSE)
 
 ![Cognac home screen showing the launch checks, graphics settings and hardware monitor](docs/img/cognac-overview.png)
 
@@ -14,21 +14,30 @@ Cognac brings runtime management, graphics settings and performance diagnostics 
 
 ## Quick start
 
-1. Open [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) and download the **with-runtime** ZIP. The setup EXE and portable launcher ZIP contain only the launcher.
-2. Extract the ZIP into a new writable folder. Keep your previous installation until you have verified the update.
-3. Run `CognacLauncher.exe`. If WebView2 is unavailable, open `CognacLauncher.bat` to use the browser interface.
-4. In **Settings**, select your game directory. If you installed the launcher separately, also select the City folder containing `cognac-runtime.json`.
-5. Open **Components** to check Direct3D 12 Agility and install the libraries for your upscaler. Check **Display** before starting the game.
+1. Use the **Cognac Desktop** setup EXE or extract the **with-runtime** ZIP into a new writable folder. Both include City. The smaller portable ZIP includes the launcher only.
+2. Open `CognacLauncher.exe` from its folder. Desktop includes Electron and Python. It needs no Edge, WebView2, external browser or localhost server.
+3. Choose your game directory on the Play page. Use **Versions** to install or connect another City folder if needed.
+4. Open **Components** to check Direct3D 12 Agility and install the libraries for your upscaler. Review **Graphics** before starting the game.
 
-You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own game files. The project does not distribute game files. Screenshots show the development interface with sample data. Available controls depend on the installed release and runtime.
+You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own game files. Controls depend on runtime and GPU support. The GPU selector in **My PC** guides recommendations. Windows chooses the actual game GPU.
+
+### Desktop updates
+
+**Versions** checks the signed release feed at startup and periodically. Automatic installation defaults to on for compatible official updates while idle. Local builds and versions installed separately from history are preserved. Rolling City back turns automatic installation off until you enable it again. Back up your settings before changing versions.
+
+To archive an inactive build installed from history, use **Versions → Archive version**. Its files remain under `versions/Archived-…`. Add the folder to bring it back. **Forget** only clears the list entry.
+
+A launcher update needs a signed release with `launcher.desktop = true` and an actual bundled desktop window. The release tool detects this layout. Legacy WebView2 releases are skipped. The launcher can still update a compatible City runtime independently. No game files are downloaded.
 
 ## Language
 
-[Download City 1.4.3.1 with Launcher 1.6.9](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.9/Cognac-1.6.9-with-runtime-1.4.3.1-win64.zip). Its sources are in [runtime-city](runtime-city).
+[Download City 1.4.2.4 with Launcher 1.6.7](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.7/Cognac-1.6.7-with-runtime-1.4.2.4-win64.zip). Its sources are in [runtime-city](runtime-city).
 
-New installations built from main start in English. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
+Desktop starts in Russian on Russian-language Windows and in English elsewhere. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
 
 ## Graphics profiles
+
+The three marks at the lower right of the Play banner switch between scenes. Cognac remembers the choice. Choose **Compare** in Console presets to see the rendering and display resolutions, VRAM guidance and the gap to the detected graphics card. Click a profile in the comparison to apply it.
 
 ![Graphics Studio showing console profiles, render scale, memory guidance and output resolution](docs/img/cognac-editor.png)
 
@@ -64,21 +73,26 @@ python -I tools\analyze_frames.py "runtime\logs\runs\SESSION_FOLDER"
 
 | Path | Contents |
 | --- | --- |
+| [launcher/desktop](launcher/desktop) | Electron window, preload and Windows entry point |
 | [launcher/cognac](launcher/cognac) | UI, settings and local backend |
-| [runtime-city](runtime-city) | Released City runtime, 1.4.3.1 (Rust and Direct3D 12) |
+| [runtime-city](runtime-city) | Released City runtime, 1.4.2.4 (Rust and Direct3D 12) |
 | [runtime-src](runtime-src) | Separate 1.5.0.0 runtime branch, not the released City |
 | [runtime-next](runtime-next) | Experimental runtime |
 | [tests](tests) | Launcher and compatibility checks |
 | [tools](tools) | Packaging and session analysis |
 
-Use Python 3.12 or newer. From the repository root, run the profile tests and start a local preview without launching the game.
+Use 64-bit Python 3.12 or newer from python.org and Node.js with npm on Windows. Run from the project root.
 
 ```powershell
-python -B -m unittest discover -s tests -p test_city_console_profiles.py
-python -I launcher\cognac\server.py --no-run --no-window --port 8791
+npm ci --prefix launcher/desktop
+node -p "require('./launcher/desktop/node_modules/electron')"
+.\CognacLauncher.bat --no-run
+python -B -m unittest discover -s tests -p test_cognac_updates.py
+python -B -I tools\build_release.py --desktop
+.\tools\build_setup.ps1 -Archive dist\Cognac-1.7.0-win64-portable.zip
 ```
 
-Open [localhost:8791](http://127.0.0.1:8791). For portable builds, see [build_release.py](tools/build_release.py) and the [runtime contribution guide](runtime-src/AGENTS.txt). The released City is built from [runtime-city](runtime-city). For an older City release, use the source archive attached to it.
+With a verified runtime archive, append `--city PATH\Cognac-runtime-1.4.3.1-win64.zip` to the build command. Pass the resulting `with-runtime` ZIP to the same setup script for a full installer. The build output under `dist` is replaced when rebuilding. Keep user installations outside this staging area. A development HTTP preview is available explicitly with `.\CognacLauncher.bat --no-window --no-run --port 8791`.
 
 ## Credits
 
@@ -90,3 +104,27 @@ Open [localhost:8791](http://127.0.0.1:8791). For portable builds, see [build_re
 ## License
 
 [GPL-3.0-or-later](LICENSE). Cognac Engine is an independent experimental project. It is not affiliated with or endorsed by Rockstar Games, Take-Two Interactive, NVIDIA, AMD, Intel, Microsoft or Sony. Trademarks belong to their respective owners.
+
+### Cognac Desktop 1.7
+
+The Windows build includes its own window, backend, local fonts and launcher update worker.
+Click **Add to Steam** on Home to register Cognac City as a non-Steam shortcut for the active account.
+If Steam is running, exit Steam completely. Leave Cognac running or open it before starting Steam again.
+A queued request can be cancelled using the same button. The shortcut runs the current profile with `CognacLauncher.exe --play`. Existing shortcuts are backed up before editing.
+
+#### Publishing Desktop builds
+
+The stable channel checks the signed Desktop release folder in the current Windows account at startup
+and on changes. It also checks the official GitHub feed for compatible Desktop and City updates.
+The publisher uses a separate project key. Keep the original signing key outside the checkout and
+protect its backup. Only the public key belongs in the package.
+
+On the publishing PC, increase the launcher version in backend/common.py and the Desktop package
+metadata. Build and stage a signed update for local installations with this command.
+
+    python -B -I tools/build_release.py --desktop --publish-desktop
+
+The publisher checks the launcher ZIP, signature key and version before atomically replacing the index.
+The signed index and matching portable ZIP live together in %LOCALAPPDATA%\Cognac Desktop\Releases.
+They can be distributed together to that folder on other PCs. This command does not publish on GitHub.
+Keep the game, settings, City and mods outside the disposable build staging directory.

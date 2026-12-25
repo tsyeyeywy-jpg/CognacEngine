@@ -115,6 +115,11 @@ export const api = {
  * server refuses the stream for good (the cookie is of another run) down("refused") is called once.
  */
 export function connectEvents(handlers) {
+  if(window.cognacDesktop){
+    const unsubscribe=window.cognacDesktop.subscribe(event=>handlers.event?.(event));
+    queueMicrotask(()=>handlers.open?.());
+    return {close:unsubscribe,reopen:()=>handlers.open?.()};
+  }
   let source = null;
   let closed = false;
 

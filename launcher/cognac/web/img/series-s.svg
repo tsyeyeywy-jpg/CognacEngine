@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 112">
+<defs>
+ <linearGradient id="case" x2=".86" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#b4b7bf"/></linearGradient>
+ <linearGradient id="edge" x2=".95" y2=".8"><stop stop-color="#9a9da5"/><stop offset="1" stop-color="#555961"/></linearGradient>
+ <pattern id="vent" width="2.2" height="2.2" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".56" fill="#545862"/></pattern>
+</defs>
+<ellipse cx="59" cy="101" rx="39" ry="5" fill="#000" opacity=".48"/>
+<path fill="#f4f4f6" d="M30 14 47 8 89 15 75 22Z"/>
+<path fill="url(#edge)" d="m75 22 14-7v80l-14 9Z"/>
+<path fill="url(#case)" d="m30 14 45 8v82l-45-8z"/>
+<g transform="matrix(1 .176 0 1 30 14)">
+ <circle fill="#08090b" stroke="#999ca3" stroke-width=".7" cx="22.5" cy="24" r="20"/>
+ <circle fill="url(#vent)" cx="22.5" cy="24" r="19.4"/>
+ <path d="M1 76h43v5H1z" fill="url(#vent)" opacity=".55"/>
+</g>
+<g transform="matrix(.85 -.48 0 1 77 23)">
+ <circle cx="6" cy="4" r="3" fill="#35363a"/><path d="m4 2 4 4m0-4L4 6" stroke="#ccc" stroke-width=".8"/>
+ <path d="M5 64h2v8H5z" fill="#1d1e22"/><circle cx="6" cy="60" r="1.4" fill="#444"/>
+</g>
+</svg>

@@ -10,9 +10,7 @@
 
 .page-about .about-hero {
   overflow: hidden;
-  background-image:
-    radial-gradient(42rem 22rem at 0% 0%, rgb(var(--grad-a-rgb) / 0.16), transparent 62%),
-    radial-gradient(38rem 24rem at 100% 100%, rgb(var(--grad-c-rgb) / 0.18), transparent 62%);
+  background:linear-gradient(95deg,#110c0cee 28%,#0b0c0fb8 76%),url("/img/city.webp") center 60%/cover;
 }
 
 .page-about .about-hero > .card__body {
@@ -27,14 +25,14 @@
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 9.5rem;
+  width: 6rem;
   aspect-ratio: 1;
 }
 
 .page-about .about-hero__logo {
   width: 100%;
   height: 100%;
-  filter: drop-shadow(0 0.75rem 2rem rgb(var(--grad-b-rgb) / 0.45));
+  color:var(--accent);
 }
 
 .page-about .about-hero__text {
@@ -47,7 +45,9 @@
 
 .page-about .about-hero__word {
   display: block;
-  width: min(28rem, 100%);
+  font:700 2.8rem/1 var(--font-brand);
+  letter-spacing:-.045em;
+  transform:skew(-10deg);
   height: auto;
 }
 

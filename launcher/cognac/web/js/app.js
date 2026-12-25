@@ -22,14 +22,14 @@ const { h } = ui;
 export const PAGES = [
   {id:"health", title:"Диагностика", icon:"shield-check", order:67},
   {id:"transfers", title:"Загрузки", icon:"download", order:69},
-  {id:"releases", title:"Обновления", icon:"refresh", order:71},
+  {id:"releases", title:"Версии", icon:"layers", order:71},
   { id: "home", title: t("Play"), icon: "play", order: 10 },
-  { id: "install", title: t("Installation"), icon: "package", order: 14 },
+  { id: "install", title: t("Installation"), icon: "folder", order: 14 },
   { id: "components", title: t("Components"), icon: "package", order: 15 },
   { id: "system", title: t("Hardware"), icon: "cpu", order: 16 },
   { id: "tuning", title: t("Settings picker"), icon: "target", order: 18 },
   { id: "graphics", title: t("Graphics"), icon: "sliders", order: 20 },
-  { id: "shaders", title: t("Shaders"), icon: "layers", order: 25 },
+  { id: "shaders", title: t("Shaders"), icon: "shader", order: 25 },
   { id: "controls", title: t("Controls"), icon: "gamepad", order: 30 },
   { id: "mods", title: t("Mods"), icon: "puzzle", order: 40 },
   { id: "saves", title: t("Saves"), icon: "save", order: 50 },
@@ -222,19 +222,20 @@ function buildFrame() {
   dom.notices = h("div", { class: "banners", "aria-live": "polite" });
   dom.host = h("div", { class: "page-host" });
   dom.main = h("main", { class: "main", id: "main", tabindex: "-1" }, dom.banners, dom.notices, dom.host);
-  dom.bar = desktop({shell, go, on, renderNav, markNav, theme:()=>editTheme(api,refresh)});
+  dom.bar = desktop({shell, api, go, on, renderNav, markNav, theme:()=>editTheme(api,refresh)});
   document.getElementById("app").replaceChildren(dom.rail, dom.bar, dom.main);
 }
 
-const extended = new Set(["system","install","logs","tools","shaders","storage","about"]);
+const extended = new Set(["install","logs","tools","health","storage","about","tuning"]);
 function renderNav() {
   dom.nav.replaceChildren();
   dom.navItems = new Map();
   const full = document.documentElement.dataset.mode === "full";
   const groups = [
-    ["Игра", ["home","graphics","controls","tuning","mods","saves"]],
-    ["Система", ["components","monitor","health","transfers","releases"]],
-    ["Инструменты", ["system","shaders","install","logs","tools","storage"]],
+    ["Игра", ["home","saves","mods","controls"]],
+    ["Движок", ["releases","transfers","components","graphics","shaders"]],
+    ["Система", ["system","monitor","tuning","health"]],
+    ["Инструменты", ["install","logs","tools","storage"]],
     ["", ["settings","about"]]
   ];
   for (const [name,ids] of groups) {
@@ -259,7 +260,9 @@ function renderNav() {
 function markNav(id) {
   if (!dom.navItems.has(id) || (document.documentElement.dataset.mode !== "full" &&
       [...dom.navItems.keys()].some(other=>other!==id && extended.has(other)))) renderNav();
-  dom.bar.querySelector(".crumb").textContent=shell.pages.get(id)?.title || "";
+  const entry = shell.pages.get(id);
+  dom.bar.querySelector(".crumb").replaceChildren(...(entry?[icon(entry.icon),entry.title]:[]));
+  dom.navItems.get(id)?.item.scrollIntoView({block:"nearest"});
   for (const [pageId, { item }] of dom.navItems) {
     if (pageId === id) {
       item.setAttribute("aria-current", "page");
@@ -320,7 +323,7 @@ function renderStatus() {
       const own = (shell.run && shell.run.running) || (shell.state && shell.state.runner && shell.state.runner.running);
       words = own || !otherGame() ? t("Game running") : t("Game running (not from this window)");
     } else if (running === false) {
-      words = t("Game not running");
+      words = lang==="ru" ? "Подключено" : "Connected";
     }
   }
   dom.status.dataset.state = state;
@@ -333,7 +336,7 @@ function renderVersion() {
     return;
   }
   const app = (shell.state && shell.state.app) || {};
-  dom.version.replaceChildren(h("span", {}, t`Version ${app.version || fmt.DASH}`),
+  dom.version.replaceChildren(icon("refresh"),h("span", {}, "Launcher v"+(app.version || fmt.DASH)),
     app.repo_commit ? h("span", { class: "mono", title: t("Repository commit") }, app.repo_commit) : "",icon("chevron-right"));
 }
 
@@ -356,9 +359,11 @@ function bannerList() {
       actions: ui.button({ label: t("Check"), icon: "refresh", size: "s", kind: "secondary", onClick: checkAlive }) });
   }
   if (app.can_run === false) {
-    list.push({ key: "preview", kind: "info", title: t("Preview mode: nothing is launched"),
-      text: t("The launcher was opened with --no-run. Launch buttons and tools answer with the command they would run, ")
-        + t("and launch nothing.") + (app.isolated ? t(" Settings are kept in a separate folder: your files are not touched.") : "") });
+    dom.bar.querySelector(".preview-mode").hidden = false;
+    /* Preview mode is persistent in the header. */
+    dom.bar.querySelector(".preview-mode").title = t("Preview mode: nothing is launched") + " · " + (
+      t("The launcher was opened with --no-run. Launch buttons and tools answer with the command they would run, ")
+        + t("and launch nothing.") + (app.isolated ? t(" Settings are kept in a separate folder: your files are not touched.") : ""));
   } else if (app.isolated) {
     list.push({ key: "isolated", kind: "info", title: t("Separate settings folder"),
       text: t("The launcher was opened with --settings-dir: your usual settings, saves and mods are not touched.") });
@@ -481,6 +486,12 @@ export function toast(textValue, kind = "info", options = {}) {
 const jobCards = new Map();
 
 function jobWords(job) {
+  if(job.name==="updates"&&job.state!=="failed"&&job.state!=="cancelled"&&job.text){
+    try{
+      const info=JSON.parse(job.text);
+      if(info.label)return info.label+(info.speed?" · "+fmt.bytes(info.speed)+"/s":"");
+    }catch{/* Older workers send a plain description. */}
+  }
   if (job.state === "failed") {
     return job.error || t("Failed.");
   }
@@ -805,6 +816,7 @@ async function show(id, rest) {
   markNav(id);
   document.title = `${entry.title} — ${APP_TITLE}`;
   dom.main.scrollTop = 0;
+  let mountedOK=false;
   const byUser = shell.userNav;
   shell.userNav = false;
   if (entry.error) {
@@ -824,6 +836,7 @@ async function show(id, rest) {
       if (cleanup && typeof cleanup.then === "function") {
         cleanup = await cleanup;
       }
+      mountedOK=true;
       if (typeof cleanup === "function") {
         if (shell.current && shell.current.scope === scope) {
           shell.current.cleanup = cleanup;
@@ -839,6 +852,7 @@ async function show(id, rest) {
       }
     }
   }
+  if(mountedOK && !scope.ctx.signal.aborted)window.cognacDesktop?.mounted?.();
   if (byUser && shell.current && shell.current.scope === scope) {
     const heading = el.querySelector("h1");
     if (heading) {
@@ -849,10 +863,11 @@ async function show(id, rest) {
 }
 
 async function loadPages() {
-  const titles={home:"Обзор",monitor:"Мониторинг",system:"Оборудование",tuning:"Подбор настроек",settings:"Настройки",install:"Установка",storage:"Хранилище",about:"О программе"};
+  const titles={home:"Играть",monitor:"Мониторинг",system:"Мой ПК",tuning:"Подбор настроек",settings:"Настройки",install:"Установка",storage:"Хранилище",about:"О программе"};
   for(const page of PAGES) shell.pages.set(page.id, {...page,
-    title: lang==="ru" ? titles[page.id] || page.title : page.title,
-    icon:page.id==="home"?"dashboard":page.icon, module:null, error:null});
+    title: lang==="ru" ? titles[page.id] || page.title :
+      ({system:"My PC",monitor:"Performance",releases:"Versions",transfers:"Downloads",health:"Diagnostics"}[page.id]||page.title),
+    icon:page.icon, module:null, error:null});
 }
 
 // ------------------------------------------------------------------ boot
@@ -905,6 +920,16 @@ async function boot() {
   }).catch(ui.report);
   renderNav();
   applyState();
+  let starting=false;
+  window.cognacDesktop?.onPlay?.(async()=>{
+    if(starting || runningNow())return;
+    starting=true;
+    try{
+      const result=await api.post("/api/runner/play",{});
+      if(!result.preview)go("home",["session"]);
+    }catch(error){go("home");toast(message(error),"bad");}
+    finally{starting=false;}
+  });
   window.addEventListener("hashchange", route);
   connect();
   route();

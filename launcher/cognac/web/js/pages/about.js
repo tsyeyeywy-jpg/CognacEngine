@@ -45,17 +45,16 @@ export default {
       const launcher = info.launcher;
       return ui.card({ class: "about-hero" },
         h("div", { class: "about-hero__art" },
-          h("img", { class: "about-hero__logo", src: "/img/logo.svg", alt: "", draggable: "false" })),
+          ui.icon("engine",{class:"about-hero__logo"})),
         h("div", { class: "about-hero__text" },
-          h("img", { class: "about-hero__word", src: "/img/wordmark.svg", alt: "Cognac", draggable: "false" }),
+          h("strong", {class:"about-hero__word"}, "COGNAC"),
           h("p", { class: "about-hero__name" }, `${launcher.name} `, ui.num(launcher.version)),
           h("p", { class: "about-hero__lead" }, info.unofficial),
           h("div", { class: "about-hero__chips" },
             ui.chip({ label: info.licence.id, icon: "shield-check", tone: "accent" }),
-            ui.chip({ label: t("No internet (except the DLSS files, on request)"), icon: "wifi-off",
-              title: t("The only download is the DLSS files from NVIDIA's GitHub, with a button on the \"Tools\" page") }),
+            ui.chip({ label: "GitHub Releases · Ed25519", icon: "shield-check" }),
             ui.chip({ label: t("No game files"), icon: "lock" }),
-            ui.chip({ label: t("Only 127.0.0.1"), icon: "shield" }))));
+            ui.chip({ label: window.cognacDesktop?"Desktop · IPC":t("Only 127.0.0.1"), icon: "shield" }))));
     }
 
     function featureChips(features) {

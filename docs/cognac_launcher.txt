@@ -20,18 +20,10 @@ below forbids it).
 
 ## Starting it
 
-- In the portable package: double-click `CognacLauncher.exe`, the native window (`launcher/native/host`, C++20 and
-  WebView2). It starts the bundled Python as `server.py --stdio` and talks to it over private anonymous pipes; the
-  page's requests are answered inside the window's process, so nothing listens on a port and `127.0.0.1` is not
-  used. When WebView2 is missing it says so and offers the browser way below.
-- From the source, or when the window does not open: double-click `CognacLauncher.bat`. It finds Python 3.12 or newer (as `Launcher.bat`
-  does) and runs the server, which opens the page in an app window (Edge, else Chrome, in `--app` mode with a profile
-  of its own in `%LOCALAPPDATA%\Leonida\cognac-webview`; else the default browser). Closing the window ends the
-  server after 12 seconds unless a game or a job runs; a game started from it is never ended by that. When the
-  launcher ends any other way (Ctrl+C, Ctrl+Break, its console window closed), its running jobs are cancelled with
-  the commands they run, and the nvidia-smi sampler stops; both kinds of helper process are also in a Windows job
-  object that Windows ends with the launcher's process, however it ends. The game is never in it.
-- Or by hand: `python -I launcher\cognac\server.py [options]`:
+- Open `CognacLauncher.exe` in its folder. The package includes Electron and Python.
+  The app communicates over a private pipe. No system browser, WebView2 or local web server is required.
+- In a source checkout, install the desktop dependencies as described in the README and open `CognacLauncher.bat`.
+- The following options apply to the optional development server run with `python -I launcher/cognac/server.py`.
 
 | Option | What it does |
 | --- | --- |

@@ -48,8 +48,8 @@ REQUIRED = (PROGRAM, "python/python.exe", "launcher/cognac/server.py", "launcher
 HEALTH_SECONDS = 120
 GAME_WAIT_SECONDS = 600
 BACKUPS_KEPT = 2
-ARCHIVE_LIMIT = 160 << 20
-UNPACKED_LIMIT = 512 << 20
+ARCHIVE_LIMIT = 240 << 20
+UNPACKED_LIMIT = 640 << 20
 
 
 def digest(path):
@@ -406,7 +406,14 @@ def main(root, pid, sha, version, *flags):
     stamp = time.strftime("%Y%m%d-%H%M%S")
     with tempfile.TemporaryDirectory(dir=root, prefix=".ve-upgrade-") as tmp:
         stage = Path(tmp)
-        files = unpack(Path(__file__).with_name("release.zip"), stage, sha, version)
+        package = Path(__file__).with_name("release.zip")
+        files = unpack(package, stage, sha, version)
+        # Staged copies are private to a single update job. Backups live in the installation.
+        if package.parent.name.startswith("CognacUpdate-"):
+            try:
+                package.unlink()
+            except OSError:
+                pass
         backup = root / "backup" / f"launcher-{old_version}-{stamp}"
         backup.mkdir(parents=True, exist_ok=True)
         journal = root / JOURNAL

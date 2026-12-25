@@ -50,6 +50,7 @@ import importlib.util
 import json
 import mmap
 import ntpath
+from pathlib import Path
 import os
 import re
 import shutil
@@ -2927,10 +2928,30 @@ def _in_language(ctx) -> None:
         _save(ctx, data)
 
 
+def _managed_folder(ctx, record):
+    """Only City packages installed by Versions are eligible for archival."""
+    if (not ctx.can_run or getattr(ctx, "isolated", False) or record.get("source") != "bundled"
+            or record.get("adapter") != "cognac-package" or not record.get("path")):
+        return None
+    folder = Path(record["path"])
+    if not re.fullmatch(r"City-[0-9]+(?:[.][0-9]+){3}", folder.name):
+        return None
+    try:
+        expected = Path(getattr(ctx, "app_root", None) or ctx.repo).resolve() / "versions" / folder.name
+        if folder.absolute() == expected and folder.resolve(strict=True) == expected and folder.is_dir():
+            return folder
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
 def listing(ctx) -> dict:
     _in_language(ctx)
     data = load(ctx)
     items = [view(r, data.get("active")) for r in data["runtimes"].values() if isinstance(r, dict) and "id" in r]
+    for row in items:
+        if not row["active"] and _managed_folder(ctx, row) is not None:
+            row["can_archive"] = True
     order = {"supported": 0, "partial": 1, "unsupported": 2}
     items.sort(key=lambda r: (not r["active"], order.get(r["status"], 3), r["label"] or ""))
     return {"runtimes": items, "active": data.get("active"), "statuses": dict(STATUS_NAMES),
@@ -3150,18 +3171,37 @@ def _recheck(ctx, body: dict) -> dict:
 
 def _forget(ctx, body: dict) -> dict:
     runtime = common.arg_str(body, "id", max_len=40)
+    archive = common.arg_bool(body, "archive", False)
+    moved = None
+    if archive:
+        ctx.require_no_game(Msg("archive a City version"))
     with _lock:
         data = load(ctx)
         if runtime not in data["runtimes"]:
             raise ApiError(Msg('No such runtime.'), status=404)
+        if archive:
+            folder = _managed_folder(ctx, data["runtimes"][runtime])
+            if folder is None or data.get("active") == runtime or ctx.jobs.running("updates"):
+                raise ApiError(tr("Switch to another version first and wait for updates to finish."), status=409)
+            # Rename in place. Nothing in an external installation or in the player's data is deleted.
+            moved = folder.with_name(f"Archived-{folder.name}-{time.time_ns()}")
+            folder.rename(moved)
         del data["runtimes"][runtime]
         if data.get("active") == runtime:
             usable = [r for r in data["runtimes"].values() if r.get("status") != "unsupported"]
             data["active"] = usable[0]["id"] if usable else None
-        _save(ctx, data)
+        try:
+            _save(ctx, data)
+        except Exception:
+            if moved is not None:
+                moved.rename(folder)
+            raise
     apply(ctx)
     ctx.changed()
-    return listing(ctx)
+    answer = listing(ctx)
+    if moved is not None:
+        answer["archived"] = str(moved)
+    return answer
 
 
 def _open(ctx, body: dict) -> dict:

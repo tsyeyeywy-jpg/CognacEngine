@@ -1,6 +1,8 @@
 // English of the texts that are written in Russian in the code: the Cognac pages and what their backend says.
 // Keyed by the Russian text, or by the part of it that stands between values (web/js/english.js).
 export default {
+ "Движок": "Engine",
+ "Версии": "Versions",
  "сменить профиль установки": "change the installation profile",
  "Профили установок недоступны в режиме просмотра.": "Installation profiles are unavailable in preview mode.",
  "Папка установленной игры для профиля": "Installed game folder for the profile",
@@ -849,6 +851,7 @@ export default {
  "Вернуть": "Restore",
  "Профиль восстановлен": "Profile restored",
  "Макс. FPS": "Max FPS",
+ "Ультра": "Ultra",
  "Ультракачество": "Ultra quality",
  "Выбирает игра": "Chosen by the game",
  "Качество изображения": "Picture quality",

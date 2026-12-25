@@ -2,13 +2,18 @@
 
 
 
-1. Open [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) and download the **with-runtime** ZIP. The setup EXE and portable launcher ZIP contain only the launcher.
-2. Extract the ZIP into a new writable folder. Keep your previous installation until you have verified the update.
-3. Run `CognacLauncher.exe`. If WebView2 is unavailable, open `CognacLauncher.bat` to use the browser interface.
-4. In **Settings**, select your game directory. If you installed the launcher separately, also select the City folder containing `cognac-runtime.json`.
-5. Open **Components** to check Direct3D 12 Agility and install the libraries for your upscaler. Check **Display** before starting the game.
+1. Use the **Cognac Desktop** setup EXE or extract the **with-runtime** ZIP into a new writable folder. Both include City. The smaller portable ZIP includes the launcher only.
+2. Open `CognacLauncher.exe` from its folder. Desktop includes Electron and Python. It needs no Edge, WebView2, external browser or localhost server.
+3. Choose your game directory on the Play page. Use **Versions** to install or connect another City folder if needed.
+4. Open **Components** to check Direct3D 12 Agility and install the libraries for your upscaler. Review **Graphics** before starting the game.
 
-You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own game files. The project does not distribute game files. Screenshots show the development interface with sample data. Available controls depend on the installed release and runtime.
+You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own game files. Controls depend on runtime and GPU support. The GPU selector in **My PC** guides recommendations. Windows chooses the actual game GPU.
+
+### Desktop updates
+
+**Versions** checks the signed release feed at startup and periodically. Automatic installation defaults to on for compatible official updates while idle. Local builds and versions installed separately from history are preserved. Rolling City back turns automatic installation off until you enable it again. Back up your settings before changing versions.
+
+A launcher update needs a signed release with `launcher.desktop = true` and an actual bundled desktop window. The release tool detects this layout. Legacy WebView2 releases are skipped. The launcher can still update a compatible City runtime independently. No game files are downloaded.
 
 ## Graphics profiles
 
@@ -68,4 +73,4 @@ Use Diagnostics to investigate missing components. If a new graphics option prev
 
 ## Building from source
 
-See the repository README and tools/build_release.py for the supported Python version, native build tools and WebView2 SDK requirements. Use the matching runtime source archive from the release page when rebuilding a specific City version.
+See the repository README and tools/build_release.py for the supported Python version, Node.js dependencies and packaging steps. Use the matching runtime source archive from the release page when rebuilding a specific City version.
