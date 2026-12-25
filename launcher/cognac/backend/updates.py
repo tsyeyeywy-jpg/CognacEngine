@@ -750,6 +750,10 @@ def runtime_version(root: Path) -> str | None:
     return found.group(1) if found else None
 
 
+# What the published City packages call themselves after the version. Any other title is another line's.
+CITY_TITLES = ("", " PERFORMANCE OVERHAUL", " CITY PERFORMANCE UPDATE")
+
+
 def runtime_line(root: Path) -> str | None:
     """The name of a package of another line ("Cognac Next"): the "label" of its cognac-features.json. None for the
     stable runtime, whose file names no label (or "Cognac"), and for a package without the file."""
@@ -759,9 +763,10 @@ def runtime_line(root: Path) -> str | None:
         return None
     label = data.get("label") if isinstance(data, dict) else None
     label = label.strip()[:60] if isinstance(label, str) else ""
-    # The stable City package labels itself for the selector. Do not mistake that label for a fork.
+    # The stable City package labels itself for the selector, since 1.4.2.0 with a title after its version ("Cognac City
+    # 1.4.2.4 PERFORMANCE OVERHAUL"). Do not mistake that label for a fork: such a runtime was never updated.
     version = runtime_version(root)
-    if version and label == "Cognac City " + version:
+    if version and label in {("Cognac City " + version + title) for title in CITY_TITLES}:
         return None
     return label if label and label.casefold() != "cognac" else None
 

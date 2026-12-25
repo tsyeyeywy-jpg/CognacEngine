@@ -17,7 +17,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME_VERSION = '1.4.3.1'
-SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/v1.6.8/runtime-city'
+SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/v1.6.9/runtime-city'
 SDL3_SHA256 = '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752'
 SDL3_DLL_SHA256 = '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
 SDL3_LICENSE_SHA256 = '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd'

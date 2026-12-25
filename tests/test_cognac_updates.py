@@ -730,6 +730,21 @@ class InstallTheRuntime(unittest.TestCase):
                 label.write_text(json.dumps({"label":foreign}))
                 self.assertEqual(u.runtime_info(root)["kind"],"foreign")
 
+    def test_every_published_city_package_can_be_updated(self):
+        # 1.4.2.0 to 1.4.2.4 carry a title after the version: launchers up to 1.6.8 took them for another line.
+        with folder() as root:
+            for version, title in (("1.4.2.0", " PERFORMANCE OVERHAUL"), ("1.4.2.4", " PERFORMANCE OVERHAUL"),
+                                   ("1.4.3.1", " CITY PERFORMANCE UPDATE")):
+                (root / "cognac-runtime.json").write_text(json.dumps({"runtime": "Cognac", "version": version}))
+                (root / "cognac-features.json").write_text(json.dumps({"label": f"Cognac City {version}{title}"}))
+                self.assertEqual(u.runtime_info(root)["kind"], "local", version)
+
+    def test_the_city_package_of_this_repository_can_be_updated(self):
+        package = Path(__file__).resolve().parents[1] / "runtime-city" / "package"
+        if not package.is_dir():
+            self.skipTest("no runtime-city in this checkout")
+        self.assertIsNone(u.runtime_line(package))
+
     def test_into_the_launcher_only_archive(self):
         # tools/build_release.py puts runtime\\README.txt into the archive without a runtime: an empty place.
         with folder() as base:
