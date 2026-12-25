@@ -23,7 +23,7 @@ export const labels = {
   hdr:["HDR10","Для HDR включите этот режим и в Windows."],
   tearing:["Разрешить разрывы кадра","Снижает задержку при поддержке VRR. Отключает VSync."],
   vsync:["Вертикальная синхронизация","Синхронизирует вывод с монитором. Отключает разрывы."],
-  cap:["Лимит FPS","Верхняя граница частоты кадров: это цель, а не замер. 25 FPS соответствует 40 мс на кадр."],
+  cap:["Лимит FPS","Верхняя граница частоты кадров: это цель, а не замер. 20 FPS соответствует 50 мс на кадр, 25 FPS — 40 мс."],
   pacing:["Равномерная подача кадров","После задержки движок не пытается догнать пропущенный кадр."],
   af:["Фильтрация текстур","Чёткость дорог и фасадов, видимых под углом."],
   upscaler:["Апскейлер","DLSS и FSR восстанавливают изображение до разрешения экрана. При отключении масштаб выбирает игра."],
@@ -38,7 +38,7 @@ export const labels = {
   mips:["Кэш текстур, МиБ","Верхний предел для сохранённых уровней детализации текстур."],
   warm:["Прогрев по индексу","Повторное использование списка известных пайплайнов."]
 };
-const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X","ps5-pro":"PS5 Pro","console":"По профилю консоли","series-x-performance":"Series X Performance","1440p-balanced":"1440p Balanced","1440p-quality":"1440p Quality","rtx3060-1440p-rt":"RTX 3060 — 1440p RT","rtx3060-1440p":"RTX 3060 Optimized 1440p","rtx3060-1440p-quality":"RTX 3060 Optimized 1440p — Quality RT",street:"Город · 7 ГиБ",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
+const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series S","series-x":"Series X","ps5-pro":"PS5 Pro","console":"По профилю консоли","series-x-performance":"Series X Performance","1440p-balanced":"1440p Balanced","1440p-quality":"1440p Quality","rtx3060-1440p-rt":"RTX 3060 — 1440p RT","rtx3060-1440p":"RTX 3060 Optimized 1440p","rtx3060-1440p-quality":"RTX 3060 Optimized 1440p — Quality RT","city-stable-20":"RTX 3060 — City Stable 20","city-quality":"RTX 3060 — City Quality","city-performance":"RTX 3060 — City Performance","city-smooth-40":"RTX 3060 — City Smooth 40","city-smooth-60":"RTX 3060 — City Smooth 60","city-stable-25":"RTX 3060 — City Stable 25",street:"Город · 7 ГиБ",metro:"Город · Metro","metro-plus":"Metro+ 2К — новая графика, на проверку",
   clear:"City Clear",quality:"Качество",balanced:"Баланс",
   performance:"Производительность",stable25:"Стабильные 25 FPS",city:"City (прежний)",classic:"Classic (прежний)",
   windowed:"В окне",borderless:"Без рамки",auto:"Авто",mnk:"Клавиатура",pad:"Геймпад",
@@ -48,7 +48,7 @@ const pretty = {compact:"Справа",wide:"Широкое","series-s":"Series 
 const gone = {output:{"1600x900":"1920 × 1080"}};
 const field = (h,label,note,control,extra) => h("div",{class:"ve-row"},
   h("div",{class:"ve-copy"},h("strong",label),h("small",note),extra||null),control);
-const valueName = (key,list,x) => list.join("")==="01"?(x==="1"?"Вкл":"Выкл"):pretty[x]||x;
+const valueName = (key,list,x) => key==="cap"&&x==="240"?"Без ограничения":list.join("")==="01"?(x==="1"?"Вкл":"Выкл"):pretty[x]||x;
 
 /** One optional switch (a row of data.optional) as a settings row: disabled with its reason when the active runtime
  *  does not have it, each unavailable value with its own reason. */
@@ -195,6 +195,12 @@ export async function options(el,ctx) {
   const matchMode=()=>modes.findIndex(([,scale,af])=>data.values.upscaler!=="off" &&
     data.values.scale===scale && data.values.af===af && data.values.profile===(consoleMode()?"console":({"0.42":"performance","0.5":"performance","0.58":"balanced","0.667":"quality"})[scale]));
   const cardProfiles=[
+    ["city-stable-25","Город · 1536 × 864 → 2560 × 1440 (60 %) · детали подстраиваются под 40 мс, текстуры чётче вдали","Цель 23–25 FPS","Цель 23–25 FPS, без гарантии"],
+    ["city-stable-20","Город · 1536 × 864 → 2560 × 1440 (60 %) · отражения с лучами, тени солнца по карте","Лимит 20 FPS","Лимит 20 FPS, без гарантии"],
+    ["city-quality","Город · 1712 × 960 → 2560 × 1440 (DLSS Quality) · лучи и детали Series X","Лимит 25 FPS","Лимит 25 FPS, без гарантии"],
+    ["city-performance","Город · 1280 × 720 → 2560 × 1440 (50 %) · меньше теней и дальности, полные текстуры","Цель 25–30 FPS","Цель 25–30 FPS, без гарантии"],
+    ["city-smooth-40","Город · 20 настоящих FPS + генерация FSR 2× · 1280 × 720 → 2560 × 1440","40 с генерацией","40 с генерацией, без гарантии"],
+    ["city-smooth-60","Город · 20 настоящих FPS + генерация MVFG 3× · 1280 × 720 → 2560 × 1440","60 с генерацией","60 с генерацией, без гарантии"],
     ["rtx3060-1440p","Series X · 1536 × 864 → 2560 × 1440 (60 %) · DLSS K · графика как на Series X","Цель 30 FPS","Цель 30 FPS, без гарантии"],
     ["rtx3060-1440p-quality","Series X · 1536 × 864 → 2560 × 1440 (60 %) · DLSS K · лучи и отражения выше","Цель 30 FPS","Цель 30 FPS, без гарантии"],
     ["rtx3060-1440p-rt","Series X · 1536 × 864 → 2560 × 1440 (60 %) · DLSS K · DLSS 5 · трассировка лучей","Цель 25 FPS","Цель 25 FPS, без гарантии"]

@@ -88,6 +88,9 @@ GENERAL = {"1920x1080": ("performance", "0.5", "512", "1"), "2560x1440": ("perfo
            "3840x2160": ("performance", "0.333", "512", "2")}
 PROFILE_NAMES = {"console": "По профилю консоли", "series-x-performance": "Series X Performance", "1440p-balanced": "1440p Balanced",
                  "1440p-quality": "1440p Quality", "rtx3060-1440p-rt": "RTX 3060 — 1440p RT",
+                 "city-stable-20": "RTX 3060 — City Stable 20", "city-quality": "RTX 3060 — City Quality",
+                 "city-performance": "RTX 3060 — City Performance", "city-smooth-40": "RTX 3060 — City Smooth 40",
+                 "city-smooth-60": "RTX 3060 — City Smooth 60", "city-stable-25": "RTX 3060 — City Stable 25",
                  "rtx3060-1440p": "RTX 3060 Optimized 1440p", "rtx3060-1440p-quality": "RTX 3060 Optimized 1440p — Quality RT",
                  "street": "Город · 7 ГиБ", "metro": "Город · Metro", "clear": "City Clear", "quality": "Качество", "balanced": "Баланс",
                  "performance": "Производительность", "stable25": "Стабильные 25 FPS", "city": "City (прежний)",

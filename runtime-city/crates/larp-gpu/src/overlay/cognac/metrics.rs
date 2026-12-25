@@ -4,13 +4,8 @@ use std::time::{Duration, Instant};
 
 use crate::host::Host;
 use crate::hostmem::{Place, Pool};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, GetThreadTimes, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
-};
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetThreadTimes};
 
 use super::{CPU_PREP, DRAW_CALLS, GPU_BUSY, GPU_MS, Relaxed, Timings};
 
@@ -125,48 +120,29 @@ impl System {
     }
 
     fn read_threads(&mut self, elapsed: Option<f64>) {
-        let pid = std::process::id();
-        // SAFETY: a read-only system snapshot and handles closed in this scope.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            self.state.threads = None;
-            self.state.hottest = None;
-            return;
-        }
-        let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
         let mut next = HashMap::with_capacity(self.threads.len());
         let mut count = 0;
         let mut active = 0;
         let mut compared = 0;
         let mut hottest = (0, 0);
-        // SAFETY: entry matches the API's structure size and is writable.
-        let mut ok = unsafe { Thread32First(snapshot, &mut entry) };
-        while ok != 0 {
-            if entry.th32OwnerProcessID == pid {
-                count += 1;
-                let id = entry.th32ThreadID;
-                if let Some((birth, cpu)) = thread_times(id) {
-                    next.insert(id, (birth, cpu));
-                    if let Some(&(original, previous)) = self.threads.get(&id)
-                        && birth == original && cpu >= previous
-                    {
-                        let delta = cpu - previous;
-                        compared += 1;
-                        if delta != 0 {
-                            active += 1;
-                        }
-                        if delta > hottest.1 {
-                            hottest = (id, delta);
-                        }
-                    }
+        // (The process's own threads alone: a snapshot of the system's held
+        // the title up for a tenth of a second, once a second.)
+        crate::overlay::monitor::sensors::own_threads(|id, thread| {
+            count += 1;
+            let Some((birth, cpu)) = thread_times(thread) else { return };
+            next.insert(id, (birth, cpu));
+            if let Some(&(original, previous)) = self.threads.get(&id)
+                && birth == original
+                && cpu >= previous
+            {
+                let delta = cpu - previous;
+                compared += 1;
+                active += usize::from(delta != 0);
+                if delta > hottest.1 {
+                    hottest = (id, delta);
                 }
             }
-            entry.dwSize = size_of::<THREADENTRY32>() as u32;
-            // SAFETY: as for the first entry.
-            ok = unsafe { Thread32Next(snapshot, &mut entry) };
-        }
-        // SAFETY: the snapshot was opened above.
-        unsafe { CloseHandle(snapshot) };
+        });
         self.threads = next;
         self.state.threads = (compared != 0).then_some((active, count));
         self.state.hottest = elapsed.filter(|&n| hottest.0 != 0 && n > 0.0).map(|n| {
@@ -186,16 +162,11 @@ fn process_times() -> Option<u64> {
         .then(|| file_ticks(kernel) + file_ticks(user))
 }
 
-fn thread_times(id: u32) -> Option<(u64, u64)> {
-    // SAFETY: read-only handle to a thread from the current process's snapshot.
-    let handle = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, id) };
-    if handle.is_null() {
-        return None;
-    }
+/// When `thread` began and its CPU time so far.
+fn thread_times(thread: HANDLE) -> Option<(u64, u64)> {
     let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: opened handle and writable outputs.
-    let ok = unsafe { GetThreadTimes(handle, &mut start, &mut end, &mut kernel, &mut user) } != 0;
-    unsafe { CloseHandle(handle) };
+    // SAFETY: a handle open for the caller's walk, and writable outputs.
+    let ok = unsafe { GetThreadTimes(thread, &mut start, &mut end, &mut kernel, &mut user) } != 0;
     ok.then(|| (file_ticks(start), file_ticks(kernel) + file_ticks(user)))
 }
 

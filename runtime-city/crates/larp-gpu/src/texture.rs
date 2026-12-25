@@ -224,6 +224,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             ),
         );
     }
+    crate::barriers::ahead_of_copy(list);
     // SAFETY: an open list and live resources; the buffer is as big as
     // the footprints and rests in the common state between copies.
     unsafe {
@@ -242,6 +243,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         list.list
             .ResourceBarrier(&[crate::host::transition(&through.buffer, read, common)]);
     }
+    crate::barriers::behind_copy(list);
     list.keep(&through.buffer);
     true
 }

@@ -44,6 +44,9 @@ pub(super) struct Engines {
     pub graphics: f32,
     pub compute: f32,
     pub copy: f32,
+    /// Milliseconds of the 3D engine for other programs: the desktop, a
+    /// recorder, a browser. The title stands for them.
+    pub others: f32,
     pub over_ms: f32,
 }
 
@@ -238,6 +241,8 @@ struct Kernel {
     /// By node: what kind of engine it is.
     nodes: Vec<Engine>,
     ran: Vec<i64>,
+    /// The same for every program together.
+    ran_all: Vec<i64>,
     at: Option<Instant>,
 }
 
@@ -256,7 +261,7 @@ impl Kernel {
         if unsafe { kmt::D3DKMTOpenAdapterFromLuid(&mut open) } < 0 {
             return None;
         }
-        let mut k = Kernel { luid, adapter: open.hAdapter, nodes: Vec::new(), ran: Vec::new(), at: None };
+        let mut k = Kernel { luid, adapter: open.hAdapter, nodes: Vec::new(), ran: Vec::new(), ran_all: Vec::new(), at: None };
         // SAFETY: zeroed is a valid state for these plain structures; the
         // query says which member is read.
         let count = unsafe {
@@ -281,6 +286,7 @@ impl Kernel {
             });
         }
         k.ran = vec![0; k.nodes.len()];
+        k.ran_all = vec![0; k.nodes.len()];
         Some(k)
     }
 
@@ -302,14 +308,91 @@ impl Kernel {
     }
 
     fn running_time(&self, node: u32) -> Option<i64> {
-        // SAFETY: as in `open`; the pseudo handle is this process.
+        // SAFETY: the pseudo handle is this process.
+        self.running_time_of(unsafe { GetCurrentProcess() }, node)
+    }
+
+    fn running_time_of(&self, process: HANDLE, node: u32) -> Option<i64> {
+        // SAFETY: as in `open`; the caller's handle is live.
         unsafe {
             let mut q: kmt::D3DKMT_QUERYSTATISTICS = std::mem::zeroed();
             (q.Type, q.AdapterLuid) = (kmt::D3DKMT_QUERYSTATISTICS_PROCESS_NODE, self.luid);
-            q.hProcess = GetCurrentProcess();
+            q.hProcess = process;
             q.Anonymous.QueryProcessNode.NodeId = node;
             (kmt::D3DKMTQueryStatistics(&q) >= 0).then(|| q.QueryResult.ProcessNodeInformation.RunningTime)
         }
+    }
+
+    /// Of every program together.
+    fn running_time_of_all(&self, node: u32) -> Option<i64> {
+        // SAFETY: as in `open`.
+        unsafe {
+            let mut q: kmt::D3DKMT_QUERYSTATISTICS = std::mem::zeroed();
+            (q.Type, q.AdapterLuid) = (kmt::D3DKMT_QUERYSTATISTICS_NODE, self.luid);
+            q.Anonymous.QueryNode.NodeId = node;
+            (kmt::D3DKMTQueryStatistics(&q) >= 0).then(|| q.QueryResult.NodeInformation.GlobalInformation.RunningTime)
+        }
+    }
+
+    /// The programs beside this one that had the 3D engine for a twentieth of
+    /// `over` and more, the first in need of it first: their names and shares.
+    /// Opens every process once: for a thread nobody waits for, seldom.
+    fn who(&self, over: Duration) -> Vec<(String, f32)> {
+        use windows_sys::Win32::System::ProcessStatus::EnumProcesses;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION, QueryFullProcessImageNameW,
+        };
+        let Some(node) = self.nodes.iter().position(|n| *n == Engine::Graphics) else { return Vec::new() };
+        let mut ids = vec![0u32; 2048];
+        let mut bytes = 0;
+        // SAFETY: room of the size given.
+        if unsafe { EnumProcesses(ids.as_mut_ptr(), (ids.len() * 4) as u32, &mut bytes) } == 0 {
+            return Vec::new();
+        }
+        ids.truncate(bytes as usize / 4);
+        struct Open(HANDLE, i64);
+        impl Drop for Open {
+            fn drop(&mut self) {
+                // SAFETY: the handle this owns.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+        // SAFETY: plain queries.
+        let me = unsafe { GetCurrentProcessId() };
+        let open: Vec<Open> = ids
+            .into_iter()
+            .filter(|&id| id != 0 && id != me)
+            .filter_map(|id| {
+                // SAFETY: closed by its owner. (The system's own refuse: they are not named.)
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, id) };
+                if handle.is_null() {
+                    return None;
+                }
+                let mut one = Open(handle, 0);
+                one.1 = self.running_time_of(one.0, node as u32)?;
+                (one.1 > 0).then_some(one)
+            })
+            .collect();
+        let began = Instant::now();
+        std::thread::sleep(over);
+        let mut out: Vec<(String, f32)> = open
+            .iter()
+            .filter_map(|p| {
+                let ran = self.running_time_of(p.0, node as u32)? - p.1;
+                let share = ran as f32 / 1e7 / began.elapsed().as_secs_f32();
+                if share < 0.05 {
+                    return None;
+                }
+                let mut name = [0u16; 512];
+                let mut len = name.len() as u32;
+                // SAFETY: room of the length given.
+                let told = unsafe { QueryFullProcessImageNameW(p.0, 0, name.as_mut_ptr(), &mut len) } != 0;
+                let path = String::from_utf16_lossy(&name[..if told { len as usize } else { 0 }]);
+                Some((path.rsplit('\\').next().filter(|n| !n.is_empty()).unwrap_or("?").to_owned(), share))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
     }
 
     /// The engines' time since the last call.
@@ -326,7 +409,14 @@ impl Kernel {
             let ms = (ran - self.ran[node]).max(0) as f32 / 10_000.0;
             self.ran[node] = ran;
             match self.nodes[node] {
-                Engine::Graphics => out.graphics += ms,
+                Engine::Graphics => {
+                    out.graphics += ms;
+                    if let Some(all) = self.running_time_of_all(node as u32) {
+                        let theirs = (all - self.ran_all[node]).max(0) as f32 / 10_000.0 - ms;
+                        self.ran_all[node] = all;
+                        out.others += theirs.max(0.0);
+                    }
+                }
                 Engine::Compute => out.compute += ms,
                 _ => out.copy += ms,
             }
@@ -390,6 +480,29 @@ unsafe extern "system" {
     fn NtGetNextThread(process: HANDLE, thread: HANDLE, access: u32, attributes: u32, flags: u32, next: *mut HANDLE) -> i32;
 }
 
+/// Every thread of this process in turn, opened to read its times; its
+/// handle closes behind `each`. (Not a snapshot of the whole system's
+/// threads: see [`LIST_EVERY`].)
+pub(crate) fn own_threads(mut each: impl FnMut(u32, HANDLE)) {
+    // SAFETY: each handle the walk opens is closed once the walk has stepped from it.
+    unsafe {
+        let process = GetCurrentProcess();
+        let mut at: HANDLE = std::ptr::null_mut();
+        loop {
+            let mut next: HANDLE = std::ptr::null_mut();
+            let more = NtGetNextThread(process, at, THREAD_QUERY_LIMITED_INFORMATION, 0, 0, &mut next) >= 0 && !next.is_null();
+            if !at.is_null() {
+                CloseHandle(at);
+            }
+            if !more {
+                return;
+            }
+            each(GetThreadId(next), next);
+            at = next;
+        }
+    }
+}
+
 /// The process's threads: listed every few seconds, their time read more often.
 struct Watch {
     threads: Vec<Thread>,
@@ -401,6 +514,14 @@ struct Watch {
 fn cycles() -> u64 {
     // SAFETY: x86-64 has it.
     unsafe { std::arch::x86_64::_rdtsc() }
+}
+
+/// What the thread of a handle open for queries has run so far, in the same.
+pub(crate) fn thread_cycles(thread: HANDLE) -> u64 {
+    let mut cycles = 0;
+    // SAFETY: the caller's live handle.
+    unsafe { QueryThreadCycleTime(thread, &mut cycles) };
+    cycles
 }
 
 /// (The process's own threads alone, one after the other. A snapshot of the
@@ -522,6 +643,11 @@ impl Sensors {
             faults: None,
             faults_a_second: None,
         }
+    }
+
+    /// [`Kernel::who`]; the calling thread sleeps for `over`.
+    pub(super) fn who_else(&self, over: Duration) -> Vec<(String, f32)> {
+        self.kernel.as_ref().map(|k| k.who(over)).unwrap_or_default()
     }
 
     /// Reads what is due. `threads`: whether the panel shows them; `all`:
@@ -648,11 +774,13 @@ mod tests {
         s.read(true, true);
         std::thread::sleep(Duration::from_millis(1000));
         s.read(true, true);
+        println!("others on the card: {:?}", s.who_else(Duration::from_millis(1000)));
         println!("{:?}\n{:?}\n{:?}\n{:?}\nfaults {:?}/s\n{}", s.card, s.engines, s.threads, s.memory, s.faults_a_second, processor());
         let c = &s.card;
         for (v, most) in [(c.load, 100.0), (c.memory_load, 100.0), (c.fan, 200.0), (c.celsius, 120.0), (c.watts, 1500.0), (c.core_mhz, 6000.0)] {
             assert!(v.is_none_or(|v| (0.0..=most).contains(&v)), "{v:?}");
         }
+        assert!(s.engines.is_none_or(|e| (0.0..=e.over_ms * 1.1).contains(&e.others)), "{:?}", s.engines);
         let t = s.threads.expect("this process's threads");
         assert!(t.all >= 1 && t.busiest.is_none_or(|(_, share)| share <= 1.0));
         assert!(s.memory.resident > 0 && s.memory.used <= s.memory.installed);

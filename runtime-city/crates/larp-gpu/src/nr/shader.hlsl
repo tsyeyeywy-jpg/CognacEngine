@@ -192,7 +192,9 @@ float3 proxy_rgb(Texture2D<float4> picture, uint2 tid) {
 float2 last_place(float2 uv) {
     if (g_vectors.x > 0.0) {
         float2 v = g_motion.Load(int3(int2(uv * g_vectors), 0)).xy * g_move;
-        uv += float2(isfinite(v.x) ? v.x : 0.0, isfinite(v.y) ? v.y : 0.0);
+        // Invalid motion cannot identify the previous surface.
+        if (!all(isfinite(v))) return float2(-1.0, -1.0);
+        uv += v;
     }
     return uv;
 }
@@ -295,6 +297,13 @@ void gain_pass(uint2 tid) {
     float luma = smooth_luma(int2(tid));
     float2 was_at = last_place(uv);
     float inside = all(was_at >= 0.0) && all(was_at <= 1.0) ? 1.0 : 0.0;
+    // Clamping a newly visible strip of road to the old viewport
+    // smeared its edge gain across the strip until the next evaluation.
+    // A log gain of zero leaves the new surface unchanged.
+    if (g_fresh != 2 && (inside == 0.0 || g_reset != 0.0)) {
+        g_dst[tid] = float4(0.0, 0.0, 0.0, luma);
+        return;
+    }
     was_at = saturate(was_at);
 
     // The last frame's ratio where this surface was.
@@ -312,11 +321,7 @@ void gain_pass(uint2 tid) {
             nearby = around(was_at, luma, last);
     }
     float3 now;
-    // At a disocclusion outside the previous viewport, its model's
-    // tent would have zero weight. Keep the same history fallback.
-    [branch] if (g_fresh == 1 && inside == 0.0) {
-        now = nearby;
-    } else if (g_fresh == 0) {
+    [branch] if (g_fresh == 0) {
         now = lerp(nearby, was, known);
     } else {
         float2 at = g_fresh == 1 ? was_at : uv;

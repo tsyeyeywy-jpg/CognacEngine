@@ -16,15 +16,16 @@ import argparse
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parent
-RUNTIME_VERSION = '1.4.2.4'
-SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/v1.6.7/runtime-city'
+RUNTIME_VERSION = '1.4.3.1'
+SOURCE = 'https://github.com/tsyeyeywy-jpg/CognacEngine/tree/v1.6.8/runtime-city'
 SDL3_SHA256 = '368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752'
 SDL3_DLL_SHA256 = '66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40'
 SDL3_LICENSE_SHA256 = '1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd'
 PACKAGE = (
     'cognac-settings.json', 'cognac-runtime.json', 'cognac-features.json', 'Cognac.bat',
     'series-s-city-clear.cmd', 'configure.cmd', 'bin/configure.ps1', 'bin/launch.ps1',
-    'bin/SeriesX-RT-60.ps1', 'bin/Compare-RT-NR.ps1', 'tools/session_report.py', 'tools/slow_frames.py',
+    'bin/SeriesX-RT-60.ps1', 'bin/Compare-RT-NR.ps1', 'bin/City-Benchmark.ps1', 'tools/session_report.py',
+    'tools/slow_frames.py', 'tools/city_report.py',
     'tools/ab/A-DLSS-RT-NR.cmd', 'tools/ab/B-DLSS-RT.cmd', 'tools/ab/C-DLSS-NR.cmd', 'tools/ab/D-DLSS.cmd',
     'tools/presets/settings-city-v2.ini', 'tools/presets/settings-city-clear.ini', 'tools/presets/settings-metro.ini',
     'tools/presets/settings-street.ini', 'tools/presets/settings-series-x-performance.ini',
@@ -32,6 +33,9 @@ PACKAGE = (
     'tools/presets/settings-1440p-balanced.ini', 'tools/presets/settings-1440p-quality.ini',
     'tools/presets/settings-rtx3060-1440p-rt.ini', 'tools/presets/settings-rtx3060-1440p.ini',
     'tools/presets/settings-rtx3060-1440p-quality.ini',
+    'tools/presets/settings-city-stable-20.ini', 'tools/presets/settings-city-quality.ini',
+    'tools/presets/settings-city-performance.ini', 'tools/presets/settings-city-smooth-40.ini',
+    'tools/presets/settings-city-smooth-60.ini', 'tools/presets/settings-city-stable-25.ini',
 )
 
 

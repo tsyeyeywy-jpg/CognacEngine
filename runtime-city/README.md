@@ -1,4 +1,4 @@
-# Cognac City Runtime 1.4.2.4
+# Cognac City Runtime 1.4.3.1
 
 Windows x64 compatibility runtime for the Cognac launcher. This is a modified fork of [LarpCity](https://github.com/larpcity/larp), based on VIctory. The original project documentation is preserved in [UPSTREAM.md](UPSTREAM.md). The fork adds Cognac branding, City graphics profiles, shader and pipeline cache changes, diagnostics and launcher integration. See [LICENSE](LICENSE) for the GPL-3.0-or-later terms. The runtime contains no game files.
 

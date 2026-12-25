@@ -20,6 +20,7 @@
 
 mod extra;
 mod city_frames;
+mod city_profile;
 mod file;
 mod look;
 pub(crate) use look::pointer as menu_pointer;
@@ -329,13 +330,18 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
 /// present or at the title's frame reset: held by the variables, their rows
 /// could never be used.
 fn starts_from_env(s: &Setting) -> bool {
-    matches!(s.target, Target::FrameGeneration | Target::FrameGenerator | Target::Sharpening | Target::UpscalerScale)
+    s.key == "frame_rate"
+        || matches!(
+            s.target,
+            Target::FrameGeneration | Target::FrameGenerator | Target::DlssModel | Target::Sharpening | Target::UpscalerScale | Target::CityProfile
+        )
 }
 
 /// The environment's value of such an option as if picked in the file, and
 /// the variable no longer holding it; what it is, for the log. The file itself
 /// keeps its own value: the next start is again as its environment says. A
-/// value that is none of the option's choices (a scale of 0.375) stays held.
+/// value that is none of the option's choices (a scale of 0.375, a cap of 144)
+/// stays held.
 fn start_from_env(o: &mut Opt) -> Option<String> {
     if !starts_from_env(o.def) {
         return None;
@@ -384,6 +390,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" if s.target == Target::FrameGenerator => Some(4.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        // Any preset NGX has, by its letter or number.
+        Target::DlssModel => larp_gpu::dlss::preset_number(&text).map(f64::from),
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
@@ -393,6 +401,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        // The variable is the launcher's name of any profile: the others are
+        // not this option's, and no mistake.
+        Target::CityProfile => {
+            return s.choices.iter().find(|c| c.text == text.trim()).map(|c| (c.text.to_owned(), c.value));
+        }
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::NeuralRendering | Target::Fov(_) => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // Also the switch's old numbers, which the documented variable
@@ -432,10 +445,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("game") || t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| *v == 0.0 || (2.0..=16.0).contains(v)),
         },
+        Target::RayTracing if text.trim().eq_ignore_ascii_case("reflections") => Some(2.0),
         Target::NvapiCvv
         | Target::CopyEarly
         | Target::MipsEarly
         | Target::Constants16
+        | Target::ExactBarriers
         | Target::HdrOutput
         | Target::Vignette
         | Target::FilmGrain
@@ -503,9 +518,10 @@ fn env_values(s: &Setting) -> String {
         Target::Field { .. } => "a whole number from 1 to 1000".to_owned(),
         Target::Upscaler => format!("{}, or 0 to 3", names()),
         Target::FrameGenerator => format!("{}, or 1 to 4", names()),
+        Target::DlssModel => format!("{}, or another preset of NGX's, A to O or 0 to 15", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::NeuralRendering | Target::Fov(_) => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::NeuralRendering | Target::Fov(_) | Target::CityProfile => names(),
         Target::AntiLag2 => format!("{}, or 0 or 1", names()),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
@@ -518,15 +534,24 @@ fn env_values(s: &Setting) -> String {
         | Target::CopyEarly
         | Target::MipsEarly
         | Target::Constants16
+        | Target::ExactBarriers
         | Target::HdrOutput
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
-        | Target::RayTracing
         | Target::WeatherFix => "on, off, 1, 0, true, false, yes, no".to_owned(),
+        Target::RayTracing => format!("{}, 1, 0, true, false, yes, no", names()),
         Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
         Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
         Target::Language => format!("auto, system, {}", names()),
+    }
+}
+
+fn neural_mode(value: Option<f64>) -> larp_gpu::nr::Mode {
+    match value {
+        Some(0.0) => larp_gpu::nr::Mode::Off,
+        Some(2.0) => larp_gpu::nr::Mode::Auto,
+        _ => larp_gpu::nr::Mode::On,
     }
 }
 
@@ -541,14 +566,10 @@ fn ours(target: Target, value: Option<f64>) {
             _ => Mode::On,
         }),
         Target::AntiLag2 => larp_gpu::antilag::set(value == Some(1.0)),
-        Target::NeuralRendering => larp_gpu::nr::ask(match value {
-            Some(0.0) => larp_gpu::nr::Mode::Off,
-            Some(2.0) => larp_gpu::nr::Mode::Auto,
-            _ => larp_gpu::nr::Mode::On,
-        }),
+        Target::NeuralRendering => larp_gpu::nr::ask(neural_mode(value)),
         Target::RayTracing => {
-            let on = value != Some(0.0);
-            larp_gpu::rt::ask(on);
+            let on = !matches!(value, Some(0.0 | 2.0));
+            larp_gpu::rt::ask(on, value != Some(0.0));
             // The title's own options that go with it ([`least_of_rays`])
             // are handed over at the manager's next update.
             if RAYS.swap(on, Ordering::Relaxed) != on {
@@ -558,8 +579,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
+        Target::CityProfile => larp_gpu::cardmem::take_city(value.map(|v| v as usize)),
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
+        Target::DlssModel => larp_gpu::dlss::ask_preset(value.map(|v| v as u32)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => larp_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
@@ -575,6 +598,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::CopyEarly => larp_gpu::set_copy_early(value.map(|v| v >= 0.5)),
         Target::MipsEarly => larp_gpu::set_mips_early(value.map(|v| v >= 0.5)),
         Target::Constants16 => larp_gpu::set_constants_16(value.map(|v| v >= 0.5)),
+        // Default: as the variable says (unset: off).
+        Target::ExactBarriers => larp_gpu::set_exact_barriers(value.map(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
@@ -594,13 +619,22 @@ fn ours(target: Target, value: Option<f64>) {
     }
 }
 
+/// The title's frame-rate cap (`larp_game::settings` `frame_rate`).
+const FRAME_RATE: Target = Target::Field { at: 0x660, kind: Kind::U32 };
+
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
         return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
+    if let Some(city) = larp_gpu::cardmem::CITY.iter().find(|c| target == Target::CityProfile && c.key == text) {
+        return city.name.trim_start_matches("RTX 3060 — ").to_owned();
+    }
     let key = match text {
+        "240" if target == FRAME_RATE => Some("menu.choice.unlimited"),
+        "as started" => Some("menu.choice.as_started"),
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
+        "reflections" => Some("menu.choice.reflections"),
         "low" => Some("menu.choice.low"),
         "medium" => Some("menu.choice.medium"),
         "high" => Some("menu.choice.high"),
@@ -632,6 +666,7 @@ fn ours_status(target: Target) -> String {
         Target::NeuralRendering => larp_gpu::nr::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
+        Target::DlssModel => larp_gpu::dlss::preset_status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
@@ -641,10 +676,12 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
         Target::Language
+        | Target::CityProfile
         | Target::RayTracing
         | Target::CopyEarly
         | Target::MipsEarly
         | Target::Constants16
+        | Target::ExactBarriers
         | Target::FirstPerson
         | Target::Vignette
         | Target::FilmGrain
@@ -1228,6 +1265,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NeuralRendering
             | Target::RayTracing
             | Target::Upscaler
+            | Target::DlssModel
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -1241,6 +1279,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::CopyEarly
             | Target::MipsEarly
             | Target::Constants16
+            | Target::ExactBarriers
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
@@ -1249,6 +1288,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::CityProfile
             | Target::Language => None,
         }
     }
@@ -1289,6 +1329,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NeuralRendering
             | Target::RayTracing
             | Target::Upscaler
+            | Target::DlssModel
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -1302,6 +1343,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::CopyEarly
             | Target::MipsEarly
             | Target::Constants16
+            | Target::ExactBarriers
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
@@ -1310,6 +1352,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
             | Target::Fov(_)
+            | Target::CityProfile
             | Target::Language => {}
         }
     }
@@ -1323,6 +1366,8 @@ static APPLIED_STEP: AtomicU8 = AtomicU8::new(0);
 /// the title's block was last handed over with them on.
 static RAYS: AtomicBool = AtomicBool::new(true);
 static APPLIED_RAYS: AtomicBool = AtomicBool::new(true);
+/// Whose steps the title's block was last handed over with.
+static APPLIED_STEPS: Mutex<Steps> = Mutex::new(Steps::Performance);
 
 /// What the title's own options of ray-traced shadows are while the rays are
 /// off, whatever the player picked in them: their least. Only those the title
@@ -1344,7 +1389,108 @@ fn missed_samples_do_not_skip_quality_steps() {
 }
 
 fn adjusted(o: &Opt, level: u8) -> Option<f64> {
-    adjusted_with(o, level, RAYS.load(Ordering::Relaxed), larp_gpu::cardmem::ray_traced_profile())
+    adjusted_with(o, level, RAYS.load(Ordering::Relaxed), Steps::now())
+}
+
+/// Whose steps the title's options take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Steps {
+    Performance,
+    Traced,
+    City,
+    /// A city profile of eight small steps ([`step_fine`]); `short`: the
+    /// card's memory is ([`larp_gpu::cardmem::short`]).
+    Fine { short: bool },
+}
+
+impl Steps {
+    fn now() -> Steps {
+        if let Some(city) = larp_gpu::cardmem::city() {
+            if city.fine() { Steps::Fine { short: larp_gpu::cardmem::short() } } else { Steps::City }
+        } else if larp_gpu::cardmem::ray_traced_profile() {
+            Steps::Traced
+        } else {
+            Steps::Performance
+        }
+    }
+}
+
+/// A city profile's steps. In the drive of 24 December (1536x864, 9000
+/// draws) the card took some 2 ms for each thousand draws beside what the
+/// picture's size costs, so what goes first is what is drawn and hardly seen
+/// from a car: things a few pixels large, how far the full models and the
+/// grass reach. Then shadows of grass, smoke and glass, fog and the finish
+/// of small surfaces; plants and decals last. The
+/// water, the light, the sun's and the lamps' shadows, the rays, people and
+/// cars stay. Only from what the console draws or less: a pick above it is
+/// the player's own, and stays theirs.
+fn step_for_city(key: &str, base: f64, level: u8) -> f64 {
+    let at = usize::from(level.clamp(1, 4)) - 1;
+    let from = |least: u8, to: f64| if level >= least { base.min(to) } else { base };
+    match key {
+        // (In pixels of the picture: the profiles that start at 2 have the
+        // steps the performance profile has had.)
+        "small_cull_threshold" if base >= 2.0 => base.max([2.7, 3.2, 4.0, 5.0][at]),
+        "small_cull_threshold" if base >= 1.0 => [1.5, 2.0, 2.7, 3.5][at],
+        LOD_KEY if base <= 1.0 => base.min((base * [0.9, 0.8, 0.7, 0.6][at]).max(0.55)),
+        "grass_lod" if base <= 1.0 => base.min((base * [0.85, 0.7, 0.6, 0.5][at]).max(0.4)),
+        "lens_flares_screen_res_div_exponent" if base == 2.0 => 3.0,
+        "shadow_grass_shadows" | "shadow_alpha_shadow_quality" if base <= 1.0 => from(2, 0.0),
+        "shadow_particle_shadows" | "shadow_alpha_tinted_shadows" => from(2, 0.0),
+        "tessellation" | "volumetrics_quality" | "pom_quality" | "imposter_quality" if base <= 1.0 => from(3, 0.0),
+        "alpha_transmission" if base <= 2.0 => from(3, 1.0),
+        "tree_quality" | "decal_quality" | "particle_quality" if base <= 1.0 => from(4, 0.0),
+        // Keep both screen samples on glossy floors even at the last step.
+        _ => base,
+    }
+}
+
+/// City Stable 25's steps, eight of them. The fog first: it is the one option
+/// whose lower level was measured to give much (3 to 7.5 ms of the card in the
+/// comparisons of 22 December, where the light, the water, the reflections'
+/// samples and the levels of the global light gave under 1). Then what is a
+/// few pixels large and the shadows hardly told apart from none; grass and
+/// the distance of the full models a tenth at a time, so that nothing near
+/// the camera changes at any one step; the finish of small surfaces; far
+/// plants' pictures; and smoke last. The light, the water, the sun's and the
+/// lamps' shadows, the rays, their samples, the roads' and walls' textures,
+/// trees, decals, people and cars stay at every step.
+///
+/// (Until 1.4.3.0 trees, decals and the second near car went too, the full
+/// models came down to 0.525 of the console's distance and things under 5.2
+/// pixels were left out. The drive of 1.4.2.9 spent 92 % of its time so, and in
+/// three scenes of equal draws the steps from the fourth to the last had
+/// taken the card nothing that could be told: 56.3 to 59.4 ms, 62.3 to 60.7,
+/// 56.8 to 55.4.) (Until 1.4.2.9 the seventh took half the side of the water's picture
+/// of the sky, 512 by 256 to 256 by 128: a hundred thousand pixels, nothing
+/// beside the 1.3 million of the frame, and a drive spends nine tenths of its
+/// time at the last step.)
+fn step_fine(key: &str, base: f64, level: u8) -> f64 {
+    let at = usize::from(level.clamp(1, 8)) - 1;
+    let from = |least: u8, to: f64| if level >= least { base.min(to) } else { base };
+    match key {
+        "volumetrics_quality" if base <= 1.0 => from(1, 0.0),
+        "lens_flares_screen_res_div_exponent" if base == 2.0 => 3.0,
+        "small_cull_threshold" if base >= 1.0 => base.max([1.5, 2.0, 2.4, 2.7, 3.0, 3.2, 3.5, 3.8][at]),
+        "shadow_particle_shadows" | "shadow_alpha_tinted_shadows" => from(2, 0.0),
+        "grass_lod" if base <= 1.0 => base.min((base * [1.0, 1.0, 0.95, 0.9, 0.85, 0.8, 0.75, 0.7][at]).max(0.45)),
+        LOD_KEY if base <= 1.0 => base.min((base * [1.0, 1.0, 0.95, 0.93, 0.9, 0.87, 0.85, 0.82][at]).max(0.6)),
+        "shadow_grass_shadows" | "shadow_alpha_shadow_quality" if base <= 1.0 => from(3, 0.0),
+        "pom_quality" | "tessellation" if base <= 1.0 => from(4, 0.0),
+        "alpha_transmission" if base <= 2.0 => from(4, 1.0),
+        "imposter_quality" | "bvh_quality" if base <= 1.0 => from(5, 0.0),
+        "particle_quality" if base <= 1.0 => from(8, 0.0),
+        _ => base,
+    }
+}
+
+/// Textures reach their full detail farther away on City Stable 25 than on
+/// the console: the picture is drawn at three fifths of the side it is shown
+/// at, and what the title has loaded of a texture is as coarse as the smaller
+/// picture asks for. That is the card's memory, not its time, and is let go of
+/// while it is short.
+fn step_of_memory(key: &str, value: f64, short: bool) -> f64 {
+    if short && key == "texture_distance_all" { value.min(1.0) } else { value }
 }
 
 /// The ray-traced profile's steps, in play only (a cutscene is drawn as
@@ -1368,17 +1514,24 @@ fn step_asked(traced: bool, cinematic: bool, step: u8) -> u8 {
     if traced && cinematic { 0 } else { step }
 }
 
-/// [`adjusted`] with the rays `rays`, on the ray-traced profile or not.
-fn adjusted_with(o: &Opt, level: u8, rays: bool, traced: bool) -> Option<f64> {
+/// [`adjusted`] with the rays `rays`, by the steps `steps`.
+fn adjusted_with(o: &Opt, level: u8, rays: bool, steps: Steps) -> Option<f64> {
     if !rays && o.env.is_none() && let Some(least) = least_of_rays(o.def.key) {
         return Some(least);
     }
     let base = o.written()?;
+    let base = match steps {
+        Steps::Fine { short } if o.env.is_none() => step_of_memory(o.def.key, base, short),
+        _ => base,
+    };
     if level == 0 || o.env.is_some() || o.def.when != When::Now {
         return Some(base);
     }
-    if traced {
-        return Some(step_with_rays(o.def.key, base, level));
+    match steps {
+        Steps::Fine { .. } => return Some(step_fine(o.def.key, base, level)),
+        Steps::Traced => return Some(step_with_rays(o.def.key, base, level)),
+        Steps::City => return Some(step_for_city(o.def.key, base, level)),
+        Steps::Performance => {}
     }
     Some(match o.def.key {
         // A heavy scene is held by how much it draws, so that is what goes:
@@ -1576,10 +1729,13 @@ unsafe fn hand_over(manager: usize) {
     let old_level = APPLIED_STEP.load(Ordering::Relaxed);
     // A busy manager may miss several samples. Hand over only one step
     // per apply, including the immediate 4 -> 3 close-up transition.
-    let traced = larp_gpu::cardmem::ray_traced_profile();
-    let asked = step_asked(traced, larp_gpu::frame::cinematic(), larp_gpu::frame::quality_step());
+    let steps = Steps::now();
+    let asked = step_asked(steps == Steps::Traced, larp_gpu::frame::cinematic(), larp_gpu::frame::quality_step());
     let level = next_step(old_level, asked);
-    if level == old_level && !QUEUED.load(Ordering::Acquire) {
+    let old_steps = *APPLIED_STEPS.lock().unwrap_or_else(|e| e.into_inner());
+    // (Room in the card's memory comes and goes with no step of the pace.)
+    let room = matches!(steps, Steps::Fine { .. }) && steps != old_steps;
+    if level == old_level && !room && !QUEUED.load(Ordering::Acquire) {
         return;
     }
     let (old_rays, rays) = (APPLIED_RAYS.load(Ordering::Relaxed), RAYS.load(Ordering::Relaxed));
@@ -1622,10 +1778,10 @@ unsafe fn hand_over(manager: usize) {
         let changed = o.queued.take();
         if let Some(pick) = changed {
             o.running = pick;
-        } else if adjusted_with(o, old_level, old_rays, traced) == adjusted_with(o, level, rays, traced) {
+        } else if adjusted_with(o, old_level, old_rays, old_steps) == adjusted_with(o, level, rays, steps) {
             continue;
         }
-        let effective = adjusted_with(o, level, rays, traced);
+        let effective = adjusted_with(o, level, rays, steps);
         // The hold follows the change now: the set may take it as no change
         // (the title's block already held that value), and then no apply
         // ([`applying`]) follows to update it, e.g. `1` to `default` with the
@@ -1647,6 +1803,7 @@ unsafe fn hand_over(manager: usize) {
     }
     APPLIED_STEP.store(level, Ordering::Relaxed);
     APPLIED_RAYS.store(rays, Ordering::Relaxed);
+    *APPLIED_STEPS.lock().unwrap_or_else(|e| e.into_inner()) = steps;
     QUEUED.store(waits, Ordering::Release);
     drop(guard);
     if !adjusted_any && given.is_empty() {
@@ -1822,12 +1979,12 @@ mod tests {
         for key in ["rt_directional_shadows", "rt_lod_light_shadows", "rt_dynamic_shadows"] {
             let mut o = opt_with_title(key, 1.0);
             // Left to the title: off it is at its least, on it is the title's again.
-            assert_eq!(adjusted_with(&o, 0, false, true), Some(0.0), "{key}");
-            assert_eq!(adjusted_with(&o, 0, true, true), None, "{key}");
+            assert_eq!(adjusted_with(&o, 0, false, super::Steps::Traced), Some(0.0), "{key}");
+            assert_eq!(adjusted_with(&o, 0, true, super::Steps::Traced), None, "{key}");
             // The player's own pick is kept for when they are on.
             o.running = Some(1);
-            assert_eq!(adjusted_with(&o, 4, false, true), Some(0.0));
-            assert_eq!(adjusted_with(&o, 4, true, true), o.written());
+            assert_eq!(adjusted_with(&o, 4, false, super::Steps::Traced), Some(0.0));
+            assert_eq!(adjusted_with(&o, 4, true, super::Steps::Traced), o.written());
         }
         // Not the one that needs a start, nor the light that bounces.
         for key in ["rt_local_shadows", "global_illumination_quality", "bvh_quality", "directional_shadow_quality"] {
@@ -1846,7 +2003,7 @@ mod tests {
             for pick in 0..def.choices.len() {
                 o.running = Some(pick);
                 for level in 0..=4 {
-                    let to = adjusted_with(&o, level, true, true);
+                    let to = adjusted_with(&o, level, true, super::Steps::Traced);
                     if to != o.written() {
                         assert!(TAKEN.contains(&def.key), "{} at {level}", def.key);
                         lighter += 1;
@@ -2336,6 +2493,7 @@ mod tests {
             ("frame_generation", "3x", 2.0, "3x"),
             ("frame_generator", "fsr", 2.0, "fsr"),
             ("upscaler_sharpening", "0.4", 0.4, "0.4"),
+            ("dlss_model", "M", 13.0, "M"),
             ("upscaler_mode", "0.6", 0.6, "0.6"),
             ("upscaler_mode", "0.667", 0.667, "quality"),
         ] {

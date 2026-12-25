@@ -5859,6 +5859,8 @@ private:
     of a ID3D12Heap. */
     bool m_HasEmptyBlock;
     D3D12MA_RW_MUTEX m_Mutex;
+    // Cognac's change: held while a heap is made with m_Mutex free (AllocateAside), taken before it.
+    D3D12MA_MUTEX m_GrowMutex;
     // Incrementally sorted by sumFreeSize, ascending.
     Vector<NormalBlock*> m_Blocks;
     UINT m_NextBlockId;
@@ -5899,6 +5901,13 @@ private:
         UINT64 size,
         UINT64 alignment,
         void* pPrivateData,
+        Allocation** pAllocation);
+
+    // Cognac's change: see its definition.
+    HRESULT AllocateAside(
+        UINT64 size,
+        UINT64 alignment,
+        const ALLOCATION_DESC& allocDesc,
         Allocation** pAllocation);
 
     HRESULT CreateBlock(
@@ -8653,6 +8662,74 @@ bool BlockVector::IsEmpty()
     return m_Blocks.empty();
 }
 
+// Cognac's change: whether AllocateAside is used.
+bool g_HeapsAside = true;
+
+// Cognac's change: Allocate for one allocation, its heap, if it takes one, made with m_Mutex free.
+// As released the heap is made under it: 6 to 30 ms in which every other thread that gives a piece
+// back or takes one of a heap there is waits, the one that submits the frames among them. Those that
+// need a heap still make them one after another (m_GrowMutex), and each looks for room again first.
+HRESULT BlockVector::AllocateAside(
+    UINT64 size,
+    UINT64 alignment,
+    const ALLOCATION_DESC& allocDesc,
+    Allocation** pAllocation)
+{
+    ALLOCATION_DESC fit = allocDesc;
+    fit.Flags |= ALLOCATION_FLAG_NEVER_ALLOCATE;
+    {
+        MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+        const HRESULT hr = AllocatePage(size, alignment, fit, pAllocation);
+        if (SUCCEEDED(hr))
+        {
+            return hr;
+        }
+    }
+
+    MutexLock grow(m_GrowMutex, m_hAllocator->UseMutex());
+    UINT id;
+    {
+        MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+        const HRESULT hr = AllocatePage(size, alignment, fit, pAllocation);
+        if (SUCCEEDED(hr))
+        {
+            return hr;
+        }
+        if (m_Blocks.size() >= m_MaxBlockCount)
+        {
+            return E_OUTOFMEMORY;
+        }
+        id = m_NextBlockId++;
+    }
+
+    // As CreateBlock makes it.
+    NormalBlock* const pBlock = D3D12MA_NEW(m_hAllocator->GetAllocs(), NormalBlock)(
+        m_hAllocator,
+        this,
+        m_HeapProps,
+        m_HeapFlags,
+        m_PreferredBlockSize,
+        id);
+    const HRESULT hr = pBlock->Init(m_Algorithm, m_ProtectedSession, m_DenyMsaaTextures);
+    if (FAILED(hr))
+    {
+        D3D12MA_DELETE(m_hAllocator->GetAllocs(), pBlock);
+        return hr;
+    }
+    m_hAllocator->SetResidencyPriority(pBlock->GetHeap(), m_ResidencyPriority);
+
+    MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+    m_Blocks.push_back(pBlock);
+    return AllocateFromBlock(
+        pBlock,
+        size,
+        alignment,
+        allocDesc.Flags,
+        allocDesc.pPrivateData,
+        allocDesc.Flags & ALLOCATION_FLAG_STRATEGY_MASK,
+        pAllocation);
+}
+
 HRESULT BlockVector::Allocate(
     UINT64 size,
     UINT64 alignment,
@@ -8660,6 +8737,19 @@ HRESULT BlockVector::Allocate(
     size_t allocationCount,
     Allocation** pAllocations)
 {
+    // Cognac's change: the pools of a fixed heap size, one allocation that may make a heap past the budget.
+    if (g_HeapsAside && allocationCount == 1 && m_ExplicitBlockSize &&
+        size + D3D12MA_DEBUG_MARGIN <= m_PreferredBlockSize &&
+        (allocDesc.Flags & (ALLOCATION_FLAG_NEVER_ALLOCATE | ALLOCATION_FLAG_WITHIN_BUDGET)) == 0)
+    {
+        const HRESULT hr = AllocateAside(size, alignment, allocDesc, pAllocations);
+        if (FAILED(hr))
+        {
+            pAllocations[0] = NULL;
+        }
+        return hr;
+    }
+
     size_t allocIndex;
     HRESULT hr = S_OK;
 

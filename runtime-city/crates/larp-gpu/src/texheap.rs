@@ -15,6 +15,11 @@
 //! one size), and a piece taken back when the host destroys the texture
 //! placed in it (the piece is the texture's private data).
 //!
+//! A heap takes 6 to 30 ms to make on an RTX 3060, and is made with its
+//! pool's lock free, so that only the threads that wait for that heap wait
+//! (`BlockVector::AllocateAside`; with `COGNAC_OPT_MIPS_AHEAD=0`, at the
+//! start, under the lock, as the allocator has it).
+//!
 //! Whether a heap may be made for a texture is the budget's word
 //! (`crate::cardmem::may_grow`): while the card's use with one more heap is
 //! at or under the target, it may; from there a texture takes free space of
@@ -45,6 +50,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
+    fn larp_d3d12ma_heaps_aside(on: i32);
     fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
@@ -115,6 +121,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
+                    larp_d3d12ma_heaps_aside(crate::perf_flags::MIPS_AHEAD.on().into());
                     larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block(), &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()
@@ -135,6 +142,13 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
             }
         })
         .as_ref()
+}
+
+/// Tests compare a heap made with its pool's lock free and under it.
+#[cfg(test)]
+pub(crate) fn heaps_aside(on: bool) {
+    // SAFETY: a flag the allocations read, set while none runs.
+    unsafe { larp_d3d12ma_heaps_aside(on.into()) };
 }
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a

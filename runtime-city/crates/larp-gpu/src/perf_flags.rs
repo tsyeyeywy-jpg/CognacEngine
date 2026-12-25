@@ -89,11 +89,27 @@ pub(crate) struct Live {
     read: OnceLock<bool>,
     var: &'static str,
     label: &'static str,
+    /// What it is with the variable unset.
+    unset: bool,
 }
 
 impl Live {
     pub(crate) const fn new(var: &'static str, label: &'static str) -> Self {
-        Self { state: std::sync::atomic::AtomicU8::new(0), read: OnceLock::new(), var, label }
+        Self { state: std::sync::atomic::AtomicU8::new(0), read: OnceLock::new(), var, label, unset: true }
+    }
+
+    /// One that is off with its variable unset.
+    pub(crate) const fn off(var: &'static str, label: &'static str) -> Self {
+        Self { state: std::sync::atomic::AtomicU8::new(0), read: OnceLock::new(), var, label, unset: false }
+    }
+
+    /// What the variable says, read once.
+    fn variable(&self) -> bool {
+        if self.unset || std::env::var_os(self.var).is_some_and(|v| !v.is_empty()) {
+            env_bool(&self.read, self.var, self.label)
+        } else {
+            false
+        }
     }
 
     #[inline]
@@ -103,7 +119,7 @@ impl Live {
             1 => false,
             2 => true,
             _ => {
-                let on = env_bool(&self.read, self.var, self.label);
+                let on = self.variable();
                 let _ = self.state.compare_exchange(0, if on { 2 } else { 1 }, Relaxed, Relaxed);
                 self.state.load(Relaxed) == 2
             }
@@ -125,7 +141,7 @@ impl Live {
             // Not read yet: it takes the variable's value at its first read.
             None if self.state.load(std::sync::atomic::Ordering::Relaxed) == 0 => {}
             None => {
-                let read = env_bool(&self.read, self.var, self.label);
+                let read = self.variable();
                 self.set(read);
             }
         }
@@ -146,6 +162,21 @@ pub(crate) static CONSTANTS_16: Live =
 /// says); the `layer_constants_16` option of `settings.ini`.
 pub fn set_constants_16(on: Option<bool>) {
     CONSTANTS_16.ask(on);
+}
+
+/// The title's texture barriers of a shader's read pass with the scopes the
+/// title states (`crate::barriers` `side`), and each copy the layer makes of
+/// such a texture has a barrier of its own. Off, every such barrier also
+/// names a copy, for those few copies: on an RTX 3060 that stops the card's
+/// drawing for 1 to 1.7 us a barrier where the title's own costs none
+/// (`crate::barriers::cost`). `COGNAC_OPT_EXACT_BARRIERS`, default off.
+pub(crate) static EXACT_BARRIERS: Live =
+    Live::off("COGNAC_OPT_EXACT_BARRIERS", "texture barriers with the title's own scopes");
+
+/// Sets [`EXACT_BARRIERS`] while the title runs (`None`: as the variable
+/// says); the `layer_exact_barriers` option of `settings.ini`.
+pub fn set_exact_barriers(on: Option<bool>) {
+    EXACT_BARRIERS.ask(on);
 }
 
 /// The copies for the copy queue queued before a host submission (the fed
@@ -182,6 +213,13 @@ pub fn set_copy_early(on: Option<bool>) {
 /// default on.
 pub(crate) static MIPS_EARLY: Live =
     Live::new("COGNAC_OPT_MIPS_EARLY", "texture copies sent as a submission's preparation starts");
+
+/// A streamed level set's host texture is made by the storage worker that
+/// landed its bytes, or by a thread for it, and not by the drain on the
+/// submitting thread (`crate::mips::ahead`). `COGNAC_OPT_MIPS_AHEAD`,
+/// default on.
+pub(crate) static MIPS_AHEAD: Live =
+    Live::new("COGNAC_OPT_MIPS_AHEAD", "streamed textures made ahead of the submission that needs them");
 
 /// Sets [`MIPS_EARLY`] while the title runs (`None`: as the variable
 /// says); the `layer_mips_early` option of `settings.ini`.
@@ -237,5 +275,15 @@ mod tests {
         assert!(super::MIPS_EARLY.on());
         super::set_mips_early(None);
         assert_eq!(super::MIPS_EARLY.on(), variable);
+    }
+
+    #[test]
+    fn a_switch_that_starts_off_goes_on_by_its_option_alone() {
+        static ONE: super::Live = super::Live::off("COGNAC_TEST_NOT_SET", "a test");
+        assert!(!ONE.on());
+        ONE.ask(Some(true));
+        assert!(ONE.on());
+        ONE.ask(None);
+        assert!(!ONE.on());
     }
 }

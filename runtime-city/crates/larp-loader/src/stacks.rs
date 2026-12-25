@@ -145,6 +145,11 @@ pub fn dump_stacks() {
 
 /// The thread's frames and its current and base scheduling priority (0-31).
 fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
+    frames_of_top(thread, COPY_BYTES)
+}
+
+/// [`frames_of`], from the innermost `most` bytes of its stack.
+pub(crate) fn frames_of_top(thread: HANDLE, most: usize) -> (Vec<u64>, (i32, i32)) {
     let mut frames = Vec::with_capacity(MAX_FRAMES);
     // The copy's buffer is made now, before the suspend below (a suspended
     // thread may hold the heap's lock).
@@ -193,7 +198,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
             }
             if GetThreadContext(thread, &mut context.0) != 0 {
                 let rsp = context.0.Rsp as usize;
-                let want = high.saturating_sub(rsp).min(COPY_BYTES);
+                let want = high.saturating_sub(rsp).min(most.min(COPY_BYTES));
                 let mut read = 0usize;
                 let ok = rsp >= low
                     && want > 0
@@ -231,7 +236,7 @@ fn start_of(thread: HANDLE) -> usize {
     start
 }
 
-fn name_of(thread: HANDLE) -> String {
+pub(crate) fn name_of(thread: HANDLE) -> String {
     let mut name = std::ptr::null_mut();
     // SAFETY: the system allocates the string; we free it with LocalFree.
     unsafe {

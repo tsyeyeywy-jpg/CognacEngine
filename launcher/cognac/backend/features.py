@@ -262,11 +262,14 @@ BASE = (
 )
 BASE_KEYS = tuple(key for key, _env, _fn in BASE)
 BASE_ENV = {key: env for key, env, _fn in BASE}
+# Runtime 1.4.2.5: made for a drive through the city on an RTX 3060. The runtime holds each to its frame time.
+CITY = ("city-stable-20", "city-quality", "city-performance", "city-smooth-40", "city-smooth-60", "city-stable-25")
 # What a profile picks besides the variables: the title's options file (tools\presets).
 PRESET_FILES = {"series-x-performance": "settings-series-x-performance.ini",
                 "1440p-balanced": "settings-1440p-balanced.ini", "1440p-quality": "settings-1440p-quality.ini",
                 "rtx3060-1440p-rt": "settings-rtx3060-1440p-rt.ini",
                 "rtx3060-1440p": "settings-rtx3060-1440p.ini", "rtx3060-1440p-quality": "settings-rtx3060-1440p-quality.ini",
+                **{profile: f"settings-{profile}.ini" for profile in CITY},
                 "street": "settings-street.ini", "metro": "settings-metro.ini", "metro-plus": "settings-metro-plus.ini",
                 "quality": "settings-city-clear.ini", "classic": "settings-city-clear.ini"}
 DEFAULT_PRESET = "settings-city-v2.ini"
@@ -285,7 +288,7 @@ SHARP_FOR_RCAS = {"0.4": "1", "0.3": "0.8", "0.2": "0.5"}      # the NIS value h
 SHARP_FOR_NIS = {"1": "0.4", "0.8": "0.3"}                     # the RCAS value held -> the NIS value offered
 SHARP_MEASURED = {("0.4", "1"), ("1", "0.4")}
 # The profiles of 1.4.0.8 and later, each with an options file of its own and, as "street", the title's whole stream pool.
-FULL_POOL = ("series-x-performance", "1440p-balanced", "1440p-quality", "rtx3060-1440p-rt", "rtx3060-1440p",
+FULL_POOL = ("series-x-performance", "1440p-balanced", "1440p-quality", *CITY, "rtx3060-1440p-rt", "rtx3060-1440p",
              "rtx3060-1440p-quality")
 # Runtime 1.4.2.1: ray tracing on at 1536x864 into 2560x1440, aimed at 25 frames a second and 6 GB of the card.
 RAY_TRACED = "rtx3060-1440p-rt"
@@ -293,11 +296,12 @@ RAY_TRACED = "rtx3060-1440p-rt"
 OPTIMIZED = ("rtx3060-1440p", "rtx3060-1440p-quality")
 # The profiles named after a card, and the budget of its memory in MB each starts with.
 CARD_BUDGET = {RAY_TRACED: 6144, **dict.fromkeys(OPTIMIZED, 8192)}
+CARD_NAMED = (*CARD_BUDGET, *CITY)
 # The versions whose bin\launch.ps1 leaves the card's budget to DXGI in Series X Performance.
-DXGI_BUDGET = ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0", "1.4.2.1", "1.4.2.2", "1.4.2.3", "1.4.2.4")
+DXGI_BUDGET = ("1.4.1.7", "1.4.1.8", "1.4.1.9", "1.4.2.0", "1.4.2.1", "1.4.2.2", "1.4.2.3", "1.4.2.4", "1.4.2.5", "1.4.2.6", "1.4.2.7", "1.4.2.8", "1.4.2.9", "1.4.3.0", "1.4.3.1")
 # Values of the settings every package has that came later than the 1.4.0.0 package: its bin\launch.ps1 stops the
 # start at one of them ("Invalid Cognac setting: sharp"). Offered only where the package's own script lists them.
-NEWER_VALUES = {"console": ("ps5-pro",), "scale": ("0.60",), "sharp": ("0.8", "1"), "profile": ("console", "metro-plus", "street", *FULL_POOL), "mips": ("256",)}
+NEWER_VALUES = {"console": ("ps5-pro",), "cap": ("20", "240"), "scale": ("0.60",), "sharp": ("0.8", "1"), "profile": ("console", "metro-plus", "street", *FULL_POOL), "mips": ("256",)}
 METRO_PLUS_NOTE = ("Metro+ ещё не проверен в игре: это Metro с новыми строками картинки и обычной дальностью деталей. "
                    "Строки картинки можно переключать прямо в игре (F10), чтобы сравнить; анизотропия всех поверхностей "
                    "меняется только после перезапуска.")
@@ -782,6 +786,14 @@ def arguments(settings: dict, root: str | None = None) -> list[str]:
                 out += ["--card-budget", str(max(6144, min(8192, opt["card_budget"])))]
         else:
             out += ["--card-budget", "9216"]
+    elif settings.get("profile") in CITY and settings.get("console") != "series-s":
+        # No budget of the script's: the runtime follows the live DXGI grant. The player's own ceiling stands.
+        opt = _options(root)
+        out = ["--console", "series-x"]
+        if opt.get("stream_budget", 0) >= 3977:
+            out += ["--stream-budget", str(opt["stream_budget"])]
+        if opt.get("card_budget"):
+            out += ["--card-budget", str(max(6144, min(8192, opt["card_budget"])))]
     elif settings.get("profile") in CARD_BUDGET and settings.get("console") != "series-s":
         opt = _options(root)
         out = ["--console", "series-x"]

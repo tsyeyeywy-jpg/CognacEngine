@@ -1,5 +1,6 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
-// released; LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
+// released but for one change marked "Cognac's change": a pool's heap is made with the pool's lock
+// free; LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
 //
 // A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
@@ -32,6 +33,13 @@ struct Heaps {
     D3D12MA::Pool* pools[3];
     UINT64 block;
 };
+
+namespace D3D12MA { extern bool g_HeapsAside; }
+
+// Whether the pools' heaps are made with the pools' locks free (the default). Before the first use.
+extern "C" void larp_d3d12ma_heaps_aside(int on) {
+    D3D12MA::g_HeapsAside = on != 0;
+}
 
 static D3D12_HEAP_FLAGS holds(int target) {
     return target ? D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;

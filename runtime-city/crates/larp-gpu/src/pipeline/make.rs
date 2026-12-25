@@ -2672,7 +2672,9 @@ const IN_PLAY_SETTLE: Duration = Duration::from_secs(60);
 /// have been freezes of half a second. A cold driver cache (451 ms the
 /// longest seen) now costs draws for some frames too, which is why the cap
 /// stays something to ask for.
-const IN_PLAY_FIRST: Duration = Duration::from_millis(120);
+/// (1.4.2.9: 50 ms in place of 120, 60 a frame in place of 160: a city run of 25 December 2026 stood the whole 120 ms four
+/// times in eight minutes, each a freeze seen, and drew without the pipeline after all.)
+const IN_PLAY_FIRST: Duration = Duration::from_millis(50);
 
 /// The wait of a draw after its pipeline's first capped one: none, the draw
 /// goes without it while a worker makes it. A wait here would be paid by
@@ -2682,7 +2684,7 @@ const IN_PLAY_NEXT: Duration = Duration::ZERO;
 /// What all such waits of one frame may take together: a stall that holds
 /// several pipelines at once (three in the one seen) costs a frame of this
 /// for each, not one of [`IN_PLAY_FIRST`] for each in the same frame.
-const IN_PLAY_FRAME: Duration = Duration::from_millis(160);
+const IN_PLAY_FRAME: Duration = Duration::from_millis(60);
 
 /// Frames a pipeline's draws may go without it before the full wait comes
 /// back (about 30 s at 20 frames a second): a draw is never lost forever.
@@ -4840,7 +4842,7 @@ mod tests {
         // A warm driver's longest make seen in play (40 ms) keeps its draw
         // with room to spare; the first wait fits one frame's budget, and
         // a frame's budget is no freeze by itself.
-        assert!(IN_PLAY_FIRST >= Duration::from_millis(80));
+        assert!(IN_PLAY_FIRST >= Duration::from_millis(45));
         assert!(IN_PLAY_FIRST <= IN_PLAY_FRAME);
         assert!(IN_PLAY_FRAME <= Duration::from_millis(200));
     }

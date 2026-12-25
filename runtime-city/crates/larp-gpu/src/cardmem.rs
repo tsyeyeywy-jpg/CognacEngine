@@ -185,6 +185,8 @@ enum Profile {
     RayTraced,
     /// RTX 3060 - 1440p and its RT mode: aimed at 30 frames a second with the options as picked.
     Optimized,
+    /// One of [`CITY`]: held to a frame time in the city's streets.
+    City,
 }
 
 fn profile_of(name: Option<&str>) -> Profile {
@@ -192,7 +194,78 @@ fn profile_of(name: Option<&str>) -> Profile {
         Some("series-x-performance") => Profile::Performance,
         Some(RAY_TRACED) => Profile::RayTraced,
         Some(OPTIMIZED | OPTIMIZED_RT) => Profile::Optimized,
+        Some(name) if city_of(name).is_some() => Profile::City,
         _ => Profile::Other,
+    }
+}
+
+/// A profile made for a drive through the city, by the launcher's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct City {
+    pub key: &'static str,
+    /// As the launcher's list and the panel (F9) have it.
+    pub name: &'static str,
+    /// The frame time `crate::frame` holds it to, in ms of a real frame.
+    pub frame_ms: u32,
+    /// The last step it may take from the title's options for that.
+    pub steps: u8,
+}
+
+/// RTX 3060, 1440p, in the city. What the drive of 24 December cost there
+/// was 65 to 70 ms of the card a frame, the most of it for what is drawn and
+/// not for how large: so these lower what is drawn, and step by it.
+///
+/// `city-stable-25` stands last, as the settings file and the menu keep a
+/// profile by its place. It is held to 25 frames a second from above and
+/// steps finer ([`City::fine`]).
+pub const CITY: [City; 6] = [
+    City { key: "city-stable-20", name: "RTX 3060 — City Stable 20", frame_ms: 50, steps: 4 },
+    City { key: "city-quality", name: "RTX 3060 — City Quality", frame_ms: 50, steps: 2 },
+    City { key: "city-performance", name: "RTX 3060 — City Performance", frame_ms: 40, steps: 4 },
+    City { key: "city-smooth-40", name: "RTX 3060 — City Smooth 40", frame_ms: 50, steps: 4 },
+    City { key: "city-smooth-60", name: "RTX 3060 — City Smooth 60", frame_ms: 50, steps: 4 },
+    City { key: "city-stable-25", name: "RTX 3060 — City Stable 25", frame_ms: 40, steps: 8 },
+];
+
+impl City {
+    /// Eight small steps in place of four: each changes less at once, and
+    /// what the cards' measurements said costs the most goes first
+    /// (`larp_hle` `settings::fine`).
+    pub fn fine(&self) -> bool {
+        self.steps > 4
+    }
+
+    /// The profiles whose model and picture are kept to a fixed budget of
+    /// the card: its share of a frame has to fit in what is left of 50 or
+    /// 40 ms (`crate::nr`).
+    pub(crate) fn stable(&self) -> bool {
+        matches!(self.key, "city-stable-20" | "city-stable-25")
+    }
+}
+
+fn city_of(name: &str) -> Option<&'static City> {
+    CITY.iter().find(|c| c.key == name)
+}
+
+/// The city profile taken in the menu while the title runs, one more than
+/// its place in [`CITY`]; 0: the launch's profile stands.
+static TAKEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The menu (F10) takes a city profile, or goes back to the launch's. The
+/// card's budget stays the launch's: heaps are sized by it once.
+pub fn take_city(which: Option<usize>) {
+    let to = which.filter(|&i| i < CITY.len()).map_or(0, |i| i as u8 + 1);
+    if TAKEN.swap(to, Relaxed) != to {
+        tracing::info!(profile = city().map_or("the launch's", |c| c.key), "profile: taken in the menu");
+    }
+}
+
+/// The city profile of the run, the menu's before the launch's.
+pub fn city() -> Option<&'static City> {
+    static LAUNCH: std::sync::OnceLock<Option<&'static City>> = std::sync::OnceLock::new();
+    match TAKEN.load(Relaxed) {
+        0 => *LAUNCH.get_or_init(|| city_of(&std::env::var("COGNAC_PROFILE_NAME").ok()?)),
+        n => CITY.get(usize::from(n) - 1),
     }
 }
 
@@ -203,6 +276,9 @@ pub(crate) const OPTIMIZED: &str = "rtx3060-1440p";
 pub(crate) const OPTIMIZED_RT: &str = "rtx3060-1440p-quality";
 
 fn profile() -> Profile {
+    if TAKEN.load(Relaxed) != 0 {
+        return Profile::City;
+    }
     static PROFILE: std::sync::OnceLock<Profile> = std::sync::OnceLock::new();
     *PROFILE.get_or_init(|| profile_of(std::env::var("COGNAC_PROFILE_NAME").ok().as_deref()))
 }
@@ -237,7 +313,18 @@ fn the_governed_profiles_are_told_by_their_keys() {
     assert_eq!(profile_of(Some("rtx3060-1440p-rt")), Profile::RayTraced);
     assert_eq!(profile_of(Some("rtx3060-1440p")), Profile::Optimized);
     assert_eq!(profile_of(Some("rtx3060-1440p-quality")), Profile::Optimized);
-    for other in [None, Some(""), Some("1440p-quality"), Some("RTX3060-1440P-RT"), Some("PS5-Pro")] {
+    for city in &CITY {
+        assert_eq!(profile_of(Some(city.key)), Profile::City, "{}", city.key);
+        assert_eq!(city_of(city.key), Some(city));
+        assert!((1..=8).contains(&city.steps) && (40..=50).contains(&city.frame_ms));
+    }
+    // Kept by their places in settings files: a new one goes last.
+    assert_eq!(CITY.map(|c| c.key), [
+        "city-stable-20", "city-quality", "city-performance", "city-smooth-40", "city-smooth-60", "city-stable-25",
+    ]);
+    assert_eq!(CITY.map(|c| c.fine()), [false, false, false, false, false, true]);
+    assert_eq!(CITY.map(|c| c.stable()), [true, false, false, false, false, true]);
+    for other in [None, Some(""), Some("city"), Some("City-Quality"), Some("1440p-quality"), Some("RTX3060-1440P-RT"), Some("PS5-Pro")] {
         assert_eq!(profile_of(other), Profile::Other, "{other:?}");
     }
 }
@@ -281,7 +368,7 @@ fn look() -> (Option<Figures>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    let performance = performance_profile();
+    let performance = performance_profile() || city().is_some();
     l.figures = host.video_memory().map(|[system, used, ..]| Figures {
 
         budget: effective_budget(system, asked, performance),
@@ -308,6 +395,66 @@ pub(crate) fn figures() -> Option<Figures> {
 /// budget and reset the allocation counters just to produce a report.
 pub(crate) fn last_figures() -> Option<Figures> {
     LOOK.try_lock().ok()?.figures
+}
+
+/// Whether the card's memory is short, judged once a second ([`Short`]).
+static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether what the run keeps of the card is nearly all in use: the city's
+/// sharper textures at a distance are let go of then (`larp_hle`
+/// `settings`), before the system moves something to the PC's memory, which
+/// is a stop of the picture.
+pub fn short() -> bool {
+    SHORT.load(Relaxed)
+}
+
+/// Seconds near the budget before it counts as short, and seconds well
+/// under it before it no longer does: textures that come and go are seen.
+const SHORT_AFTER: u8 = 3;
+const ROOM_AFTER: u8 = 30;
+
+#[derive(Default)]
+struct Short {
+    seconds: u8,
+    on: bool,
+}
+
+impl Short {
+    /// One second with `used` of `budget` bytes.
+    fn second(&mut self, used: u64, budget: u64) -> bool {
+        let part = |percent: u64| budget / 100 * percent;
+        let (over, after) = if self.on { (used < part(88), ROOM_AFTER) } else { (used > part(96), SHORT_AFTER) };
+        self.seconds = if budget != 0 && over { self.seconds + 1 } else { 0 };
+        if self.seconds >= after {
+            (self.on, self.seconds) = (!self.on, 0);
+        }
+        self.on
+    }
+}
+
+/// Once a second, from the frame meter.
+pub(crate) fn second() {
+    static STATE: std::sync::Mutex<Short> = std::sync::Mutex::new(Short { seconds: 0, on: false });
+    let Some(figures) = last_figures() else { return };
+    let on = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).second(figures.used, figures.budget);
+    if SHORT.swap(on, Relaxed) != on {
+        tracing::info!(used_mb = figures.used >> 20, budget_mb = figures.budget >> 20, on, "card memory: short of room");
+    }
+}
+
+#[test]
+fn memory_is_short_after_seconds_and_has_room_after_many() {
+    let gb = |n: f64| (n * (1u64 << 30) as f64) as u64;
+    let mut s = Short::default();
+    let budget = gb(9.4);
+    assert!(![9.2, 9.2, 8.0, 9.2, 9.2].iter().any(|&n| s.second(gb(n), budget)), "never three in a row");
+    assert!((0..3).map(|_| s.second(gb(9.2), budget)).last().unwrap());
+    // Between the two bounds it stays.
+    assert!((0..100).all(|_| s.second(gb(8.6), budget)));
+    assert!((0..29).all(|_| s.second(gb(8.0), budget)));
+    assert!(!s.second(gb(8.0), budget));
+    // No figures of a budget say nothing.
+    assert!((0..9).all(|_| !Short::default().second(gb(9.0), 0)));
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`

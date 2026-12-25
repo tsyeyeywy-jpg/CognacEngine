@@ -17,7 +17,8 @@ pub mod config;
 mod edit;
 mod graph;
 mod layout;
-mod sensors;
+pub(super) mod sensors;
+pub(crate) use sensors::{own_threads, thread_cycles};
 mod shader;
 mod snapshot;
 pub(crate) mod stateline;
@@ -806,8 +807,13 @@ impl Feeder {
     }
 }
 
-/// The frame rate the title is held to (`COGNAC_FRAME_RATE`; 0: not held).
+/// The frame rate the title is held to: what its settings have now, the
+/// menu's change with them, else the launch's (`COGNAC_FRAME_RATE`; 0: not
+/// held).
 fn cap() -> Option<f32> {
+    if let Some(now) = crate::frame::cap() {
+        return Some(now as f32);
+    }
     static CAP: OnceLock<Option<f32>> = OnceLock::new();
     *CAP.get_or_init(|| std::env::var("COGNAC_FRAME_RATE").ok()?.trim().parse().ok().filter(|&f: &f32| f > 0.0))
 }

@@ -24,7 +24,7 @@ You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU and your own g
 
 ## Language
 
-[Download City 1.4.2.4 with Launcher 1.6.7](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.7/Cognac-1.6.7-with-runtime-1.4.2.4-win64.zip). Its sources are in [runtime-city](runtime-city).
+[Download City 1.4.3.1 with Launcher 1.6.8](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v1.6.8/Cognac-1.6.8-with-runtime-1.4.3.1-win64.zip). Its sources are in [runtime-city](runtime-city).
 
 New installations built from main start in English. Use the language menu in the top bar or **Settings → Interface language** to switch between English and Russian. The launcher reloads and remembers your selection. Game language settings are independent.
 
@@ -65,7 +65,7 @@ python -I tools\analyze_frames.py "runtime\logs\runs\SESSION_FOLDER"
 | Path | Contents |
 | --- | --- |
 | [launcher/cognac](launcher/cognac) | UI, settings and local backend |
-| [runtime-city](runtime-city) | Released City runtime, 1.4.2.4 (Rust and Direct3D 12) |
+| [runtime-city](runtime-city) | Released City runtime, 1.4.3.1 (Rust and Direct3D 12) |
 | [runtime-src](runtime-src) | Separate 1.5.0.0 runtime branch, not the released City |
 | [runtime-next](runtime-next) | Experimental runtime |
 | [tests](tests) | Launcher and compatibility checks |

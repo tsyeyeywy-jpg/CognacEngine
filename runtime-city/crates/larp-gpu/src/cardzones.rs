@@ -146,6 +146,56 @@ pub fn set_times(on: bool) {
     TIMES.store(1 + u8::from(on), Ordering::Relaxed);
 }
 
+/// Seconds in the world at which a run of a city profile takes the sums by itself, for one report each ([`sample`]).
+const SAMPLES: [f64; 2] = [150.0, 390.0];
+/// Draws a frame from which a report's seconds count as the world.
+const WORLD_DRAWS: f64 = 1000.0;
+
+/// The run's samples: the seconds in the world, how many were begun, and whether one is under way.
+#[derive(Default)]
+struct Sampling {
+    world: f64,
+    begun: usize,
+    under_way: bool,
+}
+
+impl Sampling {
+    /// `secs` more at `draws` a frame, behind a report: what to turn the sums to, if to anything.
+    fn step(&mut self, secs: f64, draws: f64) -> Option<bool> {
+        if std::mem::take(&mut self.under_way) {
+            return Some(false);
+        }
+        if draws >= WORLD_DRAWS && secs.is_finite() {
+            self.world += secs;
+        }
+        let due = draws >= WORLD_DRAWS && SAMPLES.get(self.begun).is_some_and(|&at| self.world >= at);
+        due.then(|| {
+            self.begun += 1;
+            self.under_way = true;
+            true
+        })
+    }
+}
+
+/// Behind each report ([`report`]), `secs` after the one before, at `draws` a frame: with a city profile the sums are on
+/// from one report to the next twice a run, so that its log has where the card's time went in the city and the rest of
+/// the run pays nothing for it. Not with `COGNAC_CARD_TIMES` on (they always are) or `COGNAC_CARD_SAMPLES=0`.
+pub(crate) fn sample(secs: f64, draws: f64) {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    static STATE: Mutex<Option<Sampling>> = Mutex::new(None);
+    let wanted = *WANTED.get_or_init(|| !times() && larp_core::switch::word("COGNAC_CARD_SAMPLES", &["0", "1"]) != Some("0"));
+    if !wanted || !crate::cardmem::city().is_some_and(|c| c.fine()) {
+        return;
+    }
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(on) = state.get_or_insert_with(Default::default).step(secs, draws) {
+        if on {
+            tracing::info!("the card's time by what ran: a sample of the city, until the next report");
+        }
+        set_times(on);
+    }
+}
+
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 fn on() -> bool {
@@ -166,6 +216,17 @@ fn limit() -> usize {
 
 /// Marks not taken since the last report because their list was full.
 static FULL: AtomicU64 = AtomicU64::new(0);
+
+/// Lists left out since the last report for timestamps that cannot be ([`sound`]).
+static UNSOUND: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a list's timestamps `t` can be true on a clock of `hz`: they never go back, and no
+/// stretch is longer than a second (the system takes a card away that works at one thing for two). A
+/// place the card never wrote holds zero or what an earlier list left: one sample of the drive of
+/// 1.4.2.9 came to 190,791 ms a frame by such places.
+fn sound(t: &[u64], hz: u64) -> bool {
+    t.first() != Some(&0) && t.windows(2).all(|w| w[1] >= w[0] && (hz == 0 || w[1] - w[0] <= hz))
+}
 
 /// Frames presented since the last report: what the sums are divided by.
 /// (The frame line's own count is of its last second only, and the line
@@ -769,7 +830,10 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
-    if times() {
+    let hz = crate::host::host_if_initialized().and_then(|h| h.queue_clock(queue)).map_or(0, |(_, hz)| hz);
+    if times() && !sound(t, hz) {
+        UNSOUND.fetch_add(1, Ordering::Relaxed);
+    } else if times() {
         sum(queue, &m.marks, t);
         // The list's end: its close, or behind the read-back a close that
         // measured it took first, so that the time to the next list holds
@@ -1138,7 +1202,7 @@ pub(crate) fn report() {
     let draws: Vec<String> = last_stage.iter().take(30).map(|(name, ms)| format!("{name} {ms:.3}")).collect();
     tracing::info!(
         "the card's time by what ran (COGNAC_CARD_TIMES), per frame over {frames:.0} frames: graphics queue {:.2} ms in {} kinds, compute \
-         queue {:.2} ms in {} kinds, {:.1} marks not taken (list full); the heaviest as ms a frame (stretches a \
+         queue {:.2} ms in {} kinds, {:.1} marks not taken (list full), {} lists left out for timestamps that cannot be; the heaviest as ms a frame (stretches a \
          frame, the longest stretch in ms): {}; the draws of all pipelines by their last stage's program (the pixel \
          program where there is one), the heaviest thirty of {} as ms a frame: {}",
         queues[0].0,
@@ -1146,6 +1210,7 @@ pub(crate) fn report() {
         queues[1].0,
         queues[1].1,
         FULL.swap(0, Ordering::Relaxed) as f64 / frames,
+        UNSOUND.swap(0, Ordering::Relaxed),
         heaviest.join("; "),
         last_stage.len(),
         draws.join("; ")
@@ -1296,6 +1361,17 @@ mod name_tests {
     /// one name are one row, and a name changed changes the rows a report
     /// is read by.
     #[test]
+    fn timestamps_that_cannot_be_are_told() {
+        const HZ: u64 = 1_000_000_000;
+        assert!(super::sound(&[5, 5, 9, 9 + HZ], HZ));
+        assert!(!super::sound(&[0, 7, 9], HZ), "never written");
+        assert!(!super::sound(&[7, 0, 9], HZ), "one not written");
+        assert!(!super::sound(&[7, 9, 8], HZ), "left by an earlier list");
+        assert!(!super::sound(&[7, 9 + 2 * HZ], HZ), "two seconds");
+        assert!(super::sound(&[7, 9 + 2 * HZ], 0), "no clock to tell by");
+    }
+
+    #[test]
     fn the_upscalers_and_the_work_around_them_have_card_names_of_their_own() {
         let names = [
             START,
@@ -1383,6 +1459,29 @@ mod owner_landed_tests {
     /// is set for the whole process):
     /// `COGNAC_CARD_TIMES=1 <larp-gpu test binary> --ignored owner_landed`.
     /// Without the switch nothing is taken and there is nothing to check.
+    /// Two samples a run, each from one report to the next, by the seconds in the world alone.
+    #[test]
+    fn a_run_of_the_city_is_sampled_twice_and_for_one_report_each() {
+        let mut s = Sampling::default();
+        // The menu's seconds are not the world's.
+        assert_eq!((0..100).filter_map(|_| s.step(5.0, 300.0)).count(), 0);
+        let mut turns = Vec::new();
+        for i in 1..=200 {
+            if let Some(on) = s.step(5.0, 5000.0) {
+                turns.push((i, on));
+            }
+        }
+        assert_eq!(turns.len(), 4, "{turns:?}");
+        assert_eq!(turns[0], (30, true));
+        assert_eq!(turns[1], (31, false));
+        assert!(turns[2].1 && turns[3] == (turns[2].0 + 1, false));
+        // A sample that ends in a loading screen ends all the same.
+        let mut s = Sampling { world: 149.0, ..Default::default() };
+        assert_eq!(s.step(5.0, 5000.0), Some(true));
+        assert_eq!(s.step(5.0, 0.0), Some(false));
+        assert_eq!(s.step(f64::NAN, 5000.0), None);
+    }
+
     #[test]
     #[ignore = "requires a D3D12 device and COGNAC_CARD_TIMES=1"]
     fn a_list_its_owner_lands_is_summed_stretch_by_stretch_under_its_names() {

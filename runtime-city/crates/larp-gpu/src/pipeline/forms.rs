@@ -17,6 +17,8 @@
 //! card [`HEAVY_MS`] a frame. With `1` the many small ones came first and the run ended before the
 //! heaviest was asked of; their verdicts came to 0.02 ms a frame.
 //!
+//! `COGNAC_AUTO_FORMS=kept` runs what earlier runs chose and tries nothing new.
+//!
 //! What was found is kept in [`FILE`] beside the pipeline cache, for this build and driver, and a
 //! later run starts with it, without the turns. Deleting the file measures again. A line of the
 //! log says each verdict with its numbers.
@@ -172,6 +174,7 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Asked {
     None,
+    Kept,
     Heavy,
     All,
 }
@@ -180,6 +183,7 @@ fn asked() -> Asked {
     static ASKED: OnceLock<Asked> = OnceLock::new();
     *ASKED.get_or_init(|| match std::env::var("COGNAC_AUTO_FORMS") {
         Ok(v) if v.trim().eq_ignore_ascii_case("heavy") => Asked::Heavy,
+        Ok(v) if v.trim().eq_ignore_ascii_case("kept") => Asked::Kept,
         _ if larp_core::switch::on("COGNAC_AUTO_FORMS") => Asked::All,
         _ => Asked::None,
     })
@@ -261,7 +265,7 @@ fn forms_of(shader: &Shader, asked: Asked) -> Vec<Form> {
     match kept().get(&hash) {
         Some(None) => Vec::new(),
         Some(Some(form)) => vec![*form],
-        None if asked == Asked::Heavy && !loops => Vec::new(),
+        None if asked == Asked::Kept || asked == Asked::Heavy && !loops => Vec::new(),
         None => to_try(loops, loops && larp_shader::emit::half_waves_known(&shader.container), skips),
     }
 }

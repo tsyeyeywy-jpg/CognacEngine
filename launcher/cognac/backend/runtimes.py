@@ -1349,7 +1349,7 @@ class ForkPackage(Adapter):
 
 # Settings are shared with the standalone starter. Never accept a path or a command from the page.
 _VE_DEFAULTS = {'profile': 'clear', 'console': 'series-s', 'output': '1920x1080', 'scale': '0.667', 'mode': 'borderless', 'hdr': '0', 'vsync': '0', 'tearing': '1', 'cap': '60', 'pacing': '0', 'upscaler': 'dlss', 'preset': 'K', 'sharp': '0.4', 'fg': 'off', 'af': '16x', 'controls': 'auto', 'prompts': 'auto', 'triggers': '1', 'mods': '1', 'intro': '0', 'mips': '2048', 'warm': '1'}
-_VE_ALLOWED = {'profile': ['metro', 'metro-plus', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.60', '0.667', '0.75', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['25', '30', '40', '60', '120'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6', '0.8', '1'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
+_VE_ALLOWED = {'profile': ['metro', 'metro-plus', 'clear', 'quality', 'balanced', 'performance', 'stable25', 'city', 'classic'], 'console': ['series-s', 'series-x'], 'output': ['1600x900', '1920x1080', '2560x1440', '3840x2160'], 'scale': ['0.333', '0.375', '0.42', '0.45', '0.5', '0.58', '0.60', '0.667', '0.75', '1'], 'mode': ['borderless', 'windowed'], 'cap': ['20', '25', '30', '40', '60', '120', '240'], 'hdr': ['0', '1'], 'vsync': ['0', '1'], 'tearing': ['0', '1'], 'pacing': ['0', '1'], 'upscaler': ['dlss', 'fsr', 'off'], 'preset': ['E', 'K', 'L', 'M'], 'sharp': ['0', '0.2', '0.3', '0.4', '0.5', '0.6', '0.8', '1'], 'fg': ['off', '2x'], 'af': ['8x', '16x'], 'controls': ['auto', 'mnk', 'pad'], 'prompts': ['auto', 'keys', 'xbox', 'playstation'], 'triggers': ['0', '1'], 'mods': ['0', '1'], 'intro': ['0', '1'], 'mips': ['512', '1024', '1536', '2048', '2560'], 'warm': ['0', '1']}
 # The 22 keys every Cognac package has had since 1.3.1.5 (bin\launch.ps1 refuses a file without one of them).
 _VE_BASE_KEYS = tuple(_VE_DEFAULTS)
 
@@ -1391,6 +1391,16 @@ _VE_PROFILE_SETS = {
     **{profile: {"console": "series-x", "output": "2560x1440", "scale": "0.60", "upscaler": "dlss", "preset": "K",
                  "neural": "0", "sharp": "0.4", "af": "16x", "cap": "30", "pacing": "1", "fg": "off", "mips": "512",
                  "texture_detail": "0", "reflex": "boost"} for profile in features.OPTIMIZED},
+    # The same values as bin\launch.ps1 -City Stable20 and the others; the title's options are in the file of each.
+    **{profile: {"console": "series-x", "output": "2560x1440", "scale": scale, "upscaler": "dlss", "preset": "M",
+                 "neural": "0", "sharp": sharp, "af": af, "cap": cap, "pacing": "1", "fg": fg, "fg_gen": "auto",
+                 "mips": "1024", "texture_detail": "0", "reflex": reflex, "frame_warp": "0"}
+       for profile, scale, cap, sharp, af, fg, reflex in (
+           ("city-stable-20", "0.60", "20", "0.4", "16x", "off", "boost"), ("city-quality", "0.667", "25", "0.3", "16x", "off", "boost"),
+           ("city-performance", "0.5", "30", "0.4", "8x", "off", "boost"), ("city-smooth-40", "0.5", "20", "0.4", "16x", "2x", "boost"),
+           ("city-smooth-60", "0.5", "20", "0.4", "16x", "3x", "boost"),
+           # (Boost holds the clocks up in every pause of the card, and heat is what holds this one back.)
+           ("city-stable-25", "0.60", "25", "0.5", "16x", "off", "on"))},
     "street": {"console": "series-x", "scale": "0.75", "cap": "40", "preset": "K", "sharp": "0.4",
                "af": "8x", "pacing": "0", "vsync": "0", "tearing": "1", "fg": "off", "mips": "256",
                "warm": "1", "frame_warp": "0", "neural": "0", "detail": "0"},
@@ -1556,9 +1566,9 @@ def _ve_context(ctx, root) -> dict:
 def _ve_card_profiles(profiles: list, card, current: dict) -> list:
     """The profiles named after a card are offered on that card (and where the card is not known), and stay in the
     list for a settings file that holds one."""
-    if not card or "3060" in str(card) or current.get("profile") in features.CARD_BUDGET:
+    if not card or "3060" in str(card) or current.get("profile") in features.CARD_NAMED:
         return profiles
-    return [profile for profile in profiles if profile not in features.CARD_BUDGET]
+    return [profile for profile in profiles if profile not in features.CARD_NAMED]
 
 
 def _ve_profiles(root) -> list:

@@ -45,6 +45,9 @@ pub enum Target {
     /// What answers the title's upscaler (`larp_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
+    /// The model DLSS reconstructs the picture with
+    /// (`larp_gpu::dlss::ask_preset`): NGX's number of the preset.
+    DlssModel,
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
@@ -83,6 +86,9 @@ pub enum Target {
     /// Table constants read in place on 16 bytes
     /// (`larp_gpu::set_constants_16`): 0 off, 1 on.
     Constants16,
+    /// Texture barriers with the title's own scopes
+    /// (`larp_gpu::set_exact_barriers`): 0 off, 1 on.
+    ExactBarriers,
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
@@ -104,6 +110,9 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// One of the launcher's city profiles, all it sets at once
+    /// (`larp_gpu::cardmem::CITY`, by its place there).
+    CityProfile,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -119,6 +128,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::DlssModel => Some("K on RTX 20 and 30, else M"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
@@ -136,11 +146,13 @@ impl Target {
             Target::Anisotropy => Some("the title's own"),
             Target::NvapiCvv => Some("off"),
             Target::CopyEarly | Target::MipsEarly | Target::Constants16 => Some("on"),
+            Target::ExactBarriers => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
+            Target::CityProfile => Some("as started"),
         }
     }
 
@@ -155,6 +167,7 @@ impl Target {
             | Target::NeuralRendering
             | Target::RayTracing
             | Target::Upscaler
+            | Target::DlssModel
             | Target::Sharpening
             | Target::HudPlacement
             | Target::HudScale
@@ -171,11 +184,13 @@ impl Target {
             | Target::CopyEarly
             | Target::MipsEarly
             | Target::Constants16
+            | Target::ExactBarriers
             | Target::FirstPerson
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
+            | Target::CityProfile
             | Target::Language => false,
         }
     }
@@ -420,9 +435,28 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("25", 25.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("240", 240.0)],
+        // 240 is what no limit is: no frame of this title comes near it.
+        choices: &[c("20", 20.0), c("25", 25.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("240", 240.0)],
         when: When::Now,
         env: Some("COGNAC_FRAME_RATE"),
+    },
+    Setting {
+        key: "city_profile",
+        page: Page::Picture,
+        label: "City profile (RTX 3060)",
+        about: "Everything one of the launcher's city profiles sets, at once: the cap, the render scale, frame generation, rays, shadows and distances. The title makes its renderer again for it, a few seconds. Default goes back to what was set before. The card's memory budget stays that of the start.",
+        target: Target::CityProfile,
+        // The places are those of `larp_gpu::cardmem::CITY`.
+        choices: &[
+            c("city-stable-20", 0.0),
+            c("city-quality", 1.0),
+            c("city-performance", 2.0),
+            c("city-smooth-40", 3.0),
+            c("city-smooth-60", 4.0),
+            c("city-stable-25", 5.0),
+        ],
+        when: When::Now,
+        env: Some("COGNAC_PROFILE_NAME"),
     },
     Setting {
         key: "upscaler",
@@ -451,6 +485,17 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("COGNAC_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "dlss_model",
+        page: Page::Picture,
+        label: "DLSS model",
+        about: "K is the fast one. M keeps wires, leaves and the road whole while the camera moves, where K breaks thin lines up and leaves crumbs along edges. On an RTX 3060 at 2560x1440 M takes the card about 4 ms a frame more. The picture stands for a moment while the other model is made.",
+        target: Target::DlssModel,
+        // NGX's numbers: A is 1.
+        choices: &[c("K", 11.0), c("M", 13.0)],
+        when: When::Now,
+        env: Some("COGNAC_DLSS_PRESET"),
     },
     Setting {
         key: "upscaler_sharpening",
@@ -610,20 +655,21 @@ pub const SETTINGS: &[Setting] = &[
         key: "neural_rendering",
         page: Page::Picture,
         label: "Neural rendering (DLSS 5, experimental)",
-        about: "The model's light and detail over the finished picture. Auto lets go of it, softly, while the title runs under 24 frames a second, and takes it up again when there is room; on the performance profile On does the same. GeForce RTX, in a session started with it on.",
+        about: "The model's light and detail over the finished picture. Auto lets go of it, softly, while the title runs under 24 frames a second (under nine tenths of the frame limit where that is lower), and takes it up again when there is room; on the performance profile On does the same. GeForce RTX with DLSS as the upscaler. Picked here it starts at once, also in a game started without it and with ray tracing on.",
         target: Target::NeuralRendering,
         choices: &[c("off", 0.0), c("on", 1.0), c("auto", 2.0)],
         when: When::Now,
-        // `COGNAC_NEURAL_RENDERING` starts a session with the model or without.
+        // `COGNAC_NEURAL_RENDERING` starts a session with the model or without;
+        // a pick in the menu starts it later (`larp_gpu::nr::pick`).
         env: None,
     },
     Setting {
         key: "ray_tracing",
         page: Page::Picture,
         label: "Ray tracing",
-        about: "Rays for the sun's shadows and the reflections. Off leaves them to shadow maps and the screen's own reflections, at once, for a comparison or a faster picture; the light that bounces and the lamps' shadows keep their rays, the title has no other. The options of ray-traced shadows below keep their values for when it is on.",
+        about: "Reflections uses ray-traced reflections and shadow maps for the sun. On also traces sun shadows. Off uses screen reflections and can expose the sky indoors. Bounce lighting and local shadows stay active.",
         target: Target::RayTracing,
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("reflections", 2.0), c("on", 1.0)],
         when: When::Now,
         env: Some("COGNAC_RAY_TRACING"),
     },
@@ -686,6 +732,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("COGNAC_OPT_CONSTANTS_16"),
+    },
+    Setting {
+        key: "layer_exact_barriers",
+        page: Page::Picture,
+        label: "Exact barriers",
+        about: "The title's waits between writing a texture and reading it go to the card as the title states them. Without it the layer adds a wait for copies to each, which stops the card's drawing for a moment. The picture should not change; if anything flickers, turn it off. The city profiles turn it on.",
+        target: Target::ExactBarriers,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("COGNAC_OPT_EXACT_BARRIERS"),
     },
     Setting {
         key: "first_person",

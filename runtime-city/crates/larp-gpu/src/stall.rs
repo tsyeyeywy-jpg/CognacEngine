@@ -259,6 +259,31 @@ fn parse_hitch_ms(value: Option<&str>) -> u64 {
     }
 }
 
+/// The hitches at which every thread's stack is printed as well
+/// (`COGNAC_HITCH_STACKS`; unset or 0: none, [`HITCH_STACKS`] at most). The
+/// report names waits of ours alone, and the pauses of some 100 ms that a run
+/// showed while the player stood still had none in them: only the threads'
+/// stacks say where the title stood. Printing them holds each thread for a
+/// moment, so a run with it is for finding the cause, not for counting frames.
+fn hitch_stacks() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| parse_hitch_stacks(std::env::var("COGNAC_HITCH_STACKS").ok().as_deref()))
+}
+
+/// Most stacks of a run's hitches, and the time from the start before the
+/// first: a load's long frames would take them all.
+const HITCH_STACKS: u32 = 12;
+const HITCH_STACKS_AFTER: std::time::Duration = std::time::Duration::from_secs(180);
+
+fn parse_hitch_stacks(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0).min(HITCH_STACKS)
+}
+
+/// The watcher's step: short where a hitch is to be caught while it stands.
+fn step(stacks: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(if stacks > 0 { 10 } else { 100 })
+}
+
 /// The seconds without a new frame after which the stall is said
 /// (`COGNAC_STALL_S`, 20 by default; 0: never).
 fn after_s() -> u64 {
@@ -275,7 +300,17 @@ fn parse_stall_s(value: Option<&str>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_hitch_ms, parse_stall_s};
+    use super::{HITCH_STACKS, parse_hitch_ms, parse_hitch_stacks, parse_stall_s, step};
+
+    #[test]
+    fn stacks_at_hitches_are_asked_for_by_a_count_and_shorten_the_step() {
+        assert_eq!(parse_hitch_stacks(None), 0);
+        assert_eq!(parse_hitch_stacks(Some("on")), 0);
+        assert_eq!(parse_hitch_stacks(Some(" 8 ")), 8);
+        assert_eq!(parse_hitch_stacks(Some("900")), HITCH_STACKS);
+        assert_eq!(step(0).as_millis(), 100);
+        assert_eq!(step(8).as_millis(), 10);
+    }
 
     #[test]
     fn parse_hitch_ms_is_off_unless_a_number_and_never_below_the_step() {
@@ -314,8 +349,9 @@ pub(crate) fn start() {
             let mut said = 0;
             // This frame's hitch said, and hitches said in the run.
             let (mut hitched, mut hitches) = (false, 0u32);
+            let (began, mut stacks_left) = (std::time::Instant::now(), hitch_stacks());
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(step(hitch_stacks()));
                 COARSE.store(now_ms(), Relaxed);
                 crate::host::tick();
                 let now = crate::frame::current();
@@ -327,6 +363,15 @@ pub(crate) fn start() {
                 if !hitched && hitch_ms() != 0 && ms >= hitch_ms() && hitches < HITCHES {
                     hitched = true;
                     hitches += 1;
+                    // (first, while it stands: the report below takes a file and the log)
+                    if stacks_left > 0
+                        && began.elapsed() >= HITCH_STACKS_AFTER
+                        && let Some(dump) = STACKS.get()
+                    {
+                        stacks_left -= 1;
+                        tracing::warn!("stall: a hitch in frame {frame}; every thread's stack follows (COGNAC_HITCH_STACKS)");
+                        dump();
+                    }
                     say(&format!("a hitch: no frame begun for {ms} ms (frame {frame}; COGNAC_HITCH_MS)"));
                 }
                 if after_s() == 0 {

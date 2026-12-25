@@ -63,6 +63,11 @@
 //! - `cap_wait_us`, `tick_sleep_us`: waits of the submit thread for the frame cap and of the update thread before its
 //!   tick (`crate::queuelead`).
 //! - `dry_sends`: sends that found the graphics queue with nothing left to do.
+//! - `card_idle_us`: how long the card had nothing of ours on either queue since the present before (the card's
+//!   clock, `crate::host`): the interval less it is the card's time. Empty without that clock.
+//! - `vram_mb`, `vram_budget_mb`, `ram_mb`: the card's own memory in use and what the run keeps to, and the process's
+//!   working set.
+//! - `step`: the step of the profile that holds a frame time (`crate::frame::quality_step`).
 //! - `first_binds`: title pipelines bound to a list for the first time in
 //!   the run since the present before (`crate::draw`), made then or long
 //!   before. The driver may finish a pipeline's code at its first use, not
@@ -91,7 +96,8 @@ use std::time::{Duration, Instant};
 const HEADER: &str = "frame,t_us,interval_us,draws,pipeline_wait_us,pipelines_in_play,prep_us,gpu_wait_us,dropped,\
                       translated,present_us,faults,remapped,title_wait_us,pc_made_kb,guard_faults,layer_big_kb,\
                       title_commit_kb,title_heap_kb,first_binds,tick_at_us,built_at_us,tick_end_at_us,posted_at_us,\
-                      origin_at_us,first_send_at_us,last_send_at_us,cap_wait_us,tick_sleep_us,dry_sends";
+                      origin_at_us,first_send_at_us,last_send_at_us,cap_wait_us,tick_sleep_us,dry_sends,\
+                      card_idle_us,vram_mb,vram_budget_mb,ram_mb,step";
 
 /// Microseconds title threads slept in fence waits ([`title_fence_waited`]).
 static TITLE_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -141,6 +147,8 @@ struct Totals {
     first_binds: u64,
     /// Waits for the frame cap and before the title's ticks, and sends to a graphics queue run out (`crate::framechain`).
     chain: [u64; 3],
+    /// The card with nothing of ours to do (`crate::host::card_idle_total_us`).
+    idle: u64,
 }
 
 impl Totals {
@@ -165,6 +173,7 @@ impl Totals {
             blocks: crate::memsrc::Totals::now(),
             first_binds: FIRST_BINDS.load(std::sync::atomic::Ordering::Relaxed),
             chain: crate::framechain::sums(),
+            idle: crate::host::card_idle_total_us(),
         };
         (totals, Memory::now(working_set, commit))
     }
@@ -189,6 +198,7 @@ impl Totals {
             blocks: self.blocks.since(before.blocks),
             first_binds: self.first_binds.saturating_sub(before.first_binds),
             chain: [0, 1, 2].map(|n| self.chain[n].saturating_sub(before.chain[n])),
+            idle: self.idle.saturating_sub(before.idle),
         }
     }
 }
@@ -361,6 +371,12 @@ pub(crate) fn frame(now: Instant, interval_us: Option<u32>) {
         interval_us,
         of: totals.since(log.before),
         steps: crate::framechain::times(log.first),
+        state: State {
+            clock: crate::host::card_clock_there(),
+            vram: crate::cardmem::last_figures().map(|f| [f.used >> 20, f.budget >> 20]),
+            ram: memory.working_set >> 20,
+            step: crate::frame::quality_step(),
+        },
     };
     let storm = line.of.faults >= STORM_FAULTS && line.of.drawn >= STORM_DRAWS && log.storms < STORMS_SAID;
     #[cfg(windows)]
@@ -388,6 +404,18 @@ pub(crate) fn frame(now: Instant, interval_us: Option<u32>) {
     }
 }
 
+/// How the run stood at the present.
+#[derive(Clone, Copy, Default)]
+struct State {
+    /// The card's clock runs: `card_idle_us` says something.
+    clock: bool,
+    /// The card's own memory in use and the budget, MB.
+    vram: Option<[u64; 2]>,
+    /// The working set, MB.
+    ram: u64,
+    step: u8,
+}
+
 /// One line of the file.
 struct Line {
     frame: u64,
@@ -397,6 +425,7 @@ struct Line {
     of: Totals,
     /// When the title's threads last came to each step of a frame, as `t_us` counts.
     steps: [Option<u64>; crate::framechain::STEPS],
+    state: State,
 }
 
 impl std::fmt::Display for Line {
@@ -435,21 +464,30 @@ impl std::fmt::Display for Line {
             }
         }
         let [cap, sleep, dry] = o.chain;
-        write!(f, ",{cap},{sleep},{dry}")
+        write!(f, ",{cap},{sleep},{dry},")?;
+        let s = &self.state;
+        if s.clock {
+            write!(f, "{}", o.idle)?;
+        }
+        match s.vram {
+            Some([used, budget]) => write!(f, ",{used},{budget}")?,
+            None => f.write_str(",,")?,
+        }
+        write!(f, ",{},{}", s.ram, s.step)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HEADER, Line, Totals};
+    use super::{HEADER, Line, State, Totals};
 
     #[test]
     fn a_line_has_the_headers_columns_and_an_empty_first_interval() {
         let columns = HEADER.split(',').count();
-        assert_eq!(columns, 30);
-        assert!(HEADER.contains(",first_binds,tick_at_us,") && HEADER.ends_with(",dry_sends"), "new columns go last: tools read the older ones by name and place");
-        let first = Line { frame: 7, t_us: 0, interval_us: None, of: Totals { drawn: 12, ..Totals::default() }, steps: [None; 7] };
-        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,,,,,0,0,0");
+        assert_eq!(columns, 35);
+        assert!(HEADER.contains(",first_binds,tick_at_us,") && HEADER.ends_with(",dry_sends,card_idle_us,vram_mb,vram_budget_mb,ram_mb,step"), "new columns go last: tools read the older ones by name and place");
+        let first = Line { frame: 7, t_us: 0, interval_us: None, of: Totals { drawn: 12, ..Totals::default() }, steps: [None; 7], state: State::default() };
+        assert_eq!(first.to_string(), "7,0,,12,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,,,,,,,,0,0,0,,,,0,0");
         let later = Line {
             frame: 8,
             t_us: 41_250,
@@ -476,12 +514,14 @@ mod tests {
                 },
                 first_binds: 14,
                 chain: [1_200, 340, 1],
+                idle: 3_400,
             },
             steps: [Some(2_000), Some(9_000), Some(15_000), None, Some(21_000), Some(22_000), Some(40_900)],
+            state: State { clock: true, vram: Some([8_294, 9_409]), ram: 17_142, step: 5 },
         };
         assert_eq!(
             later.to_string(),
-            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14,2000,9000,15000,,21000,22000,40900,1200,340,1"
+            "8,41250,41250,6012,390000,1,9500,12000,3,2,850,1204,48,27000,131072,37,3072,3072,512,14,2000,9000,15000,,21000,22000,40900,1200,340,1,3400,8294,9409,17142,5"
         );
         assert_eq!(later.to_string().split(',').count(), columns);
     }
@@ -505,6 +545,7 @@ mod tests {
             blocks: crate::memsrc::Totals::default(),
             first_binds: 40,
             chain: [900, 40, 7],
+            idle: 100,
         };
         let after = Totals {
             drawn: 160,
@@ -523,9 +564,10 @@ mod tests {
             blocks: crate::memsrc::Totals { made: [4 << 20, 0, 0, 0], blocks: [2, 0, 0, 0], layer_freed: 0, ring: 2 },
             first_binds: 47,
             chain: [1_000, 40, 9],
+            idle: 350,
         };
         let d = after.since(before);
-        assert_eq!((d.first_binds, d.chain), (7, [100, 0, 2]));
+        assert_eq!((d.first_binds, d.chain, d.idle), (7, [100, 0, 2], 250));
         assert_eq!((d.drawn, d.waited, d.made, d.prep, d.gpu, d.dropped, d.translated), (60, 0, 2, 8, 20, 0, 1));
         assert_eq!(
             (d.present, d.faults, d.remapped, d.title_wait, d.pc_made, d.guarded),

@@ -458,22 +458,50 @@ fn make_ahead(kind: Kind) {
         }
         return;
     }
-    if !room_ahead(crate::host::physical_ram(), crate::host::system_commit()) {
-        return;
-    }
-    for made in 0..UPLOADS_READY {
+    for _ in 0..UPLOADS_READY {
         // A thread that needs a heap meanwhile waits for this one.
         let _growth = PC_GROW[kind as usize].lock().unwrap_or_else(|e| e.into_inner());
+        // Check again after waiting and after every allocation. In the
+        // 25 Dec drive an eager refill cost 16k page faults even with a
+        // contiguous half-heap still available. Under pressure reuse
+        // that space before making another 64 MiB in the background.
+        let ram = crate::host::physical_ram();
+        let commit = crate::host::system_commit();
+        if !room_ahead(ram, commit) {
+            return;
+        }
         let wanted = {
-            let pool = &pools()[kind as usize];
-            // More than one ready only with the memory for it.
-            let more = made > 0 || !pool.room_ends(kind as usize) && pool.empty_heaps() > 0;
-            !pool.refused && pool.wants_next(kind as usize) && (!more || room_for_pair(crate::host::physical_ram()))
+            let i = kind as usize;
+            let pool = &pools()[i];
+            !pool.refused && (pool.room_ends(i)
+                || kind == Kind::Upload && refill_upload(pool.empty_heaps(), ram, commit))
         };
         if !wanted || grow(&host.device, kind, 0).is_none() {
             return;
         }
     }
+}
+
+/// Speculative refills only. A pool without a largest-piece span still
+/// prefetches one, and demand allocations always take their normal path.
+fn refill_upload(empty: usize, ram: Option<(u64, u64)>, commit: Option<(u64, u64)>) -> bool {
+    empty < UPLOADS_READY
+        && room_for_pair(ram.map(|(free, total)| (free.saturating_sub(PC_HEAP), total)))
+        && matches!(commit, Some((used, limit)) if limit.saturating_sub(used) >= (512 << 20) + PC_HEAP)
+}
+
+#[test]
+fn spare_uploads_do_not_dip_below_the_pressure_floor() {
+    let ram = |mb| Some((mb * (1u64 << 20), 32u64 << 30));
+    let ample = Some((20 << 30, 48 << 30));
+    for free in [576, 633, 661, 1239, 1280, 1343] {
+        assert!(!refill_upload(0, ram(free), ample));
+        assert!(room_ahead(ram(free), ample)); // no largest-piece span
+    }
+    assert!(refill_upload(1, ram(1344), ample));
+    assert!(!refill_upload(UPLOADS_READY, ram(4096), ample));
+    assert!(!refill_upload(0, ram(4096), Some((0, 512 << 20))));
+    assert!(!refill_upload(0, None, ample));
 }
 
 /// The upload heaps held ready, empty, for the next burst ([`Pool::wants_next`]).
@@ -648,6 +676,20 @@ fn prepared_upload_heap_reuses_the_same_memory() {
     assert_eq!(heap, reuse);
     put_back(Kind::Upload as usize, index, 0, PC_HEAP);
     eprintln!("64 MiB D3D12 upload heap: create {cold:?}, reuse {warm:?}");
+}
+
+/// An upload heap made and let go, as a burst of streaming makes them, for tests of what it costs others.
+#[cfg(test)]
+pub(crate) fn one_upload_heap() {
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: PC_HEAP,
+        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+        Alignment: 0,
+        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+    };
+    let mut heap: Option<ID3D12Heap> = None;
+    // SAFETY: plain creation.
+    unsafe { crate::host::host().expect("D3D12").device.CreateHeap(&desc, &mut heap) }.expect("a heap");
 }
 
 /// What a heap made on a thread of its own costs the threads that work meanwhile: the driver (and

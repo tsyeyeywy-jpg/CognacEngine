@@ -125,6 +125,9 @@ fn profile(key: Option<&str>, console: &str) -> String {
     let console = console.trim_start_matches("Xbox ");
     let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) else { return console.to_owned() };
     // As the launcher's list has it.
+    if let Some(city) = crate::cardmem::CITY.iter().find(|c| c.key == key) {
+        return city.name.into();
+    }
     if key == crate::cardmem::RAY_TRACED {
         return "RTX 3060 — 1440p RT".into();
     }
@@ -322,6 +325,11 @@ impl Reader {
                 plain("Work per frame", unit(s.gpu_ms, 1, " ms")),
                 plain("Measured by", if self.latency.is_some() { "Reflex report" } else if engine_ms.is_some() { "Engine time" } else { "N/A" }.into()),
                 plain("3D engine", unit(engine_ms, 1, " ms")),
+                (
+                    "Other programs",
+                    unit(engines.and_then(|e| per_frame(e.others)), 1, " ms"),
+                    if engines.is_some_and(|e| e.others > e.over_ms * 0.05) { Tone::Warn } else { Tone::Plain },
+                ),
                 plain("Compute engines", unit(engines.and_then(|e| per_frame(e.compute)), 1, " ms")),
                 plain("Copy engines", unit(engines.and_then(|e| per_frame(e.copy)), 1, " ms")),
                 plain("Queues occupied", unit(feed.busy, 0, " %")),
@@ -530,6 +538,8 @@ struct Upscaling {
 fn neural_state(up: Upscaling) -> (String, Tone) {
     match up.neural {
         n if !n.asked => ("Off".into(), Tone::Off),
+        n if n.starting => ("Starting".into(), Tone::Warn),
+        n if n.for_generation => ("Off with frame generation".into(), Tone::Warn),
         n if !n.there => ("Unavailable".into(), Tone::Bad),
         n if n.paused => ("Paused".into(), Tone::Warn),
         _ if up.neural_runs => ("Running".into(), Tone::On),
@@ -541,7 +551,7 @@ fn neural_state(up: Upscaling) -> (String, Tone) {
 fn display_rows(output: (u32, u32), sizes: Option<[u32; 4]>, feed: &Feed, up: Upscaling) -> Vec<Row> {
     let by = |w: u32, h: u32| format!("{w} × {h}");
     let console = crate::console::current().name();
-    let key = std::env::var("COGNAC_PROFILE_NAME").ok();
+    let key = crate::cardmem::city().map(|c| c.key.to_owned()).or_else(|| std::env::var("COGNAC_PROFILE_NAME").ok());
     let mut rows = vec![("Profile", profile(key.as_deref(), console), Tone::Plain), ("Output", by(output.0, output.1), Tone::Plain)];
     let idle = feed.playing == Some(false);
     rows.push(match sizes {
@@ -561,6 +571,7 @@ fn display_rows(output: (u32, u32), sizes: Option<[u32; 4]>, feed: &Feed, up: Up
         None => ("Frame Warp", "Off".into(), Tone::Off),
         // (Ready: armed, and nothing to warp in the last frame.)
         Some(W::Active | W::Ready) => ("Frame Warp", "On".into(), Tone::On),
+        Some(W::MissingDll) if !crate::framewarp::prepared() => ("Frame Warp", "Not started with the game".into(), Tone::Warn),
         Some(W::MissingDll) => ("Frame Warp", "Unavailable".into(), Tone::Bad),
         Some(W::NgxFailed) => ("Frame Warp", "Initialization failed".into(), Tone::Bad),
         Some(W::BlockedByFg | W::FieldRefused | W::Stretched) => ("Frame Warp", "Paused".into(), Tone::Warn),
@@ -588,7 +599,10 @@ fn upscaler_row(which: u32, sizes: Option<[u32; 4]>, idle: bool, up: Upscaling) 
     let n = up.neural;
     match n {
         _ if n.asked && up.neural_runs => ("Upscaler", "DLSS 5".into(), Tone::Plain),
-        _ if n.asked && !n.there => ("Upscaler", "DLSS 5: init failed".into(), Tone::Bad),
+        _ if n.asked && n.starting => ("Upscaler", "DLSS (5 starting)".into(), Tone::Plain),
+        _ if n.asked && n.for_generation => ("Upscaler", "DLSS (5 off with FG)".into(), Tone::Warn),
+        // The upscaler itself works then: only the model over its picture is not there.
+        _ if n.asked && !n.there => ("Upscaler", "DLSS (no DLSS 5)".into(), Tone::Warn),
         _ if n.asked && n.paused => ("Upscaler", "DLSS (5 paused)".into(), Tone::Warn),
         _ if w == ow => ("Upscaler", "DLAA".into(), Tone::Plain),
         _ => ("Upscaler", "DLSS".into(), Tone::Plain),
@@ -779,14 +793,16 @@ pub(super) mod tests {
 
     #[test]
     fn dlss_5_is_named_only_while_its_model_runs() {
-        let n = crate::nr::Standing { asked: true, there: true, paused: false, runs: 10, model_ms: None };
+        let n = crate::nr::Standing { asked: true, there: true, runs: 10, ..Default::default() };
         let up = |neural, neural_runs| Upscaling { neural, neural_runs, failed: 0 };
         let sizes = Some([1920, 1080, 2560, 1440]);
         let value = |u| upscaler_row(1, sizes, false, u).1;
         assert_eq!(value(up(n, true)), "DLSS 5");
         assert_eq!(value(up(n, false)), "DLSS");
         assert_eq!(value(up(crate::nr::Standing { asked: false, ..n }, false)), "DLSS");
-        assert_eq!(value(up(crate::nr::Standing { there: false, ..n }, false)), "DLSS 5: init failed");
+        assert_eq!(value(up(crate::nr::Standing { there: false, ..n }, false)), "DLSS (no DLSS 5)");
+        assert_eq!(value(up(crate::nr::Standing { there: false, starting: true, ..n }, false)), "DLSS (5 starting)");
+        assert_eq!(value(up(crate::nr::Standing { for_generation: true, ..n }, false)), "DLSS (5 off with FG)");
         assert_eq!(upscaler_row(1, Some([2560, 1440, 2560, 1440]), false, up(crate::nr::Standing { asked: false, ..n }, false)).1, "DLAA");
         assert_eq!(upscaler_row(1, None, false, up(n, true)).1, "DLSS: standing by");
         assert_eq!(upscaler_row(2, sizes, false, up(n, true)).1, "FSR");
@@ -800,6 +816,8 @@ pub(super) mod tests {
         assert_eq!(profile(Some("rtx3060-1440p-rt"), "Xbox Series X"), "RTX 3060 — 1440p RT");
         assert_eq!(profile(Some("rtx3060-1440p"), "Xbox Series X"), "RTX 3060 Optimized 1440p");
         assert_eq!(profile(Some("rtx3060-1440p-quality"), "Xbox Series X"), "RTX 3060 Optimized 1440p — Quality RT");
+        assert_eq!(profile(Some("city-stable-20"), "Xbox Series X"), "RTX 3060 — City Stable 20");
+        assert_eq!(profile(Some("city-smooth-60"), "Xbox Series X"), "RTX 3060 — City Smooth 60");
         assert_eq!(profile(None, "Xbox Series X"), "Series X");
         assert_eq!(driver(Some(61088)), "610.88");
         assert_eq!(driver(None), "N/A");

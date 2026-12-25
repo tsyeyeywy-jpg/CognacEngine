@@ -2313,6 +2313,18 @@ fn presents_ahead_line() {
 static CARD_CLOCK_WATCHED: [std::sync::atomic::AtomicBool; 2] =
     [const { std::sync::atomic::AtomicBool::new(false) }; 2];
 
+/// The first of [`CARD_CLOCK_US`] since the start, for the frame times' file.
+static CARD_IDLE_TOTAL_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn card_idle_total_us() -> u64 {
+    CARD_IDLE_TOTAL_US.load(Ordering::Relaxed)
+}
+
+/// Whether the card's clock watches both queues.
+pub(crate) fn card_clock_there() -> bool {
+    CARD_CLOCK_WATCHED.iter().all(|w| w.load(Ordering::Relaxed))
+}
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent;
 /// `None`, with no line, while the clock's threads do not watch both queues
@@ -3296,12 +3308,9 @@ fn create() -> windows::core::Result<Host> {
         crate::tdr::log();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
-        // The runtime's background work (the driver compiling shaders again
-        // on the "D3D Background Thread"s, for minutes after pipelines were
-        // made or loaded) is left as it is: while those threads ran, the
-        // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
-        // moment they stopped (one run), but whether
-        // the card is slower with the shaders it then keeps is not known.
+        // The driver compiles shaders again on the "D3D Background Thread"s,
+        // for minutes after pipelines were made or loaded.
+        crate::drivercores::device_made(&device);
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
@@ -9246,7 +9255,7 @@ impl Host {
                     return Some(i);
                 }
             }
-            let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
+            let texture = crate::mips::ahead::drain(hosted)?.clone();
             let state = if hosted.ready() { hosted.rest() } else { D3D12_RESOURCE_STATE_COPY_DEST };
             if seen.len() >= SMALL {
                 index.insert(key, seen.len());
@@ -9481,7 +9490,9 @@ impl Host {
         let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
         if state.idle[queue].take().is_some() {
             if let Some((since, worked_then)) = state.none.take() {
-                CARD_CLOCK_US[0].fetch_add(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+                let idle = since.elapsed().as_micros() as u64;
+                CARD_IDLE_TOTAL_US.fetch_add(idle, Ordering::Relaxed);
+                CARD_CLOCK_US[0].fetch_add(idle, Ordering::Relaxed);
                 CARD_CLOCK_US[1].fetch_add(worked().saturating_sub(worked_then), Ordering::Relaxed);
             }
             clock_both(&mut state);
@@ -15709,8 +15720,9 @@ impl Meter {
         );
         crate::overlay::perf::second(busy, ms, cpu);
         crate::hostmem::second();
+        crate::cardmem::second();
         if crate::cardmem::governed_profile() {
-            self.quality.update(ms, draws);
+            self.quality.update(ms, draws, busy);
         }
         crate::sessionwatch::second(elapsed.as_secs_f64(), fps, gpu, draws);
         crate::resident::second(elapsed.as_secs_f64(), draws);
@@ -15908,6 +15920,7 @@ impl Meter {
             crate::mips::traffic_line();
             crate::reflex::line();
             crate::cardzones::report();
+            crate::cardzones::sample(line_frames / fps.max(1.0), draws);
             crate::shadingrate::report(line_frames);
             crate::submitzones::report();
             crate::shadow::memory_line();
@@ -18059,6 +18072,7 @@ impl Host {
                 }
             }
         }
+        crate::drivercores::frame();
         // DLSS 5: a texture of ours takes the picture's place from here on.
         let title = shown;
         let enhanced = crate::nr::present(self, shown, [own.0, own.1]);

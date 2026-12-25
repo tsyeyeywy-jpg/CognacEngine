@@ -2,7 +2,8 @@
 //! #3157 by Git-Uzair and morphberry, GPL-3.0-or-later. The pinned model answers
 //! only a caller named `nvngx.dll` (0xBAD00002 otherwise, seen on an RTX 3060
 //! with driver 610.88): [`super::caller`] gives it that name, to this one
-//! DLL and only inside our calls. All calls are made under the NGX lock.
+//! DLL and only inside our calls. All calls are made under the NGX lock;
+//! [`Session::open`] takes it itself, once the file is read and mapped.
 use crate::dlss::{
     CreateFeature, DestroyParams, EvaluateFeature, Map, NGX_VERSION_API, Ngx, Params,
     ReleaseFeature, export, succeeded,
@@ -58,22 +59,8 @@ impl Drop for Session {
 }
 
 impl Session {
-    pub(super) fn open(path: &Path, device: &ID3D12Device, ngx: &Ngx) -> Result<Self, String> {
-        let mut raw = std::ptr::null_mut();
-        // SAFETY: valid out pointer, caller holds the DLSS lock.
-        if !succeeded(unsafe { (ngx.capability)(&mut raw) }) || raw.is_null() {
-            return Err("no NGX parameter map".into());
-        }
-        let params = Parameters(raw as usize, ngx.destroy);
-        let map = Map {
-            params: raw,
-            layout: ngx.layout,
-        };
-        if map.get_i32(c"DLSSNR.NeedsUpdatedDriver").unwrap_or(0) != 0
-            || map.get_i32(c"DLSSNR.FeatureInitResult").map(|v| v as u32) == Some(0xBAD0_000C)
-        {
-            return Err("driver update required".into());
-        }
+    /// With how long the NGX lock was held, which the title's upscaling waits for.
+    pub(super) fn open(path: &Path, device: &ID3D12Device, ngx: &Ngx) -> Result<(Self, std::time::Duration), String> {
         let name: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         // Recheck immediately before loading. The original read lock is retained for the session.
         let _pin = super::pin_file(path, true)?;
@@ -128,6 +115,23 @@ impl Session {
             .encode_wide()
             .chain(Some(0))
             .collect();
+        let _held = crate::dlss::lock();
+        let began = std::time::Instant::now();
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: valid out pointer, under the DLSS lock.
+        if !succeeded(unsafe { (ngx.capability)(&mut raw) }) || raw.is_null() {
+            return Err("no NGX parameter map".into());
+        }
+        let params = Parameters(raw as usize, ngx.destroy);
+        let map = Map {
+            params: raw,
+            layout: ngx.layout,
+        };
+        if map.get_i32(c"DLSSNR.NeedsUpdatedDriver").unwrap_or(0) != 0
+            || map.get_i32(c"DLSSNR.FeatureInitResult").map(|v| v as u32) == Some(0xBAD0_000C)
+        {
+            return Err("driver update required".into());
+        }
         // SAFETY: the live device and private capability map are retained until shutdown.
         let result = super::caller::scoped(|| unsafe {
             init(
@@ -142,7 +146,7 @@ impl Session {
             return Err(format!("openNR init failed ({result:#x})"));
         }
         tracing::info!("neural: openNR compat-fp16-310.9.16 initialized");
-        Ok(Self {
+        let session = Self {
             create,
             evaluate,
             release,
@@ -151,6 +155,7 @@ impl Session {
             params: Some(params),
             _imports: imports,
             _library: library,
-        })
+        };
+        Ok((session, began.elapsed()))
     }
 }

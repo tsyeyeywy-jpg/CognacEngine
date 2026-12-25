@@ -161,9 +161,84 @@ fn update(c: &mut Value, key: &str, value: &str) {
     }
 }
 
-fn persist(key: &str, value: &str) -> io::Result<Value> {
+/// The launcher's settings of a city profile, from its options file: the
+/// same values as its own list sets (`backend/runtimes.py`).
+fn update_profile(c: &mut Value, key: &str, preset: &str) {
+    for (name, value) in [
+        ("profile", key), ("console", "series-x"), ("output", "2560x1440"), ("upscaler", "dlss"),
+        ("neural", "0"), ("pacing", "1"), ("mips", "1024"), ("texture_detail", "0"), ("reflex", "boost"),
+        ("fg_gen", "auto"), ("mfg_unlocker", "0"),
+    ] {
+        c[name] = value.into();
+    }
+    // The clean DLSS model, unless the fast one was picked in the menu ([`keep_model`]).
+    c["preset"] = if c["dlss_model"] == "K" { "K" } else { "M" }.into();
+    for e in super::file::File::parse(preset).entries() {
+        let (name, value) = match (e.key, e.value) {
+            ("frame_rate", v) => ("cap", v),
+            ("upscaler_mode", "0.6") => ("scale", "0.60"),
+            ("upscaler_mode", "quality") => ("scale", "0.667"),
+            ("upscaler_mode", "performance") => ("scale", "0.5"),
+            ("upscaler_sharpening", v) => ("sharp", v),
+            ("frame_generation", v) => ("fg", v),
+            ("anisotropy", v) => ("af", v),
+            _ => continue,
+        };
+        c[name] = value.into();
+    }
+    if c["fg"] != "off" {
+        c["frame_warp"] = "0".into();
+    }
+}
+
+/// Keeps a city profile taken in the menu for the next start through the
+/// launcher. `false`: not written.
+pub(super) fn keep_profile(key: &str, preset: &str) -> bool {
+    match persist(|c| update_profile(c, key, preset)) {
+        Ok(c) => *display() = c,
+        Err(e) => {
+            tracing::warn!("cognac-settings.json not written: {e}");
+            return false;
+        }
+    }
+    true
+}
+
+/// Keeps the DLSS model picked in the menu for the next start through the
+/// launcher; none: the city profiles' own, M. `dlss_model` says that it was
+/// picked: a K in `preset` alone may be an older profile's.
+pub(super) fn keep_model(model: Option<&str>) {
+    if !path().is_ok_and(|p| p.is_file()) {
+        return;
+    }
+    match persist(|c| set_model(c, model)) {
+        Ok(c) => *display() = c,
+        Err(e) => tracing::warn!("cognac-settings.json not written: {e}"),
+    }
+}
+
+fn set_model(c: &mut Value, model: Option<&str>) {
+    c["preset"] = model.unwrap_or("M").into();
+    c["dlss_model"] = model.unwrap_or("").into();
+}
+
+pub(super) fn not_saved() -> &'static str {
+    tr(
+        "Профиль включён до выхода из игры: cognac-settings.json не записан.",
+        "The profile is on until you leave the game: cognac-settings.json was not written.",
+    )
+}
+
+pub(super) fn kept_profile() -> &'static str {
+    tr(
+        "Настройки до профиля возвращены. Следующий запуск из лаунчера: последний выбранный профиль.",
+        "Set back to what it was before the profile. The next start from the launcher uses the profile chosen last.",
+    )
+}
+
+fn persist(change: impl FnOnce(&mut Value)) -> io::Result<Value> {
     let mut data = read()?;
-    update(&mut data, key, value);
+    change(&mut data);
     let file = path()?;
     let temp = file.with_extension(format!("{}.tmp", std::process::id()));
     use std::io::Write;
@@ -226,7 +301,7 @@ pub(super) fn change(key: &str, value: &str) -> String {
             .into();
         }
     }
-    let Ok(c) = persist(key, value) else {
+    let Ok(c) = persist(|c| update(c, key, value)) else {
         return tr(
             "Ошибка записи cognac-settings.json",
             "Could not save cognac-settings.json",
@@ -302,6 +377,25 @@ mod tests {
         assert_eq!(c["profile"], "custom");
         update(&mut c, "city_reach", "2.3");
         assert_eq!(c["frame_warp_deg"], "2.3");
+    }
+
+    #[test]
+    fn a_city_profile_is_kept_whole_and_leaves_the_rest() {
+        let mut c = json!({"profile":"console","console":"ps5-pro","controls":"pad","mods":"0","frame_warp":"1","cap":"60","fg":"off"});
+        update_profile(&mut c, "city-smooth-60", "[picture]\nframe_rate = 20\nupscaler_mode = performance ; half\nupscaler_sharpening = 0.4\nframe_generation = 3x\nanisotropy = 16x\n");
+        for (key, value) in [
+            ("profile", "city-smooth-60"), ("console", "series-x"), ("cap", "20"), ("scale", "0.5"), ("sharp", "0.4"),
+            ("fg", "3x"), ("fg_gen", "auto"), ("af", "16x"), ("frame_warp", "0"), ("controls", "pad"), ("mods", "0"),
+        ] {
+            assert_eq!(c[key], value, "{key}");
+        }
+        assert_eq!(c["preset"], "M", "the profiles' own");
+        for (picked, keeps) in [(Some("K"), "K"), (Some("M"), "M"), (None, "M")] {
+            set_model(&mut c, picked);
+            assert_eq!(c["preset"], keeps);
+            update_profile(&mut c, "city-stable-25", "");
+            assert_eq!(c["preset"], keeps);
+        }
     }
 
     #[test]

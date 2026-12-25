@@ -250,7 +250,7 @@ pub(crate) fn behind(
             continue;
         }
         let (there, back) = crate::barriers::bracket(copy, crate::barriers::ACCESS_COPY_SOURCE);
-        if !there.is_empty() {
+        if there.iter().any(crate::barriers::Texture::moves) {
             moved.push(Arc::as_ptr(copy) as usize);
         }
         to.extend(there);

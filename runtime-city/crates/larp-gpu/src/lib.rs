@@ -16,6 +16,7 @@
 //! `present` (swap chain).
 
 mod submitzones;
+mod drivercores;
 pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
@@ -85,7 +86,7 @@ mod perf_flags;
 pub use perf_flags::opt_fence_wait;
 /// The layer's switches of its own work that `settings.ini` may set while
 /// the title runs.
-pub use perf_flags::{set_constants_16, set_copy_early, set_mips_early};
+pub use perf_flags::{set_constants_16, set_copy_early, set_exact_barriers, set_mips_early};
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
@@ -134,6 +135,7 @@ pub mod shader_cache;
 pub mod shader_replace;
 mod shadingrate;
 pub mod sharpen;
+mod vectors;
 mod memory;
 mod shadow;
 mod safecopy;

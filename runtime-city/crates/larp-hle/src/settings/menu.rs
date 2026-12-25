@@ -937,6 +937,22 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    change_kept(s, o, to, true);
+}
+
+/// [`change`] for one of many: the file is written after the last
+/// ([`save_all`]).
+pub(super) fn change_unsaved(s: &mut State, o: usize, to: Pick) {
+    change_kept(s, o, to, false);
+}
+
+pub(super) fn save_all(s: &State) {
+    if let Err(e) = save(&s.path, &s.file.text()) {
+        tracing::warn!("settings: {} not written ({e})", s.path.display());
+    }
+}
+
+fn change_kept(s: &mut State, o: usize, to: Pick, keep: bool) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
         return;
@@ -946,15 +962,20 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
+    let saved = match keep.then(|| save(&s.path, &s.file.text())) {
+        Some(Ok(())) => format!("written to {}", s.path.display()),
+        Some(Err(e)) => format!("not written to {} ({e})", s.path.display()),
+        None => "with the profile".to_owned(),
     };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
-            super::ours(def.target, to.map(|i| def.choices[i].value));
+            super::ours(def.target, value);
+            if def.target == Target::NeuralRendering && (keep || value.is_some()) {
+                // In a session started without the model it is loaded now.
+                larp_gpu::nr::pick(super::neural_mode(value));
+            }
             if w == When::Now {
                 "at once, by the layer"
             } else {
@@ -1009,6 +1030,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
                 s.menu.note = why.map(|why| larp_core::i18n::format("status.not_there", &[&why]));
             }
         }
+        // For the next start through the launcher, which names a model itself.
+        Target::DlssModel if keep => super::city_frames::keep_model(to.map(|i| def.choices[i].text)),
+        Target::CityProfile => super::city_profile::take(s, value.map(|v| v as usize)),
         _ => {}
     }
 }

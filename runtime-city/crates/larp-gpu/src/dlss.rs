@@ -194,6 +194,50 @@ pub fn ask_scale(scale: f64) {
     ASKED_SCALE.store((scale as f32).to_bits(), Relaxed);
 }
 
+/// The preset the menu asks for; [`PRESET_AS_STARTED`]: the one NGX was
+/// readied with.
+static ASKED_PRESET: AtomicU32 = AtomicU32::new(PRESET_AS_STARTED);
+const PRESET_AS_STARTED: u32 = u32::MAX;
+
+/// Asks for a DLSS preset by NGX's number (none: as started); from any
+/// thread. The next dispatch makes its feature.
+pub fn ask_preset(preset: Option<u32>) {
+    ASKED_PRESET.store(preset.filter(|&p| p <= 15).unwrap_or(PRESET_AS_STARTED), Relaxed);
+}
+
+/// `COGNAC_DLSS_PRESET`'s value as NGX's number; none for one it does not have.
+pub fn preset_number(text: &str) -> Option<u32> {
+    parse_preset(Some(text), u32::MAX).ok().filter(|&p| p <= 15)
+}
+
+/// "DLSS runs model K." for the menu; empty with no feature made.
+pub fn preset_status() -> String {
+    match MADE_PRESET.load(Relaxed) {
+        PRESET_AS_STARTED => String::new(),
+        made => format!("DLSS: {}.", preset_name(made)),
+    }
+}
+
+/// What a dispatch asks of a feature: the render and the output size, whether the feature finds the exposure, the
+/// preset.
+type Asked = ([u32; 2], [u32; 2], bool, u32);
+
+/// Whether a feature made for the first four serves the dispatch of `now`.
+fn serves(render: [u32; 2], output: [u32; 2], auto_exposure: bool, preset: u32, now: Asked) -> bool {
+    output == now.1 && now.0[0] <= render[0] && now.0[1] <= render[1] && (auto_exposure || !now.2) && preset == now.3
+}
+
+/// The preset of the feature made last.
+static MADE_PRESET: AtomicU32 = AtomicU32::new(PRESET_AS_STARTED);
+
+/// The preset a feature is made with now.
+fn preset_wanted(started: u32) -> u32 {
+    match ASKED_PRESET.load(Relaxed) {
+        PRESET_AS_STARTED => started,
+        asked => asked,
+    }
+}
+
 /// The title's frame reset is hooked ([`resetting`] is called from it) and
 /// its request is the byte at `request`.
 pub fn reset_hooked(request: usize) {
@@ -1147,6 +1191,8 @@ struct Feature {
     /// Made to find the exposure itself (the context's flag, or a dispatch
     /// without an exposure texture).
     auto_exposure: bool,
+    /// The preset (the model) it was made with.
+    preset: u32,
 }
 
 /// Only the dispatch following a successful evaluation can reproject from
@@ -1203,7 +1249,7 @@ struct Context {
     /// What the last feature that could not be made was asked for (render
     /// and output size, auto exposure): not tried again as long as the
     /// title asks the same.
-    refused: Mutex<Option<([u32; 2], [u32; 2], bool)>>,
+    refused: Mutex<Option<Asked>>,
     /// Made for FSR: the runtime's side ([`crate::fsr`]); none, for DLSS.
     fsr: Option<crate::fsr::Context>,
 }
@@ -1242,8 +1288,12 @@ pub(crate) fn overlay_dispatches() -> (u64, u64) {
     (ANSWERED.load(Relaxed), FAILED.load(Relaxed))
 }
 
-/// The DLSS preset asked of NGX, by its letter.
+/// The DLSS preset in use, by its letter; before a feature is made, the one to be asked of NGX.
 pub(crate) fn overlay_preset() -> String {
+    let made = MADE_PRESET.load(Relaxed);
+    if made != PRESET_AS_STARTED {
+        return preset_name(made);
+    }
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let id = crate::host::host_if_initialized().and_then(crate::host::Host::nvidia_device_id);
@@ -1532,6 +1582,7 @@ fn make_feature(
     render: [u32; 2],
     output: [u32; 2],
     auto_exposure: bool,
+    preset: u32,
 ) -> Option<Feature> {
     let _zone = larp_tracy::zone!("upscaler: make the feature");
     let mut params = std::ptr::null_mut();
@@ -1577,7 +1628,7 @@ fn make_feature(
         c"DLSS.Hint.Render.Preset.UltraPerformance",
         c"DLSS.Hint.Render.Preset.UltraQuality",
     ] {
-        map.set_u32(hint, ngx.preset);
+        map.set_u32(hint, preset);
     }
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
@@ -1598,11 +1649,12 @@ fn make_feature(
         return None;
     }
     CREATED.fetch_add(1, Relaxed);
+    MADE_PRESET.store(preset, Relaxed);
     tracing::info!(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
-        preset = preset_name(ngx.preset),
+        preset = preset_name(preset),
         flags = format_args!("{flags:#x}"),
         "DLSS: feature made"
     );
@@ -1613,6 +1665,7 @@ fn make_feature(
         render,
         output,
         auto_exposure,
+        preset,
     })
 }
 
@@ -1907,13 +1960,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
             // With no exposure texture the feature finds the exposure.
             let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
-            let fits = slot.as_ref().is_some_and(|f| {
-                f.output == upscale
-                    && render[0] <= f.render[0]
-                    && render[1] <= f.render[1]
-                    && (f.auto_exposure || !auto_exposure)
-            });
-            let asked = (wanted_render, upscale, auto_exposure);
+            let preset = preset_wanted(ngx.preset);
+            let fits =
+                slot.as_ref().is_some_and(|f| serves(f.render, f.output, f.auto_exposure, f.preset, (render, upscale, auto_exposure, preset)));
+            let asked = (wanted_render, upscale, auto_exposure, preset);
             let mut refused = ctx.refused.lock().unwrap_or_else(|e| e.into_inner());
             if fits {
                 (slot.clone(), None)
@@ -1924,9 +1974,14 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 crate::cardzones::own(list, CARD_UPSCALING);
                 let made = {
                     let _held = lock();
-                    make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure)
+                    make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure, preset)
                 };
                 *refused = made.is_none().then_some(asked);
+                if made.is_none() && preset != ngx.preset {
+                    // This card or library has no such model: the one of the start again, from the next frame.
+                    tracing::warn!(preset = preset_name(preset), "DLSS: the model picked in the menu cannot be made; back to the one of the start");
+                    ask_preset(None);
+                }
                 let feature = made.map(Arc::new);
                 let old = std::mem::replace(&mut *slot, feature.clone());
                 (feature, old)
@@ -1952,6 +2007,22 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let sharpen = crate::sharpen::ahead(list, out, hdr, upscale);
         let written = sharpen.as_ref().map_or(out, crate::sharpen::Ahead::texture);
         crate::cardzones::own(list, CARD_UPSCALING);
+        // What NGX does with its inputs inside is its own affair: with the
+        // title's exact scopes, everything before and after it is ordered.
+        let exact = crate::barriers::exact();
+        if exact {
+            crate::barriers::sync_wait(list);
+        }
+        // The title's vectors without the noise of single pixels
+        // (`crate::vectors`); its own where they are not at the render size.
+        let cleaned = if ctx.flags & FFX_DISPLAY_RESOLUTION_MV == 0 {
+            let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+            crate::vectors::clean(list, &crate::vectors::Given { depth, vectors, render, scale, depth_inverted })
+        } else {
+            None
+        };
+        crate::cardzones::own(list, CARD_UPSCALING);
+        let vectors = cleaned.as_ref().map_or(vectors, ID3D12Resource::as_raw);
         let (result, reset) = {
             let _held = lock();
             if feature.history.skipped(dispatch) && !reset {
@@ -1986,6 +2057,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
+        if exact {
+            crate::barriers::sync_wait(list);
+        }
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
@@ -2011,6 +2085,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 &crate::dlssfg::Dispatched {
                     depth: title_depth,
                     vectors: title_vectors,
+                    cleaned,
                     render,
                     upscale,
                     vectors_scale: scale,
@@ -2136,6 +2211,28 @@ mod tests {
         assert!(history.skipped(3));
         history.evaluated(3, NGX_FAIL);
         assert!(!history.skipped(4));
+    }
+
+    #[test]
+    fn a_model_picked_in_the_menu_has_the_feature_made_anew() {
+        const K: u32 = 11;
+        const M: u32 = 13;
+        let (render, output) = ([1536, 864], [2560, 1440]);
+        let made = |now| super::serves(render, output, false, K, now);
+        assert!(made((render, output, false, K)));
+        assert!(made(([1280, 720], output, false, K)), "a smaller picture fits in");
+        assert!(!made(([1707, 960], output, false, K)) && !made((render, [3840, 2160], false, K)));
+        assert!(!made((render, output, true, K)), "without the title's exposure");
+        assert!(!made((render, output, false, M)), "the other model");
+        // The menu's pick, and none: the one of the start.
+        assert_eq!(super::preset_wanted(K), K);
+        super::ask_preset(Some(M));
+        assert_eq!(super::preset_wanted(K), M);
+        super::ask_preset(Some(99));
+        assert_eq!(super::preset_wanted(K), K, "none NGX has");
+        super::ask_preset(None);
+        assert_eq!(super::preset_wanted(K), K);
+        assert_eq!((super::preset_number("k"), super::preset_number("13"), super::preset_number("Q")), (Some(K), Some(M), None));
     }
 
     #[test]

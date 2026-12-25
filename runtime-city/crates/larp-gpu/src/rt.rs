@@ -1233,26 +1233,28 @@ pub(crate) fn released(at: usize, len: usize) {
     }
 }
 
-/// Whether the player has the rays off (the menu's `ray_tracing`, [`ask`]).
-static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Never replace the reflection scene with an empty TLAS in the mixed
+/// mode. A guaranteed miss exposes the sky even under indoor furniture.
+/// The two original F10 modes keep their old semantics. Use one atomic so
+/// shadows and reflections cannot transiently exchange roles.
+const FULL: u8 = 0;
+const MAP_SHADOWS: u8 = 1;
+const SCREEN_ONLY: u8 = 2;
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(FULL);
 
-/// The rays of the sun's shadows and of the reflections, on or off, from the
-/// next list recorded: off, their programs are given the empty top level, so
-/// every ray of theirs is a miss, which is what they do for one that leaves
-/// the world (the shadow maps and the screen's and the sky's reflections are
-/// what is left). The structures are built all the same: the bounce light
-/// and the lamps' shadows go on tracing them, since the title has nothing
-/// else to light a room with, and so the rays are back in the frame they are
-/// asked for.
-pub fn ask(on: bool) {
-    if OFF.swap(!on, Ordering::Relaxed) == on {
-        tracing::info!(on, "host ray tracing: the sun's shadows and the reflections by rays (the menu's ray_tracing)");
+pub fn ask(sun: bool, reflections: bool) {
+    let mode = if sun { FULL } else if reflections { MAP_SHADOWS } else { SCREEN_ONLY };
+    if MODE.swap(mode, Ordering::Relaxed) != mode {
+        tracing::info!(sun, reflections, "host ray tracing: F10 shadows and reflections");
     }
 }
 
-/// Whether the player has the rays on.
-pub(crate) fn asked() -> bool {
-    !OFF.load(Ordering::Relaxed)
+pub(crate) fn asked() -> &'static str {
+    match MODE.load(Ordering::Relaxed) {
+        MAP_SHADOWS => "reflections",
+        SCREEN_ONLY => "off",
+        _ => "on",
+    }
 }
 
 /// The programs [`ask`] turns off, by the names in their replacements'
@@ -1273,18 +1275,31 @@ const SUN_SHADOWS: [u64; 25] = [
 ];
 
 /// Whether the program `hash` (as logs name it) is one of them.
-fn turned_off_with_the_rays(hash: &str) -> bool {
-    u64::from_str_radix(hash, 16).is_ok_and(|h| REFLECTIONS.binary_search(&h).is_ok() || SUN_SHADOWS.binary_search(&h).is_ok())
+fn skip_trace(mode: u8, hash: &str) -> bool {
+    mode != FULL && u64::from_str_radix(hash, 16).is_ok_and(|h| {
+        SUN_SHADOWS.binary_search(&h).is_ok() || (mode == SCREEN_ONLY && REFLECTIONS.binary_search(&h).is_ok())
+    })
+}
+
+#[test]
+fn city_reflections_keep_the_occluders_and_use_shadow_maps_for_the_sun() {
+    for program in REFLECTIONS.into_iter().chain(SUN_SHADOWS) {
+        let hash = format!("{program:016x}");
+        assert_eq!(skip_trace(MAP_SHADOWS, &hash), SUN_SHADOWS.contains(&program));
+        assert!(!skip_trace(FULL, &hash));
+        assert!(skip_trace(SCREEN_ONLY, &hash));
+    }
+    assert!(!skip_trace(MAP_SHADOWS, "f22a76fcb967ee59"));
 }
 
 #[test]
 fn only_the_suns_shadows_and_the_reflections_go_with_the_rays() {
     assert!(REFLECTIONS.is_sorted() && SUN_SHADOWS.is_sorted());
     // RTShadowTrace32TemporalHQ_Tiled, RaytraceVBuffer_RayBinning_ShaderBinning_Mixed.
-    assert!(turned_off_with_the_rays("1250dc0656b3c091") && turned_off_with_the_rays("41d9434155880e8a"));
+    assert!(skip_trace(SCREEN_ONLY, "1250dc0656b3c091") && skip_trace(SCREEN_ONLY, "41d9434155880e8a"));
     // ScreenProbes_TraceRays_*, IrradianceCache_ShadowTrace, CS_TraceShadowRays_Half, CollisionRaytraced.
     for kept in ["f22a76fcb967ee59", "5f13c9550dc4ab39", "002e93a6cc2aa355", "caf96a3229145fa6", "no hash"] {
-        assert!(!turned_off_with_the_rays(kept), "{kept}");
+        assert!(!skip_trace(SCREEN_ONLY, kept), "{kept}");
     }
 }
 
@@ -1318,7 +1333,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         return None;
     };
     let pool = ready.copies.gpu;
-    let off = OFF.load(Ordering::Relaxed) && turned_off_with_the_rays(hash);
+    let off = skip_trace(MODE.load(Ordering::Relaxed), hash);
     if let Some(title) = title.filter(|_| !off)
         && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
     {

@@ -44,6 +44,8 @@ COLUMNS = ("draws", "pipeline_wait_us", "pipelines_in_play", "prep_us", "gpu_wai
 # When the title's threads came to each step of a frame (`crate::framechain`, since 1.4.2.3).
 CHAIN = ("tick_at_us", "built_at_us", "tick_end_at_us", "posted_at_us", "origin_at_us", "first_send_at_us", "last_send_at_us",
          "cap_wait_us", "tick_sleep_us", "dry_sends")
+# How the run stood at each present (since 1.4.2.8; None in an older file).
+STATE_COLUMNS = ("card_idle_us", "vram_mb", "vram_budget_mb", "ram_mb", "step")
 STAGES = ("ждёт новый кадр от потоков игры", "ограничитель кадров", "от начала кадра до первой отправки",
           "от первой отправки до последней", "от последней отправки до показа")
 THREADS = re.compile(r"threads now, ms of a processor a frame: (.*); all \d+ together ([\d.]+) processors")
@@ -67,7 +69,7 @@ def frames_of(path):
             try:
                 one = {key: int(row.get(key) or 0) for key in COLUMNS}
                 one.update(frame=int(row["frame"]), t=int(row["t_us"]) / 1e6, ms=int(row["interval_us"]) / 1000)
-                one.update({key: int(row[key]) if row.get(key) else None for key in CHAIN})
+                one.update({key: int(row[key]) if row.get(key) else None for key in (*CHAIN, *STATE_COLUMNS)})
             except (KeyError, TypeError, ValueError):
                 continue                    # the first line has no interval; the last may be cut
             out.append(one)

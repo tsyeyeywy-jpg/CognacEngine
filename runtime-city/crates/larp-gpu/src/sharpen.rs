@@ -90,13 +90,20 @@ const CITY_BLOCK: u32 = 16;
 /// The linear HDR mode's filter: the title's output is unexposed, so its
 /// strength may not go by absolute light (the shader's comment).
 const CRISP: &str = include_str!("crisp.hlsl");
+/// The same, over two sizes of detail: City Stable 25's, whose picture is
+/// drawn at 0.6 of its side (the shader's comment).
+const CLEAR: &str = include_str!("clear.hlsl");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
     Nis,
     Crisp,
     CityDetail,
+    Clear,
 }
+
+/// How many there are.
+const FILTERS: usize = 4;
 
 impl Filter {
     fn name(self) -> &'static str {
@@ -104,6 +111,7 @@ impl Filter {
             Filter::Nis => "NVIDIA Image Scaling",
             Filter::Crisp => "relative-contrast sharpening (RCAS's lobe)",
             Filter::CityDetail => "Cognac City Detail",
+            Filter::Clear => "relative-contrast sharpening at two sizes",
         }
     }
 
@@ -111,7 +119,7 @@ impl Filter {
     fn block(self) -> u32 {
         match self {
             Filter::Nis => BLOCK,
-            Filter::Crisp | Filter::CityDetail => CITY_BLOCK,
+            Filter::Crisp | Filter::CityDetail | Filter::Clear => CITY_BLOCK,
         }
     }
 }
@@ -122,6 +130,9 @@ fn filter(hdr: bool) -> Filter {
         Filter::Nis
     } else if *CITY.get_or_init(|| larp_core::switch::on("COGNAC_CITY_DETAIL")) {
         Filter::CityDetail
+    } else if crate::cardmem::city().is_some_and(|c| c.fine()) {
+        // (The profile may be taken in the menu while the title runs.)
+        Filter::Clear
     } else {
         Filter::Crisp
     }
@@ -239,12 +250,15 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
 
 /// The shader's source: NIS's options ahead of its main file, its header
 /// in the place the main file includes it.
-fn source(hdr: bool) -> String {
-    match filter(hdr) {
+fn source(filter: Filter) -> String {
+    match filter {
         Filter::CityDetail => return CITY_DETAIL.to_owned(),
         Filter::Crisp => return CRISP.to_owned(),
+        Filter::Clear => return CLEAR.to_owned(),
         Filter::Nis => {}
     }
+    // (NIS is the SDR mode's alone.)
+    let hdr = false;
     let options = format!(
         "#define NIS_SCALER 0\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n#define NIS_BLOCK_WIDTH {BLOCK}\n\
          #define NIS_BLOCK_HEIGHT {BLOCK}\n#define NIS_THREAD_GROUP_SIZE {THREADS}\n",
@@ -255,8 +269,8 @@ fn source(hdr: bool) -> String {
 }
 
 /// What the pass records with: the heap of its views, the root signature,
-/// a pipeline for each mode (SDR, linear HDR; made at its first pass, None
-/// if it could not be), and our texture.
+/// a pipeline for each filter (made at its first pass, None if it could not
+/// be), and our texture.
 struct Pass {
     views: ID3D12DescriptorHeap,
     cpu: usize,
@@ -264,7 +278,7 @@ struct Pass {
     step: u32,
     next: AtomicU32,
     root: ID3D12RootSignature,
-    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2],
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; FILTERS],
     copy: Mutex<Option<ID3D12Resource>>,
 }
 
@@ -346,25 +360,25 @@ impl Pass {
                 views,
                 next: AtomicU32::new(0),
                 root,
-                pipelines: [OnceLock::new(), OnceLock::new()],
+                pipelines: [const { OnceLock::new() }; FILTERS],
                 copy: Mutex::new(None),
             })
         }
     }
 
-    /// The pipeline of the linear HDR mode (`hdr`) or the SDR one.
-    fn pipeline(&self, device: &ID3D12Device, hdr: bool) -> Option<&ID3D12PipelineState> {
-        self.pipelines[usize::from(hdr)]
+    /// The pipeline of `filter`.
+    fn pipeline(&self, device: &ID3D12Device, filter: Filter) -> Option<&ID3D12PipelineState> {
+        self.pipelines[filter as usize]
             .get_or_init(|| {
-                let made = self.make(device, hdr);
-                made.map_err(|e| give_up(format!("its pipeline, HDR {hdr} ({e})"))).ok()
+                let made = self.make(device, filter);
+                made.map_err(|e| give_up(format!("its pipeline, {} ({e})", filter.name()))).ok()
             })
             .as_ref()
     }
 
-    fn make(&self, device: &ID3D12Device, hdr: bool) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, filter: Filter) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let code = crate::host::compile(&source(hdr), s!("main"), s!("cs_5_1"))?;
+        let code = crate::host::compile(&source(filter), s!("main"), s!("cs_5_1"))?;
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -479,6 +493,7 @@ pub(crate) struct Ahead {
     desc: D3D12_RESOURCE_DESC,
     strength: f32,
     hdr: bool,
+    filter: Filter,
 }
 
 impl Ahead {
@@ -513,7 +528,8 @@ pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u
     let output = unsafe { ID3D12Resource::from_raw_borrowed(&output) }?;
     let host = crate::host::host()?;
     let pass = pass(&host.device)?;
-    let pipeline = pass.pipeline(&host.device, hdr)?;
+    let filter = filter(hdr);
+    let pipeline = pass.pipeline(&host.device, filter)?;
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     if !fits(upscale, &desc) {
@@ -531,7 +547,7 @@ pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u
     );
     crate::barriers::record_textures(&list.list, &[to_write]);
     list.keep(&texture);
-    Some(Ahead { texture, output: output.clone(), host, pass, pipeline, desc, strength, hdr })
+    Some(Ahead { texture, output: output.clone(), host, pass, pipeline, desc, strength, hdr, filter })
 }
 
 /// Behind the DLSS evaluation [`ahead`] readied, into `list`: our texture
@@ -540,7 +556,7 @@ pub(crate) fn ahead(list: &HostList, output: *mut c_void, hdr: bool, upscale: [u
 /// the unordered access layout), and the title's state is set again by its
 /// next draw or dispatch.
 pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahead, succeeded: bool) {
-    let Ahead { texture: copy, output, host, pass, pipeline, desc, strength, hdr } = ahead;
+    let Ahead { texture: copy, output, host, pass, pipeline, desc, strength, hdr, filter } = ahead;
     // Behind DLSS's writes, ahead of NIS's read (or the next evaluation's
     // barrier, where it failed).
     let to_read = crate::barriers::texture(
@@ -572,7 +588,6 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
         Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV { MipSlice: 0, PlaneSlice: 0 } },
     };
-    let filter = filter(hdr);
     let block = filter.block();
     crate::cardzones::own(
         list,
@@ -580,6 +595,7 @@ pub(crate) fn after(list: &HostList, state: &mut crate::draw::State, ahead: Ahea
             Filter::Nis => "layer: NIS sharpening of DLSS's picture",
             Filter::Crisp => "layer: sharpening of DLSS's picture",
             Filter::CityDetail => "layer: Cognac City Detail",
+            Filter::Clear => "layer: sharpening of DLSS's picture at two sizes",
         },
     );
     #[cfg(feature = "diagnostics")]
@@ -625,6 +641,7 @@ pub fn status() -> String {
             match filter(HDR.load(Relaxed)) {
                 Filter::CityDetail => return "Cognac City Detail (HDR)".to_owned(),
                 Filter::Crisp => return format!("RCAS ({})", larp_core::i18n::text("status.sharpen_mode_hdr")),
+                Filter::Clear => return format!("Cognac Clear ({})", larp_core::i18n::text("status.sharpen_mode_hdr")),
                 Filter::Nis => {}
             }
             let mode = "SDR";
@@ -677,6 +694,18 @@ mod tests {
         assert!(CRISP.contains("extent : packoffset(c6.x)") && CRISP.contains("amount : packoffset(c6.z)"));
     }
 
+    #[test]
+    fn the_filter_of_two_sizes_compiles_and_reads_the_shared_constants() {
+        use windows::core::s;
+        crate::host::compile(CLEAR, s!("main"), s!("cs_5_1")).unwrap();
+        assert_eq!(Filter::Clear.block(), 16);
+        assert!(CLEAR.contains("numthreads(16, 16, 1)"));
+        assert!(CLEAR.contains("extent : packoffset(c6.x)") && CLEAR.contains("amount : packoffset(c6.z)"));
+        // A pipeline of its own for each.
+        assert_eq!([Filter::Nis, Filter::Crisp, Filter::CityDetail, Filter::Clear].map(|f| f as usize), [0, 1, 2, 3]);
+        assert_eq!(FILTERS, 4);
+    }
+
     fn output(width: u64, height: u32) -> D3D12_RESOURCE_DESC {
         D3D12_RESOURCE_DESC { Width: width, Height: height, ..Default::default() }
     }
@@ -689,6 +718,267 @@ mod tests {
         assert!(!fits([2560, 1441], &output(2560, 1440)));
         assert!(!fits([0, 1440], &output(2560, 1440)));
         assert!(!fits([2560, 0], &output(2560, 1440)));
+    }
+
+    /// `clear.hlsl` worked out here, for one pixel of `src` (`width` wide).
+    fn clear_of(src: &[[f32; 4]], width: usize, x: usize, y: usize, amount: f32) -> [f32; 4] {
+        let height = src.len() / width;
+        let at = |dx: i32, dy: i32| {
+            let x = (x as i32 + dx).clamp(0, width as i32 - 1) as usize;
+            let y = (y as i32 + dy).clamp(0, height as i32 - 1) as usize;
+            let c = src[y * width + x];
+            let light = 0.25 * c[0] + 0.5 * c[1] + 0.25 * c[2];
+            if light.is_finite() { light.max(0.0).sqrt() } else { 0.0 }
+        };
+        let step = |from: f32, to: f32, v: f32| {
+            let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let whole = src[y * width + x];
+        let e = at(0, 0);
+        let cross = [at(0, -1), at(-1, 0), at(1, 0), at(0, 1)];
+        let corner = [at(-1, -1), at(1, -1), at(-1, 1), at(1, 1)];
+        let far = [at(0, -2), at(-2, 0), at(2, 0), at(0, 2)].iter().sum::<f32>() * 0.25;
+        let all = || cross.iter().chain(&corner).copied().chain([e]);
+        let (low, high) = (all().fold(f32::MAX, f32::min), all().fold(0.0, f32::max));
+        if high <= 1e-6 || e <= 1e-6 {
+            return whole;
+        }
+        let (cross, corner) = (cross.iter().sum::<f32>() * 0.25, corner.iter().sum::<f32>() * 0.25);
+        let (range, contrast) = (high - low, (high - low) / high);
+        let much = step(0.006, 0.03, contrast) * (1.0 - 0.4 * step(0.4, 1.0, contrast));
+        let near = e - (2.0 * cross + corner) / 3.0;
+        let wide = 0.4 * e + 0.4 * cross + 0.2 * corner - far;
+        let made = (e + 0.5 * amount * much * (1.4 * near + 2.0 * wide)).clamp((low - 0.05 * range).max(0.0), high + 0.05 * range);
+        let ratio = (made * made / (e * e)).min(3.0);
+        let of = |c: f32| if c.is_finite() { c.max(0.0) * ratio + c.min(0.0) } else { c };
+        [of(whole[0]), of(whole[1]), of(whole[2]), whole[3]]
+    }
+
+    /// A picture for [`clear_of`]: a wall with grain, an edge two pixels soft,
+    /// lines a pixel wide, a dark corner, one pixel below zero and one that
+    /// is no number; all of it times `light`.
+    fn drawn(width: usize, height: usize, light: f32) -> Vec<[f32; 4]> {
+        let mut seed = 0x9E37_79B9_u32;
+        let mut picture: Vec<[f32; 4]> = (0..width * height)
+            .map(|i| {
+                let (x, y) = ((i % width) as f32, i / width);
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let grain = 1.0 + 0.004 * (seed % 1000) as f32 / 1000.0;
+                let edge = ((x - 0.5 * width as f32) / 4.0 + 0.5).clamp(0.0, 1.0);
+                let line = if y % 9 == 4 && x > 0.75 * width as f32 { 0.6 } else { 0.0 };
+                let v = (0.18 + 1.6 * edge + line) * grain * light;
+                let v = if x < 6.0 && y < 6 { 0.0 } else { v };
+                [v, 0.8 * v, 0.6 * v, 0.5]
+            })
+            .collect();
+        picture[width * 20 + 20] = [-0.1 * light, 0.3 * light, 0.2 * light, 1.0];
+        picture[width * 24 + 40] = [f32::NAN, 0.3 * light, 0.2 * light, 1.0];
+        picture
+    }
+
+    #[test]
+    fn the_filter_of_two_sizes_sharpens_an_edge_and_leaves_grain_and_light_alone() {
+        const W: usize = 64;
+        let picture = drawn(W, 48, 1.0);
+        let light = |c: [f32; 4]| 0.25 * c[0] + 0.5 * c[1] + 0.25 * c[2];
+        let row = 30;
+        let before: Vec<f32> = (0..W).map(|x| light(picture[row * W + x])).collect();
+        let after: Vec<f32> = (0..W).map(|x| light(clear_of(&picture, W, x, row, 0.5))).collect();
+        // Steeper in the middle of the edge.
+        let steep = |v: &[f32]| (28..36).map(|x| v[x + 1] - v[x]).fold(0.0, f32::max);
+        assert!(steep(&after) > steep(&before) * 1.15, "{} {}", steep(&before), steep(&after));
+        // No halo: past the edge's two ends by no more than a tenth of what there is.
+        let (low, high) = (before.iter().copied().fold(f32::MAX, f32::min), before.iter().copied().fold(0.0, f32::max));
+        assert!(after.iter().all(|&v| v >= low * 0.9 && v <= high * 1.1));
+        // The wall's grain (0.4 %) is not lifted.
+        for x in 8..24 {
+            assert!((after[x] / before[x] - 1.0).abs() < 1e-3, "{x}: {} {}", before[x], after[x]);
+        }
+        // The same picture in any light, and unchanged at no strength.
+        let bright = drawn(W, 48, 900.0);
+        for x in 24..44 {
+            let v = light(clear_of(&bright, W, x, row, 0.5)) / 900.0;
+            assert!((v / after[x] - 1.0).abs() < 1e-3, "{x}: {v} {}", after[x]);
+            assert_eq!(clear_of(&picture, W, x, row, 0.0), picture[row * W + x]);
+        }
+    }
+
+    /// `clear.hlsl` on the card against [`clear_of`], pixel by pixel, and
+    /// what it takes of the card at 2560x1440 beside `crisp.hlsl`:
+    /// `cargo test --release -p larp-gpu --lib -- --ignored the_filter_of_two_sizes_on --nocapture`.
+    #[test]
+    #[ignore = "requires a D3D12 device with typed stores"]
+    fn the_filter_of_two_sizes_on_this_card_is_the_one_worked_out_here() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        const SMALL: [usize; 2] = [320, 192];
+        const RUNS: u32 = 40;
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation.
+        unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.expect("D3D12CreateDevice");
+        let device = device.expect("a device");
+        let pass = Pass::new(&device).expect("the pass's objects");
+        let made = |kind: D3D12_HEAP_TYPE, desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES| {
+            let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+            let mut r: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation.
+            unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, desc, state, None, &mut r) }.expect("a resource");
+            r.expect("a resource")
+        };
+        let texture = |size: [usize; 2], format: DXGI_FORMAT, state: D3D12_RESOURCE_STATES| {
+            made(D3D12_HEAP_TYPE_DEFAULT, &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: size[0] as u64,
+                Height: size[1] as u32,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            }, state)
+        };
+        let buffer = |kind: D3D12_HEAP_TYPE, bytes: usize, state: D3D12_RESOURCE_STATES| {
+            made(kind, &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes as u64,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            }, state)
+        };
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        // A row of the small picture is a multiple of 256 bytes.
+        let row = SMALL[0] * 16;
+        assert_eq!(row % 256, 0);
+        let picture = drawn(SMALL[0], SMALL[1], 2.5);
+        let up = buffer(D3D12_HEAP_TYPE_UPLOAD, row * SMALL[1], D3D12_RESOURCE_STATE_GENERIC_READ);
+        let down = buffer(D3D12_HEAP_TYPE_READBACK, row * SMALL[1], D3D12_RESOURCE_STATE_COPY_DEST);
+        let ticks = buffer(D3D12_HEAP_TYPE_READBACK, 32 * RUNS as usize, D3D12_RESOURCE_STATE_COPY_DEST);
+        let (from, to) = (texture(SMALL, FORMAT, D3D12_RESOURCE_STATE_COPY_DEST), texture(SMALL, FORMAT, write));
+        const FULL: [usize; 2] = [2560, 1440];
+        let hdr = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let (full_from, full_to) = (texture(FULL, hdr, read), texture(FULL, hdr, write));
+        let at = |texture: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: a borrowed pointer the location never releases.
+            pResource: unsafe { std::mem::transmute_copy(texture) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let laid = |buffer: &ID3D12Resource| D3D12_TEXTURE_COPY_LOCATION {
+            // SAFETY: as above.
+            pResource: unsafe { std::mem::transmute_copy(buffer) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: FORMAT,
+                        Width: SMALL[0] as u32,
+                        Height: SMALL[1] as u32,
+                        Depth: 1,
+                        RowPitch: row as u32,
+                    },
+                },
+            },
+        };
+        // SAFETY: objects of the test's own, alive until the queue has run
+        // the one list; mapped buffers are read and written within their bytes.
+        let (out, took) = unsafe {
+            let mut map = std::ptr::null_mut();
+            up.Map(0, None, Some(&mut map)).expect("mapped");
+            std::ptr::copy_nonoverlapping(picture.as_ptr().cast::<u8>(), map.cast(), row * SMALL[1]);
+            up.Unmap(0, None);
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .expect("a queue");
+            let allocator: ID3D12CommandAllocator =
+                device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("an allocator");
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).expect("a list");
+            let mut stamps: Option<ID3D12QueryHeap> = None;
+            device
+                .CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 4 * RUNS, NodeMask: 0 }, &mut stamps)
+                .expect("a timestamp heap");
+            let stamps = stamps.expect("a timestamp heap");
+            let crisp = pass.pipeline(&device, Filter::Crisp).expect("the filter of one size");
+            let clear = pass.pipeline(&device, Filter::Clear).expect("the filter of two sizes");
+            let run = |slot: u32, pipeline: &ID3D12PipelineState, read: &ID3D12Resource, write: &ID3D12Resource, size: [usize; 2]| {
+                let cpu = |n: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + ((slot + n) * pass.step) as usize };
+                device.CreateShaderResourceView(read, None, cpu(0));
+                device.CreateUnorderedAccessView(write, None::<&ID3D12Resource>, None, cpu(1));
+                let constants = config(0.5, size[0] as u32, size[1] as u32, true);
+                list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
+                list.SetComputeRootSignature(&pass.root);
+                list.SetPipelineState(pipeline);
+                list.SetComputeRoot32BitConstants(0, CONSTANTS, (&raw const constants).cast(), 0);
+                list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: pass.gpu + u64::from(slot * pass.step) });
+                list.Dispatch((size[0] as u32).div_ceil(16), (size[1] as u32).div_ceil(16), 1);
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
+            };
+            list.CopyTextureRegion(&at(&from), 0, 0, 0, &laid(&up), None);
+            list.ResourceBarrier(&[crate::host::transition(&from, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+            run(0, clear, &from, &to, SMALL);
+            list.ResourceBarrier(&[crate::host::transition(&to, write, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            list.CopyTextureRegion(&laid(&down), 0, 0, 0, &at(&to), None);
+            for n in 0..RUNS {
+                for (k, pipeline) in [crisp, clear].into_iter().enumerate() {
+                    let q = 4 * n + 2 * k as u32;
+                    list.EndQuery(&stamps, D3D12_QUERY_TYPE_TIMESTAMP, q);
+                    run(2 + 2 * k as u32, pipeline, &full_from, &full_to, FULL);
+                    list.EndQuery(&stamps, D3D12_QUERY_TYPE_TIMESTAMP, q + 1);
+                }
+            }
+            list.ResolveQueryData(&stamps, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4 * RUNS, &ticks, 0);
+            list.Close().expect("closed");
+            queue.ExecuteCommandLists(&[Some(list.cast().expect("a command list"))]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("a fence");
+            queue.Signal(&fence, 1).expect("signalled");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while fence.GetCompletedValue() < 1 {
+                assert!(std::time::Instant::now() < until, "the list did not run");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            device.GetDeviceRemovedReason().expect("the device is there");
+            down.Map(0, None, Some(&mut map)).expect("mapped");
+            let out = std::slice::from_raw_parts(map.cast::<[f32; 4]>(), SMALL[0] * SMALL[1]).to_vec();
+            down.Unmap(0, None);
+            ticks.Map(0, None, Some(&mut map)).expect("mapped");
+            let t = std::slice::from_raw_parts(map.cast::<u64>(), 4 * RUNS as usize).to_vec();
+            ticks.Unmap(0, None);
+            let hz = queue.GetTimestampFrequency().expect("a frequency") as f64;
+            let median = |k: usize| {
+                let mut ms: Vec<f64> = t.chunks_exact(4).map(|c| c[2 * k + 1].saturating_sub(c[2 * k]) as f64 * 1e3 / hz).collect();
+                ms.sort_by(f64::total_cmp);
+                ms[ms.len() / 2]
+            };
+            (out, [median(0), median(1)])
+        };
+        let mut worst = 0.0f32;
+        for y in 0..SMALL[1] {
+            for x in 0..SMALL[0] {
+                let (is, should) = (out[y * SMALL[0] + x], clear_of(&picture, SMALL[0], x, y, 0.5));
+                for (a, b) in is.iter().zip(should) {
+                    if b.is_nan() {
+                        assert!(a.is_nan(), "{x} {y}: {is:?} for {should:?}");
+                        continue;
+                    }
+                    worst = worst.max((a - b).abs() / b.abs().max(1e-3));
+                    assert!((a - b).abs() <= 2e-3 * b.abs().max(1e-3), "{x} {y}: {is:?} for {should:?}");
+                }
+            }
+        }
+        eprintln!(
+            "{} pixels alike, the farthest by {:.4} %; at 2560x1440 one size {:.3} ms, two sizes {:.3} ms",
+            out.len(), worst * 100.0, took[0], took[1]
+        );
     }
 
     /// What the copy of DLSS's picture that [`ahead`] does away with costs

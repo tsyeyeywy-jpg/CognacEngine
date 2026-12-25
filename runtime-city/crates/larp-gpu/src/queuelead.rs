@@ -78,11 +78,23 @@ const SEEN_AFTER: u8 = 2;
 
 /// The longest sleep of the run's profile: its frame less some 15 ms.
 fn most_for_profile() -> Option<u64> {
+    if let Some(city) = crate::cardmem::city() {
+        return Some(most_for_frame(city.frame_ms));
+    }
     if crate::cardmem::ray_traced_profile() || crate::cardmem::optimized_profile() {
         Some(RAY_TRACED_MOST_US)
     } else {
         crate::cardmem::performance_profile().then_some(PERFORMANCE_MOST_US)
     }
+}
+
+fn most_for_frame(ms: u32) -> u64 {
+    u64::from(ms).saturating_sub(15) * 1000
+}
+
+#[test]
+fn a_city_profile_leaves_fifteen_ms_of_its_frame() {
+    assert_eq!([40, 50].map(most_for_frame), [RAY_TRACED_MOST_US, 35_000]);
 }
 
 /// The sleep and what the last frames said of it.

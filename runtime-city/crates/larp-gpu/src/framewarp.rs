@@ -195,6 +195,8 @@ impl WarpState {
 static STATE: AtomicU8 = AtomicU8::new(WarpState::Ready as u8);
 /// NGX allocation, feature creation or evaluation failed on the main path.
 static NGX_FAILED: AtomicBool = AtomicBool::new(false);
+/// Picked again after a failure: the next frame that warps tries anew.
+static AGAIN: AtomicBool = AtomicBool::new(false);
 
 /// Records why the last frame was (not) warped. Ignored while Frame Warp is off.
 pub(crate) fn note(state: WarpState) {
@@ -312,8 +314,13 @@ fn set_mode(mode: Mode) {
     if prev != mode as u8 {
         GENERATION.fetch_add(1, Ordering::AcqRel);
         tracing::info!(mode = mode.label(), "frame warp: mode changed");
-        // Each frame states its own reason again; sticky failures stay.
+        // Each frame states its own reason again. A failure stays while the
+        // mode does: one refused call held it to the end of the session,
+        // and only a new start of the game took "Initialization failed" away.
         STATE.store(WarpState::Ready as u8, Ordering::Relaxed);
+        if mode != Mode::Off && NGX_FAILED.swap(false, Ordering::AcqRel) {
+            AGAIN.store(true, Ordering::Release);
+        }
         if mode == Mode::Off {
             ACTIVE_BACKEND.store(0, Ordering::Relaxed);
             WARPED_FRAMES.store(0, Ordering::Relaxed);
@@ -413,12 +420,25 @@ pub(crate) fn overlay_stats() -> Option<OverlayStats> {
     active().then(OverlayStats::now)
 }
 
+/// Whether the launcher checked the warp's library for this start (it does with Reflex 2 on in it).
+/// Without that the library is not loaded, which is not a failure of it.
+pub(crate) fn prepared() -> bool {
+    static PREPARED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PREPARED.get_or_init(|| std::env::var("COGNAC_FRAME_WARP_SHA256").is_ok_and(|v| !v.trim().is_empty()))
+}
+
 /// Live status string for the in-game F10 menu.
 pub fn status() -> String {
     if std::env::var("COGNAC_SAFE_MODE").as_deref() == Ok("1") {
         return "Safe mode".to_owned();
     }
-    overlay_stats().map(|s| s.status()).unwrap_or_default()
+    match overlay_stats() {
+        Some(s) if s.state == WarpState::MissingDll && !prepared() => {
+            larp_core::i18n::text("status.warp_not_there").to_owned()
+        }
+        Some(s) => s.status(),
+        None => String::new(),
+    }
 }
 
 // ============================================================================
@@ -2096,6 +2116,12 @@ pub(crate) fn record_warp(
         .get_or_init(|| Mutex::new(FrameWarpEngine::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if AGAIN.swap(false, Ordering::AcqRel) {
+        eng.ngx_tried = eng.ngx.is_some();
+        if let Some(ngx) = eng.ngx.as_mut() {
+            ngx.failed = false;
+        }
+    }
     if !eng.ngx_tried {
         eng.ngx_tried = true;
         eng.ngx = NgxLatewarpState::new();
@@ -2175,7 +2201,7 @@ pub(crate) fn record_warp(
 
     if !ok {
         SKIPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
-        // A failed main path stays failed for the session.
+        // A failed main path stays failed until the player switches it off and on.
         if eng.ngx.as_ref().is_some_and(|n| n.failed) {
             NGX_FAILED.store(true, Ordering::Relaxed);
             note(WarpState::NgxFailed);

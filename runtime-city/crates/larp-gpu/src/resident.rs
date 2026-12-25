@@ -34,18 +34,19 @@ const WORLD_DRAWS: f64 = 1000.0;
 const EVERY_SECS: f64 = 30.0;
 /// A raise smaller than this is not made.
 const STEP: u64 = 256 << 20;
-/// The share of the PC's memory the minimum may reach: a half.
-const SHARE_DIV: u64 = 2;
+/// The share of the PC's memory the minimum may reach, in eighths: five. (A half until 1.4.2.9: 16,320 MB of a 32 GB PC,
+/// where the city held 17.5 to 18.1 GB and stood 463 and 306 ms at pages taken from what was above the minimum.)
+const SHARE: u64 = 5;
 /// What the cap leaves to the system and the other processes.
 const LEFT_FOR_THE_REST: u64 = 12 << 30;
 /// Minimums are set in whole 64 MiB.
 const GRAIN: u64 = 64 << 20;
 
 /// The most the minimum is raised to on a PC with `total` bytes of memory:
-/// half of it, and no more than leaves [`LEFT_FOR_THE_REST`] (16 GB of a
+/// five eighths of it, and no more than leaves [`LEFT_FOR_THE_REST`] (20 GB of a
 /// 32 GB PC, 4 GB of a 16 GB PC, nothing of a PC of 12 GB or less).
 fn cap(total: u64) -> u64 {
-    (total / SHARE_DIV).min(total.saturating_sub(LEFT_FOR_THE_REST)) / GRAIN * GRAIN
+    (total / 8 * SHARE).min(total.saturating_sub(LEFT_FOR_THE_REST)) / GRAIN * GRAIN
 }
 
 /// The minimum to ask for with `resident` bytes in the working set now,
@@ -172,14 +173,15 @@ mod tests {
 
     #[test]
     fn the_cap_leaves_the_rest_of_the_memory() {
-        // A "32 GB" PC reports a little under 32 GiB: a half of it.
+        // A "32 GB" PC reports a little under 32 GiB: what leaves 12 GB,
+        // more than the 18.1 GB the city was seen to hold.
         let pc32 = 32 * GB - 300 * MB;
-        assert_eq!(cap(pc32), (pc32 / 2) / GRAIN * GRAIN);
-        assert!(cap(pc32) > 15 * GB && cap(pc32) < 16 * GB);
+        assert_eq!(cap(pc32), (pc32 - 12 * GB) / GRAIN * GRAIN);
+        assert!(cap(pc32) > 19 * GB && cap(pc32) < 20 * GB);
         // 16 GB: what leaves 12 GB, 4 GB.
         assert_eq!(cap(16 * GB), 4 * GB);
-        // 64 GB: a half.
-        assert_eq!(cap(64 * GB), 32 * GB);
+        // 64 GB: five eighths.
+        assert_eq!(cap(64 * GB), 40 * GB);
         // 12 GB or less: nothing.
         assert_eq!(cap(12 * GB), 0);
         assert_eq!(cap(8 * GB), 0);
@@ -195,8 +197,8 @@ mod tests {
         assert_eq!(wanted(10 * GB + 200 * MB, 10 * GB, pc32), None);
         assert_eq!(wanted(10 * GB + 256 * MB, 10 * GB, pc32), Some(10 * GB + 256 * MB));
         // Never past the cap, however much is resident.
-        assert_eq!(wanted(20 * GB, 0, pc32), Some(16 * GB));
-        assert_eq!(wanted(20 * GB, 16 * GB, pc32), None);
+        assert_eq!(wanted(24 * GB, 0, pc32), Some(20 * GB));
+        assert_eq!(wanted(24 * GB, 20 * GB, pc32), None);
         // Never lowered: a working set that shrank asks nothing.
         assert_eq!(wanted(6 * GB, 10 * GB, pc32), None);
         // A PC with no room above what it leaves to the rest: nothing.

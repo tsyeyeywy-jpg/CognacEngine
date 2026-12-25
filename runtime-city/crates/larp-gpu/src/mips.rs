@@ -226,6 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`COGNAC_KEPT_CHECK`); no budget reported for the card.
 
+pub(crate) mod ahead;
 mod pool;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -1154,6 +1155,10 @@ pub fn landed(into: Destination, ok: bool) {
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
+            // The texture the upload goes into, here and not by the drain.
+            if d.upload.is_some() {
+                ahead::here(&hosted);
+            }
             (id, d, shape, new, origin)
         }
     };
@@ -1612,6 +1617,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, mut c: Change) {
                 add(CARD_COPIES, subresources.len() as u64);
                 add(CARD_BYTES, bytes);
                 if !subresources.is_empty() {
+                    ahead::aside(&hosted);
                     ops.push(Op::Copy { from: old.clone(), into: hosted.clone(), subresources });
                 }
             }
@@ -1831,7 +1837,7 @@ impl Store {
             return;
         };
         let mut ceiling = kept_limit(Some(f.target()), kept_cap());
-        if crate::cardmem::performance_profile() && kept_cap() != Some(0) {
+        if (crate::cardmem::performance_profile() || crate::cardmem::city().is_some()) && kept_cap() != Some(0) {
             ceiling = roomy_limit(ceiling, f.target().saturating_sub(f.reserve()), f.used, self.kept_bytes);
         }
         let wanted = if frame < self.recover_after { self.limit.min(ceiling) } else { ceiling };
@@ -2998,6 +3004,11 @@ pub(crate) fn traffic_line() {
     if skipped != 0 || counts.iter().any(|&n| n != 0) {
         tracing::info!("mip interval [requested B, saved B, live hits, retained hits, misses, copied subresources, \
                         retired cache B, superseded] {counts:?}, empty lists avoided {skipped}");
+    }
+    let [ahead, ahead_us, drain, drain_us] = ahead::counts();
+    if ahead + drain != 0 {
+        tracing::info!("mip textures made: {ahead} ahead (longest {ahead_us} us), {drain} by the submitting thread \
+                        (longest {drain_us} us)");
     }
 }
 

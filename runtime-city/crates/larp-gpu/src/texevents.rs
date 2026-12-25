@@ -672,8 +672,15 @@ impl Drop for Hosted {
         by[0].fetch_sub(1, Relaxed);
         by[1].fetch_sub(bytes, Relaxed);
         RETIRED[self.kind].fetch_add(1, Relaxed);
-        // A running submission may still read it.
-        crate::host::retire(texture);
+        // A running submission may still read it. The last texture of a heap
+        // takes the heap with it, which the system may keep the thread for
+        // (up to 30 ms while others make heaps): the reaper's to wait, not
+        // the submitting thread's.
+        if crate::perf_flags::MIPS_AHEAD.on() {
+            crate::host::retire_release(0, texture);
+        } else {
+            crate::host::retire(texture);
+        }
     }
 }
 

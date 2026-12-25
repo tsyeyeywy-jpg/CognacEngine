@@ -317,7 +317,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
+            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "dlss_model", "upscaler_sharpening", "city_profile"]),
             ("look.section.detail", &["ray_tracing", "neural_rendering", "taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
@@ -440,9 +440,9 @@ fn tabs(s: &State) -> Vec<Tab> {
         let detail = graphics.sections.pop().unwrap();
         graphics.sections[0].items.sort_by_key(|item| match *item {
             Item::Opt(i) => match s.opts[i].def.key {
-                "upscaler" => 0, "upscaler_mode" => 1, "upscaler_sharpening" => 2, _ => 3,
+                "upscaler" => 0, "upscaler_mode" => 1, "dlss_model" => 2, "upscaler_sharpening" => 3, "city_profile" => 4, _ => 5,
             },
-            _ => 4,
+            _ => 6,
         });
         graphics.sections.extend(frames.sections);
         if !s.menu.look.advanced {
@@ -958,6 +958,7 @@ fn view(s: &mut State) -> View {
 fn sheet_name(key: &str, fallback: &str) -> String {
     match key {
         "upscaler_mode" => "Upscale Quality",
+        "dlss_model" => "DLSS Model",
         "upscaler_sharpening" => "Sharpening",
         "scaling_mode" => "Render Scale",
         "frame_generation" => "Frame Generation",
@@ -1321,6 +1322,7 @@ fn make_view(s: &mut State) -> View {
             match opt.def.key {
                 "upscaler" => *label = "Масштабирование".into(),
                 "upscaler_mode" => *label = "Режим масштабирования".into(),
+                "dlss_model" => *label = "Модель DLSS".into(),
                 "upscaler_sharpening" => *label = "Резкость".into(),
                 _ => {}
             }
@@ -1332,7 +1334,8 @@ fn make_view(s: &mut State) -> View {
                     _ => continue
                 };
             } else if opt.wanted.is_none() && value.starts_with("по умолч.") {
-                *value = "Авто".into();
+                // Nothing chooses a city profile by itself.
+                *value = if opt.def.key == "city_profile" { "Как при запуске" } else { "Авто" }.into();
                 if let Some(first) = values.first_mut() { *first = value.clone(); }
             }
         }
@@ -1342,6 +1345,7 @@ fn make_view(s: &mut State) -> View {
             match o.def.key {
                 "upscaler" => help_text = "Восстанавливает изображение до разрешения экрана. DLSS работает на совместимых картах NVIDIA. FSR доступен и на других видеокартах.".into(),
                 "upscaler_mode" => help_text = "Чем выше внутреннее разрешение, тем чётче мелкие детали и больше нагрузка на видеокарту. Размер интерфейса сохраняется.".into(),
+                "dlss_model" => help_text = "K быстрее. M чище в движении: провода, листва и дорога остаются целыми, а K рвёт тонкие линии и оставляет крошку по краям. На RTX 3060 в 1440p M занимает карту примерно на 4 мс в кадре дольше. При смене картинка на мгновение замирает.".into(),
                 _ => {}
             }
             if o.env.is_some() { help_text.push_str(" Это значение можно изменить в лаунчере."); }
@@ -1366,6 +1370,7 @@ fn make_view(s: &mut State) -> View {
             } else {
                 match opt.def.key {
                     "upscaler" => "Choose DLSS, FSR or DittoSR to reconstruct the image. Choose Off to use the game’s own scaling.",
+                    "dlss_model" => "K is faster. M is cleaner in motion: wires, leaves and the road stay whole. On an RTX 3060 at 1440p M costs about 4 ms a frame more.",
                     "upscaler_mode" => "Higher quality renders more pixels. Native keeps the output resolution and applies anti-aliasing.",
                     "frame_generator" => "Choose the backend for extra frames. Availability depends on your GPU and installed components.",
                     "frame_generation" => "Generate frames between rendered frames. Available modes depend on the selected backend.",
@@ -2497,6 +2502,7 @@ mod tests {
         if russian() { assert!(!find_matches(&state,"htprjcnm").is_empty()); }
         assert_eq!(sheet_value("upscaler", "default (DLSS where available)"), "Auto");
         assert_eq!(sheet_value("reflex", "boost"), "On + Boost");
+        assert_eq!(sheet_value("city_profile", "default (as started)"), "As started");
         assert!(view(&mut state).simple);
         for (width, height) in [(600,360), (1280,720), (2560,1440), (3840,2160)] {
             let mut v = view(&mut state);

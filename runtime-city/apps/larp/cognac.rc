@@ -1,7 +1,7 @@
 1 ICON "Cognac.ico"
 1 VERSIONINFO
-FILEVERSION 1,4,2,4
-PRODUCTVERSION 1,4,2,4
+FILEVERSION 1,4,3,1
+PRODUCTVERSION 1,4,3,1
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -11,11 +11,11 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "Cognac\0"
    VALUE "FileDescription", "Cognac\0"
-   VALUE "FileVersion", "1.4.2.4\0"
+   VALUE "FileVersion", "1.4.3.1\0"
    VALUE "InternalName", "Cognac\0"
    VALUE "OriginalFilename", "Cognac.exe\0"
    VALUE "ProductName", "Cognac\0"
-   VALUE "ProductVersion", "1.4.2.4\0"
+   VALUE "ProductVersion", "1.4.3.1\0"
    VALUE "Comments", "Cognac City v2 - GPL-3.0-or-later\0"
   END
  END

@@ -12,10 +12,12 @@
 //! (`crate::dlssfg::peek_for_nr`), and its change is laid on the picture at
 //! full size into a texture of ours. The title's picture is only read. A
 //! present without guides (a menu, a film) is shown as it is. It steps aside
-//! while frames are generated.
+//! while frames are generated. Started with the session ([`prepare`]) or, by
+//! the menu's pick, while the title runs ([`live`]).
 mod caller;
 mod compat;
 pub(crate) mod digest;
+mod live;
 use std::any::Any;
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
@@ -33,6 +35,8 @@ use windows::core::Interface;
 use crate::dlss::{Map, Ngx, Params, result_text, succeeded};
 use crate::host::{Host, transition};
 use crate::resource::HostTexture;
+use live::Refusal;
+pub use live::pick;
 
 const FEATURE: i32 = 18;
 const DLL_NAME: &str = "nvngx_dlssnr.dll";
@@ -44,18 +48,40 @@ struct Pinned {
     compat: Option<std::path::PathBuf>,
 }
 static PIN: OnceLock<Pinned> = OnceLock::new();
-static GIVEN_UP: OnceLock<String> = OnceLock::new();
+/// Why it was given up, until the player asks for it again.
+static GIVEN_UP: Mutex<Option<Refusal>> = Mutex::new(None);
+/// Whether it was, for the many who ask at every frame.
+static REFUSED: AtomicBool = AtomicBool::new(false);
 
-fn give_up(why: String) {
-    if GIVEN_UP.set(why.clone()).is_ok() {
+fn give_up(refusal: Refusal) {
+    let mut kept = held(&GIVEN_UP);
+    if kept.as_ref() != Some(&refusal) {
         use std::io::Write;
+        let why = if refusal.why.is_empty() { refusal.key } else { &refusal.why };
         let _ = writeln!(std::io::stdout(), "neural  not there: refused ({why})");
         tracing::warn!("neural  not there: refused ({why})");
     }
+    *kept = Some(refusal);
+    REFUSED.store(true, Relaxed);
+}
+
+/// A session is there again: nothing stands in its way.
+fn take_back() {
+    *held(&GIVEN_UP) = None;
+    REFUSED.store(false, Relaxed);
 }
 
 fn requested(mode: Option<&str>, safe: Option<&str>) -> bool {
     matches!(mode, Some("1" | "on" | "auto")) && !matches!(safe, Some("1" | "on" | "true"))
+}
+
+fn safe_mode() -> bool {
+    !requested(Some("1"), std::env::var("COGNAC_SAFE_MODE").ok().as_deref())
+}
+
+/// Whether the launcher started this session with it.
+fn launched() -> bool {
+    requested(std::env::var("COGNAC_NEURAL_RENDERING").ok().as_deref(), None) && !safe_mode()
 }
 
 fn route(description: &str) -> Option<bool> {
@@ -129,33 +155,36 @@ fn pin(model: Option<&str>, compat: bool) -> Result<Pinned, &'static str> {
     })
 }
 
-pub(crate) fn prepare(model: Option<&str>, host: &crate::host::Host) {
-    if !requested(
-        std::env::var("COGNAC_NEURAL_RENDERING").ok().as_deref(),
-        std::env::var("COGNAC_SAFE_MODE").ok().as_deref(),
-    ) {
-        return;
-    }
-    let Some(compat) = host
+/// Whether this card and driver run the model, and which of the two: `true`
+/// for the compatibility build of RTX 30 and 40.
+fn allowed(host: &Host) -> Result<bool, Refusal> {
+    let compat = host
         .nr_adapter()
         .filter(|d| d.VendorId == 0x10de)
         .and_then(|d| route(&String::from_utf16_lossy(&d.Description)))
-    else {
-        return give_up("requires GeForce RTX 30, 40 or 50".into());
-    };
+        .ok_or_else(|| Refusal::new("status.neural_card", "requires GeForce RTX 30, 40 or 50"))?;
     if crate::host::on_wine() || !matches!(host.nvidia_driver_version(), Some(61088..)) {
-        return give_up("requires native Windows and driver 610.88 or newer".into());
+        return Err(Refusal::new("status.neural_driver", "requires native Windows and driver 610.88 or newer"));
     }
-    match pin(model, compat) {
+    Ok(compat)
+}
+
+pub(crate) fn prepare(model: Option<&str>, host: &Host) {
+    if !launched() {
+        return;
+    }
+    let pinned = allowed(host)
+        .and_then(|compat| pin(model, compat).map_err(|why| Refusal::new("status.neural_library", why)));
+    match pinned {
         Ok(file) => {
             let _ = PIN.set(file);
         }
-        Err(reason) => give_up(reason.to_owned()),
+        Err(refusal) => give_up(refusal),
     }
 }
 
 pub(crate) fn on() -> bool {
-    PIN.get().is_some() && GIVEN_UP.get().is_none()
+    PIN.get().is_some() && !REFUSED.load(Relaxed)
 }
 
 /// What the player asks of it while the title runs (the menu's
@@ -170,8 +199,8 @@ pub enum Mode {
 
 static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Mode::On as u8);
 
-/// Asks for a mode, from any thread at any time. It can only run in a
-/// session started with it ([`prepare`]).
+/// Asks for a mode, from any thread at any time. It runs in a session
+/// started with it ([`prepare`]), or once the menu's [`pick`] has started it.
 pub fn ask(mode: Mode) {
     // Select the cold state before the first upscaler dispatch. Otherwise
     // that dispatch allocates full-resolution guides before present has
@@ -224,13 +253,33 @@ fn running() -> Mode {
 
 /// For the settings menu: why it does not run, empty while it does.
 pub fn status() -> String {
-    if mode() != Mode::Off && !on() {
-        return larp_core::i18n::text("status.neural_not_there").to_owned();
+    use larp_core::i18n::{format, text};
+    if mode() == Mode::Off {
+        return String::new();
+    }
+    if live::starting() {
+        return text("status.neural_starting").to_owned();
+    }
+    if let Some(refusal) = &*held(&GIVEN_UP) {
+        return refusal.text();
+    }
+    if !on() {
+        return text("status.neural_not_there").to_owned();
+    }
+    if stands_for_generation() {
+        return text("status.neural_frame_generation").to_owned();
     }
     if running() == Mode::Auto && held(&GOVERNOR).paused {
-        return larp_core::i18n::text("status.neural_paused").to_owned();
+        let [slow, _] = bounds(crate::frame::cap());
+        return format("status.neural_paused", &[&(1.0 / slow).round()]);
     }
     String::new()
+}
+
+/// Generated frames and the model do not go together: it lets go of its
+/// memory while they are made.
+fn stands_for_generation() -> bool {
+    crate::slfg::live() || crate::dlssfg::wanted_or_running()
 }
 
 /// How much of the model's change is shown, and in [`Mode::Auto`] whether
@@ -247,6 +296,8 @@ struct Governor {
     needs: f32,
     /// Since when nothing of it is shown.
     idle_since: Option<std::time::Instant>,
+    /// [`bounds`].
+    bounds: [f32; 2],
 }
 
 /// Seconds from none of the change to all of it.
@@ -254,6 +305,15 @@ const FADE: f32 = 0.75;
 /// A frame this long or longer is slow, one this short or shorter fast.
 const SLOW: f32 = 1.0 / 24.0;
 const FAST: f32 = 1.0 / 29.0;
+/// What is slow and what is fast in a title held to `cap` frames a second:
+/// held to 20 or 25, as the city's profiles are, it never makes a frame of
+/// [`FAST`] and only slow ones, and the model, picked as Auto, never came
+/// back. There the pace that is asked for is fast, and a tenth under it slow.
+fn bounds(cap: Option<u32>) -> [f32; 2] {
+    let of = |part: f32| cap.map_or(0.0, |cap| 1.0 / (part * cap as f32));
+    [SLOW.max(of(0.9)), FAST.max(of(0.95))]
+}
+
 /// Seconds of slow frames after which it steps aside.
 const SLOW_FOR: f32 = 3.0;
 const FAST_FOR: [f32; 2] = [6.0, 120.0];
@@ -271,6 +331,7 @@ impl Governor {
             held_for: 0.0,
             needs: FAST_FOR[0],
             idle_since: None,
+            bounds: [SLOW, FAST],
         }
     }
 
@@ -289,6 +350,7 @@ impl Governor {
     }
 
     fn present(&mut self, mode: Mode, now: std::time::Instant) -> f32 {
+        self.bounds = bounds(crate::frame::cap());
         self.scene(mode, now, crate::cardmem::performance_profile(), crate::frame::rendered_world())
     }
 
@@ -317,7 +379,8 @@ impl Governor {
             (self.paused, self.held_for, self.needs) = (false, 0.0, FAST_FOR[0]);
         } else if frame < 0.5 {
             // A longer one is a load, which says nothing of the pace.
-            let counts = if self.paused { frame <= FAST } else { frame >= SLOW };
+            let [slow, fast] = self.bounds;
+            let counts = if self.paused { frame <= fast } else { frame >= slow };
             self.held_for = if counts {
                 self.held_for + frame
             } else {
@@ -325,7 +388,7 @@ impl Governor {
             };
             if !self.paused && self.held_for >= SLOW_FOR {
                 (self.paused, self.held_for) = (true, 0.0);
-                tracing::info!("neural: stepped aside, the title runs under 24 frames a second");
+                tracing::info!("neural: stepped aside, the title runs under {:.0} frames a second", 1.0 / slow);
             } else if self.paused && self.held_for >= self.needs {
                 (self.paused, self.held_for) = (false, 0.0);
                 self.needs = (self.needs * 2.0).min(FAST_FOR[1]);
@@ -354,12 +417,12 @@ const PROXY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 const MAX_RATIO: f32 = 2.0;
 /// Refused evaluations in a row before neural rendering is given up.
 const GIVE_UP_AFTER: u32 = 8;
-/// GPU times are logged once in this many evaluations.
-const TIMED: u64 = 600;
+/// After the first and a warm sample, time one evaluation per 16 on
+/// each queue. Counting presents instead can alias a four-frame cadence.
+const TIMED: u64 = 16;
 
-/// Frames the model was shown, and frames its change was laid on.
+/// Successful evaluations on either queue.
 static RUNS: AtomicU64 = AtomicU64::new(0);
-static SHOWN: AtomicU64 = AtomicU64::new(0);
 /// The model's last measured time on the card, in microseconds (0: none yet).
 static MODEL_US: AtomicU64 = AtomicU64::new(0);
 
@@ -371,6 +434,10 @@ pub(crate) struct Standing {
     pub(crate) there: bool,
     /// Let go for a slow stretch ([`Mode::Auto`]).
     pub(crate) paused: bool,
+    /// A session is being made ready ([`live`]).
+    pub(crate) starting: bool,
+    /// Aside while frames are generated.
+    pub(crate) for_generation: bool,
     /// Frames evaluated since the start.
     pub(crate) runs: u64,
     pub(crate) model_ms: Option<f32>,
@@ -379,7 +446,9 @@ pub(crate) struct Standing {
 pub(crate) fn standing() -> Standing {
     let us = MODEL_US.load(Relaxed);
     Standing {
-        asked: mode() != Mode::Off,
+        asked: mode() != Mode::Off && live::asked(),
+        starting: live::starting(),
+        for_generation: on() && stands_for_generation(),
         there: on(),
         paused: running() == Mode::Auto && held(&GOVERNOR).paused,
         runs: RUNS.load(Relaxed),
@@ -1130,23 +1199,26 @@ pub(crate) fn warm_session(host: &Host, ngx: &Ngx) {
         return;
     }
     let Ok(mut ready) = State::new(host) else { return };
-    if let Ok(Some(session)) = session(host, ngx) {
+    if let Ok((Some(session), _)) = session(host, ngx) {
         ready.session = Some(session);
         *state = Some(ready);
     }
 }
 
-fn session(host: &Host, ngx: &Ngx) -> Result<Option<Arc<compat::Session>>, String> {
-    let _held = crate::dlss::lock();
+/// A session of the compatibility build's (RTX 50: none, NGX itself has the
+/// model), and for how long NGX's lock was held for it.
+fn session(host: &Host, ngx: &Ngx) -> Result<(Option<Arc<compat::Session>>, std::time::Duration), String> {
     let Some(path) = PIN.get().and_then(|p| p.compat.as_deref()) else {
+        let _held = crate::dlss::lock();
+        let began = std::time::Instant::now();
         let caps = query_capabilities(ngx);
         return if supported(caps) {
-            Ok(None)
+            Ok((None, began.elapsed()))
         } else {
             Err(format!("DLSSNR not supported by NGX {caps:?}"))
         };
     };
-    compat::Session::open(path, &host.device, ngx).map(|s| Some(Arc::new(s)))
+    compat::Session::open(path, &host.device, ngx).map(|(s, held_for)| (Some(Arc::new(s)), held_for))
 }
 
 fn prepared(
@@ -1172,19 +1244,24 @@ fn prepared(
 }
 
 /// GPU time of a pass now and then, for the log.
+fn time_evaluation(n: u64) -> bool {
+    n == 4 || n % TIMED == 0
+}
+
 struct Timer {
     what: &'static str,
     heap: ID3D12QueryHeap,
     readback: ID3D12Resource,
     hz: u64,
     pending: Option<u64>,
+    evaluations: u64,
     /// Milliseconds: the model, and the whole pass.
     last: Option<[f64; 2]>,
 }
 
 impl Timer {
     fn new(host: &Host, hz: Option<u64>, what: &'static str) -> Option<Timer> {
-        let hz = hz?;
+        let hz = hz.filter(|&hz| hz > 0)?;
         let desc = D3D12_QUERY_HEAP_DESC {
             Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
             Count: 4,
@@ -1199,8 +1276,18 @@ impl Timer {
             readback: host.read_back_buffer(crate::hostmem::Pool::FrameGen, 32)?,
             hz,
             pending: None,
+            evaluations: 0,
             last: None,
         })
+    }
+
+    fn sample(&mut self, evaluating: bool) -> bool {
+        if !evaluating {
+            return false;
+        }
+        let n = self.evaluations;
+        self.evaluations += 1;
+        self.pending.is_none() && time_evaluation(n)
     }
 
     fn mark(&self, list: &ID3D12GraphicsCommandList, index: u32) {
@@ -1236,13 +1323,14 @@ impl Timer {
             self.readback.Unmap(0, Some(&D3D12_RANGE::default()));
             ticks
         };
-        if ticks.is_sorted() {
+        if ticks.is_sorted() && ticks[2] > ticks[1] {
             let ms = |ticks: u64| ticks as f64 * 1000.0 / self.hz as f64;
             let [model, whole] = [ms(ticks[2] - ticks[1]), ms(ticks[3] - ticks[0])];
-            self.last = Some([model, whole]);
-            if model > 0.05 {
-                MODEL_US.store((model * 1000.0) as u64, Relaxed);
+            if model <= 0.05 {
+                return;
             }
+            self.last = Some([model, whole]);
+            MODEL_US.store((model * 1000.0).round() as u64, Relaxed);
             tracing::info!(
                 "neural: GPU time {whole:.2} ms {} ({model:.2} ms the model), {} frames evaluated",
                 self.what,
@@ -1297,7 +1385,7 @@ impl Lane {
                 fence,
                 sent: 0,
                 lists: Vec::new(),
-                timer: Timer::new(host, host.graphics_timestamp_frequency(), "a frame"),
+                timer: Timer::new(host, host.graphics_timestamp_frequency(), "an inline evaluation including composition"),
             });
         }
         let desc = D3D12_COMMAND_QUEUE_DESC {
@@ -1457,7 +1545,7 @@ fn interval(base: u32, motion: bool, level: u8, cinematic: bool) -> u32 {
     }
 }
 
-/// [`interval`] on the ray-traced profile, which is held to 40 ms a frame:
+/// [`interval`] on the city's profiles and on the ray-traced one, which is held to 40 ms a frame:
 /// one frame of four at every pace under 28 to 34 frames a second. An
 /// evaluation is 11 to 13 ms of an RTX 3060 that fall on one frame: in the
 /// run of 24 December, with one frame of three, a frame differed from the
@@ -1465,6 +1553,32 @@ fn interval(base: u32, motion: bool, level: u8, cinematic: bool) -> u32 {
 /// against 1 and 3 to 9 once the model was switched off.
 fn steady_interval(base: u32, motion: bool) -> u32 {
     if motion && base > 1 { 4 } else { base }
+}
+
+/// Select dimensions when creating the NGX feature. Recreating it while
+/// driving would repeat the cold start and briefly double its VRAM. The
+/// profiles held to 50 and to 40 ms reserve only a quarter-size model. In the
+/// drive of 25 December, at 50 percent, the card went from 41 to some 52 ms a
+/// frame in the same kitchen when the model came on: 44 ms for each frame it
+/// was shown, against the 16 it takes by itself. At 25 percent the comparison of
+/// 22 December gave 2.6 ms a frame. What it works at is no part of how
+/// sharp the picture is: its answer is a change of light laid on the picture of
+/// full size (`nr/shader.hlsl`). No config is written.
+fn working_scale(requested: f32, stable: bool) -> f32 {
+    if stable { requested.min(0.25) } else { requested }
+}
+
+/// The real present interval is smoothed by Pace. Change cadence only
+/// under sustained load at the last quality step, and recover with margin.
+/// Never extend a history that has no way to follow a moving surface.
+/// `held`: the profile's frame time.
+fn city_interval(every: u32, motion: bool, last_step: bool, ms: f32, held: f32, reduced: &mut bool) -> u32 {
+    if !motion || !last_step || ms <= held * 1.01 {
+        *reduced = false;
+    } else if ms >= held * 1.06 {
+        *reduced = true;
+    }
+    if *reduced { every.max(6) } else { every }
 }
 
 /// Everything neural rendering has on the host, under one lock.
@@ -1480,7 +1594,7 @@ struct State {
     main: Lane,
     side: Option<Lane>,
     pass: Pass,
-    made_for: Option<([u32; 2], Picture)>,
+    made_for: Option<([u32; 2], Picture, [u32; 2])>,
     textures: Option<Textures>,
     // Per-device query. A changed motion-vector format needs a new check.
     motion_support: Option<(DXGI_FORMAT, bool)>,
@@ -1502,6 +1616,7 @@ struct State {
     /// Frames since the one the model was last shown.
     steps: u32,
     pace: Pace,
+    reduced: bool,
     failures: u32,
 }
 
@@ -1539,6 +1654,7 @@ impl State {
             asked: false,
             steps: 0,
             pace: Pace::new(),
+            reduced: false,
             failures: 0,
         })
     }
@@ -1608,7 +1724,7 @@ pub(crate) fn present(
         }
         return None;
     }
-    if crate::slfg::live() || crate::dlssfg::wanted_or_running() {
+    if stands_for_generation() {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::info!("neural: paused while frame generation is on");
@@ -1641,11 +1757,17 @@ pub(crate) fn present(
         }
         return None;
     }
+    if state.is_none() {
+        // The first time, after frames were generated, after a long pause:
+        // reading and starting the library is not this frame's to wait for.
+        live::start();
+        return None;
+    }
     let inputs = crate::dlssfg::peek_for_nr();
     match evaluate(host, shown, size, inputs, strength, &mut state) {
         Ok(picture) => picture,
         Err(why) => {
-            give_up(why);
+            give_up(Refusal::failed(why));
             release(&mut state);
             None
         }
@@ -1723,7 +1845,7 @@ fn evaluate(
     let Some(kind) = picture(desc.Format, hdr)
         .filter(|p| valid_surface(&desc, size, format, *p))
         .filter(|p| {
-            s.made_for.is_some_and(|(_, made)| made == *p)
+            s.made_for.is_some_and(|(_, made, _)| made == *p)
                 || (usable(&host.device, p.view, false, true)
                     && usable(&host.device, p.store, true, false)
                     && usable(&host.device, PROXY_FORMAT, true, true))
@@ -1740,9 +1862,16 @@ fn evaluate(
         s.gap = true;
         return Ok(None);
     };
-    let work = work_size(size, scale());
-    if s.made_for != Some((size, kind)) {
+    let stable = crate::cardmem::city().filter(|c| c.stable());
+    let effective = working_scale(scale(), stable.is_some());
+    let work = work_size(size, effective);
+    if s.made_for != Some((size, kind, work)) {
         s.retire_made();
+        s.steps = 0;
+        s.asked = false;
+        s.reduced = false;
+        MODEL_US.store(0, Relaxed);
+        tracing::info!(requested = scale(), effective, "neural: model scale for this session");
         let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         s.textures = Some(Textures {
             proxies: [
@@ -1759,13 +1888,13 @@ fn evaluate(
                 D3D12_RESOURCE_STATE_COMMON.0 as u32,
             )),
         });
-        s.made_for = Some((size, kind));
+        s.made_for = Some((size, kind, work));
     }
     if s.feature.is_none() {
         // Made on a list of its own, and evaluated once that one has run.
         let ngx = crate::dlss::ngx().ok_or("the NGX core is not there")?;
         if s.session.is_none() {
-            s.session = session(host, ngx)?;
+            s.session = session(host, ngx)?.0;
         }
         let before = host.video_memory();
         let mut feature = prepared(s.session.clone(), ngx, work)?;
@@ -1819,7 +1948,7 @@ fn evaluate(
     };
     let motion = supported.then_some((&inputs.vectors, vectors_format));
     let every = s.pace.present(std::time::Instant::now());
-    let every = if crate::cardmem::ray_traced_profile() {
+    let every = if crate::cardmem::ray_traced_profile() || crate::cardmem::city().is_some() {
         steady_interval(every, motion.is_some())
     } else {
         interval(
@@ -1829,6 +1958,14 @@ fn evaluate(
             crate::cardmem::performance_profile() && crate::frame::cinematic(),
         )
     };
+    let previous = s.reduced;
+    let every = city_interval(
+        every, motion.is_some(), stable.is_some_and(|c| crate::frame::quality_step() >= c.steps),
+        s.pace.frame * 1000.0, stable.map_or(50.0, |c| c.frame_ms as f32), &mut s.reduced,
+    );
+    if previous != s.reduced {
+        tracing::info!(every, "neural: the stable profile's evaluation interval in real frames");
+    }
     let plan = plan(inputs.reset || s.gap, s.asked, s.side.is_some(), s.steps, every);
     s.asked = false;
     s.flip ^= 1;
@@ -1872,10 +2009,8 @@ fn evaluate(
     let pass = &s.pass;
     let here = plan.answer == Answer::This;
     let reads_model = plan.answer != Answer::None;
-    let timer = s.main.timer.take();
-    let timed = timer
-        .as_ref()
-        .filter(|t| t.pending.is_none() && SHOWN.fetch_add(1, Relaxed) % TIMED == 30);
+    let mut timer = s.main.timer.take();
+    let timed = timer.as_mut().and_then(|t| t.sample(here).then_some(&*t));
     let mark = |list: &ID3D12GraphicsCommandList, index| {
         if let Some(t) = timed {
             t.mark(list, index);
@@ -1964,16 +2099,14 @@ fn evaluate(
     });
     let was_timed = timed.is_some();
     s.main.timer = timer;
-    if was_timed && let Some(t) = &mut s.main.timer {
+    if was_timed && ran.is_ok() && succeeded(result) && let Some(t) = &mut s.main.timer {
         t.pending = Some(s.main.sent);
     }
     let mut answered = here && succeeded(result);
     let mut side_ran = Ok(());
     if ran.is_ok() && succeeded(result) && plan.ask && let Some(mut side) = s.side.take() {
-        let timer = side.timer.take();
-        let timed = timer
-            .as_ref()
-            .filter(|t| t.pending.is_none() && RUNS.load(Relaxed) % TIMED < 2);
+        let mut timer = side.timer.take();
+        let timed = timer.as_mut().and_then(|t| t.sample(true).then_some(&*t));
         let mut asked = 0;
         side_ran = side.run(host, finished[1], Some((&s.main.fence, s.main.sent)), |list| {
             for index in [0, 1] {
@@ -1990,7 +2123,7 @@ fn evaluate(
         });
         let was_timed = timed.is_some();
         side.timer = timer;
-        if was_timed && let Some(t) = &mut side.timer {
+        if was_timed && side_ran.is_ok() && succeeded(asked) && let Some(t) = &mut side.timer {
             t.pending = Some(side.sent);
         }
         s.side = Some(side);
@@ -2097,6 +2230,38 @@ mod tests {
     }
 
     #[test]
+    fn stable_budget_keeps_motion_and_cuts_and_recovers_without_resizing() {
+        assert_eq!(working_scale(0.5, true), 0.25);
+        assert_eq!(working_scale(0.25, true), 0.25);
+        assert_eq!(working_scale(0.5, false), 0.5);
+        let mut reduced = false;
+        for (ms, expected) in [(50., 4), (54., 6), (52., 6), (50., 4)] {
+            assert_eq!(city_interval(4, true, true, ms, 50., &mut reduced), expected);
+        }
+        for (ms, expected) in [(40., 4), (42., 4), (42.5, 6), (41., 6), (40.2, 4)] {
+            assert_eq!(city_interval(4, true, true, ms, 40., &mut reduced), expected);
+        }
+        assert_eq!(city_interval(3, false, true, 78., 50., &mut reduced), 3);
+        assert_eq!(city_interval(4, true, false, 78., 50., &mut reduced), 4);
+        assert_eq!(plan(true, true, true, 2, 6).answer, Answer::This);
+    }
+
+    #[test]
+    fn timers_sample_evaluations_even_when_only_every_fourth_frame_runs_the_model() {
+        for cadence in [4, 6] {
+            let mut evals = 0;
+            let mut samples = Vec::new();
+            for frame in 1..=120 {
+                if frame % cadence == 0 {
+                    if time_evaluation(evals) { samples.push(frame); }
+                    evals += 1;
+                }
+            }
+            assert_eq!(samples, [cadence, 5 * cadence, 17 * cadence]);
+        }
+    }
+
+    #[test]
     fn cinematic_cadence_respects_motion_and_refreshes_cuts() {
         assert_eq!(interval(1, true, 3, true), 1);
         assert_eq!(interval(2, false, 3, true), 2);
@@ -2177,6 +2342,48 @@ mod tests {
             assert_eq!(g.scene(governed(Mode::On, true), now, true, i % 400 >= 60), 0.0);
         }
         assert!(g.idle());
+    }
+
+    /// Held to 20 or 25 frames a second no frame is ever as short as 1/29 s.
+    #[test]
+    fn auto_runs_in_a_title_held_to_twenty_frames() {
+        for cap in [20, 25, 30] {
+            let mut g = Governor::new();
+            g.bounds = bounds(Some(cap));
+            let mut run = |fps: f32, seconds: f32| {
+                for _ in 0..(seconds * fps) as u32 { g.step(Mode::Auto, 1.0 / fps); }
+                g.paused
+            };
+            let held = cap as f32;
+            assert!(!run(held, 10.0), "{cap}");
+            assert!(run(held * 0.8, 10.0), "{cap}");
+            assert!(!run(held, 13.0), "{cap}");
+        }
+        // Not held, or to more: as it was.
+        for cap in [None, Some(31), Some(60)] {
+            assert_eq!(bounds(cap), [SLOW, FAST], "{cap:?}");
+        }
+        for cap in 15..60 {
+            let [slow, fast] = bounds(Some(cap));
+            assert!(slow > fast && fast > 1.0 / cap as f32, "{cap}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_why_in_words() {
+        let refusal = Refusal::failed("openNR init failed (0xbad00002)");
+        assert!(refusal.text().contains("0xbad00002"), "{}", refusal.text());
+        for key in [
+            "status.neural_safe_mode",
+            "status.neural_needs_dlss",
+            "status.neural_card",
+            "status.neural_driver",
+            "status.neural_library",
+            "status.neural_starting",
+            "status.neural_frame_generation",
+        ] {
+            assert_ne!(Refusal::new(key, "x").text(), key);
+        }
     }
 
     #[test]
@@ -2286,6 +2493,60 @@ mod tests {
         crate::host::compile(SHADER, windows::core::s!("main"), windows::core::s!("cs_5_1")).unwrap();
     }
 
+    /// Off-screen motion must not bring an edge gain onto fresh ground.
+    /// Run with the same checked model as the other hardware tests.
+    #[test]
+    #[ignore = "requires an NVIDIA RTX card and the DLSS 5 model beside the test"]
+    fn fresh_ground_uses_neutral_gain_and_compute_timer_samples_real_work() {
+        let mut bench = Bench::new([1536, 864]);
+        let source: Vec<u8> = (0..BYTES).map(|i| if i % 4 == 3 { 255 } else { 64 + ((i / 4 / 20) % 120) as u8 }).collect();
+        bench.paint(&source);
+        for serial in 1..=32 {
+            bench.frame(serial);
+        }
+        // The last evaluation may still be reading the motion guide on
+        // the compute queue even though the graphics list has finished.
+        let state = bench.state.as_mut().unwrap();
+        for _ in 0..200 {
+            if state.reap() == Some(state.sent()) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(state.reap(), Some(state.sent()));
+        let side = state.side.as_ref().expect("compute lane").timer.as_ref().expect("timestamps");
+        let [model, whole] = side.last.expect("compute measurement");
+        println!("steady evaluation {model:.3} ms, queue span {whole:.3} ms, {} evaluations", side.evaluations);
+        assert!(side.evaluations >= 5 && model > 0.05 && whole >= model);
+        assert!(standing().model_ms.is_some_and(|ms| ms > 0.05));
+        // SAFETY: the guide was made as an RTV. Both queues are idle.
+        let host = crate::host::host().unwrap();
+        let vectors = bench.vectors.clone();
+        unsafe {
+            let views: ID3D12DescriptorHeap = host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                NumDescriptors: 1,
+                ..Default::default()
+            }).unwrap();
+            let view = views.GetCPUDescriptorHandleForHeapStart();
+            host.device.CreateRenderTargetView(&vectors, None, view);
+            bench.go(&|list| {
+                let clear = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                list.ResourceBarrier(&[transition(&vectors, PROXY_REST, clear)]);
+                list.ClearRenderTargetView(view, &[2048., 0., 0., 0.], None);
+                list.ResourceBarrier(&[transition(&vectors, clear, PROXY_REST)]);
+            });
+        }
+        let picture = bench.frame(33).expect("reprojection");
+        let actual = bench.read(&picture.texture);
+        let worst = actual.iter().zip(&source).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        println!("out-of-view maximum deviation {worst}/255");
+        assert!(worst <= 1);
+        for _ in 0..200 {
+            if release(&mut bench.state) { return; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("queues did not finish");
+    }
+
     /// The same frames with the model between them and beside them: what it
     /// adds to a graphics queue that is never idle. As the test below.
     #[test]
@@ -2301,7 +2562,7 @@ mod tests {
                 [loop] for (uint i = 0; i < n; ++i) { uv = frac(uv * 1.37 + c.xy * 0.01 + 0.11); c += t.SampleLevel(s, uv, 0) * sin(i + c.w); }
                 o[id.xy] = c; }";
         println!("{:?}", crate::dlss::prepare());
-        assert!(on(), "{:?}", GIVEN_UP.get());
+        assert!(on(), "{:?}", held(&GIVEN_UP));
         let host = crate::host::host().unwrap();
         // SAFETY: plain objects of the test's own, waited for before they go.
         unsafe {
@@ -2414,7 +2675,7 @@ mod tests {
         const SIZE: [u32; 2] = [2560, 1440];
         const RENDER: [u32; 2] = [1280, 720];
         println!("{:?}", crate::dlss::prepare());
-        assert!(on(), "{:?}", GIVEN_UP.get());
+        assert!(on(), "{:?}", held(&GIVEN_UP));
         let host = crate::host::host().unwrap();
         let used = || host.video_memory().unwrap()[1] >> 20;
         // SAFETY: plain objects of the test's own, waited for at every step.
@@ -2601,7 +2862,11 @@ mod tests {
     impl Bench {
         fn new(render: [u32; 2]) -> Bench {
             println!("{:?}", crate::dlss::prepare());
-            assert!(on(), "{:?}", GIVEN_UP.get());
+            assert!(on(), "{:?}", held(&GIVEN_UP));
+            Bench::bare(render)
+        }
+
+        fn bare(render: [u32; 2]) -> Bench {
             let host = crate::host::host().unwrap();
             // SAFETY: plain objects of the test's own.
             unsafe {
@@ -2756,6 +3021,78 @@ mod tests {
                 let got = std::slice::from_raw_parts(mapped.cast::<u8>(), BYTES).to_vec();
                 self.down.Unmap(0, None);
                 got
+            }
+        }
+    }
+
+    /// The menu's pick in a session started without the model: it is there
+    /// afterwards, and what upscales the title's frames meanwhile waits for
+    /// NGX's lock a moment and not for the reading of the library. Then given
+    /// up and picked again. Without `COGNAC_NEURAL_RENDERING`; else as above.
+    #[test]
+    #[ignore = "requires an NVIDIA RTX card and the DLSS 5 model beside the test"]
+    fn a_running_session_gets_the_model_on_this_card() {
+        use std::time::{Duration, Instant};
+        static SLOT: Mutex<Option<State>> = Mutex::new(None);
+        println!("{:?}", crate::dlss::prepare());
+        assert!(!on() && PIN.get().is_none(), "run it without COGNAC_NEURAL_RENDERING");
+        let host = crate::host::host().unwrap();
+        let mut bench = Bench::bare([1536, 864]);
+        let source: Vec<u8> = (0..BYTES).map(|i| if i % 4 == 3 { 255 } else { (i / 4 % 2560 / 11) as u8 }).collect();
+        bench.paint(&source);
+        let mut serial = 0;
+        for round in 0..3 {
+            let stop = AtomicBool::new(false);
+            let (longest, answer) = std::thread::scope(|scope| {
+                let upscaling = scope.spawn(|| {
+                    let mut longest = Duration::ZERO;
+                    while !stop.load(Relaxed) {
+                        let began = Instant::now();
+                        drop(crate::dlss::lock());
+                        longest = longest.max(began.elapsed());
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    longest
+                });
+                let began = Instant::now();
+                let answer = live::ready(host, &SLOT);
+                let took = began.elapsed();
+                stop.store(true, Relaxed);
+                (upscaling.join().unwrap(), answer.map(|a| format!("{a}; all of it {} ms", took.as_millis())))
+            });
+            println!("round {round}: {answer:?}; the longest wait for NGX's lock {:.1} ms", longest.as_secs_f64() * 1000.0);
+            answer.unwrap();
+            assert!(on());
+            bench.state = held(&SLOT).take();
+            let (mut slowest, mut shows) = ([0.0f64; 3], 0);
+            for at in 0..40 {
+                serial += 1;
+                let began = Instant::now();
+                let shown = HostTexture::own(bench.picture.clone(), D3D12_RESOURCE_STATE_COMMON.0 as u32);
+                let inputs = crate::dlssfg::NrInputs {
+                    depth: bench.depth.clone(),
+                    vectors: bench.vectors.clone(),
+                    render: bench.render,
+                    vectors_size: bench.render,
+                    vectors_scale: [1.0, 1.0],
+                    reset: at == 0,
+                    depth_inverted: true,
+                    serial,
+                };
+                shows += u32::from(evaluate(host, &shown, SIZE, Some(inputs), 1.0, &mut bench.state).unwrap().is_some());
+                let ms = began.elapsed().as_secs_f64() * 1000.0;
+                let part = &mut slowest[at.min(2)];
+                *part = part.max(ms);
+                bench.go(&|_| {});
+            }
+            println!("  frames shown {shows}/40; ms of the first call, the second, the slowest after: {slowest:.1?}");
+            assert!(shows > 30);
+            give_up(Refusal::failed("of the test's own"));
+            assert!(!on());
+            let began = Instant::now();
+            while !release(&mut bench.state) {
+                assert!(began.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
     }

@@ -10,6 +10,7 @@
 param(
     [switch]$Intro, [switch]$SeriesS, [switch]$CardTimes, [switch]$PS5Pro1080, [switch]$RTX3060RT,
     [ValidateSet('Balanced', 'QualityRT')][string]$RTX3060Optimized,
+    [ValidateSet('Stable25', 'Stable20', 'Quality', 'Performance', 'Smooth40', 'Smooth60')][string]$City, [switch]$DLSS5,
     [string[]]$Set = @(), [string]$Label = '',
     [ValidateSet('clear', 'fast', 'stages')][string]$CognacMode,
     [string]$GameDirectory, [switch]$WarmCache, [switch]$Launcher
@@ -55,8 +56,8 @@ if (Test-Path $ini) {
         $opt[$k] = $v
     }
 }
-if ($opt['frame_rate'] -notin '30', '40', '60') {
-    throw "${ini}: frame_rate is 30, 40 or 60, not $($opt['frame_rate'])"
+if ($opt['frame_rate'] -notin '20', '25', '30', '40', '60', '120', '240') {
+    throw "${ini}: frame_rate is 20, 25, 30, 40, 60, 120 or 240 (no limit), not $($opt['frame_rate'])"
 }
 if ($opt['stream_budget'] -notmatch '^(default|[1-9][0-9]{0,6})$') {
     throw "${ini}: stream_budget is default or a number of MB (as 2000), not $($opt['stream_budget'])"
@@ -159,6 +160,11 @@ try {
         if ($SeriesS -or $PS5Pro1080 -or $RTX3060RT) { throw 'RTX 3060 Optimized 1440p uses the Series X runtime. Remove -SeriesS, -PS5Pro1080 and -RTX3060RT.' }
         $CognacMode = 'clear'
     }
+    if ($DLSS5 -and -not $City) { throw '-DLSS5 goes with -City: the other profiles have their own setting for it.' }
+    if ($City) {
+        if ($SeriesS -or $PS5Pro1080 -or $RTX3060RT -or $RTX3060Optimized) { throw 'The city profiles use the Series X runtime. Remove -SeriesS, -PS5Pro1080, -RTX3060RT and -RTX3060Optimized.' }
+        $CognacMode = 'clear'
+    }
     if ($Launcher -and -not $CognacMode) { $CognacMode = 'clear' }
     $setHere = @()
     if ($CognacMode) {
@@ -196,6 +202,28 @@ try {
                 Add-Member -InputObject $cfg -NotePropertyName $key -NotePropertyValue $once[$key] -Force
             }
         }
+        # RTX 3060 - City ...: what they differ in here; the title's options are in the file of each.
+        if ($City) {
+            $own = @{
+                Stable25    = @{profile='city-stable-25'; scale='0.60'; cap='25'; sharp='0.5'; af='16x'; fg='off'; reflex='on'}
+                Stable20    = @{profile='city-stable-20'; scale='0.60'; cap='20'; sharp='0.4'; af='16x'; fg='off'}
+                Quality     = @{profile='city-quality'; scale='0.667'; cap='25'; sharp='0.3'; af='16x'; fg='off'}
+                Performance = @{profile='city-performance'; scale='0.5'; cap='30'; sharp='0.4'; af='8x'; fg='off'}
+                Smooth40    = @{profile='city-smooth-40'; scale='0.5'; cap='20'; sharp='0.4'; af='16x'; fg='2x'}
+                Smooth60    = @{profile='city-smooth-60'; scale='0.5'; cap='20'; sharp='0.4'; af='16x'; fg='3x'}
+            }[$City]
+            $once = @{console='series-x'; output='2560x1440'; upscaler='dlss'; preset='M'; neural='0'; frame_warp='0'
+                pacing='1'; texture_detail='0'; reflex='boost'; mips='1024'; fg_gen='auto'}
+            foreach ($key in $own.Keys) { $once[$key] = $own[$key] }
+            # M, the clean model, since 1.4.3.1. K stays where it was picked in F10, which writes dlss_model as well: a K
+            # in preset alone may be an older profile's.
+            if ($cfg.preset -ceq 'K' -and $cfg.PSObject.Properties['dlss_model'] -and $cfg.dlss_model -ceq 'K') { $once.preset = 'K' }
+            # DLSS 5 made ready on the loading screen; picked in F10 while driving it stops the picture for a third of a second.
+            if ($DLSS5) { $once.neural = '1' }
+            foreach ($key in $once.Keys) {
+                Add-Member -InputObject $cfg -NotePropertyName $key -NotePropertyValue $once[$key] -Force
+            }
+        }
         $pro = $cfg.console -ceq 'ps5-pro'
         # Console details are independent of render scale and display settings.
         $SeriesS = $cfg.console -ceq 'series-s'
@@ -204,8 +232,8 @@ try {
         # Compact selects the new F10 panel. Preserve explicit wide mode.
         $env:COGNAC_MENU_LAYOUT = if ($cfg.PSObject.Properties['menu_layout'] -and $cfg.menu_layout -ceq 'wide') { 'wide' } else { 'compact' }
         $allowed = @{
-            profile='console|series-x-performance|1440p-balanced|1440p-quality|rtx3060-1440p-rt|rtx3060-1440p|rtx3060-1440p-quality|street|metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x|ps5-pro'; output='1600x900|1920x1080|2560x1440|3840x2160'
-            scale='0.333|0.375|0.42|0.45|0.5|0.58|0.60|0.667|0.75|1'; mode='borderless|windowed'; cap='25|30|40|60|120'
+            profile='console|series-x-performance|1440p-balanced|1440p-quality|rtx3060-1440p-rt|rtx3060-1440p|rtx3060-1440p-quality|city-stable-20|city-quality|city-performance|city-smooth-40|city-smooth-60|city-stable-25|street|metro|clear|quality|balanced|performance|stable25|city|classic'; console='series-s|series-x|ps5-pro'; output='1600x900|1920x1080|2560x1440|3840x2160'
+            scale='0.333|0.375|0.42|0.45|0.5|0.58|0.60|0.667|0.75|1'; mode='borderless|windowed'; cap='20|25|30|40|60|120|240'
             hdr='0|1'; vsync='0|1'; tearing='0|1'; pacing='0|1'; upscaler='dlss|fsr|off'; preset='E|K|L|M'
             sharp='0|0.2|0.3|0.4|0.5|0.6'; fg='off|2x|3x|4x|5x|6x'; af='8x|16x'
             controls='auto|mnk|pad'; prompts='auto|keys|xbox|playstation'; triggers='0|1'; mods='0|1'; intro='0|1'
@@ -228,8 +256,10 @@ try {
         # 1.4.2.2: RTX 3060 Optimized 1440p (Balanced) and its Quality RT mode: the same picture size, aimed at 30, no
         # neural rendering, the title's options as picked whatever the pace.
         $optimized = -not $pro -and -not $SeriesS -and $cfg.profile -cin @('rtx3060-1440p', 'rtx3060-1440p-quality')
-        $ownPreset = $cfg.profile -cin @('series-x-performance', '1440p-balanced', '1440p-quality', 'rtx3060-1440p-rt',
-            'rtx3060-1440p', 'rtx3060-1440p-quality')
+        # 1.4.2.5: the city profiles, held to 50 ms a frame (Performance and Stable 25: 40) by steps of the options (larp-gpu frame.rs).
+        $cityHeld = -not $pro -and -not $SeriesS -and $cfg.profile -clike 'city-*'
+        $ownPreset = $cfg.profile -clike 'city-*' -or $cfg.profile -cin @('series-x-performance',
+            '1440p-balanced', '1440p-quality', 'rtx3060-1440p-rt', 'rtx3060-1440p', 'rtx3060-1440p-quality')
         $presetName = if ($pro) {
             'settings-ps5-pro.ini'
         } elseif ($SeriesS -and ($consoleDetails -or $ownPreset)) {
@@ -261,7 +291,9 @@ try {
             # spun on the retries and its prestream deadlock check ended
             # the game. The title's own pool stays; the card budget leaves room for it.
             # Default follows DXGI in cardmem. An explicit local ceiling still wins.
-            if (-not $consoleDetails -and -not $pro -and $cfg.profile -ne 'series-x-performance' -and $opt.card_budget -eq 'default') {
+            # The city profiles leave it to the runtime: the 8 GB below held a 12 GB card 0.3-0.5 GB over its
+            # target for a whole drive, and 350-570 MB of textures were let go and read again every five seconds.
+            if (-not $consoleDetails -and -not $pro -and -not $cityHeld -and $cfg.profile -ne 'series-x-performance' -and $opt.card_budget -eq 'default') {
                 # 6 GB is what the ray-traced profile aims at; the runtime sizes its heaps and spares by it.
                 # The optimized one keeps more of what it has loaded: the card's own budget is 10-11 GB there.
                 $opt.card_budget = if ($rayTraced) { '6144' } elseif ($optimized) { '8192' } else { '7168' }
@@ -282,20 +314,27 @@ try {
         }
         if ($cfg.PSObject.Properties['neural'] -and $cfg.neural -ceq '1' -and $cfg.upscaler -ceq 'dlss') {
             $profileSwitches += 'COGNAC_NEURAL_RENDERING=1'
-            $neuralScale = if ($cfg.PSObject.Properties['neural_scale'] -and $cfg.neural_scale -cin @('25','50','75','100')) { $cfg.neural_scale } else { '25' }
-            $profileSwitches += "COGNAC_NEURAL_SCALE=$neuralScale"
         }
-        if ($optimized) {
+        # Also with DLSS 5 off: since 1.4.2.6 F10 can start it in the running game, with this picture size.
+        $neuralScale = if ($cfg.PSObject.Properties['neural_scale'] -and $cfg.neural_scale -cin @('25','50','75','100')) { $cfg.neural_scale } else { '25' }
+        $profileSwitches += "COGNAC_NEURAL_SCALE=$neuralScale"
+        if ($optimized -or $cityHeld) {
             # The card compares the forms of the few programs that take it 0.5 ms a frame and more, once, and keeps the
             # faster one. COGNAC_AUTO_FORMS=1, as 1.4.2.2 had it, went through the many small ones (0.02 ms a frame gained)
             # and never came to the heaviest. -Set COGNAC_AUTO_FORMS=0 for none.
-            $profileSwitches += 'COGNAC_AUTO_FORMS=heavy'
+            # The city profiles run what earlier runs found and try nothing new (1.4.3.0): a trial has the driver compile a
+            # large program in play, and the drive of 1.4.2.9 stood for 540 ms while it did.
+            $profileSwitches += "COGNAC_AUTO_FORMS=$(if ($cityHeld) { 'kept' } else { 'heavy' })"
             # Every five seconds the log says where the sending of a frame went.
             $profileSwitches += 'COGNAC_SUBMIT_STAGES=1'
             # A run of 1.4.2.3 stood for 16.7 s with an idle card, and the watcher, at 20 s by default, said nothing of it.
             $profileSwitches += 'COGNAC_STALL_S=5'
         }
-        if ($consoleDetails -or $pro -or $rayTraced -or $optimized -or $cfg.profile -eq 'series-x-performance') {
+        if (($optimized -or $cityHeld) -and -not $WarmCache) {
+            # Ten seconds of each minute: in which functions the four busiest threads were. samples.txt goes to the run's folder.
+            $env:COGNAC_CPU_SAMPLES = Join-Path $logs 'samples.txt'
+        }
+        if ($consoleDetails -or $pro -or $rayTraced -or $optimized -or $cityHeld -or $cfg.profile -eq 'series-x-performance') {
             # Avoid walking driver mappings and evicting pages needed by the next scene.
             $profileSwitches += 'COGNAC_DRIVER_CACHE_WATCH=0'
             # Keep scheduling room for simulation and streaming on 8C/16T.
@@ -355,6 +394,9 @@ try {
         if ($value) { Set-Item -LiteralPath "env:$name" -Value $value }
         elseif (Test-Path -LiteralPath "env:$name") { Remove-Item -LiteralPath "env:$name" }
         $setHere += "$name=$value"
+    }
+    if ($env:COGNAC_CPU_SAMPLES_SHARE -and -not $env:COGNAC_CPU_SAMPLES -and -not $WarmCache) {
+        $env:COGNAC_CPU_SAMPLES = Join-Path $logs 'samples.txt'
     }
     if ($env:COGNAC_SAFE_MODE -eq '1' -or $WarmCache) {
         $env:COGNAC_REQUEST_ULTIMATE = '0'
@@ -510,6 +552,10 @@ try {
         $framesFile = Join-Path $logs 'frames.csv'
         if (-not $WarmCache -and (Test-Path -LiteralPath $framesFile) -and (Get-Item -LiteralPath $framesFile).LastWriteTime -ge $started) {
             Copy-Item -LiteralPath $framesFile -Destination $runDir
+        }
+        $samplesFile = Join-Path $logs 'samples.txt'
+        if (-not $WarmCache -and (Test-Path -LiteralPath $samplesFile) -and (Get-Item -LiteralPath $samplesFile).LastWriteTime -ge $started) {
+            Copy-Item -LiteralPath $samplesFile -Destination $runDir
         }
         $exe = Join-Path $bin 'Cognac.exe'
         $digest = [Security.Cryptography.SHA256]::Create()

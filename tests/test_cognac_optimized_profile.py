@@ -91,9 +91,9 @@ class Profile(InAPackage):
 
     def test_only_heavy_programs_are_compared_on_the_card_in_play(self):
         script = (PACKAGE / "bin/launch.ps1").read_text(encoding="utf-8")
-        self.assertRegex(script, r"if \(\$optimized\) \{[^}]*'COGNAC_AUTO_FORMS=heavy'")
-        self.assertNotIn("'COGNAC_AUTO_FORMS=1'", script)
-        self.assertRegex(script, r"if \(\$optimized\) \{[^}]*'COGNAC_SUBMIT_STAGES=1'[^}]*'COGNAC_STALL_S=5'\s*\}")
+        self.assertRegex(script, r"if \(\$optimized -or \$cityHeld\) \{[^}]*\"COGNAC_AUTO_FORMS=\$\(if \(\$cityHeld\) \{ 'kept' \} else \{ 'heavy' \}\)\"")
+        self.assertNotIn("COGNAC_AUTO_FORMS=1'", script)
+        self.assertRegex(script, r"'heavy' \}\)\"[^}]*'COGNAC_SUBMIT_STAGES=1'[^}]*'COGNAC_STALL_S=5'\s*\}")
         page = (ROOT / "launcher/cognac/web/js/cognac.js").read_text(encoding="utf-8")
         english = (ROOT / "launcher/cognac/web/js/i18n/en.js").read_text(encoding="utf-8")
         table = re.search(r"const cardProfiles=\[(.*?)\n  \];", page, re.S).group(1)
