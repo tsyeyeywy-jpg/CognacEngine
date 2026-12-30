@@ -1,0 +1,58 @@
+# Build outputs & Cargo artifacts
+/out/
+**/target/
+.cargo-cache/
+.dxc-cache/
+.sdk-cache/
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+*.o
+
+# Local release staging, publisher & design scratch
+/release/
+/ui-designs/
+/launcher/design/
+/toolchain/
+/publish.ps1
+
+# Runtime user data, caches, mods, local configs & SDKs
+/cache/
+/data/
+/mods/
+/tmp/
+/sdk/
+/bin/
+/D3D12/
+/shader-replace/
+congac-config.json
+bindings.ini
+settings.ini
+controls.ini
+congac-mods.json
+
+# Logs, dumps, archives & temp files
+*.log
+*.dmp
+*.tmp
+*.bak
+*.zip
+*.7z
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Generated only from a local copy of the game
+congac-native.exe
+render.pack*
+*.pso
+*.dmp
+
+/launcher/vendor/cpui/tools/mobile-gallery/android/gradle/wrapper/gradle-wrapper.jar

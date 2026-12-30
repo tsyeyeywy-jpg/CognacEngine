@@ -1,0 +1,10 @@
+/target/
+/dist/
+__pycache__/
+*.log
+*.dll
+*.exe
+*.pdb
+*.dmp
+*.zip
+/docs/screenshots/source/

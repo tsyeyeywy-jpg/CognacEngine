@@ -1,0 +1,17 @@
+# The same processor level the launchers ask for (AVX2).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+[env]
+# `larp-tracy`'s client (unused here) without call stacks.
+TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+  "-C", "link-arg=-luuid",
+  "-C", "link-arg=-static-libgcc",
+  "-C", "link-arg=-static-libstdc++",
+  "-C", "link-arg=-Wl,-Bstatic",
+  "-C", "link-arg=-lpthread",
+  "-C", "link-arg=-Wl,-Bdynamic",
+]

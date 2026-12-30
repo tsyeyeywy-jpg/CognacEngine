@@ -1,0 +1,8 @@
+go center -440.30 -431.10 air:20 0
+clock 12:00
+weather am_sunny
+empty on
+player hide
+freeze on
+wait 5
+shot center
