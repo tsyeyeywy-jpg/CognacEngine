@@ -739,6 +739,11 @@ fn unlock_range(s: &Seen, from: u64, bounds: [u64; 2], handed: u64) -> (u64, u64
 }
 
 impl Buffers {
+    pub(super) fn activity(&self) -> [u64; 3] {
+        let c = &self.counts;
+        [&c.made, &c.stream_ranges, &c.bytes].map(|n| n.load(Relaxed))
+    }
+
     pub(crate) fn new(space: Arc<Space>, constants: Box<dyn Fn(usize) + Send + Sync>, moved: Box<dyn Fn(u64, u64) + Send + Sync>) -> Buffers {
         Buffers {
             space,

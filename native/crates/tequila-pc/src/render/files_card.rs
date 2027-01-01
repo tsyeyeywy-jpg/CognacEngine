@@ -126,6 +126,7 @@ struct Options {
     opt2: bool,
     stream: bool,
     skip_empty: bool,
+    ready_hits: bool,
     batch: bool,
     queue: bool,
     heap_search: bool,
@@ -144,6 +145,7 @@ impl Options {
             opt2: super::files::files_opt2(),
             stream: super::files::stream_opt(),
             skip_empty: on("LARP_PC_FILES_CARD_SKIP_EMPTY"),
+            ready_hits: on("LARP_PC_FILES_READY_HITS"),
             batch: on("LARP_PC_FILES_CARD_BATCH"),
             queue: on("LARP_PC_FILES_CARD_QUEUE"),
             heap_search: on("LARP_PC_FILES_CARD_HEAP_SEARCH"),
@@ -647,6 +649,7 @@ pub(super) struct Counts {
     batched: AtomicU64,
     /// Lists that went before finer levels which had been asked for earlier.
     ahead: AtomicU64,
+    hits_ahead: AtomicU64,
     uploaded: AtomicU64,
     parts: AtomicU64,
     parts_kept: AtomicU64,
@@ -1318,6 +1321,8 @@ impl Card {
         self.look(pace, jobs);
         let (mut waiting, mut unfilled) = (HashSet::default(), HashSet::default());
         let (mut bytes, mut before, mut gains) = (0, 0, false);
+        let mut hits = 0u64;
+        let mut copies = false;
         let mut goes = Vec::with_capacity(jobs.len());
         for j in &*jobs {
             if bytes >= AT_ONCE {
@@ -1327,7 +1332,12 @@ impl Card {
             let go = (j.kept.is_none() || pace.hurried.contains(&j.handle)) && !waiting.contains(&j.handle) && !(hit && unfilled.contains(&Arc::as_ptr(&j.into)));
             if go {
                 bytes += j.bytes();
-                gains |= !hit && before >= AHEAD;
+                if hit {
+                    hits += 1;
+                } else {
+                    copies = true;
+                    gains |= before >= AHEAD;
+                }
             } else {
                 before += j.bytes();
                 waiting.insert(j.handle);
@@ -1337,7 +1347,11 @@ impl Card {
             }
             goes.push(go);
         }
-        if !gains {
+        // Ready cache hits alone used to ride behind a whole list of unrelated mip
+        // copies. They don't require a copy list. The per-handle and producer checks
+        // above still apply, and upload() joins them to the last pending fence, if any.
+        let ready = !copies && hits != 0 && self.options.ready_hits;
+        if !gains && !ready {
             return Vec::new();
         }
         let mut list = Vec::new();
@@ -1356,7 +1370,11 @@ impl Card {
             }
         }
         jobs.rotate_right(left);
-        self.counts.ahead.fetch_add(1, Relaxed);
+        if ready {
+            self.counts.hits_ahead.fetch_add(hits, Relaxed);
+        } else {
+            self.counts.ahead.fetch_add(1, Relaxed);
+        }
         list
     }
 
@@ -1551,7 +1569,7 @@ impl Card {
         format!(
             "{} textures there with {} MiB in {heaps} heaps and {small} small ones ({} MiB, {} free); {} made in {:.0} ms ({} failed); {} lists copied {} MiB in {} parts and {} \
              from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card, {} MiB moved out by Windows; \
-             VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels",
+             VRAM {:?}, {} burst checks, {} empty lists avoided, {} extra jobs batched, {} allocation queries reused, {} lists ahead of finer levels, {} ready hits brought forward",
             n(&c.alive),
             n(&c.alive_bytes) >> 20,
             all >> 20,
@@ -1577,6 +1595,7 @@ impl Card {
             n(&c.batched),
             n(&self.sizes.hits),
             n(&c.ahead),
+            n(&c.hits_ahead),
         )
     }
 }
@@ -1768,6 +1787,14 @@ impl Worker {
             }
             if jobs.is_empty() {
                 break;
+            }
+            // A single finished list can contain the first sharp view of a surface.
+            // Publish it before allocating and recording a large subsequent batch.
+            if card.options.ready_hits && self.flights.len() == 1
+                && jobs.iter().map(Job::bytes).sum::<u64>() >= AHEAD
+            {
+                // SAFETY: nonblocking query on the worker's own copy fence.
+                self.land(card, unsafe { card.fence.GetCompletedValue() }, done);
             }
             // (What cannot be sent is over as well: its handle must not wait for it.)
             self.upload(card, jobs, done);

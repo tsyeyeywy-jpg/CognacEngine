@@ -88,11 +88,10 @@ pub(crate) fn card_name() -> Option<String> {
     Some(String::from_utf16_lossy(said.Description.split(|&c| c == 0).next()?))
 }
 
-/// The card's maker, its number and its board's.
-pub(crate) fn card_ids() -> Option<(u32, u32, u32)> {
+/// The adapter used by D3D12, including the LUID and PCI identifiers.
+pub(crate) fn card_desc() -> Option<DXGI_ADAPTER_DESC1> {
     // SAFETY: a plain question.
-    let said = unsafe { adapter()?.GetDesc1() }.ok()?;
-    Some((said.VendorId, said.DeviceId, said.SubSysId))
+    unsafe { adapter()?.GetDesc1() }.ok()
 }
 
 /// [`hooks::kept`] and [`hooks::drawn`] of a renderer.

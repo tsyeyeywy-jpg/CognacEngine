@@ -43,6 +43,7 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         free: kept.free,
         memory_target: memory.and_then(|[[budget, _], _]| limit::target(budget, limit::of(budget), limit::by_hand())),
         card_memory: super::card_memory(),
+        gpu_sensors: Default::default(),
         card: {
             let mut name = super::card_name().unwrap_or_default();
             if cvv::using_shared_fallback() && !name.is_empty() {

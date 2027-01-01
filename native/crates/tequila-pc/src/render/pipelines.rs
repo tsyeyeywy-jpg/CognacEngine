@@ -130,6 +130,8 @@ pub struct Made {
     name: Name,
     /// Who asked for it first ([`Why`]).
     why: AtomicU8,
+    /// Index in the ordered startup list. Worker completion and swap_remove do not preserve it.
+    startup_rank: AtomicU32,
     /// The last turn ([`Pipelines::turn`]) in which a draw wanted it. 0: none did.
     last: AtomicU32,
     /// Since when a thread makes it, by [`clock`]. 0: none does.
@@ -258,9 +260,13 @@ pub(crate) enum Why {
     Follows,
     /// The engine had just created it.
     Created,
+    /// An earlier run named it, but a draw had to request it again after eviction.
+    Evicted,
+    /// An earlier run named it and the background preload requested it again after eviction.
+    Rewarmed,
 }
 
-const WHYS: [&str; 5] = ["nobody", "earlier runs", "its programs", "what was drawn", "its creation"];
+const WHYS: [&str; 7] = ["nobody", "earlier runs", "its programs", "what was drawn", "its creation", "evicted named", "rewarmed named"];
 
 /// Of each kind: how many were made ahead; how many a draw wanted and had at once, and had to wait for.
 static FORESEEN: [[AtomicU64; 3]; WHYS.len()] = [const { [const { AtomicU64::new(0) }; 3] }; WHYS.len()];
@@ -323,6 +329,10 @@ pub(crate) fn kept_here() -> usize {
 pub(crate) const STAYS: u32 = 60;
 
 impl Made {
+    pub(super) fn remember_rank(&self, rank: usize) {
+        self.startup_rank.fetch_min(rank.min((u32::MAX - 1) as usize) as u32, Ordering::Relaxed);
+    }
+
     /// The pipeline state, once it is made. It stays for [`STAYS`] turns after a draw wanted it ([`Pipelines::want`]).
     pub fn state(&self) -> Option<&ID3D12PipelineState> {
         Some(&self.there()?.state)
@@ -490,6 +500,7 @@ impl Made {
             recipe,
             name,
             why: AtomicU8::new(Why::Drawn as u8),
+            startup_rank: AtomicU32::new(u32::MAX),
             last: AtomicU32::new(0),
             since: AtomicU64::new(0),
         }
@@ -859,6 +870,23 @@ impl Pipelines {
         self.shared.ask(of, quad, AHEAD, false, why)
     }
 
+    pub(super) fn can_rewarm(&self) -> bool {
+        // The background worker and eviction sweep take independent pressure
+        // samples. Don't spend a retry while the sweep still has the low signal.
+        !self.short.load(Ordering::Relaxed) && self.shared.gone.load(Ordering::Acquire) != 0
+    }
+
+    /// A hint only. A draw can request the same state before the preload does.
+    /// Shared::ask serializes the requests and keeps the greater urgency.
+    pub(super) fn evicted_named(&self, of: &Pipeline, quad: bool) -> bool {
+        with_key(of, quad && of.compute.is_none(), |bytes| {
+            let all = self.shared.all.read().unwrap_or_else(PoisonError::into_inner);
+            all.get(bytes).is_some_and(|m| {
+                m.asked.load(Ordering::Acquire) == NOT_ASKED && m.why.load(Ordering::Relaxed) == Why::Named as u8 && m.last.load(Ordering::Relaxed) == 0
+            })
+        })
+    }
+
     /// The same for one a draw wants in a moment: before all others that are made ahead.
     pub(super) fn prepare_next(&self, of: &Pipeline, quad: bool, why: Why) -> Arc<Made> {
         self.shared.ask(of, quad, AHEAD, true, why)
@@ -1003,21 +1031,28 @@ impl Pipelines {
         let over = if full { (count - self.most + self.most / 16).min(AT_A_TIME) } else { AT_A_TIME };
         let until = now - STAYS;
         let mut there = std::mem::take(&mut *lock(&s.there));
-        let mut idle: Vec<(u32, usize)> = there
+        let rank = keep_rank();
+        let mut idle: Vec<_> = there
             .iter()
             .enumerate()
             .map(|(i, m)| {
                 let last = m.last.load(Ordering::Relaxed);
-                // Speculative preloads are appended after drawn.bin/often.bin; evict the
-                // highest-index unused entries first so startup-named gameplay PSOs stay resident.
-                let key = if last == 0 { usize::MAX - i } else { i };
-                (last, key)
+                // Only reorder unused states. A real draw always takes precedence over a prediction.
+                let priority = if rank && last == 0 {
+                    match m.why.load(Ordering::Relaxed) {
+                        w if w == Why::Follows as u8 || w == Why::Created as u8 => u32::MAX,
+                        _ => u32::MAX - m.startup_rank.load(Ordering::Relaxed),
+                    }
+                } else {
+                    0
+                };
+                (last, priority, if last == 0 { usize::MAX - i } else { i })
             })
-            .filter(|&(last, _)| last <= until && (last == 0 || !self.drawn && full))
+            .filter(|&(last, _, _)| last <= until && (last == 0 || !self.drawn && full))
             .collect();
         let (mut went, states): (Vec<usize>, Vec<_>) = oldest(&mut idle, over)
             .iter()
-            .filter_map(|&(last, key)| {
+            .filter_map(|&(last, _, key)| {
                 let i = if last == 0 { usize::MAX - key } else { key };
                 Some((i, there[i].take(until)?))
             })
@@ -1058,8 +1093,13 @@ impl Pipelines {
     }
 }
 
+pub(super) fn keep_rank() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_KEEP_PSO_RANK"))
+}
+
 /// Keep the original index as the tie-breaker. Only the removal indices need sorting.
-fn oldest(idle: &mut [(u32, usize)], over: usize) -> &[(u32, usize)] {
+fn oldest<T: Ord>(idle: &mut [T], over: usize) -> &[T] {
     if over < idle.len() { idle.select_nth_unstable(over).0 } else { idle }
 }
 
@@ -1132,12 +1172,19 @@ impl Shared {
         let before = {
             // (Its state is being taken away now, perhaps: that is over, or not begun, with this.)
             let _whole = lock(&made.done);
-            made.asked.fetch_max(urgency, Ordering::AcqRel)
+            let before = made.asked.fetch_max(urgency, Ordering::AcqRel);
+            if before == NOT_ASKED {
+                // take() resets asked, but leaves the previous source. A re-request used to be
+                // reported as a state nobody thought of, even if it was ready at startup.
+                let was = made.why.load(Ordering::Relaxed);
+                let why = if why == Why::Drawn && (was == Why::Named as u8 || was == Why::Rewarmed as u8) { Why::Evicted } else { why };
+                made.why.store(why as u8, Ordering::Relaxed);
+                FORESEEN[why as usize][0].fetch_add(1, Ordering::Relaxed);
+            }
+            before
         };
         if before < urgency {
             if before == NOT_ASKED {
-                made.why.store(why as u8, Ordering::Relaxed);
-                FORESEEN[why as usize][0].fetch_add(1, Ordering::Relaxed);
                 self.asked.fetch_add(1, Ordering::AcqRel);
                 if made.failed().is_some() {
                     self.failed.fetch_add(1, Ordering::AcqRel);
@@ -3244,6 +3291,38 @@ pub(crate) mod tests {
         // Four are too many, and three of them nobody's any more. The new one stays.
         turns(STAYS - 1, true);
         assert_eq!(there(), [0, 1, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn an_evicted_named_state_can_return_before_the_draw_without_replacing_active_states() {
+        let (Some(device), Some(pack)) = (device(), small_pack("rewarm")) else { return };
+        let pipelines = Pipelines::new(&device, pack, 1).unwrap().at_most(1).drawn_stay(true);
+        let of = [1, 2, 3].map(|sample_mask| described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() }));
+        let all = of.each_ref().map(|p| pipelines.prepare(p, false));
+        let wait = Duration::from_secs(20);
+        assert!(all.iter().all(|m| m.wait(wait).is_some()));
+        counted(&pipelines, 3);
+        assert!(pipelines.want(&all[0]));
+        // SAFETY: this test records no command lists.
+        for _ in 0..STAYS {
+            unsafe { pipelines.turn(&|_| true) };
+        }
+        let evicted = || of.each_ref().map(|p| pipelines.evicted_named(p, false));
+        assert_eq!(evicted(), [false, true, true]);
+        let ahead = pipelines.prepare_for(&of[1], false, Why::Rewarmed);
+        assert!(Arc::ptr_eq(&ahead, &all[1]));
+        assert_eq!(evicted(), [false, false, true]);
+        assert!(ahead.wait(wait).is_some() && pipelines.want(&ahead));
+        assert_eq!(ahead.why.load(Ordering::Relaxed), Why::Rewarmed as u8);
+        let urgent = pipelines.get(&of[2], false);
+        assert_eq!(urgent.why.load(Ordering::Relaxed), Why::Evicted as u8);
+        assert!(urgent.wait(wait).is_some() && pipelines.want(&urgent));
+        counted(&pipelines, 3);
+        assert_eq!(evicted(), [false; 3]);
+        // SAFETY: still no command lists. A second sweep must preserve all three drawn states.
+        unsafe { pipelines.turn(&|_| true) };
+        assert_eq!(pipelines.stats().gone, 2);
+        assert!(all.iter().all(|m| m.state().is_some()));
     }
 
     #[test]

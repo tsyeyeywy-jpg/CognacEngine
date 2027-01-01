@@ -132,6 +132,71 @@ pub(crate) fn take_aim_presses() -> u32 {
 /// Forgets every button: the focus is gone, so no button-up is coming.
 pub(crate) fn forget_buttons() {
     LATCHED.clear();
+    forget_foot_tap();
+}
+
+// The native attack trigger is sampled once per input update, independently of the pad poll.
+// Accept only a complete down/up between two eligible, released samples. A physical hold,
+// an already delivered tap or a change of context needs a fresh neutral sample first.
+#[derive(Default)]
+struct FootTap {
+    since: Option<u32>,
+    down: Option<u32>,
+    complete: bool,
+}
+
+impl FootTap {
+    fn edge(&mut self, down: bool, at: u32) {
+        if let Some(since) = self.since {
+            if down {
+                self.down = (at.wrapping_sub(since) <= 100).then_some(at);
+                self.complete = false;
+            } else if let Some(pressed) = self.down {
+                self.complete = at.wrapping_sub(pressed) <= 100;
+            }
+        }
+    }
+
+    fn sample(&mut self, eligible_and_up: bool, now: u32) -> bool {
+        // Use the time of the original window message, even if dispatch stalled.
+        let tap = eligible_and_up && self.complete
+            && self.since.is_some_and(|at| now.wrapping_sub(at) <= 100)
+            && self.down.is_some_and(|at| now.wrapping_sub(at) <= 100);
+        *self = Self { since: (eligible_and_up && !tap).then_some(now), ..Self::default() };
+        tap
+    }
+}
+
+static FOOT_TAP: Mutex<FootTap> = Mutex::new(FootTap { since: None, down: None, complete: false });
+
+fn foot_taps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_PC_FOOT_TAPS").is_ok_and(|v| flag(&v) == Some(false)))
+}
+
+fn forget_foot_tap() {
+    if foot_taps() {
+        *FOOT_TAP.lock().unwrap_or_else(|e| e.into_inner()) = FootTap::default();
+    }
+}
+
+fn can_tap() -> bool {
+    !menu_open() && !super::launcher::taken() && !user_unlocked() && !crate::native::blocked()
+        && !larp_gpu::pipeline::holding_input() && !crate::native::trigger_box_took(1)
+        && ignored_buttons() & (1 << 1) == 0 && crate::mouselook::captured()
+        && !crate::native::menu_pointer() && !crate::native::photo_mode() && !crate::native::shop_menu()
+        && !crate::native::game_menu() && !crate::native::wheel_shown()
+}
+
+/// Called even when the physical trigger is down or the mouse has another job, to discard any pending tap.
+pub fn foot_tap(eligible_and_up: impl FnOnce() -> bool) -> bool {
+    if !foot_taps() {
+        return false;
+    }
+    let eligible = eligible_and_up() && can_tap() && crate::vehicle::in_world() && crate::vehicle::seat() == Seat::None;
+    // SAFETY: a clock query. GetMessageTime has the low 32 bits of this clock.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } as u32;
+    FOOT_TAP.lock().unwrap_or_else(|e| e.into_inner()).sample(eligible, now)
 }
 
 /// A mouse button's message: its virtual key and whether it went down.
@@ -175,6 +240,7 @@ pub(crate) fn panel_button(message: u32, wparam: usize, lparam: isize) -> Option
         other => other,
     };
     let (vk, held) = button_message(message, wparam)?;
+    forget_foot_tap();
     focus_click(message, wparam, lparam);
     if held {
         SWALLOWED.fetch_or(1 << vk, Relaxed);
@@ -3193,6 +3259,9 @@ pub(super) fn update_pad_cursor(pad: bool, keyboard: bool) {
 /// the cursor hidden over the client area while the look holds it. Every
 /// message but a hidden cursor's goes on to the window as before.
 pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
+    if matches!(message, wm::WM_KILLFOCUS | wm::WM_MOUSEACTIVATE | wm::WM_CANCELMODE) {
+        forget_foot_tap();
+    }
     if message == wm::WM_KILLFOCUS {
         PAD_CURSOR_HIDDEN.store(false, Relaxed);
         super::menumouse::cancel();
@@ -3218,11 +3287,15 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
     }
     // Capture Mouse1..Mouse5 clicks while `F10 -> Controls` is listening for a rebind.
     if REBIND_CAPTURING.load(Acquire) && rebind_button(message, wparam, &SWALLOWED, &REBIND_MOUSE_VK) {
+        forget_foot_tap();
         return Some(0);
     }
     crate::mouselook::window_message(hwnd, message, lparam);
     // The launcher's own menu is open: its clicks and its wheel are not for the title's menu behind it.
     if super::launcher::taken() && message != wm::WM_KILLFOCUS {
+        if matches!(message, wm::WM_LBUTTONDOWN | wm::WM_LBUTTONDBLCLK | wm::WM_LBUTTONUP) {
+            forget_foot_tap();
+        }
         super::menumouse::cancel();
         note_button(message, wparam);
         return None;
@@ -3241,6 +3314,15 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
     }
     // The title's menus and map: the cursor shows and is theirs.
     let ui = crate::mouselook::ui_mode();
+    if matches!(message, wm::WM_LBUTTONDOWN | wm::WM_LBUTTONDBLCLK | wm::WM_LBUTTONUP) && foot_taps() {
+        // SAFETY: plain queries on the thread dispatching the mouse message.
+        let (foreground, at) = unsafe { (wm::GetForegroundWindow(), wm::GetMessageTime() as u32) };
+        if hwnd == foreground && ui == UiMode::None && crate::native::enabled() && can_tap() {
+            FOOT_TAP.lock().unwrap_or_else(|e| e.into_inner()).edge(message != wm::WM_LBUTTONUP, at);
+        } else {
+            forget_foot_tap();
+        }
+    }
     if ui != UiMode::None {
         match message {
             wm::WM_SETCURSOR if (lparam & 0xFFFF) as u32 == wm::HTCLIENT => {
@@ -3319,6 +3401,44 @@ pub(crate) fn window_message(hwnd: *mut std::ffi::c_void, message: u32, wparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foot_tap_is_one_update_even_across_a_clock_wrap() {
+        for start in [1000u32, u32::MAX - 20] {
+            let mut tap = FootTap::default();
+            let at = |ms| start.wrapping_add(ms);
+            assert!(!tap.sample(true, start));
+            tap.edge(true, at(8));
+            tap.edge(false, at(24));
+            assert!(tap.sample(true, at(50)));
+            assert!(!tap.sample(true, at(100)));
+            assert!(!tap.sample(true, at(150)));
+        }
+    }
+
+    #[test]
+    fn foot_tap_discards_holds_stale_messages_and_context_changes() {
+        let mut tap = FootTap::default();
+        tap.sample(true, 0);
+        tap.edge(true, 10);
+        assert!(!tap.sample(false, 50)); // Already down at the physical poll.
+        tap.edge(false, 65);
+        assert!(!tap.sample(true, 100));
+        tap.edge(true, 20); // The window thread was behind the poll.
+        tap.edge(false, 64);
+        assert!(!tap.sample(true, 130));
+        tap.edge(true, 136);
+        tap.edge(false, 160);
+        assert!(!tap.sample(true, 270));
+        tap.edge(true, 280);
+        tap.edge(false, 290);
+        assert!(!tap.sample(false, 320)); // No longer playing on foot.
+        tap.edge(true, 330);
+        tap.edge(false, 340);
+        assert!(!tap.sample(true, 370));
+        tap.edge(true, 375); // No release.
+        assert!(!tap.sample(true, 420));
+    }
 
     #[test]
     fn old_single_key_lists_keep_the_rest_of_the_map_active() {

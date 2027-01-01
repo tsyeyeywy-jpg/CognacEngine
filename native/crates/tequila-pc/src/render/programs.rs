@@ -194,7 +194,13 @@ impl Programs {
     /// `there`: so many were asked for this way already. Returned: how many are now.
     pub(crate) fn ahead(&self, before: &[Wanted], there: usize, most: usize) -> usize {
         let room = most.saturating_sub(there);
-        before.iter().take(room).for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
+        let rank = super::pipelines::keep_rank();
+        for (i, (of, quad)) in before.iter().take(room).enumerate() {
+            let made = self.pipelines.prepare(of, *quad);
+            if rank {
+                made.remember_rank(there + i);
+            }
+        }
         there + before.len().min(room)
     }
 

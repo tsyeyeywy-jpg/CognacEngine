@@ -133,11 +133,14 @@ fn items(snap: &PerfSnapshot, detail: bool) -> Items {
         let low = positive(snap.low_1pct_ms).map_or_else(none, |ms| rate(1000.0 / ms));
         out.push(Item { label: "1%", value: low, least: "00", tone: Tone::Plain, spare: 3 });
     }
-    if let Some(busy) = percent(snap.gpu_busy_pct) {
-        let value = match snap.gpu_temp_c.filter(|c| (1..=125).contains(c)) {
-            Some(c) => draw_text!("{busy:.0}% {c}\u{00B0}"),
-            None => draw_text!("{busy:.0}%"),
-        };
+    let details = snap.gpu_sensors.details();
+    let gpu = match (percent(snap.gpu_busy_pct), details.is_empty()) {
+        (Some(busy), false) => Some(draw_text!("{busy:.0}%  {details}")),
+        (Some(busy), true) => Some(draw_text!("{busy:.0}%")),
+        (None, false) => Some(draw_text!("{details}")),
+        (None, true) => None,
+    };
+    if let Some(value) = gpu {
         out.push(Item { label: "GPU", value, least: "00%", tone: Tone::Plain, spare: 0 });
     }
     if let Some(busy) = percent(snap.cpu_pc_pct).or(percent(snap.cpu_game_pct)) {
@@ -270,8 +273,9 @@ mod tests {
     fn it_says_the_essentials_in_one_row() {
         assert_eq!(said(&snapshot(), true), "FPS 60 | FG 118 | 16.7 ms | 1% 50 | GPU 97% | CPU 55% | VRAM 8.4/16G | RAM 9.4G");
         assert_eq!(said(&snapshot(), false), "FPS 60 | FG 118 | GPU 97% | CPU 55% | VRAM 8.4/16G");
-        let warm = PerfSnapshot { gpu_temp_c: Some(64), fg_shown_fps: None, ..snapshot() };
-        assert!(said(&warm, true).starts_with("FPS 60 | 16.7 ms | 1% 50 | GPU 97% 64\u{00B0} | CPU"));
+        let gpu_sensors = crate::GpuSensors { temp_c: Some(64), clock_mhz: Some(1850), power_w: Some(152), utilization_pct: Some(97) };
+        let warm = PerfSnapshot { gpu_sensors, fg_shown_fps: None, ..snapshot() };
+        assert!(said(&warm, true).starts_with("FPS 60 | 16.7 ms | 1% 50 | GPU 97%  64°C  1850 MHz  152 W | CPU"));
     }
 
     #[test]
@@ -283,7 +287,7 @@ mod tests {
             fg_shown_fps: Some(-3.0),
             low_1pct_ms: Some(0.0),
             gpu_busy_pct: Some(173.0),
-            gpu_temp_c: Some(400),
+            gpu_sensors: crate::GpuSensors { temp_c: Some(400), ..Default::default() },
             cpu_pc_pct: Some(f32::NAN),
             cpu_game_pct: Some(-4.0),
             ram_used_gb: Some(f32::NAN),

@@ -10,14 +10,19 @@
 //! was in it. (The timings across queues assume their timestamps can be compared directly; the clock does not calibrate individual queues.)
 //! With the clock on, LARP_PC_QUEUE_TRACE=<new file> keeps every list, tagged at close before fence completion can reorder the results.
 //! The optional window intervals come from the existing overlay timer in work.rs. No queue waits for the trace.
+//! For neural rendering with a proxy, R splits the work *inside* a window list into input encoding, model passes and final resolve.
+//! LARP_PC_NR_TIMES=0 disables those four timestamps. The model's earlier depth and motion copies are outside this interval.
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
 use super::recorder::Open;
 use super::submit::CARDS;
+use super::work::WINDOWS;
 use crate::d3d::err;
 
 #[path = "queue_trace.rs"]
@@ -28,6 +33,8 @@ mod queue_trace;
 const MARKS: usize = 512;
 /// Lists that have some, by their number.
 const LISTS: usize = 2048;
+/// After all engine lists, four timestamps per window slot. Direct and compute lists have disjoint slot numbers.
+const NR_MARKS: usize = 4;
 /// Lists a timeline has: some ten frames.
 const LINED: usize = 1700;
 /// Kinds a report names, on the graphics queue and on the compute queue.
@@ -74,12 +81,14 @@ pub(crate) struct Clock {
     /// Ticks of a millisecond.
     rate: f64,
     sums: Mutex<Sums>,
-    names: Mutex<HashMap<u64, String>>,
+    names: Mutex<HashMap<u64, Arc<str>>>,
     /// For timelines: the names of lists that are closed, by their numbers.
     called: Mutex<HashMap<usize, u64>>,
     /// Where timelines go, how many there are, and the lists of the next one.
     lined: Option<(PathBuf, Mutex<(u32, VecDeque<Lined>)>)>,
     trace: Option<Mutex<queue_trace::Trace>>,
+    /// Zero until all four queries have been recorded, then nr_dispatch. Cleared on discard or reuse after the fence.
+    neural: Option<[AtomicU8; WINDOWS]>,
 }
 
 /// Since the last report.
@@ -94,6 +103,8 @@ struct Sums {
     spans: Vec<Span>,
     /// ... and what keeps the card awake, on a queue of its own.
     counts: Vec<[u64; 2]>,
+    /// Samples and ticks for each stage, separately for NGX and openNR. Not additional work beyond the window's lists.
+    neural: [(u64, [u64; 3]); 2],
 }
 
 /// From when until when, and which queue.
@@ -216,7 +227,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Clock {
     pub(crate) fn new(device: &ID3D12Device) -> Result<Clock, String> {
-        let count = (MARKS * LISTS) as u32;
+        let neural = super::dlss_inputs::says("LARP_PC_NR_TIMES");
+        let count = (MARKS * LISTS + usize::from(neural) * NR_MARKS * WINDOWS) as u32;
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
         let desc = super::space::buffer_desc(u64::from(count) * 8, D3D12_RESOURCE_FLAG_NONE);
         // SAFETY: plain creations; the descriptions live for the calls. The buffer stays mapped as long as it lives.
@@ -236,6 +248,7 @@ impl Clock {
             Ok(Clock {
                 heap, answers, seen: seen as usize, rate, sums: Mutex::default(), names: Mutex::default(),
                 called: Mutex::default(), lined: lined(), trace: queue_trace::open(rate),
+                neural: neural.then(|| [const { AtomicU8::new(0) }; WINDOWS]),
             })
         }
     }
@@ -253,7 +266,7 @@ impl Clock {
             if let Some(trace) = &self.trace {
                 lock(trace).name(kind, &text);
             }
-            text
+            text.into()
         });
     }
 
@@ -261,6 +274,49 @@ impl Clock {
     pub(crate) fn begins(&self, open: &mut Open) {
         if self.lined.is_some() || self.trace.is_some() {
             self.mark(open, FIRST, || "in front of the first work".into());
+        }
+    }
+
+    /// A proxy pass has four consecutive boundaries. A failed evaluation stops early and cannot publish old timestamps.
+    fn neural_mark(&self, list: &ID3D12GraphicsCommandList7, slot: usize, direct: bool, n: usize) {
+        let Some(pending) = self.neural.as_ref().and_then(|all| all.get(slot)) else { return };
+        if n >= NR_MARKS {
+            return;
+        }
+        let first = (MARKS * LISTS + NR_MARKS * slot) as u32;
+        // SAFETY: the window owns this slot until reuse after its fence. Only the last mark resolves all four.
+        unsafe {
+            list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, first + n as u32);
+            if n + 1 == NR_MARKS {
+                list.ResolveQueryData(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, first, NR_MARKS as u32, &self.answers, u64::from(first) * 8);
+                pending.store(1 + u8::from(direct), Ordering::Release);
+            }
+        }
+    }
+
+    /// The previous recording at this slot is either complete or discarded. Never read a discarded or partial result.
+    pub(super) fn neural_ended(&self, slot: usize, executed: bool) {
+        let Some(pending) = self.neural.as_ref().and_then(|all| all.get(slot)) else { return };
+        let dispatch = pending.swap(0, Ordering::AcqRel);
+        if !executed || dispatch == 0 {
+            return;
+        }
+        let first = MARKS * LISTS + NR_MARKS * slot;
+        // SAFETY: Air::opened has already passed the slot's fence; the next list has not recorded into it yet.
+        let at = unsafe { (self.seen as *const u64).add(first).cast::<[u64; NR_MARKS]>().read_volatile() };
+        if !at.is_sorted() {
+            return;
+        }
+        {
+            let mut sums = lock(&self.sums);
+            let (samples, ticks) = &mut sums.neural[usize::from(dispatch - 1)];
+            *samples += 1;
+            for (tick, pair) in ticks.iter_mut().zip(at.windows(2)) {
+                *tick += pair[1] - pair[0];
+            }
+        }
+        if let Some(trace) = &self.trace {
+            lock(trace).neural(slot, dispatch, at);
         }
     }
 
@@ -360,20 +416,92 @@ impl Clock {
         }
     }
 
+    /// Take the counters on the frame boundary. The writer receives CPU data only.
+    fn snapshot(&self) -> Snapshot {
+        let sums = std::mem::take(&mut *lock(&self.sums));
+        let timeline = self.lined.as_ref().map(|(folder, lists)| {
+            let mut lists = lock(lists);
+            lists.0 += 1;
+            let number = lists.0;
+            let all = std::mem::take(&mut lists.1);
+            drop(lists);
+            let labels = super::labels::on().then(super::labels::snapshot);
+            Timeline { folder: folder.clone(), number, all, labels }
+        });
+        Snapshot { rate: self.rate, sums, names: lock(&self.names).clone(), timeline }
+    }
+
+    pub(super) fn report(&self) {
+        let snapshot = self.snapshot();
+        let Some(Some(writer)) = WRITER.get() else { return snapshot.log() };
+        match writer.try_send(snapshot) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(snapshot)) => snapshot.log(),
+            Err(TrySendError::Full(mut snapshot)) => {
+                // A stalled disk must not create an unlimited backlog or stall the next
+                // frame. Retain the numerical report, explicitly mark the missing file.
+                if let Some(t) = snapshot.timeline.take() {
+                    tracing::warn!("PC renderer: timeline {} omitted, clock writer busy", t.number);
+                }
+                snapshot.log();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn line(&self) -> String {
+        self.snapshot().line()
+    }
+}
+
+struct Timeline {
+    folder: PathBuf,
+    number: u32,
+    all: VecDeque<Lined>,
+    labels: Option<VecDeque<super::labels::Event>>,
+}
+
+struct Snapshot {
+    rate: f64,
+    sums: Sums,
+    names: HashMap<u64, Arc<str>>,
+    timeline: Option<Timeline>,
+}
+
+static WRITER: OnceLock<Option<SyncSender<Snapshot>>> = OnceLock::new();
+
+fn writer() -> Option<SyncSender<Snapshot>> {
+    if !super::dlss_inputs::says("LARP_PC_CLOCK_WRITER") {
+        return None;
+    }
+    let (send, receive) = sync_channel::<Snapshot>(1);
+    std::thread::Builder::new().name("pc-clock-report".into()).spawn(move || {
+        for snapshot in receive {
+            snapshot.log();
+        }
+    }).inspect_err(|why| tracing::warn!(%why, "PC renderer: synchronous GPU reports")).ok()?;
+    Some(send)
+}
+
+impl Snapshot {
+    fn log(self) {
+        let line = self.line();
+        tracing::info!("PC renderer: {line}");
+    }
+
     /// The last lists, for a file: a line each, by their beginnings. Times in microseconds from the first one's.
-    fn timeline(&self) -> String {
-        let Some((_, lists)) = &self.lined else { return String::new() };
-        let mut all: Vec<Lined> = lock(lists).1.drain(..).collect();
+    fn timeline(&self, mut all: Vec<Lined>) -> String {
+        use std::fmt::Write;
         all.sort_by_key(|l| l.at[0]);
         let first = all.first().map_or(0, |l| l.at[0]);
         let us = |t: u64| t.saturating_sub(first) as f64 * 1000.0 / self.rate;
-        let names = lock(&self.names);
+        let names = &self.names;
         let mut text = String::new();
         for l in &all {
             let end = l.at[l.kinds.len()];
-            text.push_str(&format!("{} {:.1} {:.1} {:.1} #{}", l.queue, us(l.at[0]), us(end), us(end) - us(l.at[0]), l.name));
+            let _ = write!(text, "{} {:.1} {:.1} {:.1} #{}", l.queue, us(l.at[0]), us(end), us(end) - us(l.at[0]), l.name);
             for (i, kind) in l.kinds.iter().enumerate() {
-                text.push_str(&format!(" | {:.1} {}", us(l.at[i + 1]) - us(l.at[i]), names.get(kind).map_or("?", |n| n.as_str())));
+                let _ = write!(text, " | {:.1} {}", us(l.at[i + 1]) - us(l.at[i]), names.get(kind).map_or("?", AsRef::as_ref));
             }
             text.push('\n');
         }
@@ -381,22 +509,17 @@ impl Clock {
     }
 
     /// The time since the last report, per frame.
-    pub(crate) fn line(&self) -> String {
-        if let Some((folder, lists)) = &self.lined {
-            let n = {
-                let n = &mut lock(lists).0;
-                *n += 1;
-                *n
-            };
-            if let Err(e) = std::fs::write(folder.join(format!("timeline-{n}.txt")), self.timeline()) {
+    fn line(mut self) -> String {
+        if let Some(Timeline { folder, number: n, all, labels }) = self.timeline.take() {
+            if let Err(e) = std::fs::write(folder.join(format!("timeline-{n}.txt")), self.timeline(all.into())) {
                 tracing::warn!("PC renderer: no timeline in {}: {e}", folder.display());
             }
-            if super::labels::on() {
-                let _ = std::fs::write(folder.join(format!("labels-{n}.txt")), super::labels::events());
+            if let Some(labels) = labels {
+                let _ = std::fs::write(folder.join(format!("labels-{n}.txt")), super::labels::describe(&labels));
             }
         }
-        let mut s = std::mem::take(&mut *lock(&self.sums));
-        let names = lock(&self.names);
+        let mut s = self.sums;
+        let names = &self.names;
         let frames = s.frames.max(1) as f64;
         let ms = |ticks: u64| ticks as f64 / self.rate / frames;
         let mut text = format!("the card's time per frame over {} frames ({} lists had no clock):", s.frames, s.without);
@@ -415,10 +538,16 @@ impl Clock {
                 kinds.len() - shown,
             ));
             for (ticks, count, kind) in &kinds[..shown] {
-                let name = names.get(kind).map_or("?", |n| n.as_str());
+                let name = names.get(kind).map_or("?", AsRef::as_ref);
                 text.push_str(&format!(" | {:.3} ms ({:.1}x) {name}", ms(*ticks), *count as f64 / frames));
             }
             text.push(';');
+        }
+        for (name, (samples, ticks)) in ["NGX NR", "openNR"].into_iter().zip(s.neural) {
+            if samples > 0 {
+                let [encode, model, resolve] = ticks.map(|t| t as f64 / self.rate / samples as f64);
+                text.push_str(&format!(" {name} per evaluation ({samples}): encode {encode:.3} ms, model {model:.3} ms, resolve {resolve:.3} ms;"));
+            }
         }
         // (What puts the picture on the screen has no clock: 0.35 to 0.55 ms at a frame's end look like a gap.)
         text.push_str(&format!(" no queue had work {times} times for 1 ms or longer, {:.1} ms in all;", ticks as f64 / self.rate));
@@ -482,8 +611,22 @@ pub(crate) fn start(device: &ID3D12Device) {
         if wanted() == 0 {
             return None;
         }
-        Clock::new(device).inspect_err(|why| tracing::warn!(why, "PC renderer: no clock of the card's")).ok()
+        let clock = Clock::new(device).inspect_err(|why| tracing::warn!(why, "PC renderer: no clock of the card's")).ok()?;
+        WRITER.get_or_init(writer);
+        Some(clock)
     });
+}
+
+/// Mark the beginning and three ends of the proxy path in one window list. No extra list or fence.
+pub(super) fn neural(list: &ID3D12GraphicsCommandList7, slot: usize, direct: bool) -> impl FnMut() + '_ {
+    let clock = running().filter(|clock| clock.neural.is_some());
+    let mut n = 0;
+    move || {
+        if let Some(clock) = clock {
+            clock.neural_mark(list, slot, direct, n);
+            n += 1;
+        }
+    }
 }
 
 /// The clock, if it runs.
@@ -593,6 +736,43 @@ mod tests {
         assert_eq!(idle(&mut spans, 10), (1, 50));
         assert_eq!(idle(&mut spans, 9), (2, 59));
         assert_eq!(idle(&mut [], 9), (0, 0));
+    }
+
+    #[test]
+    fn neural_samples_require_a_complete_executed_window_list_and_count_once() {
+        let Some(gpu) = Gpu::get() else { return };
+        let mut clock = Clock::new(&gpu.device).expect("a clock");
+        if clock.neural.is_none() {
+            return;
+        }
+        // The local clock has no overlay. Use the last slot to check the end of its readback allocation.
+        clock.trace = None;
+        let slot = WINDOWS - 1;
+        let bytes = 4 << 20;
+        let [from, to] = [(); 2].map(|()| super::super::testgpu::committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE));
+        let record = |count: usize| gpu.run(|list| {
+            for n in 0..count {
+                clock.neural_mark(list, slot, true, n);
+                if n == 1 {
+                    // SAFETY: two buffers of this size, kept until the test list completes.
+                    unsafe { list.CopyBufferRegion(&to, 0, &from, 0, bytes) };
+                }
+            }
+        });
+        record(4);
+        clock.neural_ended(slot, true);
+        let first = lock(&clock.sums).neural;
+        assert_eq!((first[0].0, first[1].0), (0, 1));
+        assert!(first[1].1[1] > 0);
+        clock.neural_ended(slot, true);
+        record(2);
+        clock.neural_ended(slot, true);
+        record(4);
+        clock.neural_ended(slot, false);
+        clock.neural_ended(slot, true);
+        assert_eq!(lock(&clock.sums).neural, first);
+        assert!(clock.line().contains("openNR per evaluation (1): encode"));
+        assert!(gpu.complaints().is_empty());
     }
 
     /// Lists with work of two kinds: each has its time, the queue's is no more than from the first list's beginning to the last one's end, and a report

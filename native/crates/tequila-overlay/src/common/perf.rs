@@ -82,7 +82,7 @@ fn is_mini(size: Size) -> bool {
 }
 
 /// Whether the panel shows (mini, simple or full).
-pub(super) fn panel_open() -> bool {
+pub fn panel_open() -> bool {
     Size::of(toggles()) != Size::Off
 }
 
@@ -1231,6 +1231,15 @@ mod sampler {
             if let Some([rw, rh, ow, oh]) = crate::dlss::dispatch_sizes() {
                 rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
             }
+            // The legacy grid and synchronous fallback have separate drawing paths.
+            let sensors = crate::of(|n| n.gpu_sensors);
+            if let Some(pct) = sensors.utilization_pct {
+                rows.push(line("GPU load", format!("{pct}%"), Tone::Value));
+            }
+            let details = sensors.details();
+            if !details.is_empty() {
+                rows.push(line("Card", details, Tone::Value));
+            }
             let limiter = super::super::advisor::panel_diagnosis();
             if matches!(Size::of(self.toggles), Size::Mini | Size::Simple) {
                 if let Some([one, _, _]) = super::frame_lows(self.lows.iter().copied()) {
@@ -1285,7 +1294,7 @@ mod sampler {
             }
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            if !busy.is_nan() {
+            if !busy.is_nan() && sensors == crate::GpuSensors::default() {
                 rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
             }
             // The processors: this process's share of all of them, and the
@@ -1442,7 +1451,10 @@ mod sampler {
 
             // GPU busy & copy bus MB/frame.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            let gpu_busy_pct = busy.is_finite().then_some(busy);
+            // Only F9 shows board-wide utilization. The advisor continues to use
+            // the renderer's own busy time to diagnose what the game waits for.
+            let gpu_sensors = crate::of(|n| n.gpu_sensors);
+            let gpu_busy_pct = gpu_sensors.load_pct(Some(busy));
             let gpu_copied_mb = copied.is_finite().then_some(copied);
 
             // CPU game / whole PC / single busiest thread %.
@@ -1519,9 +1531,7 @@ mod sampler {
                 limiter,
                 gpu_busy_pct,
                 gpu_copied_mb,
-                gpu_clock_mhz: None,
-                gpu_power_w: None,
-                gpu_temp_c: None,
+                gpu_sensors,
                 cpu_game_pct,
                 cpu_pc_pct,
                 cpu_busiest_pct,

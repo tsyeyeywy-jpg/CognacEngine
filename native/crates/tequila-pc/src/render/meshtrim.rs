@@ -56,7 +56,8 @@ static TRIMMED: AtomicU64 = AtomicU64::new(0);
 
 /// How many pipelines took part, for the log.
 pub(super) fn line() -> String {
-    format!("{} mesh pipelines without outputs that nothing reads", TRIMMED.load(Relaxed))
+    let [shared, reads] = early::counts();
+    format!("{} mesh pipelines rewritten, {reads} duplicate table reads removed in {shared} plain rewrites", TRIMMED.load(Relaxed))
 }
 
 /// Two in five of the title's mesh pipelines hold eight groups (a position, a texture coordinate, a colour): most of what `all` compiles anew.
@@ -87,6 +88,7 @@ struct Analysis {
     room: OnceLock<Option<u32>>,
     may: OnceLock<bool>,
     together: OnceLock<Option<Together>>,
+    repeated: OnceLock<bool>,
     aside: OnceLock<bool>,
 }
 
@@ -181,6 +183,8 @@ pub(super) fn version() -> &'static [u8] {
     match () {
         () if says_vertices() => b"as many primitives as vertices 1",
         () if aside::on() => left(together()),
+        () if share_plain() && halves::crosses() => b"products and bytes together 1, asks early 1, repeated table reads 1",
+        () if share_plain() => b"halves together 3, asks early 1, repeated table reads 1",
         () => together().map_or(WITHOUT, Together::named),
     }
 }
@@ -223,6 +227,7 @@ pub(super) fn mark(mesh: &[u8], pixel: &[u8]) -> &'static [u8] {
     match () {
         () if says_vertices() => version(),
         () if leaves(mesh, pixel) => left(together(mesh, pixel)),
+        () if repeated(mesh, pixel) => b"without what nothing reads, repeated table reads 1",
         () => together(mesh, pixel).map_or(WITHOUT, Together::named),
     }
 }
@@ -251,6 +256,24 @@ fn together(mesh: &[u8], pixel: &[u8]) -> Option<Together> {
     analysis(mesh, pixel).map_or_else(get, |a| *a.together.get_or_init(get))
 }
 
+/// Keep the buffer-backed and packed paths on their original code and disk keys.
+fn share_plain() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !aside::on() && joins() && early::on() && super::dlss_inputs::says("LARP_MESH_SHARE_READS"))
+}
+
+fn repeated(mesh: &[u8], pixel: &[u8]) -> bool {
+    if !share_plain() || below() == 0 {
+        return false;
+    }
+    let get = || {
+        together(mesh, pixel).is_none()
+            && room(mesh, pixel).is_some_and(|n| n < ENOUGH)
+            && early::repeated(mesh)
+    };
+    analysis(mesh, pixel).map_or_else(get, |a| *a.repeated.get_or_init(get))
+}
+
 /// Whether such a pair takes part, from what the two say of themselves.
 pub(super) fn may(mesh: &[u8], pixel: &[u8]) -> bool {
     let may = || {
@@ -258,7 +281,10 @@ pub(super) fn may(mesh: &[u8], pixel: &[u8]) -> bool {
         let (outputs, inputs) = (rows(part(&mesh, OSG1)?)?, rows(part(&pixel, ISG1)?)?);
         gain(&mesh, &outputs, &Pixel::new(&pixel, &inputs), below()).map(|_| ())
     };
-    let get = || says_vertices() || below() != 0 && (may().is_some() || together(mesh, pixel).is_some() || leaves(mesh, pixel));
+    let get = || {
+        says_vertices()
+            || below() != 0 && (may().is_some() || together(mesh, pixel).is_some() || leaves(mesh, pixel) || repeated(mesh, pixel))
+    };
     analysis(mesh, pixel).map_or_else(get, |a| *a.may.get_or_init(get))
 }
 
@@ -306,7 +332,22 @@ fn rewrite(mesh: &[u8], pixel: &[u8], below: u32, vertices: bool) -> Option<Pair
         let asks = early::on().then(|| early::rewritten(&mesh)).flatten();
         Some([asks.unwrap_or(mesh), pixel])
     };
-    let fewer = joins().then(joined).flatten().or_else(|| trimmed(mesh, pixel, below));
+    let plain = || {
+        let mut fewer = trimmed(mesh, pixel, below);
+        if repeated(mesh, pixel) {
+            // Trimming changes the instruction numbering. Rebuild the edits on the actual
+            // output, retaining the original pair if any instruction cannot be remapped.
+            if let Some([m, _]) = &mut fewer {
+                if let Some(changed) = early::shared(m) {
+                    *m = changed;
+                }
+            } else if let Some(changed) = early::shared(mesh) {
+                return Some([changed, pixel.to_vec()]);
+            }
+        }
+        fewer
+    };
+    let fewer = joins().then(joined).flatten().or_else(plain);
     let aside = || {
         let (mesh, pixel) = fewer.as_ref().map_or((mesh, pixel), |[mesh, pixel]| (mesh, pixel));
         let [mesh, pixel] = aside::rewritten(mesh, pixel, below.min(ENOUGH))?;

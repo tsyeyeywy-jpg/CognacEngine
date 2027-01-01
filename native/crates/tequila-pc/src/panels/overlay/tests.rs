@@ -20,7 +20,7 @@ fn facts() -> Facts {
         card: Some([[gb(8.6), gb(11.0)], [gb(0.7), gb(15.6)]]),
         kept: Kept { files: gb(4.1), free: gb(0.3), drawn: gb(1.7), buffers: gb(1.9), rays: gb(0.2) },
         memory: Some(Memory { game: gb(9.4), committed: gb(14.2), free: gb(12.6), all: gb(31.2), left: gb(30.1) }),
-        warm: Some(("64 °C".into(), temps::Heat::Normal)),
+        sensors: GpuSensors { temp_c: Some(64), clock_mhz: Some(1830), power_w: Some(158), utilization_pct: Some(93) },
         specs: ["CPU RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 31 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),
         graphs: std::array::from_fn(|g| (0..HISTORY).map(|i| 0.55 + 0.2 * ((i + g * 30) as f32 / 17.0).sin()).collect()),
         cost: 12.0,
@@ -54,6 +54,10 @@ fn only_what_is_known_has_a_line() {
         ("CONSOLE", "SERIES X"),
         ("DRAWS", "5312"),
         ("WAITS FOR GPU", "5.2 MS"),
+        ("GPU", "93%"),
+        ("GPU TEMP", "64 °C"),
+        ("GPU CLOCK", "1830 MHz"),
+        ("GPU POWER", "158 W"),
         ("VRAM", "8.6/11.0 GB"),
         ("SHADERS", "12 QUEUED"),
     ] {
@@ -129,7 +133,7 @@ fn pictures_of_both_sizes() {
         shown: Some(118),
         card: n.card,
         processor: n.processor.map(|p| p[1]),
-        celsius: Some(64),
+        sensors: facts().sensors,
         card_memory: facts().card.map(|c| c[0]),
         memory: facts().memory.map(|m| m.game),
     };

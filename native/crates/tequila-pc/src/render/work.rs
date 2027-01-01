@@ -233,6 +233,10 @@ pub(super) fn landed(kind: usize, number: usize) {
 
 /// The window's list `number`, which was just begun: the card is through with it as it was before. `computes`: it does nothing else.
 pub(super) fn window_begins(list: &ID3D12GraphicsCommandList7, number: usize, computes: bool) {
+    // The phase clock is independent of the overlay asking for the card's busy time.
+    if let Some(clock) = super::clock::running() {
+        clock.neural_ended(number, true);
+    }
     if let Some(work) = there().filter(|work| number < WINDOWS && (!computes || work.one_clock)) {
         work.landed(LISTS + number);
         work.begins(list, LISTS + number, asked());
@@ -243,14 +247,17 @@ pub(super) fn window_begins(list: &ID3D12GraphicsCommandList7, number: usize, co
 pub(super) fn window_ends(list: &ID3D12GraphicsCommandList7, number: usize) {
     if let Some(work) = there().filter(|_| number < WINDOWS) {
         work.ends(list, LISTS + number);
-        if let Some(clock) = super::clock::running() {
-            clock.window_ends(number);
-        }
+    }
+    if number < WINDOWS && let Some(clock) = super::clock::running() {
+        clock.window_ends(number);
     }
 }
 
 /// This window recording will never execute. In particular, a failed Close may have marked its query as ended.
 pub(super) fn window_discarded(number: usize) {
+    if let Some(clock) = super::clock::running() {
+        clock.neural_ended(number, false);
+    }
     if let Some(work) = there().filter(|_| number < WINDOWS) {
         work.discarded(LISTS + number);
     }

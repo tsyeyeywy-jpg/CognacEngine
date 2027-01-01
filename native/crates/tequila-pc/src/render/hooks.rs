@@ -192,6 +192,18 @@ pub(super) fn pipelines() -> [u64; 3] {
     STATE.get().map_or([0; 3], |s| s.r.programs.pipelines_are())
 }
 
+/// Cumulative, lock-free counters sampled only while recording a frame table.
+pub(super) fn activity() -> [u64; 12] {
+    let Some(state) = STATE.get() else { return [0; 12] };
+    let r = &state.r;
+    let [made, ranges, bytes] = r.buffers.activity();
+    let [loaded, grown, read] = super::handles::files().map_or([0; 3], |f| f.activity());
+    let c = &r.rays.counts;
+    let [targets, built, updated, top, triangles, apart] =
+        [&r.textures.counts.made, &c.built, &c.updated, &c.of_instances, &c.triangles, &c.apart].map(|n| n.load(std::sync::atomic::Ordering::Relaxed));
+    [made, ranges, bytes, loaded, grown, read, targets, built, updated, top, triangles, apart]
+}
+
 pub(super) fn pictures_given_up() -> u64 {
     STATE.get().map_or(0, |s| s.r.textures.given_up())
 }
@@ -1156,7 +1168,7 @@ impl State {
                 other(super::bus::line());
             }
             24 => crate::engine::jobs::lines().into_iter().for_each(|line| tracing::info!("{line}")),
-            25 => clock::running().into_iter().for_each(|clock| ours(clock.line())),
+            25 => clock::running().into_iter().for_each(clock::Clock::report),
             26 => self.say_unsaid(),
             27 => other(crate::engine::object_room::line()),
             _ => {

@@ -11,7 +11,7 @@ mod look;
 mod small;
 mod specs;
 mod stats;
-mod temps;
+pub(super) mod temps;
 
 pub(super) fn pc() -> String {
     specs::line()
@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tequila_overlay::GpuSensors;
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -140,7 +141,7 @@ struct Facts {
     card: Option<[[u64; 2]; 2]>,
     kept: Kept,
     memory: Option<Memory>,
-    warm: Option<(String, temps::Heat)>,
+    sensors: GpuSensors,
     specs: Vec<String>,
     graphs: [Vec<f32>; GRAPHS],
     /// What the panel itself costs a frame (microseconds).
@@ -197,16 +198,14 @@ impl Facts {
                     metric("DROPPED", format!("{:.0}", each.late), if each.late >= 1.0 { theme::CORAL } else { theme::MINT }),
                 ]);
             }
-            rows.extend(n.card.map(|busy| small("GPU", format!("{busy:.0}%"), theme::MUTED)));
+            rows.extend(self.sensors.load_pct(n.card).map(|busy| small("GPU", format!("{busy:.0}%"), theme::MUTED)));
+            rows.extend(self.sensors.clock_mhz.map(|mhz| metric("GPU CLOCK", format!("{mhz} MHz"), theme::TEXT)));
+            rows.extend(self.sensors.power_w.map(|w| metric("GPU POWER", format!("{w} W"), theme::TEXT)));
             parts.push(rows);
         }
-        if let Some((value, heat)) = self.warm.clone().filter(|_| look.has(Part::Warm)) {
-            let colour = match heat {
-                temps::Heat::Waiting => theme::MUTED,
-                temps::Heat::Normal => theme::TEXT,
-                temps::Heat::Hot => theme::AMBER,
-            };
-            let row = metric("GPU TEMP", value, colour);
+        if let Some(c) = self.sensors.temp_c.filter(|_| look.has(Part::Warm)) {
+            let colour = if c >= 85 { theme::AMBER } else { theme::TEXT };
+            let row = metric("GPU TEMP", format!("{c} °C"), colour);
             // (With the card's other lines, if they are there.)
             match parts.last_mut().filter(|_| look.has(Part::Gpu)) {
                 Some(rows) => rows.push(row),
@@ -327,14 +326,17 @@ impl Overlay {
             Says::All(self.facts(numbers, picture, now, &look).stats(&look))
         } else {
             let slow = numbers.slow.filter(|_| numbers.last.len() >= ENOUGH).map(|s| s[0]);
-            let celsius = if look.has(Part::Warm) { temps::celsius() } else { None };
+            let mut sensors = if look.has(Part::Gpu) { temps::gpu() } else { GpuSensors::default() };
+            if !look.has(Part::Warm) {
+                sensors.temp_c = None;
+            }
             let few = Few {
                 frame: numbers.frame,
                 slow,
                 shown: numbers.shown,
                 card: numbers.card,
                 processor: numbers.processor.map(|p| p[1]),
-                celsius,
+                sensors,
                 card_memory: render::figures::memory().map(|m| m[0]),
                 memory: numbers.memory.map(|m| m[0]),
             };
@@ -391,7 +393,7 @@ impl Overlay {
             card,
             kept: render::figures::kept(),
             memory,
-            warm: if look.has(Part::Warm) { temps::row(temps::gpu()) } else { None },
+            sensors: if look.has(Part::Gpu) || look.has(Part::Warm) { temps::gpu() } else { GpuSensors::default() },
             specs: specs::lines(memory.map_or(0, |m| m.all)),
             graphs: self.graphs.each_ref().map(|g| g.iter().copied().collect()),
             cost: self.cost,
@@ -417,7 +419,7 @@ impl Overlay {
                     Some(pen) => pen,
                     none => none.insert(Pen::new()?),
                 };
-                said.paint(pen, height, scale, (1.5 * look.opacity).min(1.0), look.colours())
+                said.paint(pen, picture, scale, (1.5 * look.opacity).min(1.0), look.colours())
             }
             Says::All(stats) => {
                 let mut stats = stats.clone();

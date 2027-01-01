@@ -35,7 +35,7 @@ pub(super) struct Few {
     /// Percent.
     pub(super) card: Option<f32>,
     pub(super) processor: Option<f32>,
-    pub(super) celsius: Option<u32>,
+    pub(super) sensors: tequila_overlay::GpuSensors,
     /// Bytes: of the card's memory used and given, and of the PC's that the game has.
     pub(super) card_memory: Option<[u64; 2]>,
     pub(super) memory: Option<u64>,
@@ -76,9 +76,18 @@ impl Said {
         if let Some(ms) = known(few.slow).filter(|_| look.detail) {
             said.add([("1%".into(), Kind::Before), (rate(ms), Kind::Figure)]);
         }
-        if let Some(busy) = percent(few.card).filter(|_| look.has(Part::Gpu)) {
-            let warm = few.celsius.map_or(String::new(), |c| format!(" {c}°"));
-            said.add([("GPU".into(), Kind::Before), (format!("{busy:.0}%{warm}"), Kind::Figure)]);
+        if look.has(Part::Gpu) {
+            let details = few.sensors.details();
+            let mut value = percent(few.sensors.load_pct(few.card)).map(|busy| format!("{busy:.0}%")).unwrap_or_default();
+            if !details.is_empty() {
+                if !value.is_empty() {
+                    value.push_str("  ");
+                }
+                value.push_str(&details);
+            }
+            if !value.is_empty() {
+                said.add([("GPU".into(), Kind::Before), (value, Kind::Figure)]);
+            }
         }
         if let Some(busy) = percent(few.processor).filter(|_| look.has(Part::Cpu)) {
             said.add([("CPU".into(), Kind::Before), (format!("{busy:.0}%"), Kind::Figure)]);
@@ -103,7 +112,7 @@ impl Said {
 
     /// Its size and texels for a picture so many lines high, `scale` times as large as usual. The shade: how strong it is, and its colours at the
     /// corners (top left, top right, bottom left, bottom right).
-    pub(super) fn paint(&self, pen: &mut Pen, height: u32, scale: f32, strength: f32, colours: &[Colour; 4]) -> ([u32; 2], Vec<u32>) {
+    pub(super) fn paint(&self, pen: &mut Pen, [width, height]: [u32; 2], scale: f32, strength: f32, colours: &[Colour; 4]) -> ([u32; 2], Vec<u32>) {
         let k = (height as f32 / LINES).max(0.5) * scale;
         let (mut x, mut first, mut drawn, mut lines) = (PAD, true, Vec::new(), Vec::new());
         for (text, kind) in &self.words {
@@ -132,6 +141,11 @@ impl Said {
             x += wide / k;
         }
         let size = [((x + PAD) * k).ceil() as u32, (HIGH * k).round() as u32];
+        // Fit long GPU readings at large user scales before allocating the strip.
+        if width > 0 && size[0] > width && k > 0.3 {
+            let smaller = scale * 0.93 * width as f32 / size[0] as f32;
+            return self.paint(pen, [width, height], smaller, strength, colours);
+        }
         let mut laid = Laid { size, texels: vec![[0; 4]; (size[0] * size[1]) as usize] };
         for (at, mask, colour, off) in &drawn {
             // (A dark halo, so that it can be read over a bright picture too.)
@@ -251,7 +265,7 @@ mod tests {
             shown: Some(118),
             card: Some(97.0),
             processor: Some(55.4),
-            celsius: None,
+            sensors: Default::default(),
             card_memory: Some([GB * 84 / 10, 16 * GB]),
             memory: Some(9 * GB),
         }
@@ -267,7 +281,10 @@ mod tests {
         let mut plain = look.clone();
         plain.detail = false;
         assert_eq!(words(&few(), &look), "60 FPS | FG 118 | 16.7 ms | 1% 50 | GPU 97% | CPU 55% | VRAM 8.4/16G | RAM 9.0G");
-        assert_eq!(words(&Few { celsius: Some(64), ..few() }, &plain), "60 FPS | FG 118 | GPU 97% 64° | CPU 55% | VRAM 8.4/16G");
+        let sensors = tequila_overlay::GpuSensors { temp_c: Some(64), clock_mhz: Some(1830), power_w: Some(158), utilization_pct: Some(93) };
+        assert_eq!(words(&Few { sensors, ..few() }, &plain), "60 FPS | FG 118 | GPU 93%  64°C  1830 MHz  158 W | CPU 55% | VRAM 8.4/16G");
+        let sensors = tequila_overlay::GpuSensors { clock_mhz: Some(1830), ..Default::default() };
+        assert_eq!(words(&Few { sensors, ..Default::default() }, &plain), "- FPS | GPU 1830 MHz");
         assert_eq!(words(&Few::default(), &look), "- FPS");
         let odd = Few { frame: Some(f32::NAN), card: Some(180.0), processor: Some(f32::INFINITY), card_memory: Some([2 * GB, 0]), memory: Some(0), ..Few::default() };
         assert_eq!(words(&odd, &look), "- FPS | GPU 100% | VRAM 2.0G");
@@ -279,12 +296,18 @@ mod tests {
     fn it_is_one_thin_strip_whose_words_stand_out() {
         let said = Said::of(&few(), &Look::default());
         let mut pen = Pen::new().unwrap();
-        let ([w, h], texels) = said.paint(&mut pen, 1080, 1.0, 0.45, &[[0; 3]; 4]);
+        let ([w, h], texels) = said.paint(&mut pen, [1920, 1080], 1.0, 0.45, &[[0; 3]; 4]);
         assert_eq!((h, texels.len()), (32, (w * h) as usize));
         assert!(w < 1920 / 2, "{w}");
         assert_eq!(texels[0], 115 << 24, "black, multiplied by how much it covers");
         assert!(texels.iter().filter(|&&t| t == u32::MAX).count() > 50, "the figures are white");
-        let (large, _) = said.paint(&mut pen, 1080, 2.0, 0.45, &[[0; 3]; 4]);
+        let (large, _) = said.paint(&mut pen, [1920, 1080], 2.0, 0.45, &[[0; 3]; 4]);
         assert_eq!(large[1], 64);
+        let sensors = tequila_overlay::GpuSensors { temp_c: Some(85), clock_mhz: Some(1820), power_w: Some(162), utilization_pct: Some(100) };
+        let complete = Said::of(&Few { sensors, ..few() }, &Look::default());
+        for picture in [[640, 360], [1600, 900]] {
+            let (size, _) = complete.paint(&mut pen, picture, 2.5, 0.45, &[[0; 3]; 4]);
+            assert!(size[0] <= picture[0] && size[1] <= picture[1]);
+        }
     }
 }

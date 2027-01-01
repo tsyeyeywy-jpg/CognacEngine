@@ -397,9 +397,7 @@ pub(crate) struct PerfSnapshot {
     // GPU telemetry
     pub(crate) gpu_busy_pct: Option<f32>,
     pub(crate) gpu_copied_mb: Option<f32>,
-    pub(crate) gpu_clock_mhz: Option<u32>,
-    pub(crate) gpu_power_w: Option<u32>,
-    pub(crate) gpu_temp_c: Option<u32>,
+    pub(crate) gpu_sensors: crate::GpuSensors,
     // CPU telemetry
     pub(crate) cpu_game_pct: Option<f32>,
     pub(crate) cpu_pc_pct: Option<f32>,
@@ -445,9 +443,7 @@ impl Default for PerfSnapshot {
             limiter: None,
             gpu_busy_pct: None,
             gpu_copied_mb: None,
-            gpu_clock_mhz: None,
-            gpu_power_w: None,
-            gpu_temp_c: None,
+            gpu_sensors: crate::GpuSensors::default(),
             cpu_game_pct: None,
             cpu_pc_pct: None,
             cpu_busiest_pct: None,
@@ -546,6 +542,7 @@ pub(crate) enum Section {
     Lows,
     Limiter,
     Meters,
+    GpuSensors,
     Vram,
     Footer,
     Alert,
@@ -704,6 +701,29 @@ fn pad_x(mode: HudMode) -> f32 {
     }
 }
 
+fn sensor_row(pen: &mut Pen<'_>, snap: &PerfSnapshot, theme: &GlassTheme) {
+    let sensors = snap.gpu_sensors;
+    if sensors.temp_c.is_none() && sensors.clock_mhz.is_none() && sensors.power_w.is_none() {
+        return;
+    }
+    pen.gap(5.0);
+    let r = pen.block(Section::GpuSensors, 15.0);
+    if let Some(c) = pen.canvas.as_deref_mut() {
+        let text = sensors.details();
+        let p = &theme.palette;
+        let cy = r.y + r.h * 0.5;
+        if snap.mode == HudMode::Full {
+            label_value(c, r.x, r.right(), cy, pen.s, "GPU", &text, p.fg_muted, p.fg);
+        } else {
+            let style = FontStyle::Numeric;
+            let size = 11.0 * pen.s;
+            let width = Canvas::measure_text(style, size, &text).0;
+            let size = size * (r.w / width.max(1.0)).min(1.0);
+            c.draw_text(r.x, text_top(cy, style, size, &text), style, size, rgba(p.fg, 250), TextAlign::Left, &text);
+        }
+    }
+}
+
 fn flow(pen: &mut Pen<'_>, snap: &PerfSnapshot, theme: &GlassTheme) {
     let full = snap.mode == HudMode::Full;
     let s = pen.s;
@@ -740,6 +760,7 @@ fn flow(pen: &mut Pen<'_>, snap: &PerfSnapshot, theme: &GlassTheme) {
         if let Some(c) = pen.canvas.as_deref_mut() {
             paint_simple_trio(c, r, s, snap, theme);
         }
+        sensor_row(pen, snap, theme);
         if simple_shows_alert(snap)
             && let Some(lim) = snap.limiter.as_ref()
         {
@@ -771,10 +792,11 @@ fn flow(pen: &mut Pen<'_>, snap: &PerfSnapshot, theme: &GlassTheme) {
         pen.divider(theme);
     }
 
-    let r = pen.block(Section::Meters, 4.0 * 15.0 + 3.0 * 5.0);
+    let r = pen.block(Section::Meters, if snap.gpu_busy_pct.is_some() { 75.0 } else { 55.0 });
     if let Some(c) = pen.canvas.as_deref_mut() {
         paint_meters(c, r, s, snap, theme);
     }
+    sensor_row(pen, snap, theme);
 
     if let Some(vram) = snap.vram.as_ref() {
         pen.divider(theme);
@@ -1321,14 +1343,16 @@ fn paint_lows(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &Glas
 }
 
 fn paint_simple_trio(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &GlassTheme) {
-    let gpu = valid(snap.gpu_busy_pct).map_or_else(|| draw_text!("--"), |v| draw_text!("{v:.0}%"));
     let vram = snap.vram.as_ref().map_or_else(
         || draw_text!("--"),
         |v| draw_text!("{:.1}/{:.1} GB", gb(v.used_bytes), gb(v.budget_bytes)),
     );
-    let gpu_w = r.w * 0.24;
-    let vram_w = r.w * 0.44;
-    paint_stat(c, r.x, r.y, s, "GPU", &gpu, theme, false);
+    let (gpu_w, vram_w) = if let Some(v) = snap.gpu_busy_pct.filter(|v| v.is_finite()) {
+        paint_stat(c, r.x, r.y, s, "GPU", &draw_text!("{v:.0}%"), theme, false);
+        (r.w * 0.24, r.w * 0.44)
+    } else {
+        (0.0, r.w * 0.68)
+    };
     paint_stat(c, r.x + gpu_w, r.y, s, "VRAM", &vram, theme, false);
     paint_stat(c, r.x + gpu_w + vram_w, r.y, s, "1% low", &fps_of(snap.low_1pct_ms), theme, false);
 }
@@ -1443,7 +1467,8 @@ fn paint_meters(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &Gl
     let value_w = 56.0 * s;
     let lf = 10.5 * s;
     let vf = 11.0 * s;
-    for (i, (label, (frac, value))) in rows.iter().enumerate() {
+    let first = usize::from(snap.gpu_busy_pct.is_none());
+    for (i, (label, (frac, value))) in rows[first..].iter().enumerate() {
         let cy = r.y + i as f32 * step + row_h * 0.5;
         c.draw_text(r.x, text_top(cy, FontStyle::Ui, lf, label), FontStyle::Ui, lf, rgba(p.fg_muted, 235), TextAlign::Left, label);
         let bar_h = (4.0 * s).max(3.0);
@@ -2235,9 +2260,7 @@ pub(super) mod tests {
             limiter: None,
             gpu_busy_pct: Some(96.0),
             gpu_copied_mb: Some(14.0),
-            gpu_clock_mhz: None,
-            gpu_power_w: None,
-            gpu_temp_c: None,
+            gpu_sensors: crate::GpuSensors::default(),
             cpu_game_pct: Some(34.0),
             cpu_pc_pct: Some(46.0),
             cpu_busiest_pct: Some(84.0),

@@ -2,8 +2,8 @@
 //!
 //! A player feels the few long frames, not the many usual ones. Whatever of ours may hold one up notes how long it did, each kind in a sum of its own
 //! ([`On`]). When the window shows a frame that took much longer than those before it, the log says how much of each kind there was since the last.
-//! Together that can be more than the frame took, for many threads work on one; and what the engine itself was slow with is not in it: a long frame
-//! with next to nothing noted is the engine's (or Windows').
+//! `unexplained` is a historical estimate (the excess over usual less the largest kind). A sum across threads would double count overlaps.
+//! `LARP_PC_HITCH_PHASES=1` adds the union of reported waits of at least 1 ms, plus a separate decomposition of the gap between two CPU presents.
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -122,6 +122,18 @@ fn covered(when: &mut [(Instant, Instant)]) -> Duration {
         until = Some(until.map_or(to, |u| u.max(to)));
     }
     all
+}
+
+pub(super) fn phases() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_PC_HITCH_PHASES").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Only completed spans are known. Clip them to this interval, including waits that began before its first present.
+fn overlap(when: impl Iterator<Item = (Instant, Instant)>, shown: Instant, took: Duration) -> Duration {
+    let Some(start) = shown.checked_sub(took) else { return Duration::ZERO };
+    let mut spans: Vec<_> = when.map(|(a, b)| (a.max(start), b.min(shown))).filter(|(a, b)| a < b).collect();
+    covered(&mut spans)
 }
 
 /// How long since the start, of each kind (nanoseconds, all threads together).
@@ -255,6 +267,8 @@ struct Long {
 pub(super) struct Slow {
     before: Sums,
     longest: Vec<Long>,
+    previous: Option<super::tickhold::Stages>,
+    paced: u64,
 }
 
 /// From when on a frame is one a player feels, when one usually takes `usual`.
@@ -278,7 +292,13 @@ fn told_from(asked: Option<&str>) -> Option<Duration> {
 
 impl Slow {
     /// A frame is over. If a player felt it: what it went to, in a line.
-    pub(super) fn frame(&mut self, number: u64, took: Duration, usual: Duration) -> Option<String> {
+    pub(super) fn frame(&mut self, number: u64, took: Duration, usual: Duration, shown: Instant) -> Option<String> {
+        let detail = phases().then(|| {
+            let stages = super::tickhold::stages(shown);
+            let before = std::mem::replace(&mut self.previous, stages);
+            let paced = super::pace::slept();
+            (stages.zip(before), paced.saturating_sub(std::mem::replace(&mut self.paced, paced)))
+        });
         let longest = LONGEST.each_ref().map(|n| Duration::from_nanos(n.swap(0, Relaxed)));
         let mut when = WHEN.each_ref().map(|w| std::mem::take(&mut *w.lock().unwrap_or_else(PoisonError::into_inner)));
         let now = SPENT.each_ref().map(|s| s.each_ref().map(|n| n.load(Relaxed)));
@@ -299,7 +319,15 @@ impl Slow {
         let from = *TOLD_FROM.get_or_init(|| told_from(std::env::var("LARP_HITCH_MS").ok().as_deref()));
         from.is_some_and(|from| took > from).then(|| {
             let together = when.each_mut().map(|w| covered(w));
-            went_to(number, took, usual, &longest, &together, &of)
+            let mut line = went_to(number, took, usual, &longest, &together, &of);
+            if let Some((pair, paced)) = detail {
+                let waits = overlap(when.into_iter().flatten(), shown, took);
+                let _ = write!(line, "; observed waits >=1ms union {:.2} ms, pace requested {:.2} ms", ms(waits), paced as f64 / 1000.0);
+                if let Some((now, before)) = pair {
+                    now.explain(before, &mut line);
+                }
+            }
+            line
         })
     }
 
@@ -481,6 +509,10 @@ mod tests {
         assert_eq!(of(&[(52, 101), (0, 52)]), 101, "one after the other");
         assert_eq!(of(&[(0, 40), (10, 30), (5, 45)]), 45, "side by side");
         assert_eq!(of(&[(0, 10), (30, 40), (35, 60)]), 40, "with a gap");
+        let at = |ms| began + Duration::from_millis(ms);
+        let waits = [(0, 18), (9, 28), (17, 23), (32, 48), (50, 90)].map(|(a, b)| (at(a), at(b)));
+        // [10, 28) and [32, 40), irrespective of which workers reported them.
+        assert_eq!(overlap(waits.into_iter(), at(40), Duration::from_millis(30)), Duration::from_millis(26));
         let (mut longest, mut together, mut sums) = ([Duration::ZERO; KINDS], [Duration::ZERO; KINDS], Sums::default());
         let at = On::Programs as usize;
         (longest[at], together[at], sums[at]) = (Duration::from_millis(52), Duration::from_millis(101), [0, 2]);
@@ -494,28 +526,28 @@ mod tests {
         // (The sums are everybody's: other tests may add to them, so only what is told of the kinds used here is looked at.)
         let mut slow = Slow::default();
         screen(ms(1), false, || panic!("no frame was handed over"));
-        slow.frame(1, ms(500), Duration::ZERO);
+        slow.frame(1, ms(500), Duration::ZERO, Instant::now());
         assert!(slow.told().is_empty(), "nobody knows yet what is usual");
         spent(On::Programs, ms(7));
-        slow.frame(2, ms(17), ms(16));
+        slow.frame(2, ms(17), ms(16), Instant::now());
         assert!(slow.told().is_empty(), "a usual frame");
         // What was spent in the usual one is not the next one's.
         spent(On::Programs, ms(20));
         spent(On::Programs, ms(5));
         spent(On::Pages, Duration::from_micros(40));
         screen(ms(13), true, || {
-            slow.frame(3, ms(48), ms(16));
+            slow.frame(3, ms(48), ms(16), Instant::now());
         });
         screen(ms(2), true, || {
-            slow.frame(4, ms(70), ms(16));
+            slow.frame(4, ms(70), ms(16), Instant::now());
         });
         // One that is felt has a line at once, with the longest of each kind and not the sum. (Others' tests may add to what is unexplained here.)
         spent(On::Compiled, ms(300));
         spent(On::Compiled, ms(290));
-        let line = slow.frame(5, ms(340), ms(16)).expect("a line");
+        let line = slow.frame(5, ms(340), ms(16), Instant::now()).expect("a line");
         assert!(line.starts_with("long frame 5: 340.0 ms, usual 16.0; the longest of each kind: compiling programs 300.0 ms (2),"), "{line}");
-        assert!(line.ends_with(" unexplained 24.0 ms"), "{line}");
-        assert!(slow.frame(6, ms(45), ms(16)).is_none(), "long, but not felt");
+        assert!(line.contains(" unexplained 24.0 ms"), "{line}");
+        assert!(slow.frame(6, ms(45), ms(16), Instant::now()).is_none(), "long, but not felt");
         slow.longest.retain(|l| l.number < 5);
         let told = slow.told();
         assert_eq!(told.len(), 2);
@@ -527,7 +559,7 @@ mod tests {
         assert!(!told[1].contains("pages"), "too little for a word: {}", told[1]);
         assert!(slow.told().is_empty());
         // Only the longest few.
-        (0..9).for_each(|i| drop(slow.frame(10 + i, ms(40 + i), ms(16))));
+        (0..9).for_each(|i| drop(slow.frame(10 + i, ms(40 + i), ms(16), Instant::now())));
         let told = slow.told();
         assert_eq!(told.len(), TOLD);
         assert!(told[0].starts_with("frame 18 ") && told[TOLD - 1].starts_with("frame 15 "));

@@ -15,7 +15,7 @@ const PARTS: [(&str, &str, bool); 10] = [
     ("LARP_PANEL_SPECS", "stats_specs", true),
     ("LARP_PANEL_GRAPHS", "stats_graphs", true),
     ("LARP_PANEL_COST", "stats_cost", false),
-    ("LARP_PANEL_GPU_TEMP", "stats_gpu_temp", false),
+    ("LARP_PANEL_GPU_TEMP", "stats_gpu_temp", true),
 ];
 
 /// One of them, by its place in [`PARTS`].

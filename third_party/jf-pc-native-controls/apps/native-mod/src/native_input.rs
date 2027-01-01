@@ -3331,6 +3331,23 @@ fn steady_masked(live: &native_live::Live, button: u32, vk: u32, zoomed: bool) -
     zoomed && button == LS_SOURCE && live.steady.contains(&vk)
 }
 
+// Only plain Mouse1 bound to RT. A modifier may have changed by the time a short click is sampled.
+fn plain_foot_tap(live: &native_live::Live) -> bool {
+    live.buttons.get(&RT_SOURCE).is_some_and(|keys| keys.contains(&1))
+        && !live.chords.iter().any(|&vk| crate::chords::bare(vk) == 1)
+        && !live.actions.contains_key(&foot_fire_actions()[0])
+}
+
+#[test]
+fn foot_tap_respects_rebindings_and_chords() {
+    let enabled = |text| plain_foot_tap(&native_live::parse(text, pad_source));
+    assert!(enabled(DEFAULT_BINDINGS));
+    assert!(!enabled("RT = K"));
+    assert!(!enabled("RT = Shift+Mouse1"));
+    assert!(!enabled("RT = Mouse1\nLB = Ctrl+Mouse1"));
+    assert!(!enabled("RT = Mouse1\nINPUT_ATTACK = none, K"));
+}
+
 /// Each frame: while the weapon wheel's key (LB's) is held in front,
 /// the mouse's accumulated pointing (`larp_hle::native::wheel`, unit length)
 /// as WHEEL_X / WHEEL_Y (this game's stick Y is + down), else 0.
@@ -3398,7 +3415,7 @@ fn feed_wheel() {
         }
     };
     // The wheel belongs to whatever else is up: the weapon wheel, the radio, the phone, a minigame.
-    let throttle = {
+    let other_input = {
         let other = [
             ("window", !our_window_in_front() || !larp_hle::native::mouse_captured()),
             ("menu", larp_hle::native::game_menu() || larp_hle::native::shop_menu() || script_menu() || CAMERA_MENU.load(Ordering::Relaxed)),
@@ -3406,8 +3423,9 @@ fn feed_wheel() {
             ("minigame", mode.is_some() || meditation || pool || golf || GYM_ACTIVE.load(Ordering::Relaxed)),
             ("phone", viewfinder() || phone_has_mouse()),
         ];
-        feed_throttle(other.iter().find(|o| o.1).map(|o| o.0))
+        other.iter().find(|o| o.1).map(|o| o.0)
     };
+    let throttle = feed_throttle(other_input);
     // Left handed, the brake is on the right trigger.
     larp_hle::native::set_trigger_pressure(if larp_hle::native::left_handed() { [0.0, throttle.brake] } else { [throttle.brake, 0.0] });
     let gym = GYM_ACTIVE.load(Ordering::Relaxed) && !meditation && button_held(LT_SOURCE);
@@ -3466,7 +3484,13 @@ fn feed_wheel() {
     // The shutter wants a whole analog trigger: the key's all-or-nothing did not take a photo. On foot's fire too
     // ([`foot_fire_actions`]), but not where the left mouse is something else (driving, a gym set, pool, the car scene).
     let foot_fire = FOOT_FIRE_ACTIVE.load(Ordering::Relaxed) && !DRIVING.load(Ordering::Relaxed) && !GYM_ACTIVE.load(Ordering::Relaxed) && !stroke_aiming() && !trigger_by_mouse();
-    larp_hle::native::set_right_trigger((viewfinder() || foot_fire) && button_held(RT_SOURCE));
+    let held = (viewfinder() || foot_fire) && button_held(RT_SOURCE);
+    let tap = larp_hle::modules::gameinput::mnk::foot_tap(|| {
+        !held && foot_fire && other_input.is_none() && !phone_takes_key() && !PHONE_IN_HAND.load(Ordering::Relaxed)
+            && !crate::phone_overlay::takes(1) && !crate::vehicle_menu::took(1) && !limiter_took(1)
+            && pad_value(RT_SOURCE) == 0.0 && native_live::read(plain_foot_tap)
+    });
+    larp_hle::native::set_right_trigger(held || tap);
     // Fishing's reel is read from the aim button's press on, but the line is only out after the
     // cast (the attack button let go, within that hold): until then the mouse aims the cast.
     static CAST: AtomicBool = AtomicBool::new(false);

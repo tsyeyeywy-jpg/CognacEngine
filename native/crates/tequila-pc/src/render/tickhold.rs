@@ -140,6 +140,8 @@ const LENT_DRY: i64 = 1_500;
 #[derive(Clone, Copy, Default, Debug)]
 struct Way {
     frame: u64,
+    /// How long the tick was held immediately before `began`.
+    held: i64,
     /// When its tick began, and had it ready for the render thread (0: did
     /// not say).
     began: i64,
@@ -167,6 +169,8 @@ struct Flown {
 #[derive(Default)]
 struct Hold {
     ways: VecDeque<Way>,
+    /// Snapshot for the hitch report, taken before a completed submission can retire the way.
+    handoff: Option<Way>,
     flown: VecDeque<Flown>,
     /// How long before the card is free each of the last frames had to
     /// begin; `None` where a present held it up.
@@ -186,6 +190,8 @@ struct Hold {
     /// What the card worked on each of the same frames: from end to end less
     /// what it stood without work.
     works: VecDeque<i64>,
+    /// Last completed frame whose idle time was considered by the tick smoother.
+    recovered: Option<u64>,
     /// How long before the card was to be free the last tick began.
     lead: Option<i64>,
     /// The need the tick about to begin was planned by.
@@ -247,6 +253,8 @@ struct Counts {
     held: u32,
     held_us: i64,
     longest_us: i64,
+    advanced: u32,
+    advanced_us: i64,
     /// Frames, those a present held up, those the card had to wait for, and
     /// for how long in all.
     frames: u32,
@@ -499,7 +507,27 @@ impl Hold {
 
     /// When the tick of `frame` is to begin; `None` if at once.
     fn plan(&mut self, frame: u64, now: i64) -> Option<i64> {
-        self.aim = self.target(frame).map(|at| self.evenly(frame, at));
+        self.aim = None;
+        let target = self.target(frame)?;
+        let even = self.evenly(frame, target);
+        let mut aim = even;
+        // An idle interval lengthens the measured period. After a missed submission the
+        // smoother can therefore hold the next tick *past* the time both threads need it.
+        // Pay back at most one normal step, never start before the computed target and
+        // never reuse an idle sample while several ticks are in flight.
+        static RECOVER: OnceLock<bool> = OnceLock::new();
+        if let Some(last) = self.last
+            && self.recovered.replace(last.frame) != Some(last.frame)
+            && self.each == 0 && even > target.max(now) && self.counted.is_some() && !self.pressed()
+            && let (Some(&period), Some(&work), Some([step, _])) = (self.periods.back(), self.works.back(), self.steady)
+            && period - work >= STEP[0] && work > 0 && step > 0
+            && *RECOVER.get_or_init(|| by_default("LARP_TICK_HOLD_RECOVER"))
+        {
+            aim = (even - step.min(STEP[0])).max(target).max(now);
+            self.counts.advanced += 1;
+            self.counts.advanced_us += even - aim;
+        }
+        self.aim = Some(aim);
         self.aim.filter(|&at| at > now).map(|at| at.min(now + self.most()))
     }
 
@@ -629,7 +657,7 @@ impl Hold {
         let beat = self.aim.take().filter(|aim| (0..OFF_BEAT).contains(&(now - aim)));
         self.beat = Some((frame, beat.unwrap_or(now)));
         let counted = self.counted.take();
-        keep(&mut self.ways, Way { frame, began: now, counted, ..Way::default() }, 16);
+        keep(&mut self.ways, Way { frame, began: now, held, counted, ..Way::default() }, 16);
     }
 
     /// The tick of `frame` has it ready for the render thread.
@@ -658,7 +686,12 @@ impl Hold {
 
     /// The present of `frame` was sent as submission `number`.
     fn presented(&mut self, frame: u64, number: u64) {
-        if let Some(way) = self.ways.iter_mut().find(|w| w.frame == frame) {
+        let way = self.ways.iter_mut().find(|w| w.frame == frame);
+        if super::slow::phases() {
+            self.handoff = way.as_deref().copied();
+        }
+        if let Some(way) = way {
+            super::frame_table::presented(frame, way.began, way.held);
             way.present = number;
         }
         self.finish();
@@ -706,7 +739,7 @@ impl Hold {
                 self.ends.push(took / frames);
             }
             note(&way, least, dry);
-            super::frame_table::card_done(took / frames, dry, way.done - way.began);
+            super::frame_table::card_done(way.frame, frames, took / frames, dry, way.done - way.began);
             self.lend.done(dry);
             keep(&mut self.periods, took / frames, PERIODS);
             keep(&mut self.works, (took - dry).max(0) / frames, PERIODS);
@@ -733,6 +766,42 @@ impl Hold {
             }
         }
     }
+}
+
+/// On the CPU, shown = tick + build + handoff + submission (including window work) + Present.
+/// Differences of these times explain the gap even when the updates and submissions overlap.
+/// The hold is *inside* the tick gap. The card's own completions belong to another timeline.
+#[derive(Clone, Copy)]
+pub(super) struct Stages {
+    frame: u64,
+    began: i64,
+    held: i64,
+    parts: [i64; 4],
+}
+
+impl Stages {
+    fn from(way: Way, (frame, present): (u64, i64), shown: i64) -> Option<Self> {
+        let parts = [way.built - way.began, way.taken - way.built, shown - way.taken - present, present];
+        (frame == way.frame && way.began > 0 && parts.iter().all(|&p| p >= 0))
+            .then_some(Self { frame, began: way.began, held: way.held, parts })
+    }
+
+    pub(super) fn explain(self, before: Self, line: &mut String) {
+        use std::fmt::Write;
+        if before.frame.checked_add(1) != Some(self.frame) || self.began <= before.began {
+            return;
+        }
+        let ms = |us: i64| us as f64 / 1000.0;
+        let _ = write!(line, "; tick {} gap {:.2} ms (held {:.2}), change vs previous in ms:", self.frame, ms(self.began - before.began), ms(self.held));
+        for ((now, old), label) in self.parts.into_iter().zip(before.parts).zip(["build", "handoff", "submission", "Present"]) {
+            let _ = write!(line, " {label} {:+.2}", ms(now - old));
+        }
+    }
+}
+
+pub(super) fn stages(shown: Instant) -> Option<Stages> {
+    let mut state = hold();
+    Stages::from(state.handoff.take()?, *state.presents.back()?, us(shown))
 }
 
 /// `LARP_TICK_HOLD_TIMES=<file>`: a line there for every frame the card is done
@@ -1091,7 +1160,7 @@ pub(super) fn line() -> Option<String> {
          stood, from the tick to the card being done {:.1} ms each; the most urgent submission early by {:.1} ms on average; the card without work in {} frames, \
          {:.2} ms per frame; needed {:.1} ms before the card is free, a frame every {:.1} ms; a picture off the world's time by {:.2} ms, 95th \
          percentile {:.2}; the card's time from one frame to the next off by {:.2} ms, 95th percentile {:.2}; \
-         the card's frames {:.1} ms in the middle, 95th percentile {:.1}, 99th {:.1}, the longest {:.1}",
+         the card's frames {:.1} ms in the middle, 95th percentile {:.1}, 99th {:.1}, the longest {:.1}, {} tick targets advanced by {:.2} ms total",
         c.held,
         c.ticks,
         ms(c.held_us, c.held),
@@ -1112,6 +1181,8 @@ pub(super) fn line() -> Option<String> {
         end(95),
         end(99),
         end(100),
+        c.advanced,
+        c.advanced_us as f64 / 1e3,
     ))
 }
 
@@ -1126,6 +1197,23 @@ fn spread(mut of: Vec<i64>) -> [f64; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_tick_and_phase_deltas_reconstruct_the_present_gap() {
+        let first = Way { frame: 1, began: 1_000, built: 15_000, taken: 19_000, ..Way::default() };
+        let second = Way { frame: 2, began: 43_000, built: 65_000, taken: 66_000, held: 24_000, ..Way::default() };
+        let before = Stages::from(first, (1, 500), 30_000).unwrap();
+        let now = Stages::from(second, (2, 1_000), 94_000).unwrap();
+        let mut line = String::new();
+        now.explain(before, &mut line);
+        assert!(line.contains("gap 42.00 ms (held 24.00)"), "{line}");
+        assert!(line.ends_with("build +8.00 handoff -3.00 submission +16.50 Present +0.50"), "{line}");
+        assert!(Stages::from(first, (2, 500), 30_000).is_none());
+        assert!(Stages::from(Way { taken: 0, ..first }, (1, 500), 30_000).is_none());
+        line.clear();
+        Stages { frame: 3, ..now }.explain(before, &mut line);
+        assert!(line.is_empty());
+    }
 
     #[test]
     fn only_known_needs_count_even_when_negative() {

@@ -1,6 +1,7 @@
 // What the neural model sees of the engine's picture, and what becomes of its answer (src/render/neural.rs).
 //
 //   dxc -T cs_6_6 -E main -Fo neural.dxil neural.hlsl
+//   dxc -T cs_6_6 -E main -D NR_TILE=1 -Fo neural_tile.dxil neural.hlsl
 //
 // The model is shown an 8-bit, display-encoded picture at its working size: the "proxy". The encode pass makes it from the engine's picture: an
 // ordinary one as it is (or smaller), an HDR10 one (PQ, BT.2020) brought to linear BT.709 relative to the paper white and pressed into [0, 1) by
@@ -174,6 +175,29 @@ float3 change_of(float3 shown, float3 given) {
     return (srgb_to_linear(given) - was) / (was + K);
 }
 
+#ifdef NR_TILE
+// Exactly half size, with edges on. Eight output pixels in a row address model pixels -1 through 4
+// relative to the group. Cache only the per-model-pixel quantities, never the edge or bilinear weights.
+groupshared float3 tile_shown[36];
+groupshared float3 tile_change[36];
+
+int2 tile_start(uint2 tid) {
+    return int2(tid >> 3) * 4 - 1;
+}
+
+void prepare_tile(uint2 tid, uint lane) {
+    if (lane < 36) {
+        int2 at = tile_start(tid) + int2(lane % 6, lane / 6);
+        int3 q = int3(clamp(at, int2(0, 0), int2(g_work_w, g_work_h) - 1), 0);
+        float3 shown = g_proxy.Load(q).rgb;
+        tile_shown[lane] = shown;
+        tile_change[lane] = change_of(shown, g_model.Load(q).rgb);
+    }
+    // Even lanes below the last row of the picture must participate.
+    GroupMemoryBarrierWithGroupSync();
+}
+#endif
+
 // The change for a pixel of the picture between four of the model's. `before`: its light.
 float3 change_around(uint2 tid, float3 before) {
     int2 last = int2((int)g_work_w - 1, (int)g_work_h - 1);
@@ -186,13 +210,21 @@ float3 change_around(uint2 tid, float3 before) {
     float all = 0.0;
     [unroll] for (int i = 0; i < 4; ++i) {
         int2 corner = int2(i & 1, i >> 1);
-        int3 q = int3(clamp(first + corner, int2(0, 0), last), 0);
         float2 share = lerp(1.0 - part, part, float2(corner));
+#ifdef NR_TILE
+        int2 cell = first + corner - tile_start(tid);
+        int index = cell.y * 6 + cell.x;
+        float3 shown = tile_shown[index];
+        float3 change = tile_change[index];
+#else
+        int3 q = int3(clamp(first + corner, int2(0, 0), last), 0);
         float3 shown = g_proxy.Load(q).rgb;
+        float3 change = change_of(shown, g_model.Load(q).rgb);
+#endif
         float3 apart = shown - own;
         // (Never nought together: one of the four has a quarter of the whole at least, and how unlike it is only comes near nought.)
         float counts = share.x * share.y / (1.0 + g_edges * dot(apart, apart));
-        sum += counts * change_of(shown, g_model.Load(q).rgb);
+        sum += counts * change;
         all += counts;
     }
     return sum / max(all, 1e-6);
@@ -258,6 +290,12 @@ void resolve_pass(uint2 tid) {
 }
 
 [numthreads(8, 8, 1)]
+#ifdef NR_TILE
+void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+    prepare_tile(tid.xy, lane);
+    resolve_pass(tid.xy);
+}
+#else
 void main(uint3 tid : SV_DispatchThreadID) {
     if (g_mode == 0) {
         encode_pass(tid.xy);
@@ -265,3 +303,4 @@ void main(uint3 tid : SV_DispatchThreadID) {
         resolve_pass(tid.xy);
     }
 }
+#endif

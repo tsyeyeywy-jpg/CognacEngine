@@ -1,18 +1,16 @@
-//! How warm the card is, for a line of the whole panel (`LARP_PANEL_GPU_TEMP`, not there by itself). Darner's (its `host/temps.rs`).
-//!
-//! NVIDIA's cards only: the driver's own `nvml.dll` is asked, on a thread of its own, once a second while the panel wants it. It is only asked: nothing
-//! is set on the card. Any other card, a PC without that library, two cards alike and Wine have no line, for a value might be wrong.
+//! F9 and frame-table sensors. One reader for all consumers, once per second while requested.
+//! Read-only System32 NVML queries run off the render and panel threads.
+//! `LARP_PANEL_GPU_SENSORS=0` prevents loading the library altogether.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Once, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
+
+use tequila_overlay::GpuSensors;
 
 /// NVIDIA's PCI vendor id.
 const NVIDIA: u32 = 0x10de;
-/// [`CELSIUS`] before the first reading, and once there is no source.
-const WAITING: u32 = u32::MAX;
-const NONE: u32 = u32::MAX - 1;
 /// How long after the panel last asked the reader keeps reading.
 const ASKED_WITHIN: Duration = Duration::from_secs(3);
 /// The time between two readings.
@@ -20,29 +18,11 @@ const EVERY: Duration = Duration::from_secs(1);
 /// Failed readings in a row after which the reader gives up (the row goes).
 const GIVE_UP_AFTER: u32 = 5;
 
-/// The last reading in °C, or [`WAITING`] or [`NONE`].
-static CELSIUS: AtomicU32 = AtomicU32::new(WAITING);
+/// Held only to copy one complete sample. Never held during a driver call.
+static LATEST: Mutex<Option<(Instant, GpuSensors)>> = Mutex::new(None);
 /// When the panel last asked, in milliseconds after [`epoch`] (plus one: 0 is never).
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static STARTED: Once = Once::new();
-
-/// The card's temperature as the panel tells it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Reading {
-    /// A source, not read yet (or its last reading failed).
-    Waiting,
-    /// No source on this PC: the row is left out.
-    None,
-    Celsius(u32),
-}
-
-fn reading_of(raw: u32) -> Reading {
-    match raw {
-        WAITING => Reading::Waiting,
-        NONE => Reading::None,
-        c => Reading::Celsius(c),
-    }
-}
 
 fn epoch() -> Instant {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -53,43 +33,29 @@ fn millis() -> u64 {
     epoch().elapsed().as_millis() as u64 + 1
 }
 
-/// The card's temperature, as last read on the reader's thread; the first call starts the
-/// reader. Reads only atomics after that: made for the panel's refresh.
-pub(super) fn gpu() -> Reading {
+/// Drop stale samples on reopening the panel, or if a driver call gets stuck.
+fn fresh(sample: Option<(Instant, GpuSensors)>, now: Instant) -> GpuSensors {
+    sample.filter(|(at, _)| now.saturating_duration_since(*at) < EVERY * 2).map(|(_, values)| values).unwrap_or_default()
+}
+
+pub(in crate::panels) fn gpu() -> GpuSensors {
+    sample().0
+}
+
+/// The age is relative to the start of the NVML query. No driver calls on the consumer.
+pub(in crate::panels) fn sample() -> (GpuSensors, Option<u32>) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    let enabled = ENABLED.get_or_init(|| !std::env::var("LARP_PANEL_GPU_SENSORS").is_ok_and(|v| v.trim() == "0"));
+    if !*enabled || crate::render::card_memory() == 0 {
+        return (GpuSensors::default(), None);
+    }
     ASKED.store(millis(), Ordering::Relaxed);
     STARTED.call_once(start);
-    reading_of(CELSIUS.load(Ordering::Relaxed))
-}
-
-/// The same for the strip: only a reading.
-pub(super) fn celsius() -> Option<u32> {
-    match gpu() {
-        Reading::Celsius(c) => Some(c),
-        Reading::Waiting | Reading::None => None,
-    }
-}
-
-/// How hot the row looks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Heat {
-    Waiting,
-    Normal,
-    Hot,
-}
-
-/// From this many °C up the row is in the warning colour (most cards slow themselves down
-/// a little above it).
-const HOT: u32 = 85;
-
-/// The row's value for `reading`, or none for no row.
-pub(super) fn row(reading: Reading) -> Option<(String, Heat)> {
-    match reading {
-        Reading::None => None,
-        Reading::Waiting => Some(("-".to_owned(), Heat::Waiting)),
-        Reading::Celsius(c) => {
-            Some((format!("{c} °C"), if c >= HOT { Heat::Hot } else { Heat::Normal }))
-        }
-    }
+    let snapshot = LATEST.try_lock().ok().and_then(|sample| *sample);
+    let now = Instant::now();
+    let values = fresh(snapshot, now);
+    let age = snapshot.filter(|_| values != GpuSensors::default()).map(|(at, _)| now.saturating_duration_since(at).as_millis() as u32);
+    (values, age)
 }
 
 /// A die temperature as NVML gives it, if it can be one: 0 and anything past what a card
@@ -98,54 +64,75 @@ fn plausible(celsius: u32) -> Option<u32> {
     (1..=125).contains(&celsius).then_some(celsius)
 }
 
-/// Of NVML's cards (each its PCI device id, `device << 16 | vendor`, and subsystem id), the one
-/// that is ours (`vendor`, `device`, `subsystem` as DXGI tells them): the only one that
-/// matches, or none when none or several do (two cards alike could not be told apart).
-fn pick(cards: &[(u32, u32)], (vendor, device, subsystem): (u32, u32, u32)) -> Option<usize> {
+/// Match the PCI address of the rendering adapter as well as its device id
+/// (`device << 16 | vendor`) and subsystem id. Reject ambiguous results.
+fn pick(cards: &[(u32, u32, [u32; 3])], (vendor, device, subsystem): (u32, u32, u32), address: [u32; 3]) -> Option<usize> {
     let want = device << 16 | vendor;
-    let mut matches = cards.iter().enumerate().filter(|&(_, &(id, sub))| id == want && (subsystem == 0 || sub == 0 || sub == subsystem));
+    let mut matches = cards.iter().enumerate().filter(|&(_, &(id, sub, pci))| {
+        pci == address && id == want && (subsystem == 0 || sub == 0 || sub == subsystem)
+    });
     let first = matches.next()?.0;
     matches.next().is_none().then_some(first)
 }
 
+/// NVML exposes PCI addresses. Resolve the rendering device's LUID to that same address.
+fn address(luid: windows::Win32::Foundation::LUID) -> Option<[u32; 3]> {
+    use windows_sys::Wdk::Graphics::Direct3D::{
+        D3DKMT_ADAPTERADDRESS, D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
+        D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERADDRESS,
+    };
+    use windows_sys::Win32::Foundation::LUID;
+    let mut open = D3DKMT_OPENADAPTERFROMLUID { AdapterLuid: LUID { LowPart: luid.LowPart, HighPart: luid.HighPart }, hAdapter: 0 };
+    // SAFETY: writable output handle for this LUID.
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
+        return None;
+    }
+    let mut pci = D3DKMT_ADAPTERADDRESS::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: open.hAdapter,
+        Type: KMTQAITYPE_ADAPTERADDRESS,
+        pPrivateDriverData: (&raw mut pci).cast(),
+        PrivateDriverDataSize: size_of::<D3DKMT_ADAPTERADDRESS>() as u32,
+    };
+    // SAFETY: matching output buffer and size. Close the handle even when the query fails.
+    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
+    // SAFETY: the handle opened above is closed once.
+    unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+    (status == 0).then_some([pci.BusNumber, pci.DeviceNumber, pci.FunctionNumber])
+}
+
 fn give_up(why: &str) {
-    CELSIUS.store(NONE, Ordering::Relaxed);
-    tracing::info!("panel: no GPU temperature ({why})");
+    tracing::info!("panel: no GPU sensors ({why})");
 }
 
 fn start() {
-    if super::super::f1::base::rig::on_wine() {
-        return give_up("Wine");
-    }
-    let Some(card) = crate::render::figures::card_ids() else { return give_up("no card") };
-    if card.0 != NVIDIA {
-        return give_up("not an NVIDIA card");
-    }
-    if std::thread::Builder::new().name("pc-temperature".into()).spawn(move || run(card)).is_err() {
+    if std::thread::Builder::new().name("pc-gpu-sensors".into()).spawn(run).is_err() {
         give_up("no thread");
     }
 }
 
-fn run(card: (u32, u32, u32)) {
-    let Some(nvml) = Nvml::load() else { return give_up("nvml.dll not found") };
-    let Some(device) = nvml.device(card) else { return give_up("the card is not NVML's, or not only one of its cards") };
-    tracing::info!("panel: GPU temperature from NVML");
+fn run() {
+    if super::super::f1::base::rig::on_wine() {
+        return give_up("Wine");
+    }
+    let Some(card) = crate::render::figures::card_desc() else { return give_up("no card") };
+    if card.VendorId != NVIDIA {
+        return give_up("not an NVIDIA card");
+    }
+    let Some(pci) = address(card.AdapterLuid) else { return give_up("unknown adapter PCI address") };
+    let Some(nvml) = Nvml::load() else { return give_up("NVML unavailable") };
+    let Some(device) = nvml.device((card.VendorId, card.DeviceId, card.SubSysId), pci) else { return give_up("no unique PCI match in NVML") };
+    tracing::info!("panel: NVML sensors for rendering adapter at PCI {:02x}:{:02x}.{}", pci[0], pci[1], pci[2]);
     let mut failed = 0;
     loop {
         let asked = ASKED.load(Ordering::Relaxed);
         if millis().saturating_sub(asked) <= ASKED_WITHIN.as_millis() as u64 {
-            match nvml.temperature(device).and_then(plausible) {
-                Some(c) => {
-                    CELSIUS.store(c, Ordering::Relaxed);
-                    failed = 0;
-                }
-                None => {
-                    failed += 1;
-                    if failed >= GIVE_UP_AFTER {
-                        return give_up("NVML stopped answering");
-                    }
-                    CELSIUS.store(WAITING, Ordering::Relaxed);
-                }
+            let at = Instant::now();
+            let sample = nvml.sample(device);
+            *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, sample));
+            failed = if sample == GpuSensors::default() { failed + 1 } else { 0 };
+            if failed >= GIVE_UP_AFTER {
+                return give_up("NVML stopped answering");
             }
         }
         std::thread::sleep(EVERY);
@@ -154,6 +141,7 @@ fn run(card: (u32, u32, u32)) {
 
 /// NVML's `nvmlPciInfo_t`.
 #[repr(C)]
+#[derive(Default)]
 struct PciInfo {
     bus_id_legacy: [u8; 16],
     domain: u32,
@@ -164,16 +152,39 @@ struct PciInfo {
     bus_id: [u8; 32],
 }
 
+impl PciInfo {
+    fn address(&self) -> Option<[u32; 3]> {
+        let id = self.bus_id.split(|&c| c == 0).next()?;
+        let (_, function) = std::str::from_utf8(id).ok()?.rsplit_once('.')?;
+        let function = u32::from_str_radix(function, 16).ok()?;
+        (function < 8).then_some([self.bus, self.device, function])
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Utilization {
+    gpu: u32,
+    memory: u32,
+}
+
+fn watts(milliwatts: u32) -> Option<u32> {
+    (1..=10_000_000).contains(&milliwatts).then(|| (milliwatts + 500) / 1000)
+}
+
 type Device = *mut c_void;
 type Init = unsafe extern "C" fn() -> i32;
 type Count = unsafe extern "C" fn(*mut u32) -> i32;
 type ByIndex = unsafe extern "C" fn(u32, *mut Device) -> i32;
 type Pci = unsafe extern "C" fn(Device, *mut PciInfo) -> i32;
-type Temperature = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
+type Counter = unsafe extern "C" fn(Device, u32, *mut u32) -> i32;
+type Power = unsafe extern "C" fn(Device, *mut u32) -> i32;
+type Rates = unsafe extern "C" fn(Device, *mut Utilization) -> i32;
 
 /// NVML's `NVML_SUCCESS` and `NVML_TEMPERATURE_GPU` (the die's sensor).
 const SUCCESS: i32 = 0;
 const SENSOR_GPU: u32 = 0;
+const CLOCK_GRAPHICS: u32 = 0;
 
 /// The parts of NVML the reader calls, from the driver's library, kept loaded for the process's
 /// life (and initialised once; never shut down while the reader may call it).
@@ -181,24 +192,17 @@ struct Nvml {
     count: Count,
     by_index: ByIndex,
     pci: Pci,
-    temperature: Temperature,
+    temperature: Option<Counter>,
+    clock: Option<Counter>,
+    power: Option<Power>,
+    utilization: Option<Rates>,
 }
 
 impl Nvml {
     fn load() -> Option<Nvml> {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        // The driver puts it in System32; older drivers in NVSMI under Program Files. Both by
-        // their full place, never from the game's folder.
-        let nvsmi = std::env::var("ProgramW6432").or_else(|_| std::env::var("ProgramFiles")).ok().map(|p| format!("{p}\\NVIDIA Corporation\\NVSMI\\nvml.dll"));
         // SAFETY: NUL-terminated names; System32 alone searched for the bare name.
-        let mut module = unsafe { LoadLibraryExW(wide("nvml.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        if module.is_null()
-            && let Some(path) = nvsmi.filter(|p| std::path::Path::new(p).is_file())
-        {
-            // SAFETY: a NUL-terminated full path.
-            module = unsafe { LoadLibraryExW(wide(&path).as_ptr(), std::ptr::null_mut(), 0) };
-        }
+        let module = unsafe { LoadLibraryExW(windows::core::w!("nvml.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
             return None;
         }
@@ -208,39 +212,57 @@ impl Nvml {
             let init: Init = std::mem::transmute(get(c"nvmlInit_v2")?);
             let count: Count = std::mem::transmute(get(c"nvmlDeviceGetCount_v2")?);
             let by_index: ByIndex = std::mem::transmute(get(c"nvmlDeviceGetHandleByIndex_v2")?);
-            let pci: Pci = std::mem::transmute(get(c"nvmlDeviceGetPciInfo_v3").or_else(|| get(c"nvmlDeviceGetPciInfo_v2"))?);
-            let temperature: Temperature = std::mem::transmute(get(c"nvmlDeviceGetTemperature")?);
-            (init() == SUCCESS).then_some(Nvml { count, by_index, pci, temperature })
+            let pci: Pci = std::mem::transmute(get(c"nvmlDeviceGetPciInfo_v3")?);
+            let temperature: Option<Counter> = std::mem::transmute(get(c"nvmlDeviceGetTemperature"));
+            let clock: Option<Counter> = std::mem::transmute(get(c"nvmlDeviceGetClockInfo"));
+            let power: Option<Power> = std::mem::transmute(get(c"nvmlDeviceGetPowerUsage"));
+            let utilization: Option<Rates> = std::mem::transmute(get(c"nvmlDeviceGetUtilizationRates"));
+            (init() == SUCCESS).then_some(Nvml { count, by_index, pci, temperature, clock, power, utilization })
         }
     }
 
     /// Our card among NVML's ([`pick`]).
-    fn device(&self, card: (u32, u32, u32)) -> Option<Device> {
+    fn device(&self, card: (u32, u32, u32), address: [u32; 3]) -> Option<Device> {
         let mut n = 0u32;
         // SAFETY: NVML initialised; room for the answer.
-        if unsafe { (self.count)(&mut n) } != SUCCESS {
+        if unsafe { (self.count)(&mut n) } != SUCCESS || n > 64 {
             return None;
         }
         let mut handles = Vec::new();
         let mut cards = Vec::new();
-        for i in 0..n.min(64) {
+        for i in 0..n {
             let mut handle: Device = std::ptr::null_mut();
-            let mut info = PciInfo { bus_id_legacy: [0; 16], domain: 0, bus: 0, device: 0, pci_device_id: 0, pci_subsystem_id: 0, bus_id: [0; 32] };
+            let mut info = PciInfo::default();
             // SAFETY: an index below NVML's count; room for the answers.
-            let ok = unsafe { (self.by_index)(i, &mut handle) == SUCCESS && (self.pci)(handle, &mut info) == SUCCESS };
-            if ok {
-                handles.push(handle);
-                cards.push((info.pci_device_id, info.pci_subsystem_id));
+            let ok = unsafe { (self.by_index)(i, &mut handle) == SUCCESS && !handle.is_null() && (self.pci)(handle, &mut info) == SUCCESS };
+            if !ok {
+                return None;
             }
+            handles.push(handle);
+            cards.push((info.pci_device_id, info.pci_subsystem_id, info.address()?));
         }
-        pick(&cards, card).map(|i| handles[i])
+        pick(&cards, card, address).map(|i| handles[i])
     }
 
-    /// The die's temperature in °C.
-    fn temperature(&self, device: Device) -> Option<u32> {
-        let mut celsius = 0u32;
-        // SAFETY: a handle NVML gave; room for the answer.
-        (unsafe { (self.temperature)(device, SENSOR_GPU, &mut celsius) } == SUCCESS).then_some(celsius)
+    fn sample(&self, device: Device) -> GpuSensors {
+        let counter = |read: Counter, kind| {
+            let mut value = 0;
+            // SAFETY: the selected NVML handle, declared counter type and writable output.
+            (unsafe { read(device, kind, &mut value) } == SUCCESS).then_some(value)
+        };
+        let temp_c = self.temperature.and_then(|read| counter(read, SENSOR_GPU)).and_then(plausible);
+        let clock_mhz = self.clock.and_then(|read| counter(read, CLOCK_GRAPHICS)).filter(|v| (1..=20_000).contains(v));
+        let power_w = self.power.and_then(|read| {
+            let mut mw = 0;
+            // SAFETY: the selected NVML handle and writable milliwatts.
+            (unsafe { read(device, &mut mw) } == SUCCESS).then_some(mw).and_then(watts)
+        });
+        let utilization_pct = self.utilization.and_then(|read| {
+            let mut rates = Utilization::default();
+            // SAFETY: the selected NVML handle and writable nvmlUtilization_t.
+            (unsafe { read(device, &mut rates) } == SUCCESS && rates.gpu <= 100).then_some(rates.gpu)
+        });
+        GpuSensors { temp_c, clock_mhz, power_w, utilization_pct }
     }
 }
 
@@ -249,23 +271,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_raw_reading_tells_waiting_none_and_degrees_apart() {
-        assert_eq!(reading_of(WAITING), Reading::Waiting);
-        assert_eq!(reading_of(NONE), Reading::None);
-        assert_eq!(reading_of(64), Reading::Celsius(64));
+    fn missing_and_old_samples_do_not_linger_on_reopening() {
+        let at = Instant::now();
+        let sample = GpuSensors { temp_c: Some(64), utilization_pct: Some(0), ..Default::default() };
+        assert_eq!(fresh(None, at), GpuSensors::default());
+        assert_eq!(fresh(Some((at, sample)), at + EVERY), sample);
+        assert_eq!(fresh(Some((at, sample)), at + EVERY * 2), GpuSensors::default());
     }
 
     #[test]
-    fn the_row_says_degrees_celsius_and_warns_when_hot() {
-        assert_eq!(row(Reading::Celsius(64)), Some(("64 °C".to_owned(), Heat::Normal)));
-        assert_eq!(row(Reading::Celsius(84)).map(|r| r.1), Some(Heat::Normal));
-        assert_eq!(row(Reading::Celsius(85)).map(|r| r.1), Some(Heat::Hot));
+    fn watts_from_milliwatts_round_and_ignore_sentinel_values() {
+        assert_eq!(watts(149_499), Some(149));
+        assert_eq!(watts(149_500), Some(150));
+        assert_eq!(watts(0), None);
+        assert_eq!(watts(u32::MAX), None);
     }
 
     #[test]
-    fn no_source_means_no_row_and_a_source_not_read_yet_a_dash() {
-        assert_eq!(row(Reading::None), None);
-        assert_eq!(row(Reading::Waiting), Some(("-".to_owned(), Heat::Waiting)));
+    fn pci_function_is_required_to_identify_the_card() {
+        let mut pci = PciInfo { bus: 10, device: 2, ..Default::default() };
+        assert_eq!(pci.address(), None);
+        let id = b"00000000:0A:02.1";
+        pci.bus_id[..id.len()].copy_from_slice(id);
+        assert_eq!(pci.address(), Some([10, 2, 1]));
     }
 
     #[test]
@@ -280,19 +308,19 @@ mod tests {
 
     #[test]
     fn our_card_is_the_one_nvml_card_with_its_ids() {
-        let rtx = (0x2c05 << 16 | NVIDIA, 0x1234_10de);
-        let other = (0x2684 << 16 | NVIDIA, 0x5678_10de);
-        // The one with our device id, among others.
-        assert_eq!(pick(&[other, rtx], (NVIDIA, 0x2c05, 0x1234_10de)), Some(1));
-        // A subsystem id either side does not know does not stand in the way.
-        assert_eq!(pick(&[rtx], (NVIDIA, 0x2c05, 0)), Some(0));
-        assert_eq!(pick(&[(rtx.0, 0)], (NVIDIA, 0x2c05, 0x1234_10de)), Some(0));
-        // A different subsystem: another card of the same chip.
-        assert_eq!(pick(&[rtx], (NVIDIA, 0x2c05, 0x9999_10de)), None);
-        // Not there, or twice alike: none, rather than perhaps the wrong card.
-        assert_eq!(pick(&[other], (NVIDIA, 0x2c05, 0x1234_10de)), None);
-        assert_eq!(pick(&[rtx, rtx], (NVIDIA, 0x2c05, 0x1234_10de)), None);
-        assert_eq!(pick(&[], (NVIDIA, 0x2c05, 0)), None);
+        let address = [8, 0, 0];
+        let dxgi = (NVIDIA, 0x2c05, 0x1234_10de);
+        let rtx = (dxgi.1 << 16 | NVIDIA, dxgi.2, address);
+        let same_model = (rtx.0, rtx.1, [3, 0, 0]);
+        assert_eq!(pick(&[same_model, rtx], dxgi, address), Some(1));
+        assert_eq!(pick(&[same_model], dxgi, address), None);
+        assert_eq!(pick(&[rtx], dxgi, [8, 0, 1]), None);
+        assert_eq!(pick(&[rtx], (NVIDIA, 0x2c05, 0), address), Some(0));
+        assert_eq!(pick(&[(rtx.0, 0, address)], dxgi, address), Some(0));
+        assert_eq!(pick(&[rtx], (NVIDIA, 0x2c05, 0x9999_10de), address), None);
+        assert_eq!(pick(&[rtx], (NVIDIA, 0x2684, 0x1234_10de), address), None);
+        assert_eq!(pick(&[rtx, rtx], dxgi, address), None);
+        assert_eq!(pick(&[], dxgi, address), None);
     }
 
     #[test]
@@ -300,5 +328,6 @@ mod tests {
         assert_eq!(size_of::<PciInfo>(), 68);
         assert_eq!(std::mem::offset_of!(PciInfo, pci_device_id), 28);
         assert_eq!(std::mem::offset_of!(PciInfo, bus_id), 36);
+        assert_eq!(size_of::<Utilization>(), 8);
     }
 }

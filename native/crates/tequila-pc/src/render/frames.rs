@@ -319,7 +319,7 @@ pub(super) fn shown() {
             super::files_card::presented(took, usual);
             crate::engine::jobs::frame(took);
         }
-        let felt = rate.slow.frame(so_far(), took, usual).filter(|_| world_drawn());
+        let felt = rate.slow.frame(so_far(), took, usual, now).filter(|_| world_drawn());
         let past = rate.one(now, drawn);
         let slow = if past.is_some() { rate.slow.told() } else { Vec::new() };
         (past, slow, felt)

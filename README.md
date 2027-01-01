@@ -2,14 +2,14 @@
   <img src="launcher/assets/congac-icon-lowres.png" width="108" height="108" alt="Congac">
 </p>
 
-<h1 align="center">Congac</h1>
+<h1 align="center">Congac 2.4.4</h1>
 
 <p align="center"><strong>Windows launcher and native D3D12 runtime</strong><br>
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
 
 <p align="center">
-  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.3/Congac-2.4.3-win64-portable.zip"><strong>Download 2.4.3 for Windows x64</strong></a>
-  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.3/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest"><strong>Latest published build for Windows x64</strong></a>
+  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest/download/SHA256SUMS.txt">SHA-256</a>
   &nbsp; · &nbsp; <a href="docs/Quickstart.md#быстрый-старт">Инструкция на русском</a>
   &nbsp; · &nbsp; <a href="docs/Build.md">Build from source</a>
 </p>
@@ -22,7 +22,7 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 ## First launch
 
-1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.3) to a writable folder. Open **congac-launcher.exe**.
+1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/latest) to a writable folder. Open **congac-launcher.exe**.
 2. Choose **Play → + Add title** and select the executable from your local game installation.
 3. Open **Components → Libraries**. Check the detected GPU, then use **Install for my GPU** to add the missing recommended libraries. You can also import verified files from a local folder.
 4. Pick **Native** on supported hardware. Choose **Launch title** and let shader preparation finish. **Quick** covers gameplay, while **Full** prepares the complete set. Subsequent launches reuse the local cache.
@@ -30,7 +30,17 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
 
-## New in 2.4.3
+## New in 2.4.4
+
+This section describes the source on `main`. The Windows download above follows the latest published release.
+
+- **F9 overlay.** Check GPU temperature, clock speed, utilization and power draw during play when sensor readings are available.
+  Set `LARP_PANEL_GPU_SENSORS=0` before launch to disable sensor polling.
+- **Mouse input.** On foot, the default fire binding now captures short left clicks between input samples. Custom bindings and modifier combinations keep their own behavior.
+- **Frame diagnostics.** The frame table records camera displacement and speed alongside buffer creation, texture reads and mip updates.
+- **Native rendering.** This version changes frame pacing and openNR processing. The effect on RTX 3060 frame times has yet to be measured.
+
+## Previous release (2.4.3)
 
 - **Radeon shader pack.** Versions before 2.4.2 built the NVIDIA shader variant for every card. On a Radeon RX 9060 XT log, AMD's compiler crashed on 15 of those shaders, which matches reports of black shadows and artifacts. The launcher now also checks the card right before **Native** starts and asks for a **Pre-build** if the pack was made for another kind of GPU.
 - **Clearer logs.** The Native log names the card type the shader pack was built for. The Pre-build console counts routine ray tracing notes instead of listing them.

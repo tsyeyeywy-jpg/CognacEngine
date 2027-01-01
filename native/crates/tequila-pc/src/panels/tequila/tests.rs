@@ -548,6 +548,7 @@ fn f9_shows_a_strip_then_a_little_then_all_then_nothing() {
         memory: Some([[15 * GB, 11 * GB], [31 * GB, GB]]),
         card_memory: 16 * GB,
         card: "NVIDIA GeForce RTX 4080".into(),
+        gpu_sensors: tequila_overlay::GpuSensors { temp_c: Some(84), clock_mhz: Some(1845), power_w: Some(164), utilization_pct: Some(99) },
         pipelines: [4200, 0, 0],
         world_for: Some(Duration::from_secs(90)),
         ..Now::default()

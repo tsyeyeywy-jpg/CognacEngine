@@ -172,13 +172,22 @@ impl Preload {
 
     /// Has these made, chosen for their programs, while the game loads and beside play: one after the other then, on one thread, so that a draw's own
     /// never stands behind them. As long as there is memory for them and for the game.
-    pub(super) fn pair_up(&self, programs: &Programs, wanted: Vec<Wanted>) {
+    pub(super) fn pair_up(&self, programs: &Programs, named: &[Wanted], wanted: Vec<Wanted>) {
         // SAFETY: this thread's own priority.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
         let (began, all, mut low) = (Instant::now(), wanted.len(), false);
+        let rewarm = super::dlss_inputs::says("LARP_PC_REWARM_NAMED");
+        let mut named = named.iter();
+        let mut pairs = wanted.iter();
         let came = feed(
             all,
-            |some| wanted[some].iter().for_each(|(of, quad)| drop(programs.pipelines.prepare_for(of, *quad, Why::Pair))),
+            |some| {
+                let retry = rewarm && named.len() != 0 && programs.pipelines.can_rewarm();
+                for _ in some {
+                    let ((of, quad), why) = choice(&mut named, &mut pairs, retry, |(p, q)| programs.pipelines.evicted_named(p, *q));
+                    drop(programs.pipelines.prepare_for(of, *quad, why));
+                }
+            },
             || {
                 let plays = frames::world_drawn() && !tequila_input::on_loading_screen() && !tequila_input::paused();
                 let own = super::filling::Memory::now().map_or(0, |m| m.own);
@@ -189,7 +198,8 @@ impl Preload {
                 next(plays, short, true, false, programs.waiting() as usize)
             },
         );
-        tracing::info!("PC renderer: {came} of {all} pipelines chosen for their programs were asked for, after {:.0} s", began.elapsed().as_secs_f64());
+        let retried = came - (all - pairs.len());
+        tracing::info!(rewarm, retried, "PC renderer: {came} of {all} background pipeline slots used after {:.0} s", began.elapsed().as_secs_f64());
     }
 
     /// How many are still to be made when `there` are asked for.
@@ -264,6 +274,20 @@ impl Preload {
         waiting::begins();
         tracing::info!("PC renderer: the game waited {:.1} s for {} pipelines", began.elapsed().as_secs_f64(), programs.made());
     }
+}
+
+/// On low RAM, startup PSOs can disappear while pair warming is paused. choose() excluded
+/// their pairs because they were ready then. When there is room again, give missing names
+/// the first slots in the same budget. Walk the list at most once, in startup priority order.
+fn choice<'a>(
+    named: &mut std::slice::Iter<'a, Wanted>, pairs: &mut std::slice::Iter<'a, Wanted>, retry: bool, evicted: impl Fn(&Wanted) -> bool,
+) -> (&'a Wanted, Why) {
+    // Bound lookups per slot. A sparse miss must not walk the entire startup list
+    // under thousands of consecutive acquisitions of the shared pipeline map.
+    if retry && let Some(w) = named.by_ref().take(BATCH).find(|w| evicted(w)) {
+        return (w, Why::Rewarmed);
+    }
+    (pairs.next().expect("one pair per background slot"), Why::Pair)
 }
 
 /// What comes next.
@@ -420,6 +444,28 @@ mod tests {
         let mut says = [Next::Some(4, Duration::ZERO), Next::Never].into_iter();
         assert_eq!(feed(23, |_| {}, || says.next().unwrap()), 4);
         assert_eq!(feed(0, |_| panic!("nothing"), || panic!("nothing")), 0);
+    }
+
+    #[test]
+    fn evicted_names_use_the_existing_pair_budget_only_after_memory_returns() {
+        let named = [1, 2, 3, 4].map(|n| (Pipeline::compute(n, 0), false));
+        let pairs = [5, 6, 7, 8].map(|n| (Pipeline::compute(n, 0), false));
+        let run = |rewarm| {
+            let (mut names, mut other) = (named.iter(), pairs.iter());
+            let mut asked = Vec::new();
+            let mut plans = [Next::Some(1, Duration::ZERO), Next::Later(Duration::ZERO), Next::Some(3, Duration::ZERO)].into_iter();
+            feed(pairs.len(), |some| {
+                // The first batch still has every named state. Two were evicted while paused.
+                let retry = rewarm && some.start != 0;
+                for _ in some {
+                    let ((of, _), why) = choice(&mut names, &mut other, retry, |(p, _)| matches!(p.compute, Some(2 | 4)));
+                    asked.push((of.compute.unwrap(), why));
+                }
+            }, || plans.next().unwrap());
+            asked
+        };
+        assert_eq!(run(false), [5, 6, 7, 8].map(|n| (n, Why::Pair)));
+        assert_eq!(run(true), [(5, Why::Pair), (2, Why::Rewarmed), (4, Why::Rewarmed), (6, Why::Pair)]);
     }
 
     #[test]

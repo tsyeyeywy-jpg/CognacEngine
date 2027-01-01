@@ -43,6 +43,12 @@ use notice::Notices;
 pub(crate) use notice::{brief, show as notice};
 use page::Page;
 
+/// Shares the F9 reader with the optional frame table, including when F9 is closed.
+pub(crate) fn gpu_sample() -> [Option<u32>; 5] {
+    let (s, age) = overlay::temps::sample();
+    [s.temp_c, s.clock_mhz, s.utilization_pct, s.power_w, age]
+}
+
 /// A panel as it lies over a picture.
 pub(crate) struct Pane {
     /// Its upper left corner in the picture.

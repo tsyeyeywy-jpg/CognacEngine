@@ -575,7 +575,7 @@ impl State {
                     hold(&mut flight.holds.worked, &mut flight.keeps, worked.0.clone());
                     Some(worked)
                 }
-                None => super::neural::over(&self.device, &list, &picture.resource, bright.then(hdr::first_white), None, &mut flight.keeps),
+                None => super::neural::over(&self.device, &list, Air::clock(n, false), &picture.resource, bright.then(hdr::first_white), None, &mut flight.keeps),
             };
             let (texture, format_of_it) = worked.as_ref().map_or((&picture.resource, format), |(t, f)| (t, *f));
             let white = chain.white();

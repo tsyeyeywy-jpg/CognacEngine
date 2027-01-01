@@ -330,7 +330,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
                 while !begun.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                preload.pair_up(&r.programs, chosen);
+                preload.pair_up(&r.programs, &named, chosen);
             }
             drop(descriptions);
             if prepare::has_rest(came) {

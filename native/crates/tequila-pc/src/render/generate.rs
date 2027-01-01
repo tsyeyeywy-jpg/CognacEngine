@@ -288,6 +288,14 @@ fn camera() -> Option<Camera> {
     }
 }
 
+/// On the recording thread, before submitting this particular frame. Validate against
+/// the upscaler as for frame generation, even when no frames are generated.
+pub(super) fn camera_position(said: Said) -> Option<[f64; 3]> {
+    let view = View::of(&camera()?, said.planes, said.fov, said.inverted)?;
+    let [x, y, z, _] = view.to_world[3];
+    Some([x, y, z])
+}
+
 pub(super) type M4 = [[f64; 4]; 4];
 
 fn mul(a: &M4, b: &M4) -> M4 {

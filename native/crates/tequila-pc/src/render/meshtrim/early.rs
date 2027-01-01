@@ -8,7 +8,7 @@
 //! On an RTX 3060 groups of a long program took 10 to 16 % less time so. `LARP_MESH_EARLY=0`: not.
 use super::*;
 
-/// With fewer to move than this a program stays as it is: what is asked for early has to be kept, and the card has better things to keep.
+/// With fewer reads than this, do not move any. An entry-block value can still replace a duplicate.
 const FEW: usize = 8;
 
 pub(super) fn on() -> bool {
@@ -18,7 +18,31 @@ pub(super) fn on() -> bool {
 
 /// Whether [`rewritten`] has something to do.
 pub(super) fn may(mesh: &[u8]) -> bool {
-    worked(mesh, |_, _| Some(())).is_some()
+    worked(mesh, false, |_, _| Some(())).is_some()
+}
+
+/// Without a packing gain, restrict the transform to programs with actual duplicate
+/// table reads. Plain resource loads (including texture reads) do not qualify.
+pub(super) fn repeated(mesh: &[u8]) -> bool {
+    worked(mesh, true, |_, _| Some(())).is_some()
+}
+
+/// Count completed rewrites, excluding eligibility checks. These count static
+/// instructions in generated programs, not executed groups or saved GPU time.
+static SHARED: AtomicU64 = AtomicU64::new(0);
+static READS: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn counts() -> [u64; 2] {
+    [SHARED.load(Relaxed), READS.load(Relaxed)]
+}
+
+pub(super) fn shared(mesh: &[u8]) -> Option<Vec<u8>> {
+    worked(mesh, true, |p, (edits, _, removed)| {
+        let result = written(p, &edits)?;
+        SHARED.fetch_add(1, Relaxed);
+        READS.fetch_add(removed as u64, Relaxed);
+        Some(result)
+    })
 }
 
 /// The program with its questions first.
@@ -94,7 +118,7 @@ impl Body {
     }
 
     /// The index is a word from b0, divided by 32 to get the entry, times four for the byte address, plus a constant.
-    fn address(&self, p: &Program, at: u64) -> Option<(u64, i64, Vec<usize>)> {
+    fn address(&self, p: &Program, at: u64, share: bool) -> Option<([u64; 2], i64, Vec<usize>)> {
         let mut needed = Vec::new();
         let mut bin = |id: u64, op: u64| {
             let i = self.def(id)?;
@@ -124,10 +148,13 @@ impl Body {
         }
         self.bound(p, root.checked_sub(*r.get(6)?)?, [0, 0, 0, 2])?;
         needed.push(i);
-        Some((word, offset, needed))
+        // Two extractvalue instructions for the exact same load and column yield
+        // the same word. Never merge two loads merely because they use the same b0.
+        let source = if share { [root, col] } else { [word, 0] };
+        Some((source, offset, needed))
     }
 
-    fn table(&self, p: &Program, load: u64) -> Option<([u64; 3], Vec<usize>)> {
+    fn table(&self, p: &Program, load: u64, share: bool) -> Option<([u64; 5], Vec<usize>)> {
         let call = self.call(p, load, "dx.op.rawBufferLoad.i32")?;
         let handle = load.checked_sub(*call.get(6)?)?;
         self.bound(p, handle, [252, 252, 1, 0])?;
@@ -135,8 +162,9 @@ impl Body {
         if call.len() != 11 || p.integer(load.checked_sub(call[9])?)? != 1 || p.integer(load.checked_sub(call[10])?)? != 4 {
             return None;
         }
-        let (word, offset, needed) = self.address(p, load.checked_sub(call[7])?)?;
-        Some(([handle, word, offset as u64], needed))
+        let ([source, column], offset, needed) = self.address(p, load.checked_sub(call[7])?, share)?;
+        let element = if share { load.checked_sub(call[8])? } else { 0 };
+        Some(([handle, source, column, offset as u64, element], needed))
     }
 }
 
@@ -146,14 +174,14 @@ fn offset_ok(offset: i64) -> bool {
 
 /// Keep the original order within each group. Instructions elsewhere in the function can still have
 /// forward references (phi), so assign all new numbers before writing a single record.
-fn reordered(p: &Program, body: &Body) -> Option<(Edits, usize, usize)> {
+fn reordered(p: &Program, body: &Body, share: bool) -> Option<(Edits, usize, usize)> {
     let mut ahead = vec![false; body.list.len()];
     let mut replaces = Map::default();
     let mut same = Map::default();
     let mut reads = 0;
     for &(item, load) in &p.calls {
         let Some(i) = body.def(load).filter(|&i| body.list[i].item == item) else { continue };
-        let Some((address, parents)) = body.table(p, load) else { continue };
+        let Some((address, parents)) = body.table(p, load, share) else { continue };
         if let Some(&old) = same.get(&address) {
             replaces.insert(load, old);
         } else {
@@ -170,6 +198,16 @@ fn reordered(p: &Program, body: &Body) -> Option<(Edits, usize, usize)> {
         }
     }
     if reads < FEW {
+        if !share {
+            return None;
+        }
+        // No speculative reads in shorter programs. Only a value defined in the
+        // entry block is available along every path without moving instructions.
+        ahead.fill(false);
+        reads = 0;
+        replaces.retain(|_, original| body.def(*original).is_some_and(|i| i < body.branch));
+    }
+    if share && replaces.len() < 4 {
         return None;
     }
     let removed = |i: usize| body.list[i].makes && replaces.contains_key(&body.list[i].next);
@@ -226,16 +264,16 @@ fn reordered(p: &Program, body: &Body) -> Option<(Edits, usize, usize)> {
     Some((edits, reads, replaces.len()))
 }
 
-fn worked<T>(mesh: &[u8], then: impl FnOnce(&Program, (Edits, usize, usize)) -> Option<T>) -> Option<T> {
+fn worked<T>(mesh: &[u8], share: bool, then: impl FnOnce(&Program, (Edits, usize, usize)) -> Option<T>) -> Option<T> {
     let m = Container::parse(mesh)?;
     let outputs = rows(part(&m, OSG1)?)?;
     let p = Program::read(&m, 1, &outputs)?;
-    then(&p, reordered(&p, &Body::of(&p)?)?)
+    then(&p, reordered(&p, &Body::of(&p)?, share)?)
 }
 
 /// The program, how many questions moved and how many were asked twice.
 fn rewrite(mesh: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
-    worked(mesh, |p, (edits, reads, removed)| Some((written(p, &edits)?, reads, removed)))
+    worked(mesh, false, |p, (edits, reads, removed)| Some((written(p, &edits)?, reads, removed)))
 }
 
 fn written(p: &Program, edits: &Edits) -> Option<Vec<u8>> {
@@ -288,7 +326,7 @@ mod tests {
             let p = Program::read(&after, 1, &rows).unwrap();
             let body = Body::of(&p).unwrap();
             let remaining = p.calls.iter().filter(|&&(i, value)| {
-                body.def(value).is_some_and(|n| n > body.branch && body.list[n].item == i) && body.table(&p, value).is_some()
+                body.def(value).is_some_and(|n| n > body.branch && body.list[n].item == i) && body.table(&p, value, false).is_some()
             });
             assert_eq!(remaining.count(), 0);
             assert!(rewrite(&changed).is_none());

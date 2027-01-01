@@ -877,6 +877,11 @@ fn finer(words: Option<&[u32; 10]>, tex: &Tex) -> bool {
 }
 
 impl Files {
+    pub(super) fn activity(&self) -> [u64; 3] {
+        let c = &self.counts;
+        [&c.loaded, &c.grown, &c.read].map(|n| n.load(Relaxed))
+    }
+
     /// Bytes of the heaps its textures lie in, and how many of them nobody has.
     pub(super) fn memory(&self) -> (u64, u64) {
         self.card.memory()

@@ -12,6 +12,42 @@ mod readings;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+/// A single sample from the rendering adapter. Unsupported counters stay absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuSensors {
+    pub temp_c: Option<u32>,
+    pub clock_mhz: Option<u32>,
+    pub power_w: Option<u32>,
+    pub utilization_pct: Option<u32>,
+}
+
+impl GpuSensors {
+    /// Retain the renderer's existing busy counter on PCs without board sensors.
+    /// A partially supported sensor set must not imply a hardware load reading.
+    pub fn load_pct(self, busy: Option<f32>) -> Option<f32> {
+        if self == Self::default() {
+            return busy.filter(|v| v.is_finite());
+        }
+        self.utilization_pct.filter(|pct| *pct <= 100).map(|v| v as f32)
+    }
+
+    /// Short enough for the narrow F9 card. The load has its own meter.
+    pub fn details(self) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        let temp = self.temp_c.filter(|c| (1..=125).contains(c));
+        for (reading, unit) in [(temp, "°C"), (self.clock_mhz, " MHz"), (self.power_w, " W")] {
+            if let Some(value) = reading {
+                if !text.is_empty() {
+                    text.push_str("  ");
+                }
+                write!(text, "{value}{unit}").unwrap();
+            }
+        }
+        text
+    }
+}
+
 /// How the game stands, as far as the panels say anything of it.
 #[derive(Clone, Debug, Default)]
 pub struct Now {
@@ -48,6 +84,7 @@ pub struct Now {
     /// All the card has, and its name.
     pub card_memory: u64,
     pub card: String,
+    pub gpu_sensors: GpuSensors,
     /// Pipelines there are, being made now, and waiting or being made.
     pub pipelines: [u64; 3],
     /// The game is held until its pipelines are there.

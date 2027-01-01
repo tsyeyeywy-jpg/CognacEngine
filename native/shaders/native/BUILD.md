@@ -36,7 +36,7 @@ of `dxc -dumpbin`, and `tools/meshes/asm.cpp` assembles, validates and signs the
 - `3e6992c064c72c10.mesh`: after `restore_mad`, the unreferenced `t255, space1` view and an empty primitive signature were
   added to the listing by hand. No script here does that, so the bytes are not reproduced.
 
-## Programs new or changed since `207a096c` (170)
+## Programs new or changed since `207a096c` (171)
 
 | DXIL | HLSL source | Profile | Entry | Defines | After dxc | Command |
 |---|---|---|---|---|---|---|
@@ -177,6 +177,7 @@ of `dxc -dumpbin`, and `tools/meshes/asm.cpp` assembles, validates and signs the
 | `estimate_reflect_light.dxil` | `crates/tequila-pc/shaders/estimate.hlsl` | `cs_6_6` | `reflect_light` | - | - | `dxc -HV 2018 -T cs_6_6 -E reflect_light -Fo estimate_reflect_light.dxil crates/tequila-pc/shaders/estimate.hlsl` |
 | `fog_even.dxil` | `crates/tequila-pc/shaders/fog_even.hlsl` | `cs_6_0` | `main` | - | - | `dxc -T cs_6_0 -E main -Fo fog_even.dxil crates/tequila-pc/shaders/fog_even.hlsl` |
 | `guides.dxil` | `crates/tequila-pc/shaders/guides.hlsl` | `cs_6_0` | `main` | - | - | `dxc -T cs_6_0 -E main -Fo guides.dxil crates/tequila-pc/shaders/guides.hlsl` |
+| `neural_tile.dxil` | `crates/tequila-pc/shaders/neural.hlsl` | `cs_6_6` | `main` | `NR_TILE=1` | - | `dxc -T cs_6_6 -E main -D NR_TILE=1 -Fo neural_tile.dxil crates/tequila-pc/shaders/neural.hlsl` |
 | `programs/0e90505eff274aa4.dxil` | `crates/tequila-pc/shaders/programs/0e90505eff274aa4.compute.hlsl` | `cs_6_6` | `main` | - | - | `dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -Fo 0e90505eff274aa4.dxil crates/tequila-pc/shaders/programs/0e90505eff274aa4.compute.hlsl` |
 | `programs/34fb51b8a0312e82.dxil` | `crates/tequila-pc/shaders/programs/34fb51b8a0312e82.compute.hlsl` | `cs_6_6` | `main` | - | - | `dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -Gis -Fo 34fb51b8a0312e82.dxil crates/tequila-pc/shaders/programs/34fb51b8a0312e82.compute.hlsl` |
 | `programs/rays_corners4.dxil` | `crates/tequila-pc/shaders/programs/rays.hlsl` | `cs_6_6` | `corners4` | - | - | `dxc -T cs_6_6 -E corners4 -Fo rays_corners4.dxil crates/tequila-pc/shaders/programs/rays.hlsl` |

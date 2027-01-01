@@ -283,6 +283,48 @@ pub(super) unsafe fn copy_all(list: &ID3D12GraphicsCommandList7, copies: &[(&ID3
     }
 }
 
+/// The private colour, optional HUD, depth and motion copies are independent.
+/// Keep the subresource copy for each picture and the whole-resource copies for
+/// depth and motion. Only their destination transitions share a barrier group.
+///
+/// # Safety
+/// As for copy_all. All destinations must be distinct from each other and
+/// from the sources, and inputs must remain alive until the list completes.
+unsafe fn gather_inputs(
+    list: &ID3D12GraphicsCommandList7,
+    (picture, real): (&ID3D12Resource, &ID3D12Resource),
+    overlay: Option<(&ID3D12Resource, &ID3D12Resource)>,
+    (from, to): (&Copies, &Copies),
+) {
+    use super::super::passes::{Is::{Home, CopiedInto}, turn_batch};
+    let change = |before, after| {
+        let mut batch = [
+            (real, before, after),
+            (&to.depth, before, after),
+            (&to.vectors, before, after),
+            (real, before, after),
+        ];
+        let count = if let Some((_, target)) = overlay {
+            batch[3].0 = target;
+            4
+        } else {
+            3
+        };
+        turn_batch(list, &batch[..count]);
+    };
+    change(Home, CopiedInto);
+    // SAFETY: the caller's. HUD is copied separately and is never a model input.
+    unsafe {
+        copy(list, picture, real);
+        if let Some((src, dst)) = overlay {
+            copy(list, src, dst);
+        }
+        list.CopyResource(&to.depth, &from.depth);
+        list.CopyResource(&to.vectors, &from.vectors);
+    }
+    change(CopiedInto, Home);
+}
+
 /// A picture that lies in the window's buffer and is presented next.
 struct Ready {
     out: Out,
@@ -419,7 +461,7 @@ impl State {
         let (n, list) = self.opens(beside)?;
         let mut keeps = warp::Keeps::new();
         // SAFETY: an open list of ours; the engine's pictures are at home, as are ours, and all are kept with it.
-        let worked = unsafe { self.neural(&list, of, &pictures, beside.then_some(&inputs.copies), &mut keeps) };
+        let worked = unsafe { self.neural(&list, Air::clock(n, beside), of, &pictures, beside.then_some(&inputs.copies), &mut keeps) };
         let turned = warp::Picture { texture: &pictures.real, size: of.size, format: of.format };
         let field = self.warp.before_generated(&self.device, &list, turned, &inputs, &view, reset, of.apart, &mut keeps);
         let maker = match self.generated.maker.clone().filter(|m| m.of() == made_for) {
@@ -529,10 +571,10 @@ impl State {
         // SAFETY: an open list of ours; our pictures are at home, and all are kept with it.
         let instead = unsafe {
             if shown_copy() {
-                self.neural(&list, of, &pictures, Some(&copies), &mut keeps);
+                self.neural(&list, Air::clock(n, true), of, &pictures, Some(&copies), &mut keeps);
                 None
             } else {
-                super::super::neural::over(&self.device, &list, &pictures.real, of.bright.then(hdr::first_white), Some(&copies), &mut keeps)
+                super::super::neural::over(&self.device, &list, Air::clock(n, true), &pictures.real, of.bright.then(hdr::first_white), Some(&copies), &mut keeps)
             }
         };
         keeps.push(Box::new((pictures.clone(), copies)));
@@ -582,12 +624,23 @@ impl State {
             }
         };
         let (n, list) = self.opens(false)?;
-        let copies: Vec<_> = std::iter::once((&of.picture.resource, &into.real)).chain(of.over.map(|o| &o.0.resource).zip(into.over.as_ref())).collect();
-        // SAFETY: an open list of ours; the engine's pictures are at home, as are ours, and all are kept with it.
+        let picture = (&of.picture.resource, &into.real);
+        let overlay = of.over.map(|o| &o.0.resource).zip(into.over.as_ref());
+        static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        // SAFETY: pictures() and kept() allocate separate private destinations.
+        // The engine's pictures and all input copies are kept in the flight below.
         unsafe {
-            copy_all(&list, &copies);
-            if let Some((from, to)) = inputs {
-                from.copy_to(&list, to);
+            if let Some((from, to)) = inputs
+                && generate::asked().0 == 0 && super::super::neural::asked()
+                && *BATCH.get_or_init(|| super::super::dlss_inputs::says("LARP_NR_BATCH_COPIES"))
+            {
+                gather_inputs(&list, picture, overlay, (from, to));
+            } else {
+                let copies: Vec<_> = std::iter::once(picture).chain(overlay).collect();
+                copy_all(&list, &copies);
+                if let Some((from, to)) = inputs {
+                    from.copy_to(&list, to);
+                }
             }
         }
         let flight = &mut self.air.all[n];
@@ -638,6 +691,7 @@ impl State {
     unsafe fn neural(
         &self,
         list: &ID3D12GraphicsCommandList7,
+        slot: usize,
         of: &Engines,
         pictures: &Pictures,
         beside: Option<&Arc<Copies>>,
@@ -647,7 +701,7 @@ impl State {
         let picture = if beside.is_some() { &pictures.real } else { &of.picture.resource };
         // SAFETY: the caller's.
         unsafe {
-            let worked = super::super::neural::over(&self.device, list, picture, white, beside, keeps);
+            let worked = super::super::neural::over(&self.device, list, slot, picture, white, beside, keeps);
             // (Neural rendering's has the format of the engine's, or a kin the card copies.)
             let made = worked.as_ref().map(|w| (&w.0, &pictures.real));
             let copies: Vec<_> = if beside.is_some() {

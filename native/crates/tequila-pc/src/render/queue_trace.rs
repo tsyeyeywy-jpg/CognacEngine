@@ -69,6 +69,12 @@ impl<W: Write> Trace<W> {
         self.write(|out| writeln!(out, "W {shown} {slot} {from} {to}"));
     }
 
+    /// A subinterval of W, tagged at list close like W even when the overlay clock is off.
+    pub(super) fn neural(&mut self, slot: usize, dispatch: u8, [start, encoded, evaluated, resolved]: [u64; 4]) {
+        let shown = self.windows[slot];
+        self.write(|out| writeln!(out, "R {shown} {slot} {dispatch} {start} {encoded} {evaluated} {resolved}"));
+    }
+
     pub(super) fn frame(&mut self, begun: u64, shown: u64) {
         let frame = self.frame;
         self.frame += 1;
@@ -102,6 +108,21 @@ mod tests {
         t.awake([47, 50]);
         let text = String::from_utf8(t.file.unwrap()).unwrap();
         assert_eq!(text, "queues 1 1000\nN 1f draw one\nF 1 5 2\nL 2 6 30 1f 40\nF 2 6 3\nL 1 0 10 a 12 1f 29\nL 3 1 39 1f 55\nF 3 7 4\nW 4 1 42 46\nK 47 50\n");
+    }
+
+    #[test]
+    fn neural_stages_keep_the_window_frame_even_when_another_slot_lands_first() {
+        let mut t = Trace::new(Vec::new(), 1000.0);
+        t.window_ends(1, 14);
+        t.frame(16, 14);
+        t.window_ends(2, 15);
+        t.neural(2, 1, [41, 42, 49, 51]);
+        t.neural(1, 2, [21, 25, 36, 37]);
+        t.window(1, [20, 38]);
+        t.window_ends(1, 16);
+        t.neural(1, 2, [56, 58, 67, 71]);
+        let text = String::from_utf8(t.file.unwrap()).unwrap();
+        assert_eq!(text, "queues 1 1000\nF 1 16 14\nR 15 2 1 41 42 49 51\nR 14 1 2 21 25 36 37\nW 14 1 20 38\nR 16 1 2 56 58 67 71\n");
     }
 
     #[test]

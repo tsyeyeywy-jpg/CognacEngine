@@ -20,7 +20,8 @@ const FRAME: usize = 0xA94_37AC;
 const GRAPHICS_BATCH: usize = 0x75E_0E98;
 const COMPUTE_BATCHES: [usize; 4] = [0x689_29D8, 0x689_29E0, 0x689_29E8, 0x689_29F0];
 
-struct Event {
+#[derive(Clone, Copy)]
+pub(super) struct Event {
     at: Instant,
     frame: u32,
     what: &'static str,
@@ -109,12 +110,20 @@ pub(super) unsafe fn text(base: usize) -> String {
 
 /// All that is kept, a line each.
 pub(super) fn events() -> String {
+    describe(&snapshot())
+}
+
+pub(super) fn snapshot() -> VecDeque<Event> {
+    ALL.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(super) fn describe(all: &VecDeque<Event>) -> String {
+    use std::fmt::Write;
     let mut text = String::new();
-    let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(first) = all.front().map(|e| e.at) else { return text };
     for e in all.iter() {
         let (at, there) = ((e.at - first).as_micros(), e.there.map_or("-".into(), |t| format!("{t:#x}")));
-        text.push_str(&format!("{at} f{} {:x} {} {:#x} {:#x} there {there}\n", e.frame, e.ctx, e.what, e.address, e.value));
+        let _ = writeln!(text, "{at} f{} {:x} {} {:#x} {:#x} there {there}", e.frame, e.ctx, e.what, e.address, e.value);
     }
     text
 }

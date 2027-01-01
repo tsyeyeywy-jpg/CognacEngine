@@ -33,6 +33,7 @@ use crate::d3d::err;
 
 const FEATURE: i32 = 18;
 const SHADER: &[u8] = include_bytes!("../../shaders/neural.dxil");
+const TILE_SHADER: &[u8] = include_bytes!("../../shaders/neural_tile.dxil");
 /// What the model reads and writes when it does not get the picture itself.
 const PROXY: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 /// HDR10: the most a pixel's light is raised by the model's change.
@@ -221,6 +222,7 @@ pub(super) fn core_is(ngx: &Ngx, able: GetParams) {
 
 pub(super) struct Inputs {
     pub(super) copies: Arc<Copies>,
+    eye: Option<[f64; 3]>,
     said: Said,
 }
 
@@ -279,7 +281,8 @@ pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &T
             return None;
         }
     };
-    Some(Inputs { copies, said })
+    let eye = super::frame_table::recording().then(|| generate::camera_position(said)).flatten();
+    Some(Inputs { copies, said, eye })
 }
 
 /// They were recorded in the list of this number.
@@ -340,16 +343,26 @@ const VIEWS: u32 = 4;
 /// Passes until a view is written again: two a present, and more presents than are ever on their way.
 const PASSES: u32 = 64;
 
+/// The shared tile covers precisely four proxy pixels along each axis plus a one-pixel border.
+fn tiled_resolve(c: Constants) -> bool {
+    c.resolve == 1 && c.hdr == 0 && c.edges > 0.0 && c.size == c.work.map(|v| v * 2)
+}
+
 struct Bridge {
     device: ID3D12Device,
     signature: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    tile: Option<ID3D12PipelineState>,
     views: ID3D12DescriptorHeap,
     next: AtomicU32,
 }
 
 impl Bridge {
     fn new(device: &ID3D12Device) -> Result<Bridge, String> {
+        Self::with_tile(device, std::env::var("LARP_NR_RESOLVE_TILE").is_ok_and(|v| v.trim() == "1"))
+    }
+
+    fn with_tile(device: &ID3D12Device, tile: bool) -> Result<Bridge, String> {
         let parameters = [D3D12_ROOT_PARAMETER1 {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: WORDS, ..Default::default() } },
@@ -383,7 +396,7 @@ impl Bridge {
             let blob: ID3DBlob = blob.ok_or("no root signature")?;
             let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
             let signature: ID3D12RootSignature = device.CreateRootSignature(0, bytes).map_err(err("a root signature"))?;
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // (Borrowed for the call.)
                 pRootSignature: std::mem::transmute_copy(&signature),
                 CS: D3D12_SHADER_BYTECODE { pShaderBytecode: SHADER.as_ptr().cast(), BytecodeLength: SHADER.len() },
@@ -395,9 +408,19 @@ impl Bridge {
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 ..Default::default()
             };
+            let pipeline = device.CreateComputePipelineState(&desc).map_err(err("a pipeline"))?;
+            let tile = if tile {
+                desc.CS = D3D12_SHADER_BYTECODE { pShaderBytecode: TILE_SHADER.as_ptr().cast(), BytecodeLength: TILE_SHADER.len() };
+                device.CreateComputePipelineState(&desc)
+                    .inspect_err(|why| tracing::warn!("neural rendering: tiled resolve unavailable, using the usual resolve: {why}"))
+                    .ok()
+            } else {
+                None
+            };
             Ok(Bridge {
                 device: device.clone(),
-                pipeline: device.CreateComputePipelineState(&desc).map_err(err("a pipeline"))?,
+                pipeline,
+                tile,
                 views: device.CreateDescriptorHeap(&heap).map_err(err("room for views"))?,
                 signature,
                 next: AtomicU32::new(0),
@@ -430,7 +453,12 @@ impl Bridge {
             let constants = Constants { first, ..constants };
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetComputeRootSignature(&self.signature);
-            list.SetPipelineState(&self.pipeline);
+            let pipeline = self.tile.as_ref().filter(|_| tiled_resolve(constants));
+            if pipeline.is_some() {
+                static FIRST: OnceLock<()> = OnceLock::new();
+                FIRST.get_or_init(|| tracing::info!("neural rendering: tiled resolve from {:?} to {:?}", constants.work, constants.size));
+            }
+            list.SetPipelineState(pipeline.unwrap_or(&self.pipeline));
             list.SetComputeRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
             list.Dispatch(over[0].div_ceil(8), over[1].div_ceil(8), 1);
         }
@@ -1083,6 +1111,7 @@ pub(super) fn not_run() {
 pub(super) unsafe fn over(
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList7,
+    slot: usize,
     picture: &ID3D12Resource,
     white: Option<f32>,
     copies: Option<&Arc<Copies>>,
@@ -1103,6 +1132,9 @@ pub(super) unsafe fn over(
         return None;
     }
     let inputs = held(&WAY).ran.take();
+    if let Some(input) = &inputs && let Some(eye) = input.eye {
+        super::frame_table::camera(eye, input.said.reset);
+    }
     if CORE.get().is_none() {
         NO_USE.store(true, Relaxed);
         s.say("not used, the picture stays as it is: the driver's part of DLSS is not there or was not asked for", true);
@@ -1208,7 +1240,7 @@ pub(super) unsafe fn over(
         keeps.push(Box::new(inputs.copies.clone()));
         let reset = inputs.said.reset || s.last.is_none_or(|last| last.elapsed() > GAP);
         // SAFETY: the caller's; what is ours is kept with the list, and lies at home between presents.
-        unsafe { made.work(device, list, (picture, seen), (white, color), &inputs, reset) }?;
+        unsafe { made.work(device, (list, slot), (picture, seen), (white, color), &inputs, reset) }?;
         Ok(made)
     });
     match done {
@@ -1250,7 +1282,7 @@ impl Made {
     unsafe fn work(
         &self,
         device: &ID3D12Device,
-        list: &ID3D12GraphicsCommandList7,
+        (list, slot): (&ID3D12GraphicsCommandList7, usize),
         (picture, seen): (&ID3D12Resource, DXGI_FORMAT),
         (white, color): (Option<f32>, f32),
         inputs: &Inputs,
@@ -1262,11 +1294,45 @@ impl Made {
             return unsafe { passes(&self.features, list, picture, [&self.out, self.aside.as_ref().unwrap_or(&self.out)], size, inputs, reset) };
         };
         let bridge = bridge(device)?;
+        let mut mark = super::clock::neural(list, slot, self.features[0].direct.is_some());
+        // The one-pass proxy has three distinct committed outputs. At each dispatch
+        // boundary the previous UAV returns home and a different texture becomes
+        // writable. Keep the exact sync/access/layout pairs, in one group per boundary.
+        static BATCH: OnceLock<bool> = OnceLock::new();
+        if let [feature] = self.features.as_slice()
+            && feature.direct.is_some() && *BATCH.get_or_init(|| says("LARP_NR_BATCH_BARRIERS"))
+        {
+            use super::passes::{Is::{Home, Written}, turn as transition, turn_batch};
+            // SAFETY: as below. All three resources are owned by this Made. No
+            // transition crosses a dispatch using either of the resources.
+            unsafe {
+                mark();
+                transition(list, shown, Home, Written);
+                bridge.pass(list, &[(picture, seen)], (shown, PROXY), work, constants(self.key, white, false, 1.0));
+                turn_batch(list, &[(shown, Written, Home), (given, Home, Written)]);
+                mark();
+                if let Err(why) = feature.evaluate(list, shown, given, work, inputs, reset) {
+                    transition(list, given, Written, Home);
+                    return Err(why);
+                }
+                turn_batch(list, &[(given, Written, Home), (&self.out, Home, Written)]);
+                mark();
+                let params = constants(self.key, white, true, color);
+                bridge.pass(list, &[(picture, seen), (shown, PROXY), (given, PROXY)], (&self.out, seen), size, params);
+                transition(list, &self.out, Written, Home);
+                mark();
+            }
+            return Ok(());
+        }
         // SAFETY: the caller's; each is turned before it is written and back before it is read.
         unsafe {
+            mark();
             encode(bridge, list, (picture, seen), shown, self.key, white);
+            mark();
             passes(&self.features, list, shown, [given, self.aside.as_ref().unwrap_or(given)], work, inputs, reset)?;
+            mark();
             resolve(bridge, list, (picture, seen), [shown, given], &self.out, constants(self.key, white, true, color));
+            mark();
         }
         Ok(())
     }

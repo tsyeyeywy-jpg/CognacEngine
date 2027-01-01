@@ -162,6 +162,123 @@ fn apart(a: &[u32], b: &[u32], bits: u32) -> u32 {
     a.iter().zip(b).flat_map(|(&a, &b)| [0, bits, 2 * bits].map(|at| (a >> at & most).abs_diff(b >> at & most))).max().unwrap()
 }
 
+#[test]
+fn only_the_half_size_sdr_edge_resolve_uses_a_tile() {
+    let c = Constants { edges: EDGES, ..constants(key([32, 16], 28, false), None, true, 1.0) };
+    assert!(tiled_resolve(c));
+    assert!(!tiled_resolve(Constants { resolve: 0, ..c }));
+    assert!(!tiled_resolve(Constants { hdr: 1, ..c }));
+    assert!(!tiled_resolve(Constants { edges: 0.0, ..c }));
+    assert!(!tiled_resolve(Constants { work: [32, 17], ..c }));
+    assert!(!tiled_resolve(Constants { work: [31, 16], ..c }));
+}
+
+/// Every output pixel, including the last partial group. High-contrast diagonals cross both group and proxy boundaries.
+#[test]
+fn tiled_resolve_matches_the_original_at_silhouettes_and_partial_groups() {
+    let Some(gpu) = Gpu::get() else { return };
+    let plain = Bridge::with_tile(&gpu.device, false).unwrap();
+    let tile = Bridge::with_tile(&gpu.device, true).unwrap();
+    assert!(tile.tile.is_some());
+    for size in [[70, 34], [1600, 900]] {
+        let key = Key { size, ..key(size.map(|v| v / 2), 28, false) };
+        let picture = filled(&gpu, size, PROXY, |x, y| {
+            let edge = if (x + y * 3) % 37 < 19 { 0x101010 } else { 0xc0c0c0 };
+            edge | ((x * 29 + y * 71) & 0x1f) << 8 | (x & 255) << 24
+        });
+        let given = filled(&gpu, key.work, PROXY, |x, y| (x * 7919 + y * 3571).wrapping_mul(0x7345_892f));
+        let shown = written(&gpu.device, key.work, PROXY).unwrap();
+        let out = [(); 2].map(|()| written(&gpu.device, size, PROXY).unwrap());
+        let params = Constants { edges: EDGES, calm: CALM, keep: KEEPS, ..constants(key, None, true, 1.0) };
+        // SAFETY: independent output textures and common read-only inputs, all kept until this list completes.
+        gpu.run(|l| unsafe {
+            encode(&plain, l, (&picture, PROXY), &shown, key, None);
+            for (bridge, target) in [&plain, &tile].into_iter().zip(&out) {
+                resolve(bridge, l, (&picture, PROXY), [&shown, &given], target, params);
+            }
+        });
+        let [a, b] = out.each_ref().map(|texture| read(&gpu, texture, size));
+        assert!(a.iter().zip(&b).all(|(x, y)| x >> 24 == y >> 24));
+        let difference = apart(&a, &b, 8);
+        let different = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+        eprintln!("tiled resolve {size:?}: {different} pixels differ, max channel error {difference}/255");
+        assert!(difference <= 1, "{size:?}: {difference} apart");
+    }
+    assert!(gpu.complaints().is_empty());
+}
+
+/// Isolated, synthetic resolve only. GPU timings are per pass in a batch on a direct queue, not in-game frame times.
+/// Run with --ignored --nocapture --test-threads=1 and capture GPU telemetry against the Unix timestamps.
+#[test]
+#[ignore = "four 60-second GPU samples, run only on an idle test machine"]
+fn bench_neural_resolve_abba() {
+    const BATCH: u32 = 32; // each Bridge owns PASSES descriptors sets, all live until the test list completes
+    const PERIOD: Duration = Duration::from_nanos(33_333_334);
+    let gpu = Gpu::get().expect("a D3D12 device");
+    let a = Bridge::with_tile(&gpu.device, false).unwrap();
+    let b = Bridge::with_tile(&gpu.device, true).unwrap();
+    assert!(b.tile.is_some());
+    let key = Key { size: [1600, 900], ..key([800, 450], 28, false) };
+    let params = Constants { edges: EDGES, calm: CALM, keep: KEEPS, ..constants(key, None, true, 1.0) };
+    assert!(tiled_resolve(params));
+    let picture = filled(&gpu, key.size, PROXY, |x, y| {
+        let base = if (x + y * 3) % 61 < 19 { 0x181010 } else { 0x90a0c0 };
+        0xff00_0000 | base | (x * 139 + y * 373).wrapping_mul(0x51a5_dd33) & 0x3f3f3f
+    });
+    let given = filled(&gpu, key.work, PROXY, |x, y| (x * 7919 + y * 3571).wrapping_mul(0x7345_892f));
+    let [shown, out] = [key.work, key.size].map(|size| written(&gpu.device, size, PROXY).unwrap());
+    // SAFETY: a single input prepared once and used unchanged by both variants.
+    gpu.run(|list| unsafe { encode(&a, list, (&picture, PROXY), &shown, key, None) });
+    let mut queries: Option<ID3D12QueryHeap> = None;
+    let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 };
+    let answers = committed(&gpu.device, D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_FLAG_NONE);
+    let mut mapped = std::ptr::null_mut();
+    // SAFETY: plain creations and a persistent mapping of the two timestamps.
+    let rate = unsafe {
+        gpu.device.CreateQueryHeap(&desc, &mut queries).unwrap();
+        answers.Map(0, None, Some(&mut mapped)).unwrap();
+        gpu.queue.GetTimestampFrequency().unwrap() as f64
+    };
+    let queries = queries.unwrap();
+    let batch = |bridge: &Bridge| {
+        let started = Instant::now();
+        // SAFETY: same resources, distinct descriptor sets for each resolve, all live through the list fence.
+        gpu.run(|list| unsafe {
+            list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+            for _ in 0..BATCH {
+                resolve(bridge, list, (&picture, PROXY), [&shown, &given], &out, params);
+            }
+            list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+            list.ResolveQueryData(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &answers, 0);
+        });
+        // SAFETY: the test runner has waited for this list, and no other list uses the mapping.
+        let [start, end] = unsafe { mapped.cast::<[u64; 2]>().read_volatile() };
+        assert!(end > start);
+        // No more than 30 batches per second, with at least as much time idle as spent recording and executing.
+        let elapsed = started.elapsed();
+        std::thread::sleep(elapsed.max(PERIOD.saturating_sub(elapsed)));
+        (end - start) as f64 * 1e6 / rate / f64::from(BATCH)
+    };
+    for bridge in [&a, &b].into_iter().cycle().take(90) {
+        batch(bridge);
+    }
+    let unix_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    for (name, bridge) in [("A1", &a), ("B1", &b), ("B2", &b), ("A2", &a)] {
+        eprintln!("resolve {name} start_ms={}", unix_ms());
+        let start = Instant::now();
+        let mut times = Vec::new();
+        while start.elapsed() < Duration::from_secs(60) {
+            times.push(batch(bridge));
+        }
+        times.sort_by(f64::total_cmp);
+        let n = times.len();
+        let mean = times.iter().sum::<f64>() / n as f64;
+        let [p50, p95, p99, max] = [50, 95, 99, 100].map(|p| times[(n - 1) * p / 100]);
+        eprintln!("resolve {name} end_ms={} batches={n} passes_per_batch={BATCH} us/pass mean={mean:.3} p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max:.3}", unix_ms());
+        assert!(gpu.complaints().is_empty());
+    }
+}
+
 /// A model that changes nothing leaves the picture as it was, at every size and in HDR.
 #[test]
 fn a_model_that_changes_nothing_leaves_the_picture() {
@@ -374,7 +491,7 @@ fn the_library_works_on_a_picture() {
     let depth = written(&gpu.device, size, DXGI_FORMAT_R32_FLOAT).unwrap();
     let vectors = written(&gpu.device, size, DXGI_FORMAT_R16G16_FLOAT).unwrap();
     let said = Said { render: size, vectors_size: size, vectors_scale: [1.0; 2], jitter: [0.0; 2], reset: true, planes: [0.1, 1000.0], fov: 1.0, inverted: true, vectors_jittered: false };
-    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said };
+    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said, eye: None };
     let mut done = Err(String::new());
     // SAFETY: an open list; all live until it has run.
     gpu.run(|l| unsafe {
@@ -400,7 +517,7 @@ fn several_passes_work_on_one_picture() {
     let depth = written(&gpu.device, size, DXGI_FORMAT_R32_FLOAT).unwrap();
     let vectors = written(&gpu.device, size, DXGI_FORMAT_R16G16_FLOAT).unwrap();
     let said = Said { render: size, vectors_size: size, vectors_scale: [1.0; 2], jitter: [0.0; 2], reset: true, planes: [0.1, 1000.0], fov: 1.0, inverted: true, vectors_jittered: false };
-    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said };
+    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said, eye: None };
     let mut features = Vec::new();
     let mut before = read(&gpu, &picture, size);
     for of in 1..=most {
@@ -454,7 +571,7 @@ fn every_level_of_the_menu_is_taken() {
     let depth = written(&gpu.device, size, DXGI_FORMAT_R32_FLOAT).unwrap();
     let vectors = written(&gpu.device, size, DXGI_FORMAT_R16G16_FLOAT).unwrap();
     let said = Said { render: size, vectors_size: size, vectors_scale: [1.0; 2], jitter: [0.0; 2], reset: true, planes: [0.1, 1000.0], fov: 1.0, inverted: true, vectors_jittered: false };
-    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said };
+    let inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said, eye: None };
     let make = || {
         let mut feature = Err(String::new());
         gpu.run(|l| feature = Feature::new(ngx, direct, l, size));
@@ -536,7 +653,7 @@ fn darner_s_file_holds_for_a_while() {
     let depth = written(&gpu.device, work, DXGI_FORMAT_R32_FLOAT).unwrap();
     let vectors = written(&gpu.device, work, DXGI_FORMAT_R16G16_FLOAT).unwrap();
     let said = Said { render: work, vectors_size: work, vectors_scale: [1.0; 2], jitter: [0.0; 2], reset: true, planes: [0.1, 1000.0], fov: 1.0, inverted: true, vectors_jittered: false };
-    let mut inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said };
+    let mut inputs = Inputs { copies: Arc::new(Copies { depth, vectors, of: Default::default() }), said, eye: None };
     let mut shown = std::env::var_os("TEQUILA_NR_WINDOW").map(|_| Shown::new(&gpu, work));
     let begun = Instant::now();
     let mut n = 0;

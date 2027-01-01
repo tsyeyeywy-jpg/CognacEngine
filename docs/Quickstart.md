@@ -1,4 +1,4 @@
-# Congac 2.4.3 · Quick start
+# Congac 2.4.4 · Quick start
 
 [Русский](#быстрый-старт) · [Source and documentation](https://github.com/tsyeyeywy-jpg/CognacEngine) · [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases)
 
@@ -21,7 +21,7 @@ Radeon supports a choice of FSR and compatible XeSS paths. Anti-Lag 2 requires d
 
 On a GeForce RTX system with the DLSS runtime installed, choose **Native** and select **900p 1:1** or **1080p 1:1** from **Play → Preset** or **Graphics → Native DLAA**. Both profiles use DLAA at 100%, full texture detail, local reflection estimates and the existing view distance or higher. They use hardware ray tracing for the light, with low ray-traced shadows, and turn off frame generation, Frame Warp and Ray Reconstruction. **Graphics → Ray tracing** switches the rays off, which gains about 1 ms on an RTX 3060 and makes dark scenes darker. The new output size applies on launch. Selecting a resolution alone leaves the render scale unchanged.
 
-Check **F9** during play. The compact display reads **900p 1:1** or **1080p 1:1** when the rendered and displayed dimensions match. An arrow shows scaling. If no render size is available, the overlay cannot confirm 1:1.
+Check **F9** during play. On NVIDIA cards, the overlay also shows GPU temperature, clock speed, utilization and power draw when the driver provides them. The compact display reads **900p 1:1** or **1080p 1:1** when the rendered and displayed dimensions match. An arrow shows scaling. If no render size is available, the overlay cannot confirm 1:1.
 
 Fresh installs start at 1280 × 720 with frame generation, hardware ray tracing and external upscalers off. Install compatible vendor libraries separately if required. The default locations are `sdk/dlss`, `sdk/fsr` and `sdk/xess`. The portable ZIP includes Direct3D 12 Agility. No game files or generated title executables are included.
 
@@ -48,7 +48,7 @@ The launcher checks GitHub for newer stable packages. Review them under **Update
 
 На GeForce RTX с установленными библиотеками DLSS выбери **Native**, затем **900p 1:1** или **1080p 1:1** в **Play → Preset** или **Graphics → Native DLAA**. Оба профиля включают DLAA при масштабе 100%, полную детализацию текстур и расчёт отражений по освещению сцены. Дальность прорисовки сохраняется на уровне 100% или выше. Свет считает аппаратная трассировка с низким качеством трассируемых теней. Генерация кадров, Frame Warp и Ray Reconstruction отключены. Переключатель **Graphics → Ray tracing** отключает лучи: на RTX 3060 это даёт около 1 мс, а тёмные сцены становятся темнее. Размер кадра применяется при запуске игры. Если поменять только разрешение, масштаб рендера останется прежним.
 
-Во время игры проверь **F9**. Пометка **900p 1:1** или **1080p 1:1** означает, что размеры рендера и вывода совпадают. Стрелка показывает масштабирование. Если движок ещё не сообщил разрешение рендера, отметка 1:1 не появится.
+Во время игры проверь **F9**. На картах NVIDIA оверлей также показывает температуру, частоту ядра, загрузку и мощность видеокарты, если драйвер передаёт эти данные. Пометка **900p 1:1** или **1080p 1:1** означает, что размеры рендера и вывода совпадают. Стрелка показывает масштабирование. Если движок ещё не сообщил разрешение рендера, отметка 1:1 не появится.
 
 Новая установка запускается в 1280 × 720 без генерации кадров, аппаратной трассировки и внешнего масштабирования. Дополнительные библиотеки при необходимости устанавливаются в `sdk/dlss`, `sdk/fsr` и `sdk/xess`. Файлы игры в архив не входят.
 

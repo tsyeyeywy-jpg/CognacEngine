@@ -1,8 +1,23 @@
-use tequila_overlay::{Warp, WarpState, overlay};
+use tequila_overlay::{GpuSensors, Warp, WarpState, overlay};
 use overlay::{Band, Panel, Row, Span, Tone};
 
 #[path = "../src/readings.rs"]
 mod readings;
+
+#[test]
+fn gpu_details_hide_missing_channels_and_keep_the_hardware_load_separate() {
+    let all = GpuSensors { temp_c: Some(86), clock_mhz: Some(1815), power_w: Some(162), utilization_pct: Some(98) };
+    assert_eq!(all.details(), "86°C  1815 MHz  162 W");
+    assert_eq!(all.load_pct(Some(81.0)), Some(98.0));
+    let partial = GpuSensors { clock_mhz: Some(1815), ..Default::default() };
+    assert_eq!(partial.details(), "1815 MHz");
+    assert_eq!(partial.load_pct(Some(81.0)), None);
+    let idle = GpuSensors { utilization_pct: Some(0), ..Default::default() };
+    assert_eq!(idle.load_pct(None), Some(0.0));
+    assert!(idle.details().is_empty());
+    assert_eq!(GpuSensors::default().load_pct(Some(81.0)), Some(81.0));
+    assert_eq!(GpuSensors::default().load_pct(Some(f32::NAN)), None);
+}
 
 #[test]
 fn only_measured_values_reach_the_grid() {
