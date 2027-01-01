@@ -103,6 +103,13 @@ pub(super) unsafe fn text(base: usize) -> String {
             text.push_str(&format!("FENCE {id} word {at:#x} is {:x?} next {:#x}\n", word(at), get::<u64>(batch + 0x30)));
         }
     }
+    text.push_str(&events());
+    text
+}
+
+/// All that is kept, a line each.
+pub(super) fn events() -> String {
+    let mut text = String::new();
     let all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(first) = all.front().map(|e| e.at) else { return text };
     for e in all.iter() {

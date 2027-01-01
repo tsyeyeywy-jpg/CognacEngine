@@ -136,6 +136,7 @@ fn good(answer: i32, what: &str) -> Result<(), Refused> {
 
 /// How busy the card was in the last moments, in percent: with everything that draws, not only the game.
 pub(super) fn busy() -> Option<f32> {
+    if !super::is_nvidia() { return None; }
     #[repr(C)]
     struct States {
         version: u32,
@@ -327,7 +328,7 @@ pub(super) fn keep_room(mib: u32) -> Result<(), String> {
 /// Before the device is made: the setting is there from here on. If it cannot be, the game runs all the same, and the log says what to do. (Test
 /// programs leave the driver's settings alone.)
 pub(super) fn ask_for_room() {
-    if cfg!(test) {
+    if cfg!(test) || std::env::var_os("LARP_PC_DRIVER_PROFILE").is_some_and(|v| v == "0") {
         return;
     }
     let there = set(None);

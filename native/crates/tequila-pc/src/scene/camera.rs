@@ -28,6 +28,20 @@ pub(super) struct Pose {
     pub(super) fov: f32,
 }
 
+impl Pose {
+    /// So much of the way (0 to 1) to another one, straight and at an even speed. (Headings go the short way round.)
+    pub(super) fn towards(&self, to: &Pose, part: f32) -> Pose {
+        let between = |a: f32, b: f32| a + (b - a) * part;
+        let turn = (to.heading - self.heading + 180.0).rem_euclid(360.0) - 180.0;
+        Pose {
+            at: [0, 1, 2].map(|i| between(self.at[i], to.at[i])),
+            pitch: between(self.pitch, to.pitch),
+            heading: self.heading + turn * part,
+            fov: between(self.fov, to.fov),
+        }
+    }
+}
+
 /// `fn() -> director` of the script cameras.
 const DIRECTOR: usize = 0x4ee_7630;
 /// `fn(director, kind) -> camera`, -1 for none. Two pushes, the frame, the

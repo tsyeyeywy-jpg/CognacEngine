@@ -89,6 +89,7 @@ Copy-CongacArtifact "$root\launcher\assets\congac.ico" 'congac.ico'
 Copy-CongacArtifact "$root\docs\Quickstart.md" 'README.md'
 Copy-CongacArtifact "$root\LICENSE" 'LICENSE'
 Copy-CongacArtifact "$root\THIRD-PARTY-NOTICES.md" 'THIRD-PARTY-NOTICES.md'
+Copy-CongacArtifact "$root\native\crates\tequila-pc\src\render\antilag-LICENSE.txt" 'native\antilag-LICENSE.txt'
 foreach ($file in Get-ChildItem -LiteralPath "$root\docs\licenses" -File -Recurse) {
     Copy-CongacArtifact $file.FullName ([IO.Path]::GetRelativePath($root, $file.FullName))
 }
@@ -110,8 +111,11 @@ try {
     foreach ($pair in $parts.GetEnumerator()) {
         $to = Join-Path $stage $pair.Value
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($runtime.GetEntry($pair.Key),$to)
+        $entry = $runtime.GetEntry($pair.Key) ?? $runtime.GetEntry($pair.Key.Replace(' ', '%20'))
+        if (!$entry) { throw "Missing Agility file $($pair.Key)" }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$to)
     }
+    Copy-CongacArtifact "$stage\docs\licenses\Direct3D\LICENSE.txt" 'native\D3D12\LICENSE.txt'
     Copy-CongacArtifact "$stage\D3D12\D3D12Core.dll" 'native\D3D12\D3D12Core.dll'
 } finally { $runtime.Dispose() }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)

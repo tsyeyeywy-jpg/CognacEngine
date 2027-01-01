@@ -47,6 +47,20 @@ pub(super) fn shape(chosen: Size, aspect: usize, factor: f64, small: bool) -> (S
     (plain(size), why)
 }
 
+/// The picture the engine is to make for a screen that has more pixels than the size the player chose: as many as the screen has, at most 2560x1440, in
+/// the same shape and one of the engine's own sizes. The scene is still drawn in the size that was chosen; what changes is who makes a picture for the
+/// screen of it. A model that has the movement and 20 places in every pixel does it (DLSS, Ray Reconstruction), and not a filter that sees one finished
+/// picture of 1600x900 and can only stretch it. Measured on an RTX 3060 from 1600x900: Ray Reconstruction (E) takes 15.4 ms for 1600x900 and
+/// 15.7 for 2560x1440, DLSS (K) 1.2 and 2.4 (`what_a_larger_output_costs`).
+pub(super) fn for_screen(chosen: Size, screen: Option<Size>) -> Option<Size> {
+    const MOST: Size = (2560, 1440);
+    let (sw, sh) = screen?;
+    let same = |(w, h): Size| u64::from(w) * u64::from(chosen.1) == u64::from(h) * u64::from(chosen.0);
+    // (Down to half of its width, as DLSS has it for "performance": below that much is made up.)
+    let fits = |&(w, h): &Size| w <= sw.min(MOST.0) && h <= sh.min(MOST.1) && w > chosen.0 && w <= 2 * chosen.0 && same((w, h));
+    TITLE_SIZES.iter().copied().filter(fits).max_by_key(|s| s.0)
+}
+
 /// The largest of the engine's own sizes that fits in.
 pub(super) fn listed((w, h): Size) -> Size {
     if title_lists(w, h) {
@@ -59,6 +73,21 @@ pub(super) fn listed((w, h): Size) -> Size {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_with_more_pixels_gets_a_picture_made_for_it() {
+        let screen = Some((2560, 1440));
+        for chosen in [(1280, 720), (1600, 900), (1664, 936), (1920, 1080)] {
+            assert_eq!(for_screen(chosen, screen), screen, "{chosen:?}");
+        }
+        // As large already, another shape, a screen nobody knows, and one so large that too much would have to be made up.
+        assert_eq!([(2560, 1440), (3840, 2160), (1920, 1200), (3440, 1440), (0, 0)].map(|c| for_screen(c, screen)), [None; 5]);
+        assert_eq!(for_screen((1600, 900), None), None);
+        assert_eq!(for_screen((1600, 900), Some((3840, 2160))), Some((2560, 1440)));
+        assert_eq!(for_screen((1600, 900), Some((1920, 1200))), Some((1920, 1080)));
+        assert_eq!(for_screen((1600, 900), Some((3440, 1440))), Some((2560, 1440)));
+        assert_eq!(for_screen((1600, 900), Some((1366, 768))), None);
+    }
 
     #[test]
     fn a_size_has_the_shape_and_the_factor_asked_for_if_that_can_be() {

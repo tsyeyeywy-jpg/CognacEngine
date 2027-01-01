@@ -413,6 +413,11 @@ pub struct SettingsProfile {
     pub sharper_textures: bool,
     pub mip_bias: String,
     pub supersampling: String,
+    // Older user profiles and the built-in presets leave native-only overrides alone.
+    pub steady_indirect_light: Option<bool>,
+    pub extended_shadows: Option<bool>,
+    pub dlss_int8_mode: Option<String>,
+    pub frame_warp: Option<bool>,
 }
 
 impl Default for SettingsProfile {
@@ -431,7 +436,7 @@ impl Default for SettingsProfile {
             ray_reconstruction: "default".into(),
             frame_generation: "2x".into(),
             frame_generator: "dlss".into(),
-            mfg_unlocker: true,
+            mfg_unlocker: false,
             reflex: "off".into(),
             simulation_fix: false,
             texture_detail: "full".into(),
@@ -446,6 +451,10 @@ impl Default for SettingsProfile {
             sharper_textures: false,
             mip_bias: "default".into(),
             supersampling: "off".into(),
+            steady_indirect_light: None,
+            extended_shadows: None,
+            dlss_int8_mode: None,
+            frame_warp: None,
         }
     }
 }
@@ -461,8 +470,29 @@ pub const PRESET_ORDER: &[(&str, &str)] = &[
     ("Ultra", "Maximum visuals: RT Ultra, DLSS Ultra Quality Preset K, 125% draw distance and density."),
 ];
 
-/// Description of a preset from `PRESET_ORDER` (empty for unknown / user-named profiles).
+/// Goes up whenever [`AppConfig::set_native_quality`] sets something else, so that those who play with a 1:1 preset get it.
+const NATIVE_EDITION: u32 = 4;
+
+/// Resolution-specific profiles are offered separately on supported native GPUs.
+pub const NATIVE_PROFILES: &[(&str, &str)] = &[("900p 1:1", "1600x900"), ("1080p 1:1", "1920x1080"), (ENHANCED, "1600x900")];
+
+/// The 1:1 profile whose light DLSS Ray Reconstruction makes.
+pub const ENHANCED: &str = "Cognac RTX 3060 — Enhanced 900p RT + RR";
+/// The settings there were when it was chosen for the first time are saved under this name.
+pub const BEFORE_ENHANCED: &str = "Before Enhanced RT + RR";
+
+pub fn native_profile_size(name: &str) -> Option<&'static str> {
+    NATIVE_PROFILES.iter().find_map(|&(key, size)| (key == name).then_some(size))
+}
+
+/// Description of a preset (empty for unknown or user-named profiles).
 pub fn preset_description(name: &str) -> &'static str {
+    if name == ENHANCED {
+        return "1600x900 with hardware RT and DLSS Ray Reconstruction, stretched to the screen, full textures. Costs about a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
+    }
+    if native_profile_size(name).is_some() {
+        return "Full resolution with DLAA, full textures, the engine's own ray-traced light and high quality water. Frame generation is off.";
+    }
     PRESET_ORDER.iter().find(|(n, _)| *n == name).map(|(_, d)| *d).unwrap_or("")
 }
 
@@ -953,6 +983,31 @@ impl ColorConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
+    #[serde(skip)]
+    pub adapter_luid: Option<u64>,
+    #[serde(skip)]
+    pub frame_table: Option<PathBuf>,
+    #[serde(skip)]
+    pub ngx_report: Option<PathBuf>,
+    #[serde(skip)]
+    pub direct_nr: bool,
+    #[serde(skip)]
+    pub selected_rtx: Option<crate::runner::RtxGen>,
+    #[serde(skip)]
+    pub selected_vendor: Option<u32>,
+    /// Last native NGX result, keyed by GPU model, driver and exact signed model digest.
+    pub last_ngx: Option<[String; 4]>,
+    /// Opt-in only. A new card, driver or component requires a new choice.
+    pub open_nr_binding: Option<[String; 3]>,
+    pub last_open_nr: Option<[String; 3]>,
+    /// Last completed measurements on this adapter. No local paths in the saved data.
+    pub component_runs: Option<crate::gpu::SavedRuns>,
+    #[serde(skip)]
+    pub open_nr_result: Option<PathBuf>,
+    pub components_english: bool,
+    pub int8_auto_opt_in: bool,
+    pub amd_antilag: bool,
+    pub rdna_compat: bool,
     pub games: Vec<GameEntry>,
     pub selected_game: usize,
     pub console: ConsoleTarget,
@@ -993,8 +1048,10 @@ pub struct LauncherConfig {
     pub frame_warp_input_delay_ms: f32, // CONGAC_FRAME_WARP_INPUT_DELAY_MS (0.0 ..= 25.0 ms)
     pub texture_detail: String,    // "default", "full", "1 level down", "2 levels down"
     pub perf_overlay: bool,
+    pub compact_perf_overlay: bool,
     #[serde(default)]
-    pub steady_indirect_light: bool, // LARP_STEADY_INDIRECT_LIGHT (Native, off like upstream)
+    pub steady_indirect_light: bool, // LARP_STEADY_INDIRECT_LIGHT
+    pub extended_shadows: bool,
 
     // Internal CPU / GPU / Shaders (CONGAC_* env vars)
     pub cpu_cores: u32,            // 0 = auto, else CONGAC_CORES
@@ -1086,11 +1143,15 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub suppress_nv_profile_prompt: bool,
 
+    // Which edition of the 1:1 presets this configuration last got (0: from before 2.3.4), see NATIVE_EDITION
+    #[serde(default)]
+    pub native_edition: u32,
+
     // v2.2.0 picture, ray tracing, HUD and engine options (synced with settings.ini)
     pub yellow_filter: String,        // "100%", "75%", "50%", "25%", "0%"
     pub aspect_ratio: String,         // "16:9", "16:10", "21:9", "32:9", "4:3"
     pub ultrawide: bool,              // CONGAC_ULTRAWIDE / LARP_ULTRAWIDE
-    pub dlss_int8_mode: String,       // "off", "auto-int8", "auto-perf", "m-int8", "m-perf"
+    pub dlss_int8_mode: String,       // "auto", "off", "auto-int8", "auto-perf", "m-int8", "m-perf"
     pub beer_rr: bool,                // Max Ray Tracing (Beer RR)
     pub rr_preset: String,            // "auto", "d", "e", "f"
     pub path_tracing: String,         // "off", "lite", "full"
@@ -1113,6 +1174,7 @@ pub struct LauncherConfig {
     pub vram_guard: bool,
     pub xess_even: bool,
     pub native_shared_fallback: bool, // LARP_PC_RENDER_SHARED=1 (Win10 / no-ReBAR opt-in)
+    pub native_output_for_screen: bool, // LARP_PC_OUTPUT_FOR_SCREEN: DLSS/RR makes the monitor's size of a smaller Resolution
     pub native_quit: bool,            // CONGAC_NATIVE_QUIT
     pub native_quit_skip_confirm: bool, // CONGAC_NATIVE_QUIT_SKIP_CONFIRM
     pub xess_path: String,            // CONGAC_XESS_PATH / LARP_XESS_PATH
@@ -1130,6 +1192,8 @@ impl Default for LauncherConfig {
         ini_values.insert("rt_dynamic_shadows".into(), "off".into());
 
         Self {
+            adapter_luid: None, selected_rtx: None, selected_vendor: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
+            open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false,
             games,
             selected_game: 0,
             console: ConsoleTarget::SeriesS,
@@ -1160,7 +1224,9 @@ impl Default for LauncherConfig {
             frame_warp_input_delay_ms: 0.0,
             texture_detail: "default".into(),
             perf_overlay: true,
+            compact_perf_overlay: false,
             steady_indirect_light: false,
+            extended_shadows: false,
 
             cpu_cores: 0,
             subrender_workers: "default".into(),
@@ -1215,11 +1281,12 @@ impl Default for LauncherConfig {
             suppress_precompile_prompt: false,
             nv_profile_applied: false,
             suppress_nv_profile_prompt: false,
+            native_edition: NATIVE_EDITION,
 
             yellow_filter: "100%".into(),
             aspect_ratio: "16:9".into(),
             ultrawide: false,
-            dlss_int8_mode: "off".into(),
+            dlss_int8_mode: "auto".into(),
             beer_rr: false,
             rr_preset: "auto".into(),
             path_tracing: "off".into(),
@@ -1242,6 +1309,7 @@ impl Default for LauncherConfig {
             vram_guard: true,
             xess_even: true,
             native_shared_fallback: false,
+            native_output_for_screen: false,
             native_quit: true,
             native_quit_skip_confirm: false,
             xess_path: r".\sdk\xess".into(),
@@ -2273,6 +2341,10 @@ impl LauncherConfig {
             sharper_textures: self.sharper_textures,
             mip_bias: self.mip_bias.clone(),
             supersampling: self.supersampling.clone(),
+            steady_indirect_light: Some(self.steady_indirect_light),
+            extended_shadows: Some(self.extended_shadows),
+            dlss_int8_mode: Some(self.dlss_int8_mode.clone()),
+            frame_warp: Some(self.frame_warp),
         }
     }
 
@@ -2288,6 +2360,7 @@ impl LauncherConfig {
         p.frame_rate = d.frame_rate;
         p.upscaler = d.upscaler;
         p.frame_generation = d.frame_generation;
+        p.frame_warp = d.frame_warp;
         p.frame_generator = d.frame_generator;
         p.mfg_unlocker = d.mfg_unlocker;
         p.reflex = d.reflex;
@@ -2316,6 +2389,9 @@ impl LauncherConfig {
         self.sharper_textures = p.sharper_textures;
         self.mip_bias = p.mip_bias;
         self.supersampling = p.supersampling;
+        if let Some(on) = p.steady_indirect_light { self.steady_indirect_light = on; }
+        if let Some(on) = p.extended_shadows { self.extended_shadows = on; }
+        if let Some(mode) = p.dlss_int8_mode { self.dlss_int8_mode = mode; }
         let mut ini: BTreeMap<String, String> = p
             .ini_values
             .into_iter()
@@ -2334,7 +2410,118 @@ impl LauncherConfig {
         self.skip_pipelines = false;
     }
 
-    /// Switches to one of the `PRESET_ORDER` graphics presets. Returns `false` for unknown names.
+    /// The native profiles include output size as well as render scale. `rebuilt`: DLSS Ray Reconstruction makes the light ([`ENHANCED`]).
+    /// Keep personal controls, colour calibration, the frame cap and any
+    /// above-normal view distance or material settings.
+    fn set_native_quality(&mut self, resolution: &str, rebuilt: bool) {
+        self.resolution = resolution.into();
+        self.upscaler = "dlss".into();
+        self.dlss_preset = "E".into();
+        self.dlss_int8_mode = "auto".into();
+        self.upscaler_scale = 1.0;
+        self.supersampling = "off".into();
+        self.sharpening = 0.3;
+        self.upscaler_sharpener = "rcas".into();
+        self.frame_generation = "off".into();
+        self.frame_warp = false;
+        self.frame_warp_with_fg = false;
+        // The engine's own light. Without rays an estimate stands in for it: the first scene was half as bright as it
+        // is meant to be and cloth in the shade had streaks that moved. On an RTX 3060 at 1600x900 the rays take about 1 ms.
+        self.ray_tracing = true;
+        self.native_edition = NATIVE_EDITION;
+        self.ray_reconstruction = if rebuilt { "on" } else { "off" }.into();
+        if rebuilt {
+            // Model F where the picture is made larger than it is drawn (900p on a 1440p screen), E at 1:1.
+            self.rr_preset = "auto".into();
+        }
+        self.beer_rr = false;
+        self.path_tracing = "off".into();
+        self.standalone_rtao = false;
+        self.distant_rt_shadows = false;
+        self.steady_indirect_light = true;
+        // Use the launcher's moderate cascade distribution and local-light
+        // range. Leave both shadow atlas sizes at the selected quality.
+        self.extended_shadows = true;
+        self.water_light = true;
+        self.texture_detail = "full".into();
+        self.sharper_textures = true;
+        self.mip_bias = "-0.25".into();
+        for key in [
+            "texture_quality", "texture_streaming_quality", "alpha_transmission", "lighting_quality",
+            "mirror_quality", "reflection_quality", "directional_shadow_quality", "local_shadow_quality",
+            "shadow_soft_shadows", "shadow_alpha_shadow_quality", "shadow_grass_shadows",
+            "water_quality", "water_simulation_quality", "water_lighting_quality",
+            "water_tessellation_quality", "water_surface_wave_sim_quality", "decal_quality",
+        ] {
+            if self.ini_values.get(key).is_none_or(|v| v != "ultra") {
+                self.ini_values.insert(key.into(), "high".into());
+            }
+        }
+        for (key, val) in [
+            ("ped_max_texture_quality", "ultra"), ("ped_prop_max_texture_quality", "ultra"),
+            ("vehicle_max_texture_quality", "ultra"), ("shadow_long_shadows", "on"),
+            ("shadow_alpha_tinted_shadows", "on"), ("water_reflection_ssr", "on"),
+            ("reflection_estimate", "on"), ("light_estimate", "1"),
+            ("fog_cap", "0.5"), ("motion_blur", "off"), ("depth_of_field", "off"),
+            ("heat_haze", "off"), ("vrs_enabled", "off"), ("neural_rendering", "off"),
+            ("bvh_quality", "low"), ("rt_directional_shadows", "low"), ("rt_local_shadows", "low"),
+            ("rt_lod_light_shadows", "off"), ("rt_dynamic_shadows", "off"),
+        ] {
+            self.ini_values.insert(key.into(), val.into());
+        }
+        // What the Low preset leaves behind would stay here for good: one detailed vehicle at a time and the others as
+        // painted boxes, small things gone early. The title's own values come back.
+        for key in ["vehicle_hd_count", "vehicle_lod_bias", "small_cull_threshold"] {
+            self.ini_values.insert(key.into(), "default".into());
+        }
+        for key in [
+            "subsurface_scatter_quality", "pom_quality", "particle_quality", "tree_quality", "imposter_quality",
+            "global_illumination_quality", "volumetrics_quality", "volumetrics_lighting_quality",
+        ] {
+            if self.ini_values.get(key).is_none_or(|v| v == "low") {
+                self.ini_values.insert(key.into(), "medium".into());
+            }
+        }
+        if self.ini_values.get("weapon_max_texture_quality").is_none_or(|v| v == "low" || v == "medium") {
+            self.ini_values.insert("weapon_max_texture_quality".into(), "high".into());
+        }
+        self.ini_values.insert("shadow_particle_shadows".into(), "on".into());
+        self.ini_values.insert("lens_flares_screen_res_div_exponent".into(), "2".into());
+        // Boost keeps the card's clocks up while it waits, which only heats it.
+        self.reflex = "on".into();
+        // Planar water has its own 2:1 target. Preserve a larger target selected
+        // on either axis, including a custom profile that only set its width.
+        let axis = |key: &str| self.ini_values.get(key).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let large = axis("water_reflection_res_x") > 1024 || axis("water_reflection_res_y") > 512;
+        let (w, h) = if large { ("2048", "1024") } else { ("1024", "512") };
+        self.ini_values.insert("water_reflection_res_x".into(), w.into());
+        self.ini_values.insert("water_reflection_res_y".into(), h.into());
+        for (key, val) in [("draw_scale", "100%"), ("lod_scale", "1"), ("grass_lod", "1"), ("ssro_sample_count", "4")] {
+            let number = |s: &str| s.trim_end_matches('%').parse::<f32>().unwrap_or(0.0);
+            if self.ini_values.get(key).is_none_or(|v| number(v) < number(val)) {
+                self.ini_values.insert(key.into(), val.into());
+            }
+        }
+    }
+
+    /// An output change on the Play page must not leave a misleading 1:1 badge.
+    pub fn check_native_profile(&mut self) {
+        if self.departs_from_native(self.ray_tracing) {
+            self.mark_custom_graphics_edit();
+        }
+    }
+
+    /// Whether a 1:1 profile is chosen and the settings are no longer that profile's. (`rays`: ray tracing is on.)
+    fn departs_from_native(&self, rays: bool) -> bool {
+        let rebuilt = self.active_profile == ENHANCED;
+        native_profile_size(&self.active_profile).is_some_and(|size| {
+            !self.native_renderer || self.resolution != size || self.upscaler != "dlss"
+                || self.upscaler_scale != 1.0 || self.frame_generation != "off" || self.frame_warp
+                || rebuilt != (self.ray_reconstruction != "off") || rebuilt && !rays || self.supersampling != "off"
+        })
+    }
+
+    /// Switches to a built-in graphics preset. Returns `false` for unknown names.
     /// Leaving `Custom` always stores the current settings in `custom_preset` first, and
     /// choosing `Custom` restores them (or captures the current settings if none were saved).
     pub fn apply_graphics_preset(&mut self, name: &str) -> bool {
@@ -2344,6 +2531,18 @@ impl LauncherConfig {
                 None => self.custom_preset = Some(self.capture_profile()),
             }
             self.active_profile = "Custom".into();
+            return true;
+        }
+        if let Some(size) = native_profile_size(name) {
+            if !self.native_renderer { return false; }
+            if self.active_profile == "Custom" {
+                self.custom_preset = Some(self.capture_profile());
+            }
+            if name == ENHANCED && self.active_profile != name && !self.custom_profiles.contains_key(BEFORE_ENHANCED) {
+                self.custom_profiles.insert(BEFORE_ENHANCED.into(), self.capture_profile());
+            }
+            self.set_native_quality(size, name == ENHANCED);
+            self.active_profile = name.to_string();
             return true;
         }
         let Some(p) = builtin_profile(name) else {
@@ -2366,7 +2565,25 @@ impl LauncherConfig {
     /// Maps retired preset names (`Performance`, `Quality`, `Stock Xbox`) and unknown names to `Custom`.
     pub fn migrate_active_profile(&mut self) {
         let known = PRESET_ORDER.iter().any(|(n, _)| *n == self.active_profile)
+            || native_profile_size(&self.active_profile).is_some()
             || self.custom_profiles.contains_key(&self.active_profile);
+        // Once for each edition: whoever plays with a 1:1 preset gets what it is now. (An edit of the graphics makes it
+        // Custom, so nothing of the player's own is lost, and what is turned off after that stays off.)
+        if self.native_edition < NATIVE_EDITION {
+            // (Rays alone may be off here without its being another profile: it is the refresh that turns them on.)
+            if self.departs_from_native(true) {
+                self.mark_custom_graphics_edit();
+            }
+            if self.native_renderer && let Some(size) = native_profile_size(&self.active_profile) {
+                self.set_native_quality(size, self.active_profile == ENHANCED);
+            }
+            // (Off was what there was before there was an Auto, not a choice. Whoever turns it off from here on keeps that.)
+            if self.native_edition < 4 && self.dlss_int8_mode == "off" {
+                self.dlss_int8_mode = "auto".into();
+            }
+            self.native_edition = NATIVE_EDITION;
+        }
+        self.check_native_profile();
         if !known {
             self.active_profile = "Custom".into();
         }
@@ -2389,6 +2606,7 @@ impl LauncherConfig {
         self.ray_tracing = p.ray_tracing;
         self.ray_reconstruction = p.ray_reconstruction;
         self.frame_generation = p.frame_generation;
+        if let Some(on) = p.frame_warp { self.frame_warp = on; }
         self.frame_generator = p.frame_generator;
         self.mfg_unlocker = p.mfg_unlocker;
         self.reflex = p.reflex;
@@ -2405,6 +2623,9 @@ impl LauncherConfig {
         self.sharper_textures = p.sharper_textures;
         self.mip_bias = p.mip_bias;
         self.supersampling = p.supersampling;
+        if let Some(on) = p.steady_indirect_light { self.steady_indirect_light = on; }
+        if let Some(on) = p.extended_shadows { self.extended_shadows = on; }
+        if let Some(mode) = p.dlss_int8_mode { self.dlss_int8_mode = mode; }
         // Apply clean safe NVIDIA driver profile defaults alongside presets
         self.nv_profile = NvProfileConfig::default();
         // Prevent missing character skin bake (black shiny skin) and exposure drops
@@ -2472,10 +2693,11 @@ impl LauncherConfig {
             if self.frame_generator == "xefg_sm86" { "dlss".to_string() } else { self.frame_generator.clone() },
         );
         merged.insert("reflex".into(), self.reflex.clone());
-        merged.insert(
-            "simulation_fix".into(),
-            if self.simulation_fix { "on" } else { "off" }.into(),
-        );
+        if self.native_renderer {
+            merged.remove("simulation_fix");
+        } else {
+            merged.insert("simulation_fix".into(), if self.simulation_fix { "on" } else { "off" }.into());
+        }
         merged.insert(
             "frame_warp".into(),
             if self.frame_warp { "on" } else { "off" }.into(),
@@ -2559,6 +2781,10 @@ impl LauncherConfig {
                 if !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') && !trimmed.starts_with('[') {
                     if let Some((k, _)) = trimmed.split_once('=') {
                         let key = k.trim();
+                        // This dt clamp belongs to the classic renderer. Keep its preference in JSON.
+                        if self.native_renderer && key == "simulation_fix" {
+                            continue;
+                        }
                         if !written_keys.insert(key.to_string()) {
                             // Deduplicate any accidentally duplicated keys
                             continue;
@@ -2786,6 +3012,112 @@ mod preset_tests {
         let mut m = cfg.ini_values.clone();
         m.remove(THIRD_PARTY);
         m
+    }
+
+    #[test]
+    fn native_writes_the_real_cap_and_leaves_the_classic_clamp_in_json() {
+        let (mut cfg, dir) = temp_cfg("native-cap");
+        cfg.native_renderer = false;
+        cfg.simulation_fix = true;
+        cfg.frame_rate = "48".into();
+        cfg.frame_generation = "off".into();
+        cfg.write_settings_ini().unwrap();
+        let file = cfg.settings_ini_path();
+        assert!(fs::read_to_string(&file).unwrap().contains("simulation_fix = on"));
+        cfg.native_renderer = true;
+        cfg.write_settings_ini().unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("simulation_fix"));
+        assert!(text.contains("frame_rate = 48"));
+        assert!(text.contains("frame_generation = off"));
+        assert!(cfg.simulation_fix);
+        cfg.native_renderer = false;
+        cfg.write_settings_ini().unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("simulation_fix = on"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn whole_numbers_become_auto_once_and_stay_off_when_turned_off() {
+        let (mut cfg, dir) = temp_cfg("int8-auto");
+        (cfg.active_profile, cfg.dlss_int8_mode, cfg.native_edition) = ("Custom".into(), "off".into(), 3);
+        cfg.migrate_active_profile();
+        assert_eq!((cfg.dlss_int8_mode.as_str(), cfg.active_profile.as_str(), cfg.native_edition), ("auto", "Custom", super::NATIVE_EDITION));
+        cfg.dlss_int8_mode = "off".into();
+        cfg.migrate_active_profile();
+        assert_eq!(cfg.dlss_int8_mode, "off");
+        // (A mode somebody chose is not touched.)
+        (cfg.dlss_int8_mode, cfg.native_edition) = ("m-perf".into(), 3);
+        cfg.migrate_active_profile();
+        assert_eq!(cfg.dlss_int8_mode, "m-perf");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_profiles_round_trip_at_one_to_one() {
+        let (mut cfg, dir) = temp_cfg("one-to-one");
+        cfg.native_renderer = true;
+        cfg.upscaler_scale = 0.58;
+        cfg.frame_generation = "3x".into();
+        cfg.frame_warp = true;
+        cfg.frame_warp_with_fg = true;
+        cfg.ray_reconstruction = "on".into();
+        cfg.texture_detail = "1 level down".into();
+        cfg.ini_values.insert("draw_scale".into(), "125%".into());
+        cfg.ini_values.insert("lighting_quality".into(), "ultra".into());
+        for &(name, size) in super::NATIVE_PROFILES {
+            assert!(cfg.apply_graphics_preset(name));
+            cfg.write_settings_ini().unwrap();
+            let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+            let rebuilt = name == super::ENHANCED;
+            assert_eq!(cfg.dlss_int8_mode, "auto");
+            for line in ["upscaler_mode = native", "frame_generation = off", "motion_blur = off", "ray_tracing = hardware",
+                         if rebuilt { "ray_reconstruction = on" } else { "ray_reconstruction = off" }, "texture_detail = full", "frame_warp = off", "reflection_estimate = on", "mip_bias = -0.25"] {
+                assert_eq!(ini.lines().filter(|s| s.trim() == line).count(), 1, "{line}");
+            }
+            cfg.load_settings_ini();
+            cfg.migrate_active_profile();
+            assert_eq!(cfg.active_profile, name);
+            assert_eq!(cfg.resolution, size);
+            assert_eq!(cfg.upscaler_scale, 1.0);
+            assert_eq!(cfg.ini_values["draw_scale"], "125%");
+            assert_eq!(cfg.ini_values["lighting_quality"], "ultra");
+            assert!(!cfg.frame_warp_with_fg);
+            // One kept from an earlier edition gets the preset as it is now, once; what is turned off later stays off, in the same preset.
+            cfg.ray_tracing = false;
+            cfg.ini_values.insert("water_quality".into(), "medium".into());
+            for (key, val) in [("vehicle_hd_count", "1"), ("vehicle_lod_bias", "-1"), ("small_cull_threshold", "4"), ("pom_quality", "low")] {
+                cfg.ini_values.insert(key.into(), val.into());
+            }
+            cfg.native_edition = 0;
+            cfg.migrate_active_profile();
+            assert!(cfg.ray_tracing && cfg.native_edition == super::NATIVE_EDITION);
+            assert_eq!(cfg.ini_values["water_quality"], "high");
+            for key in ["vehicle_hd_count", "vehicle_lod_bias", "small_cull_threshold"] {
+                assert_eq!(cfg.ini_values[key], "default", "{key}");
+            }
+            assert_eq!(cfg.ini_values["pom_quality"], "medium");
+            assert_eq!(cfg.ini_values["lighting_quality"], "ultra");
+            assert_eq!(cfg.resolution, size);
+            // (Without rays there is nothing to reconstruct: that is another profile.)
+            cfg.ray_tracing = false;
+            cfg.migrate_active_profile();
+            assert!(!cfg.ray_tracing);
+            assert_eq!(cfg.active_profile, if rebuilt { "Custom" } else { name });
+        }
+        // What there was before the one with Ray Reconstruction is kept, and is not taken anew each time.
+        let before = cfg.custom_profiles[super::BEFORE_ENHANCED].clone();
+        assert_eq!((before.resolution.as_str(), before.ray_reconstruction.as_str()), ("1920x1080", "off"));
+        assert!(cfg.apply_graphics_preset("900p 1:1") && cfg.apply_graphics_preset(super::ENHANCED));
+        assert_eq!(cfg.custom_profiles[super::BEFORE_ENHANCED].resolution, "1920x1080");
+        cfg.ray_reconstruction = "off".into();
+        cfg.check_native_profile();
+        assert_eq!(cfg.active_profile, "Custom");
+        assert!(cfg.apply_graphics_preset("900p 1:1"));
+        cfg.resolution = "1280x720".into();
+        cfg.check_native_profile();
+        assert_eq!(cfg.active_profile, "Custom");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

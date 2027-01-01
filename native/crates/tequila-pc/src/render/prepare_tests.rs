@@ -86,7 +86,12 @@ fn ready_requires_the_windows_cache_it_recorded() {
         let local = test_folder("ready-local");
         let file = local.join(FILE);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, [1; 100]).unwrap();
+        std::fs::write(file, vec![1; 2 << 20]).unwrap();
+        std::fs::create_dir_all(local.join(r"D3DSCache\e0")).unwrap();
+        std::fs::write(local.join(r"D3DSCache\e0\card_VEN_10DE.dxcache"), [1; 45_056]).unwrap();
+        std::fs::create_dir_all(local.join(r"NVIDIA\DXCache")).unwrap();
+        std::fs::write(local.join(r"NVIDIA\DXCache\fc52a9d9.nvph"), vec![1; 4 << 20]).unwrap();
+        std::fs::write(local.join(r"NVIDIA\DXCache\0002a9d9.nvph"), [1; 4096]).unwrap();
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "render::prepare::tests::ready_requires_the_windows_cache_it_recorded"])
             .env(CHILD, "1")
@@ -109,8 +114,24 @@ fn ready_requires_the_windows_cache_it_recorded() {
     assert_eq!(ready.check(), ReadyState::Missing, "Windows' file shrank");
     ready.say(Some(&Place { made: place.made + 1, ..place })).unwrap();
     assert_eq!(ready.check(), ReadyState::Missing, "Windows' file was replaced");
+    // A table with nothing in it: what was said to be finished is nowhere.
+    let empty = Place::among(&[r"D3DSCache\e0\card_VEN_10DE.dxcache".to_owned()]).unwrap();
+    assert!(empty.is_there() && !empty.keeps_code());
+    ready.say(Some(&empty)).unwrap();
+    assert_eq!(ready.check(), ReadyState::Missing);
     ready.say(None).unwrap();
     assert_eq!(ready.check(), ReadyState::WithoutWindowsCache);
+    // The driver's own file has it, until somebody tidies up.
+    let names = [r"NVIDIA\DXCache\0002a9d9.nvph", r"D3DSCache\e0\card_VEN_10DE.dxcache", r"NVIDIA\DXCache\fc52a9d9.nvph"].map(str::to_owned);
+    let drivers = Place::of_driver(&names).unwrap();
+    assert!(drivers.is_drivers() && drivers.bytes == 4 << 20, "{drivers:?}");
+    ready.say(Some(&drivers)).unwrap();
+    assert_eq!(ready.check(), ReadyState::WithoutWindowsCache);
+    let file = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(&drivers.name);
+    std::fs::write(&file, [1; 65_536]).unwrap();
+    assert_eq!(ready.check(), ReadyState::Missing, "a new one");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(ready.check(), ReadyState::Missing, "none");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -159,7 +180,9 @@ fn compiler_and_game_share_the_sampler_probe_with_either_cache() {
                     assert_eq!(events[0].0, "wake");
                     assert_ne!(events[0].1, compiler);
                     assert_eq!(events.len(), 3);
-                    assert_eq!(on_compiler[0], if finished.is_some() { "disable" } else { "keep" });
+                    // (Only a file of Windows' that has code in it stands in for the driver's.)
+                    let kept = Place::among(&driver::files()).is_some_and(|place| place.keeps_code());
+                    assert_eq!(on_compiler[0], if kept { "disable" } else { "keep" });
                 }
                 "rollback" | "keep" => assert_eq!(events, [("keep", compiler), ("wake", compiler)]),
                 "disable" => assert_eq!(events, [("disable", compiler), ("wake", compiler)]),
@@ -667,18 +690,20 @@ fn who_goes_on_with_what_is_left() {
 /// start.
 #[test]
 fn what_is_left_goes_on_beside_the_game() {
+    // So many that it takes far longer than from one look to the next, whatever else the PC does.
+    const ALL: u32 = 120;
     let Some(gpu) = Gpu::get() else { return };
     // (Others at each run: those the driver has had before are all made before anybody looks.)
     let new = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u32;
     let source = |n: u32| format!("groupshared uint g; [numthreads({n}, 2, 1)] void main(uint i : SV_GroupIndex) {{ uint was; InterlockedAdd(g, i ^ {new}u, was); }}");
-    let Some(codes) = (1..=24).map(|n| program("cs_6_0", &source(n))).collect::<Option<Vec<_>>>() else { return };
+    let Some(codes) = (1..=ALL).map(|n| program("cs_6_0", &source(n))).collect::<Option<Vec<_>>>() else { return };
     let programs: Vec<_> = codes.into_iter().zip(1u64..).map(|(code, hash)| (hash, 3, 0, Data::of(COMPUTE).written(), code)).collect();
     let pack = Arc::new(pack_of("the rest", &programs));
     let folder = test_folder("the-rest");
     std::fs::create_dir_all(&folder).unwrap();
     let words = |hash: u64| [&[1, 5][..], &hash.to_le_bytes(), &[0]].concat();
     let list = folder.join("some.pipelines");
-    let records = (1..=24).flat_map(|hash| [&(words(hash).len() as u32).to_le_bytes()[..], &words(hash)].concat());
+    let records = (1..=u64::from(ALL)).flat_map(|hash| [&(words(hash).len() as u32).to_le_bytes()[..], &words(hash)].concat());
     std::fs::write(&list, created::TAG.iter().copied().chain(records).collect::<Vec<u8>>()).unwrap();
     let kept = folder.join("kept");
     let open = || Pipelines::with(&gpu.device, pack.clone(), 2, Some(Compiled::open(&kept, compiled::card(&gpu.device).unwrap()).unwrap())).unwrap();
@@ -691,14 +716,14 @@ fn what_is_left_goes_on_beside_the_game() {
     // The player goes on after the first of them.
     let before = open();
     let (whole, missing, made) = run(&before, When::Before, 1);
-    assert!(!whole && missing == 24 && (1..24).contains(&made), "{made} of {missing}");
+    assert!(!whole && missing == ALL && (1..ALL).contains(&made), "{made} of {missing}");
     drop(before);
     // The game: by itself it does nothing about the rest, however long it runs.
     let game = open();
-    let left = || (1..=24).filter(|&hash| game.missing(&Pipeline::compute(hash, 0), false).unwrap().0 != Missing::Nothing).count() as u32;
+    let left = || (1..=u64::from(ALL)).filter(|&hash| game.missing(&Pipeline::compute(hash, 0), false).unwrap().0 != Missing::Nothing).count() as u32;
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(left(), 24 - made);
-    assert_eq!(run(&game, When::Beside, u32::MAX), (true, 24 - made, 24 - made));
+    assert_eq!(left(), ALL - made);
+    assert_eq!(run(&game, When::Beside, u32::MAX), (true, ALL - made, ALL - made));
     assert_eq!((left(), game.stats().made), (0, 0), "all are kept, and none stays in memory");
     drop(game);
     assert_eq!(run(&open(), When::Before, u32::MAX), (true, 0, 0), "the next start has nothing to do");

@@ -141,8 +141,8 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     // SAFETY: the caller's.
     unsafe { raw::install(base, &pack, &device) }?;
     let most = std::env::var("LARP_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
-    let preload = Preload::asked(most);
-    let most = preload.stays(most);
+    let preload = Preload::asked(most, prepared && !before.is_empty());
+    let (names, most) = (preload.names(most), preload.stays(most));
     let evicts = std::env::var("LARP_COLD_PSO_EVICT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
     let pipelines = Pipelines::with(&device, pack.clone(), pipeline_threads(), compiled)?.at_most(most).drawn_stay(!evicts).without(broken(&device, folder.as_deref()));
     let workers = Instant::now();
@@ -150,6 +150,9 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     // SAFETY: the image and its tracker globals stay mapped for the renderer's lifetime.
     let engine = unsafe { Engine::at(base) };
     let textures = Arc::new(unsafe { Textures::with_trackers(&device, engine.trackers) }?);
+    if let Some(folder) = &folder {
+        textures.make_ahead(folder, super::finds_with_rays());
+    }
     let tables = Arc::new(space.near(TABLES)?);
     let files = Files::new(&device)?;
     let views = Views::new(&device, space.clone(), textures.clone(), tables, files.clone())?;
@@ -239,6 +242,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             for turn in 0u64.. {
                 std::thread::sleep(TURN);
                 if turn.is_multiple_of(5) {
+                    r.programs.pipelines.short_of_memory(super::preload::is_short());
                     driver::look(&mut driver_last);
                     driver::aside(&mut driver_threads);
                 }
@@ -284,10 +288,10 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
         };
         thread("pc-alive".into(), Box::new(turns))?;
     }
-    // Nothing more is made ahead.
-    let over = Arc::new(AtomicBool::new(false));
+    // Nothing more is made ahead. And nobody waits for the start any more.
+    let (over, begun) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     {
-        let (r, own, places, over) = (r.clone(), prepare::own_list(places), places.clone(), over.clone());
+        let (r, own, places, over, begun) = (r.clone(), prepare::own_list(places), places.clone(), over.clone(), begun.clone());
         let ahead = move || {
             let began = Instant::now();
             let compute = if prepared { 0 } else { r.programs.at_once(&prepare::alone(&pack)) };
@@ -295,7 +299,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             if compute > 0 {
                 tracing::info!("PC renderer: {compute} compute programs were not compiled before play: they are now, after {:.1} s", began.elapsed().as_secs_f64());
             }
-            let there = r.programs.ahead(&before, 0);
+            let there = r.programs.ahead(&before, 0, names);
             match driver::wake(&device) {
                 Ok(took) => tracing::info!("PC renderer: the driver's compiler is awake after {:.0} ms", took.as_secs_f64() * 1000.0),
                 Err(why) => tracing::warn!(why, "PC renderer: the driver's compiler was not woken"),
@@ -305,7 +309,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             let all = || descriptions.iter().filter_map(|list| list.get().ok()).flatten().chain(prepare::met(&pack));
             let others = often(OFTEN, all(), &before);
             tracing::info!(ms = lookup.elapsed().as_millis() as u64, "pc-ahead: looked up frequent pipelines");
-            let now = r.programs.ahead(&others, there);
+            let now = r.programs.ahead(&others, there, names);
             tracing::info!("PC renderer: {there} pipelines of earlier runs are made ahead, and {} of {} that are often drawn with", now - there, others.len());
             let new = descriptions.iter().find(|l| l.path == own).and_then(|l| l.get().ok()).map_or(0, |all| r.programs.keep(all));
             if new > 0 {
@@ -314,11 +318,21 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
             // (Without the step before play most of the others are not on disk, and each would be a compile.)
             let room = if prepared { preload.room(now) } else { 0 };
             let more = if room > 0 { likely(all().cloned().collect(), [&before[..], &others].concat(), room) } else { Vec::new() };
-            drop(descriptions);
             if !more.is_empty() {
                 preload.fill(&r.programs, more);
             }
             over.store(true, Ordering::Release);
+            if preload.pairs() > 0 {
+                let lookup = Instant::now();
+                let named: Vec<_> = before.iter().chain(&others).take(now).cloned().collect();
+                let chosen = super::warm::choose(|| Box::new(all()), &named, names > super::pipelines::KEPT, preload.pairs());
+                tracing::info!(ms = ms(lookup.elapsed()), "PC renderer: {} pipelines are made besides, one for each pair of programs that may be wanted next", chosen.len());
+                while !begun.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                preload.pair_up(&r.programs, chosen);
+            }
+            drop(descriptions);
             if prepare::has_rest(came) {
                 prepare::beside_play(&device, &places, &pack, &r.programs.pipelines, before);
             }
@@ -327,6 +341,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     }
     super::looks::start().map_err(|e| format!("PC renderer: a thread: {e}"))?;
     preload.wait(&r.programs, &over);
+    begun.store(true, Ordering::Release);
     // SAFETY: as above, and no code of the title runs yet.
     #[cfg(retail_pt_hooks)]
     unsafe { super::pt::backend::register(base)?; }

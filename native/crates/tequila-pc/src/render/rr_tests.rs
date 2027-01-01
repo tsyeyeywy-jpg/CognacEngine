@@ -207,6 +207,19 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     let found = look(&told, &wanted, 100).unwrap();
     // The camera that moved the picture so, not the last one.
     assert!(found.view == Some(view) && found.textures().count() == 3 && found.mirrored.is_some());
+    // Less is drawn than there is room for: the surfaces and the camera do, what goes by the whole texture does not. More is no picture of theirs.
+    let less = Wanted { render: [SIZE[0] / 2, SIZE[1] / 2], ..wanted };
+    assert!(look(&told, &less, 100).is_ok_and(|f| f.view.is_some() && f.mirrored.is_none()));
+    assert!(look(&told, &Wanted { render: [SIZE[0] + 1, SIZE[1]], ..wanted }, 100).is_err());
+    // A camera told with another depth counts by how the picture is moved alone, and only just now.
+    let by = |camera: [f32; 2], jitter: [f32; 2], frame: u64| {
+        let view = View { jitter: camera, ..view };
+        let told = Told { cameras: [Camera { frame, depth: depth.id + 1000, size: SIZE, drawn: false, view }].into(), ..Told::default() };
+        super::camera(&told, &Wanted { jitter, ..wanted }, 100).is_some()
+    };
+    let moved = [0.25, -0.125];
+    let camera = [moved[0] * -2.0 / SIZE[0] as f32, moved[1] * 2.0 / SIZE[1] as f32];
+    assert_eq!([by(camera, moved, 100), by(camera, moved, 99), by(camera, moved, 98), by(camera, [0.1, 0.1], 100), by([0.0; 2], [0.0; 2], 100)], [true, true, false, false, false]);
 
     // Along (1, 0, 0): the lower twelve bits are x. (Red: how smooth.) A sky in the first row; a surface of its own kind in the last.
     fill(&gpu, &colour, DXGI_FORMAT_R8G8B8A8_UNORM, 4, |_, y| match y {
@@ -252,7 +265,7 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     let Guides { surfaces: [colours, mirrors, faces, hits], mask } = guides.unwrap();
     let (colours, mirrors, faces) = (read(&colours, FORMATS[0], 8), read(&mirrors, FORMATS[1], 8), read(&faces, FORMATS[2], 8));
     let hits = read(&hits, FORMATS[3], 2);
-    assert!(near(&colours(5, 0), &[0.5, 0.5, 0.5, 1.0]) && near(&mirrors(5, 0), &[0.0, 0.0, 0.0, 1.0]) && near(&faces(5, 0), &[0.0; 4]) && hits(5, 0)[0] == 64.0);
+    assert!(near(&colours(5, 0), &[0.5, 0.5, 0.5, 1.0]) && near(&mirrors(5, 0), &[0.0, 0.0, 0.0, 1.0]) && near(&faces(5, 0), &[0.0; 4]) && hits(5, 0)[0] == if far_hit() { 65504.0 } else { 64.0 });
     assert!(near(&colours(5, 5), &[1.0, 0.0, 0.0, 1.0]), "{:?}", colours(5, 5));
     assert!(near(&faces(5, 5), &[1.0, 0.0, 0.0, 1.0 - 192.0 / 255.0]), "{:?}", faces(5, 5));
     // Coloured as the engine has it, but grey for what has no colour of its own there.
@@ -283,6 +296,15 @@ fn number(v: f32) -> u16 {
 fn the_engine_s_filters_stay_unless_the_variable_leaves_them_out() {
     assert_eq!(["", "1", "0", " Reflections "].map(left_out), [[false; 2], [false; 2], [true; 2], [true, false]]);
     assert_eq!([near_and_far([1000.0, 0.1]), near_and_far([0.0, 1.0]), near_and_far([0.1, f32::INFINITY])], [Some([0.1, 1000.0]), None, None]);
+}
+
+#[test]
+fn what_the_pictures_had_is_said_soon_and_then_seldom() {
+    let had = Had::default();
+    let said: Vec<_> = (0..300).filter_map(|n| had.count(n >= 3, n % 2 == 0, false)).collect();
+    assert_eq!(said, [[300, 297, 150]]);
+    let said: Vec<_> = (0..12_000).filter_map(|_| had.count(true, false, true)).collect();
+    assert_eq!(said, [[6000, 6000, 0]; 2]);
 }
 
 /// A card that could never hold it beside generated pictures is out of reach from the start; one of 10 GB or more, or one nobody can say, is not.

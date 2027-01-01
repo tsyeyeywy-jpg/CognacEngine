@@ -155,6 +155,19 @@ pub(crate) fn streaming_part() -> f32 {
     f32::from_bits(if drawn == 0 || now.who == Who::Own { now.part } else { drawn })
 }
 
+/// How much wider the window shows the picture than it was made, the bits of it.
+static SHOWN: AtomicU32 = AtomicU32::new(1f32.to_bits());
+
+/// A picture `made` so wide takes `shown` pixels of the window's.
+pub(super) fn is_shown(made: u32, shown: u32) {
+    SHOWN.store((shown as f32 / made.max(1) as f32).max(1.0).to_bits(), Relaxed);
+}
+
+/// 1 where the window has no more pixels than the picture.
+pub(crate) fn shown_larger() -> f32 {
+    f32::from_bits(SHOWN.load(Relaxed))
+}
+
 /// The part of the output's width the engine was told to draw, the bits of it (0: it has not asked since the last reset).
 static DRAWN: AtomicU32 = AtomicU32::new(0);
 
@@ -181,6 +194,11 @@ pub(crate) fn own_part() -> u32 {
 /// Who does it now.
 pub(crate) fn who() -> Who {
     taken().who
+}
+
+/// Whether DLSS does it, or will once the engine asks: by what the player chose, which is known before there is a window. (Asked for every list.)
+pub(crate) fn is_to_be_dlss() -> bool {
+    meant(ASKED.load(Relaxed), Who::there) == Who::Dlss
 }
 
 /// Which one in the place of the engine's own it has, and the size it draws in for a picture so large (none: its own, or nobody has asked yet).
@@ -259,7 +277,7 @@ const SQUARES: i32 = 256;
 
 /// With the settings of the smaller console (`LARP_CONSOLE=series-s`) the engine draws as much as is shown, or nearly, only for DLSS, only at all of it,
 /// and only for these outputs; else two thirds.
-const WHOLE: [[i32; 2]; 7] = [[1280, 720], [1280, 800], [1664, 936], [1680, 1050], [1920, 1080], [1920, 1200], [2560, 1440]];
+const WHOLE: [[i32; 2]; 8] = [[1280, 720], [1280, 800], [1600, 900], [1664, 936], [1680, 1050], [1920, 1080], [1920, 1200], [2560, 1440]];
 
 fn small() -> bool {
     static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -276,6 +294,12 @@ fn drawn(who: Who, output: [i32; 2], part: f32) -> [i32; 2] {
     let part = for_console(small(), who, output, part);
     // One part for both sides, so that the picture keeps its shape.
     let part = part.min((SQUARES * GRID) as f32 / output[0].max(output[1]).max(1) as f32);
+    // (What is lit right at the full size is lit right for a larger output too: 1600x900 for 2560x1440 is that, and not 896 lines.)
+    let exactly = output.map(|n| f64::from(n) * f64::from(part));
+    let near = exactly.map(|n| n.round() as i32);
+    if who == Who::Dlss && WHOLE.contains(&near) && (0..2).all(|i| (exactly[i] - f64::from(near[i])).abs() < 0.01) {
+        return near;
+    }
     // (DLSS at the full size takes the output as it is, 1080 lines too.)
     let unit = if who == Who::Dlss && part == 1.0 { 1 } else { GRID };
     output.map(|n| ((f64::from(n) * f64::from(part) / f64::from(unit)).round() as i32).min(n / unit).max(1) * unit)
@@ -326,8 +350,10 @@ pub unsafe fn install(base: usize, hooks: &'static Hooks, kept: bool) -> Result<
     let mode = hooks.upscaler_mode.as_ref().ok_or("the engine: the choice of the upscaler is not in the table for this build")?;
     if !kept && let Some(card) = super::card::get() {
         // (It sets NGX up, which goes by the first who does: it has to be before anybody else.)
-        super::streamline::init(&card.device);
-        super::dlss::install(&card.device);
+        if super::is_nvidia() {
+            super::streamline::init(&card.device);
+            super::dlss::install(&card.device);
+        }
         super::fsr::install(&card.device);
     }
     super::generate::camera_is(base, hooks);
@@ -362,6 +388,8 @@ mod tests {
         assert_eq!(drawn(Who::Dlss, [3840, 2160], two_thirds), [2560, 1440]);
         assert_eq!(drawn(Who::Dlss, [3840, 2160], 0.77), [2960, 1664]);
         assert_eq!(drawn(Who::Dlss, [3440, 1440], 0.58), [2000, 832]);
+        assert_eq!([Who::Dlss, Who::Fsr].map(|who| drawn(who, [2560, 1440], 0.625)), [[1600, 900], [1600, 896]]);
+        assert_eq!(drawn(Who::Dlss, [2560, 1440], two_thirds), [1712, 960]);
         assert_eq!(drawn(Who::Dlss, [5120, 1440], 1.0), [4096, 1152]);
         assert_eq!(drawn(Who::Dlss, [4, 4], 0.5), [16, 16]);
     }
@@ -369,6 +397,10 @@ mod tests {
     #[test]
     fn the_smaller_console_draws_the_whole_picture_only_for_some() {
         let dlss = |small, output, part| for_console(small, Who::Dlss, output, part);
+        for size in [[1600, 900], [1920, 1080]] {
+            assert_eq!(dlss(true, size, 1.0), 1.0);
+            assert_eq!(drawn(Who::Dlss, size, 1.0), size);
+        }
         assert_eq!([dlss(true, [2560, 1440], 1.0), dlss(true, [3840, 2160], 1.0), dlss(true, [2560, 1440], 0.99), dlss(true, [2560, 1440], 0.77)], [1.0, PART, PART, 0.77]);
         assert_eq!([for_console(true, Who::Fsr, [2560, 1440], 1.0), dlss(false, [3840, 2160], 1.0)], [PART, 1.0]);
     }

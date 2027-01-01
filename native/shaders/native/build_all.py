@@ -2,12 +2,12 @@
 
   python shaders/native/build_all.py --check
       Every program of BUILTIN_NATIVE (render/pack.rs) and every .dxil under
-      native/crates/tequila-pc/shaders needs a source, resolvable includes and a
+      crates/tequila-pc/shaders needs a source, resolvable includes and a
       dxc command, and BUILD.md has to agree with them. No compiler is needed.
   python shaders/native/build_all.py --verify-compile NAME [NAME ...]
       Compile into a temporary directory and compare with the tracked program.
       NAME is a hash, a .dxil name without its extension, or "all". Tracked
-      .dxil files are only read. --assembler PATH (native/tools/meshes/asm.cpp,
+      .dxil files are only read. --assembler PATH (tools/meshes/asm.cpp,
       built) also applies the documented step after dxc.
   python shaders/native/build_all.py --write-md
       Write BUILD.md again.
@@ -35,9 +35,9 @@ from build_wave21 import surface_barycentrics
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = "shaders/native"
-SHADERS = "native/crates/tequila-pc/shaders"
+SHADERS = "crates/tequila-pc/shaders"
 OVERRIDES = SHADERS + "/native_overrides"
-PACK = "native/crates/tequila-pc/src/render/pack.rs"
+PACK = "crates/tequila-pc/src/render/pack.rs"
 BUILD_MD = ROOT / SOURCES / "BUILD.md"
 BASE = "207a096c"
 DXC = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe"
@@ -48,9 +48,11 @@ PROFILES = {"compute": "cs_6_6", "pixel": "ps_6_6", "quad-mask-pixel": "ps_6_6",
 CHANGED = {"clean_pair", "fog_even", "guides", "programs/0e90505eff274aa4", "programs/34fb51b8a0312e82",
            "programs/rays_corners4",
            "rays_corners_vector", "rays_instances_vector", "rays_positions_vector", "rays_triangles_vector",
-           "screen_corner", "screen_pane", "screen_texel"}
+           "screen_corner", "screen_pane", "screen_texel",
+           "estimate_keep", "estimate_mean", "estimate_place", "estimate_gather", "estimate_gather_more",
+           "estimate_reflect_light", "estimate_bound_light", "estimate_raise", "estimate_neutral", "estimate_indoor_probe"}
 
-# Edits of the `dxc -dumpbin` listing before native/tools/meshes/asm.cpp assembles and signs it.
+# Edits of the `dxc -dumpbin` listing before tools/meshes/asm.cpp assembles and signs it.
 MAD = (restore_mad,)
 POST = {
     "3e6992c064c72c10.mesh": MAD,
@@ -75,7 +77,7 @@ POST = {
 
 @dataclass
 class Program:
-    dxil: str                       # Path from the root of the repository.
+    dxil: str                       # Path relative to the native workspace.
     source: str
     flags: list                     # dxc's arguments without -Fo and the source.
     post: tuple = ()
@@ -154,7 +156,7 @@ def others():
     add("nis", "-HV 2018 -T cs_6_0 -E main -D NIS_HDR_MODE=0 -D NIS_CLAMP_OUTPUT=1")
     add("nis_hdr", "-HV 2018 -T cs_6_0 -E main -D NIS_HDR_MODE=1 -D NIS_CLAMP_OUTPUT=0", "nis")
     for entry in ("keep", "mean", "place", "gather", "gather_more", "clear_air", "reflect_light", "bound_light",
-                  "raise", "neutral", "nothing", "measured", "corner", "mirror"):
+                  "indoor_probe", "raise", "neutral", "nothing", "measured", "corner", "mirror"):
         profile = {"corner": "vs_6_6", "mirror": "ps_6_6"}.get(entry, "cs_6_6")
         add(f"estimate_{entry}", f"-HV 2018 -T {profile} -E {entry}", "estimate")
     for entry in ("triangles", "corners", "positions", "instances"):
@@ -244,7 +246,7 @@ HEAD = """# How the native renderer's DXIL is made
 
 Written by `python shaders/native/build_all.py --write-md`. Do not edit the tables by hand.
 
-Every command runs from the root of the repository. DXIL paths are relative to `{shaders}`.
+Run the commands from the `native` directory. DXIL paths are relative to `{shaders}`.
 `dxc` is the Windows SDK's 10.0.26100.0 (`dxcompiler.dll` 1.8.2502.11), with `dxil.dll` beside it so the result is signed.
 The programs in `pt/` are the exception: `pt/compile_shaders.sh` made them with the compiler in `pt/DXC_VERSION.txt`, so
 the SDK's compiler accepts the same commands but gives other bytes. `pt/SHA256SUMS` ties those programs to their sources.
@@ -262,7 +264,7 @@ python shaders/native/build_all.py --verify-compile all --assembler PATH
 ## The step after dxc
 
 Where "After dxc" names a function, the command alone does not give the tracked program. The function edits the listing
-of `dxc -dumpbin`, and `native/tools/meshes/asm.cpp` assembles, validates and signs the result. The functions:
+of `dxc -dumpbin`, and `tools/meshes/asm.cpp` assembles, validates and signs the result. The functions:
 
 - `restore_mad` (`build_ada_lighting.py`): `-Gis` also marks explicit `mad`s precise. This lets them fuse again.
 - `surface_barycentrics` (`build_wave21.py`): restores the declared `SV_Barycentrics` mask.
@@ -318,7 +320,7 @@ def check():
                 warnings.append(f"{path}: the same bytes as the pixel program, so it has no coverage mask")
 
     # The base commit is absent from shallow clones.
-    diff = subprocess.run(["git", "diff", "--name-only", "--diff-filter=d", BASE, "--", "*.dxil"],
+    diff = subprocess.run(["git", "diff", "--relative", "--name-only", "--diff-filter=d", BASE, "--", "*.dxil"],
                           cwd=ROOT, capture_output=True, text=True)
     listed = {program.dxil for program in all_programs if changed(program)}
     if diff.returncode:

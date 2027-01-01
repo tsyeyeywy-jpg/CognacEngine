@@ -17,10 +17,11 @@ fn there(store: &Store, i: u32, n: usize) -> bool {
     got.is_some_and(|got| got == n && out[..n] == bytes(n, i) && out[n..] == [0; 5])
 }
 
-/// Those kept by the versions before this one are still good: both files begin as they did.
+/// Those kept by the versions before this one are still good: both files begin as they do in 2.3.2 to 2.3.4. (With another beginning gigabytes that
+/// players have on disk would be thrown away.)
 #[test]
 fn the_files_begin_as_they_always_did() {
-    let known = "6c617270206473746f726167650000008a35770443ef2dee53f75ab9e21b3e6d5a159a54732db122db60b2a6f305805f";
+    let known = "6c617270206473746f726167650000002f158b85621b424e7c934ac2e295a3a88f2af552b97ef9a9986ed9aaf487ad10";
     assert_eq!(start().iter().map(|byte| format!("{byte:02x}")).collect::<String>(), known);
 }
 

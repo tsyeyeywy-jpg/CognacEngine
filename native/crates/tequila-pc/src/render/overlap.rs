@@ -107,10 +107,51 @@ pub(super) fn says() -> bool {
     asked().starts_with("says") || asked().contains([':', '/', '\\'])
 }
 
-/// Whether the player's settings are such that it is worth it: Ray Reconstruction, and beside the next frame no more than pictures DLSS generates. (They
-/// are made on a queue of their own, behind the end.)
+/// Whether the player's settings are such that it is worth it: Ray Reconstruction or plain DLSS, and beside the next frame no more than pictures DLSS
+/// generates. (They are made on a queue of their own, behind the end.)
 pub(super) fn wanted() -> bool {
-    super::rr::on() && configured() && !super::sides::before("overlap")
+    (rays() || plain()) && !super::sides::before("overlap")
+}
+
+/// With Ray Reconstruction. That fills the card's units for computing for so long that the title's own work on its compute queues is not to be there as
+/// well ([`would_be`]).
+pub(super) fn rays() -> bool {
+    super::rr::on() && configured()
+}
+
+/// With DLSS alone. It takes 1 to 3 ms, and what comes behind it (light that spreads, the colours, the interface, the window's own size) about as long
+/// again: all of that only stood in the engine's queue, while the next frame's surfaces were ready to be drawn. It leaves room beside it, so the title
+/// keeps its compute queues. `LARP_PC_RENDER_OVERLAP_PLAIN=0`: the engine's queue does it, as before 2.3.5; `alone`: the title gives its queues up.
+pub(super) fn plain() -> bool {
+    !super::rr::on()
+        && allowed()
+        && with_plain() != Plain::Not
+        && super::generate::asked().0 == 0
+        && !super::neural::asked()
+        && super::dlss::there()
+        && super::upscaler::is_to_be_dlss()
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Plain {
+    Not,
+    Beside,
+    Alone,
+}
+
+impl Plain {
+    fn of(value: Option<&str>) -> Plain {
+        match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("0" | "off" | "false" | "no") => Plain::Not,
+            Some("alone") => Plain::Alone,
+            _ => Plain::Beside,
+        }
+    }
+}
+
+fn with_plain() -> Plain {
+    static ON: OnceLock<Plain> = OnceLock::new();
+    *ON.get_or_init(|| Plain::of(std::env::var("LARP_PC_RENDER_OVERLAP_PLAIN").ok().as_deref()))
 }
 
 /// The settings alone. The screen needs this to choose its queue, so it must not depend on that queue already being ready.
@@ -128,7 +169,12 @@ pub(super) fn would_be() -> bool {
     if !*POLICY.get_or_init(|| is_on("LARP_PC_ASYNC_POLICY", true)) {
         return configured();
     }
-    ready() && super::dlss::has_dlss() && watches()
+    (rays() || with_plain() == Plain::Alone) && ready() && super::dlss::has_dlss() && watches()
+}
+
+/// The same by the settings alone, as it was asked before there was a policy.
+pub(super) fn takes_the_queues() -> bool {
+    rays() && !super::sides::before("overlap")
 }
 
 fn is_on(name: &str, by_itself: bool) -> bool {
@@ -140,6 +186,14 @@ fn is_on(name: &str, by_itself: bool) -> bool {
 fn optimize() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| is_on("LARP_PC_OVERLAP_OPT", true))
+}
+
+/// A list that only copies one texture into another may run in front of the end as well, and programs at the end get copies of what such a list reads.
+/// (The engine keeps the depth for the next frame there. With that nobody at the end got a copy of it, and the next frame, which begins with the
+/// depth, waited for all of Ray Reconstruction each time.) `LARP_PC_OVERLAP_COPIES=0`: as before.
+pub(super) fn copies_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| is_on("LARP_PC_OVERLAP_COPIES", true))
 }
 
 /// `LARP_PC_RENDER_OVERLAP_GENERATED=0`: not with generated pictures.
@@ -267,6 +321,8 @@ pub(crate) struct Touch {
     /// Textures by their numbers.
     pub(super) reads: Vec<(u32, By)>,
     pub(super) writes: Vec<u32>,
+    /// So many of those are copied into, and nothing else.
+    pub(super) copied_to: usize,
     pub(super) bytes_read: Vec<Bytes>,
     pub(super) bytes_written: Vec<Bytes>,
     /// Who is at it (0: nobody's program).
@@ -341,6 +397,7 @@ fn frame_place(va: u64) -> Option<u64> {
 
 impl Touch {
     pub(super) fn bytes(&mut self, va: u64, len: u64, written: bool) {
+        super::bus::named(self.program, va, len, written);
         let place = frame_place(va);
         let own = place.is_some();
         if let Some(place) = place
@@ -363,7 +420,8 @@ impl Touch {
 
     /// No program and no work of our own was in it so far.
     fn is_plain(&self) -> bool {
-        !self.programs && !self.ours && !self.looks_up && self.writes.is_empty() && self.instead.is_empty() && self.later.is_none() && self.reads.iter().all(|r| r.1 == By::Copy)
+        let copied = if copies_ahead() { self.copied_to } else { 0 };
+        !self.programs && !self.ours && !self.looks_up && self.writes.len() == copied && self.instead.is_empty() && self.later.is_none() && self.reads.iter().all(|r| r.1 == By::Copy)
     }
 
     /// Only a rejection is final here. A candidate still needs the locked end's texture, byte and frame-heap checks. Diagnostics also
@@ -376,6 +434,12 @@ impl Touch {
     /// nothing but copy may run in front of the end of a frame ([`End::leaves_alone`]).
     pub(super) fn is_all(&self, asks: bool) -> bool {
         self.is_plain() && if asks { self.asks } else { !self.asks && !(self.reads.is_empty() && self.bytes_read.is_empty()) }
+    }
+
+    /// A texture is copied into.
+    pub(super) fn copies_into(&mut self, texture: u32) {
+        self.writes.push(texture);
+        self.copied_to += 1;
     }
 
     pub(super) fn reads(&mut self, texture: u32, by: By) {
@@ -426,6 +490,8 @@ pub(super) struct End {
     copied: Map<usize, Weak<Twin>>,
     /// What was written since it was over.
     since: Set<u32>,
+    /// What lists wrote that went in front of it: the copies made just before are older than that.
+    before: Set<u32>,
     /// Memory of the ends before, for `reads` and for what is told of the next one ([`Self::tells`]).
     spare: Vec<Vec<By>>,
     told: Vec<u32>,
@@ -481,6 +547,7 @@ impl End {
         self.at_written.0.clear();
         self.copied.clear();
         self.since.clear();
+        self.before.clear();
         (self.unsaid, self.traces, self.wrote_own, self.heaps, self.hands_over) = (false, false, false, false, false);
     }
 
@@ -498,7 +565,7 @@ impl End {
             let of_now = self.copied.contains_key(&(Arc::as_ptr(&i.twin) as usize))
                 && !touch.writes.contains(&id)
                 && match side {
-                    Side::End => !i.twin.late && !self.writes.contains(&id),
+                    Side::End => !i.twin.late && !self.writes.contains(&id) && !self.before.contains(&id),
                     Side::After => i.twin.late && !self.since.contains(&id),
                     Side::Neither => false,
                 };
@@ -509,6 +576,11 @@ impl End {
             }
         }
         (anew, views)
+    }
+
+    /// The list goes in front of the end.
+    pub(super) fn went_ahead(&mut self, touch: Option<&Touch>) {
+        self.before.extend(touch.iter().flat_map(|t| &t.writes));
     }
 
     /// A list behind the end wrote these.
@@ -900,6 +972,11 @@ impl Known {
         self.twins.is_empty()
     }
 
+    /// There is a copy of it for the end's programs.
+    pub(super) fn has(&self, texture: u32) -> bool {
+        self.twins.get(&texture).is_some_and(|t| !t.copy.late)
+    }
+
     /// How many of a texture's planes anybody reads a copy of: Ray Reconstruction takes the depth and leaves the stencil.
     fn planes(&self, tex: &Tex) -> u32 {
         if self.is_for_rays(tex.id) && !super::sides::before("depth") { 1 } else { tex.planes }
@@ -988,14 +1065,22 @@ pub(super) fn known_since(version: &mut u64) -> Option<Arc<Known>> {
     (std::mem::replace(version, now) != now).then(known)
 }
 
-/// These stood in the way: from now on there are copies, if that is what helps with all of them.
-pub(super) fn learn(whys: &[Why]) -> bool {
+/// The textures copies of which help with all of these, who reads them, and whether that is the next frame. `ahead`: where programs at the end read a
+/// texture that is copied there too, copies for the programs are enough, for the list that copies it then goes in front ([`End::leaves_alone`]).
+fn helps(whys: &[Why], ahead: bool) -> Option<Vec<(u32, u64, bool)>> {
     let of = |why: &Why| match *why {
         Why::Writes { texture, by: By::View(program) | By::Word(program) } => Some((texture, program, false)),
         Why::Reads { texture, by: By::View(program) } => Some((texture, program, true)),
         _ => None,
     };
-    let Some(all) = whys.iter().map(of).collect::<Option<Vec<_>>>() else { return false };
+    let programs = |t: u32| whys.iter().any(|w| matches!(*w, Why::Writes { texture, by: By::View(_) | By::Word(_) } if texture == t));
+    let goes = |why: &&Why| ahead && matches!(**why, Why::Writes { texture, by: By::Copy } if programs(texture));
+    whys.iter().filter(|w| !goes(w)).map(of).collect()
+}
+
+/// These stood in the way: from now on there are copies, if that is what helps with all of them.
+pub(super) fn learn(whys: &[Why]) -> bool {
+    let Some(all) = helps(whys, copies_ahead()) else { return false };
     let never = held(&NEVER);
     if all.iter().any(|(t, p, _)| never.as_ref().is_some_and(|n| n.contains(&(*t, *p)))) {
         return false;
@@ -1221,6 +1306,13 @@ mod tests {
 
     fn touch(reads: &[(u32, By)], writes: &[u32], read: &[Bytes], written: &[Bytes]) -> Touch {
         Touch { reads: reads.to_vec(), writes: writes.to_vec(), bytes_read: read.to_vec(), bytes_written: written.to_vec(), ..Default::default() }
+    }
+
+    #[test]
+    fn dlss_alone_ends_beside_unless_it_is_told_not_to() {
+        assert_eq!([None, Some(""), Some("1"), Some(" ON ")].map(Plain::of), [Plain::Beside; 4]);
+        assert_eq!(["0", "off", " No "].map(|v| Plain::of(Some(v))), [Plain::Not; 3]);
+        assert_eq!(Plain::of(Some("alone")), Plain::Alone);
     }
 
     #[test]
@@ -1615,6 +1707,44 @@ mod tests {
         assert_eq!(of(&[1, 5, 8]), [vec![2, 9, 7], vec![5, 1]]);
         assert_eq!(of(&[]), [vec![5, 2, 9, 1, 7], vec![]]);
         assert_eq!(of(&[1, 2, 5, 7, 9]), [vec![], vec![5, 2, 9, 1, 7]]);
+    }
+
+    #[test]
+    fn a_texture_that_is_copied_at_the_end_has_copies_for_its_programs() {
+        let depth = |by| Why::Writes { texture: 53, by };
+        assert_eq!(helps(&[depth(View(1)), depth(By::Copy), depth(By::Word(7))], true), Some(vec![(53, 1, false), (53, 7, false)]));
+        assert_eq!(helps(&[depth(View(1)), depth(By::Copy)], false), None);
+        assert_eq!(helps(&[depth(By::Copy)], true), None, "nothing is left to change");
+        assert_eq!(helps(&[depth(View(1)), Why::Writes { texture: 54, by: By::Copy }], true), None, "of the other nobody reads a copy");
+        assert_eq!(helps(&[depth(View(1)), depth(By::Test)], true), None);
+    }
+
+    #[test]
+    fn a_copy_of_a_texture_goes_ahead_and_what_it_wrote_is_read_itself() {
+        if !copies_ahead() {
+            return;
+        }
+        let into = |from: u32, to: u32| {
+            let mut t = touch(&[(to, By::Copy), (from, By::Copy)], &[], &[], &[]);
+            t.copies_into(to);
+            t
+        };
+        let mut end = End::default();
+        // (The end reads a copy of 53, which nobody tells of, 6 itself, and it writes 7.)
+        end.add(Some(&touch(&[(6, View(1))], &[7], &[], &[])));
+        let depth = into(53, 60);
+        assert!(depth.is_all(false) && end.leaves_alone(&depth));
+        for (from, to) in [(6, 60), (7, 60), (53, 6), (53, 7)] {
+            assert!(!end.leaves_alone(&into(from, to)), "{from} to {to}");
+        }
+        let mut drawn = into(53, 60);
+        drawn.writes.push(61);
+        assert!(!drawn.is_all(false) && !end.leaves_alone(&drawn), "it does more than copy");
+        end.went_ahead(Some(&depth));
+        assert!(end.before.contains(&60) && !end.before.contains(&53));
+        assert!(end.meets(Some(&touch(&[], &[53], &[], &[]))).is_empty(), "the next frame's depth waits for nothing");
+        end.begin();
+        assert!(end.before.is_empty());
     }
 
     #[test]

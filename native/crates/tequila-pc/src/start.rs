@@ -209,7 +209,7 @@ fn set_up() -> Result<Option<usize>, String> {
         render::cvv::ask(options.cvv);
         render::choose_card(options.adapter);
         tracing::info!("preparing pipelines: nvapi_cvv requested = {}, adapter preference = {:?}", options.cvv, options.adapter);
-        render::card()?;
+        render::card(&places, false)?;
         return render::compile_everything(&places, threads).map(|()| None);
     }
     if !system::alone(&at.data)? {
@@ -250,10 +250,10 @@ fn set_up() -> Result<Option<usize>, String> {
     std::thread::scope(|scope| {
         let Ok(worker) = std::thread::Builder::new().name("pc-recording".into()).spawn_scoped(scope, recording) else {
             recording();
-            return render::card();
+            return render::card(&places, true);
         };
         let card = Instant::now();
-        let made = render::card();
+        let made = render::card(&places, true);
         let card_ms = card.elapsed().as_millis() as u64;
         let join = Instant::now();
         let recorded = worker.join().map_err(|_| "recording thread setup panicked")?;

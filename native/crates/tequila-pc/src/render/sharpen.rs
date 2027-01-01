@@ -50,8 +50,8 @@ pub(super) fn strength() -> f32 {
     f32::from_bits(STRENGTH.load(Relaxed))
 }
 
-/// RCAS, CAS, NIS; each for a picture of numbers from 0 to 1 and for one of light. The last is RCAS for light once more ([`TILE`]).
-const PROGRAMS: [&[u8]; 7] = [
+/// RCAS, CAS, NIS; each for a picture of numbers from 0 to 1 and for one of light. The last two are RCAS for light once more ([`TILE`], [`MOVES`]).
+const PROGRAMS: [&[u8]; 8] = [
     include_bytes!("../../shaders/rcas.dxbc"),
     include_bytes!("../../shaders/rcas_hdr.dxbc"),
     include_bytes!("../../shaders/cas.dxbc"),
@@ -59,14 +59,57 @@ const PROGRAMS: [&[u8]; 7] = [
     include_bytes!("../../shaders/nis.dxil"),
     include_bytes!("../../shaders/nis_hdr.dxil"),
     include_bytes!("../../shaders/rcas_hdr_tile.dxbc"),
+    include_bytes!("../../shaders/rcas_hdr_moves.dxbc"),
 ];
 
 /// HDR RCAS shares full-precision taps. Even lanes outside a partial 8x8 tile load clamped
 /// neighbours and reach the group barrier before returning. SDR, CAS and NIS keep their programs.
 const TILE: usize = 6;
 
-fn which(kind: Kind, hdr: bool, tile: bool) -> usize {
-    if tile && hdr && kind == Kind::Rcas { TILE } else { 2 * kind as usize + usize::from(hdr) }
+/// The same, and what grows or shrinks from picture to picture is made crisper than the rest ([`Moves`]).
+const MOVES: usize = 7;
+
+/// `moves`: it is known how the picture moved.
+fn which(kind: Kind, hdr: bool, tile: bool, moves: bool) -> usize {
+    match (kind, hdr && tile) {
+        (Kind::Rcas, true) if moves => MOVES,
+        (Kind::Rcas, true) => TILE,
+        _ => 2 * kind as usize + usize::from(hdr),
+    }
+}
+
+/// How the picture moved since the one before. Ray Reconstruction keeps less of the fine detail of what it has to scale anew for every picture: of a
+/// house somebody drives towards half of it, of cloth that goes by as fast, but sideways, all (`picture_bench.rs`, against the scene drawn right). So
+/// not what moves is made crisper, but what grows or shrinks, and only where more is made of the picture than is drawn.
+#[derive(Clone, Copy)]
+pub(super) struct Moves<'a> {
+    /// At home; it can be read there.
+    pub(super) vectors: &'a ID3D12Resource,
+    /// As much of it as is used.
+    pub(super) size: [u32; 2],
+    /// From what it counts in to pixels of the drawn picture, and how large that is.
+    pub(super) scale: [f32; 2],
+    pub(super) render: [u32; 2],
+}
+
+/// By such a part of itself a picture, and from the second on all the way.
+const GROWS: [f32; 2] = [0.0003, 0.002];
+
+/// `LARP_SHARPEN_MOVES`: how crisp that is made, 0 to 1; 0: as the rest.
+fn for_moves() -> f32 {
+    static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| of_moves(std::env::var("LARP_SHARPEN_MOVES").ok().as_deref()))
+}
+
+fn of_moves(value: Option<&str>) -> f32 {
+    const USUAL: f32 = 0.8;
+    value.map_or(USUAL, |v| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(USUAL)).clamp(0.0, 1.0)
+}
+
+/// What [`MOVES`] takes behind the others' four.
+pub(super) fn constants_of_moves(moves: &Moves, most: f32) -> [u32; 8] {
+    let by = [0, 1].map(|i| (moves.scale[i] * moves.size[i] as f32 / moves.render[i].max(1) as f32).to_bits());
+    [by[0], by[1], moves.size[0], moves.size[1], most.to_bits(), GROWS[0].to_bits(), GROWS[1].to_bits(), 0]
 }
 
 fn tiled() -> bool {
@@ -146,9 +189,17 @@ struct Choice {
 }
 
 impl Choice {
-    fn now(hdr: bool) -> Self {
-        let kind = Kind::now();
-        Self { kind, strength: strength(), hdr, program: which(kind, hdr, tiled()) }
+    /// `larger`: more is made of the picture than is drawn. Only then the model loses so much of what moves; of one made as large as it is drawn what is
+    /// made crisper comes to a decibel less of what is right (`picture_bench.rs`, the ways from 20 on).
+    fn now(hdr: bool, larger: bool) -> Self {
+        let (kind, strength) = (Kind::now(), strength());
+        Self { kind, strength, hdr, program: which(kind, hdr, tiled(), larger && for_moves() > strength) }
+    }
+
+    /// How many numbers and textures its program takes.
+    fn takes(self) -> [u32; 2] {
+        let plain = constants(self.kind, self.strength, [1, 1], self.hdr).len() as u32;
+        if self.program == MOVES { [plain + 8, 2] } else { [plain, 1] }
     }
 }
 
@@ -162,7 +213,8 @@ fn new_pass(device: &ID3D12Device, choice: Choice) -> Result<Pass, String> {
     if FAIL_NEXT_PASS.replace(false) {
         return Err("injected sharpening pass failure".into());
     }
-    Pass::shared(device, PROGRAMS[choice.program], constants(choice.kind, choice.strength, [1, 1], choice.hdr).len() as u32, 1, 1)
+    let [constants, reads] = choice.takes();
+    Pass::shared(device, PROGRAMS[choice.program], constants, reads, 1)
 }
 
 /// A guaranteed pass, and the destination/settings it was prepared for. The pass stays in All for the session.
@@ -173,11 +225,11 @@ pub(super) struct Prepared {
     format: DXGI_FORMAT,
 }
 
-/// Where a picture of `size` for `out` is to be made first, at home; none: it is made in its place, and not sharpened.
-pub(super) fn between(device: &ID3D12Device, out: &Tex, size: [u32; 2], hdr: bool) -> Option<Prepared> {
+/// Where a picture of `size`, drawn in `render`, for `out` is to be made first, at home; none: it is made in its place, and not sharpened.
+pub(super) fn between(device: &ID3D12Device, out: &Tex, size: [u32; 2], render: [u32; 2], hdr: bool) -> Option<Prepared> {
     let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     let all = all.get_or_insert_default();
-    all.between(device, plain(DXGI_FORMAT(out.format as i32)), size, Choice::now(hdr))
+    all.between(device, plain(DXGI_FORMAT(out.format as i32)), size, Choice::now(hdr, render[0] < size[0]))
 }
 
 impl All {
@@ -208,17 +260,24 @@ impl All {
         tracing::warn!("sharpening: none from now on: {why}");
     }
 
-    fn sharpen(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, prepared: &Prepared, out: &ID3D12Resource) {
+    fn sharpen(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, prepared: &Prepared, out: &ID3D12Resource, moves: &Moves) {
         // The settings may have changed (or another program failed) while the upscaler recorded.
         let Choice { kind, strength, hdr, program: which } = prepared.choice;
         let (from, size, format) = (&prepared.texture, prepared.size, prepared.format);
-        let constants = constants(kind, strength, size, hdr);
+        let mut constants = constants(kind, strength, size, hdr);
         let pass = self.passes[which].as_mut().expect("the prepared sharpening pass");
         turn_batch(list, &[(from, Is::Written, Is::Read)]);
-        pass.run(device, list, &constants, &[Some((from, format))], &[(out, format)], size.map(|s| s.div_ceil(block(kind))));
+        let mut reads = [Some((from, format)), None];
+        if which == MOVES {
+            constants.extend(constants_of_moves(moves, if super::without::crisper() { 0.0 } else { for_moves() }));
+            // SAFETY: a plain query.
+            reads[1] = Some((moves.vectors, plain(unsafe { moves.vectors.GetDesc() }.Format)));
+        }
+        pass.run(device, list, &constants, &reads[..prepared.choice.takes()[1] as usize], &[(out, format)], size.map(|s| s.div_ceil(block(kind))));
         if self.said.replace(which) != Some(which) {
             let of = if hdr { "light" } else { "colours" };
-            tracing::info!("sharpening: {} at {:.1} on a picture of {of}, {}x{}", format!("{kind:?}").to_uppercase(), strength, size[0], size[1]);
+            let fast = if which == MOVES { format!(", {:.2} where it grows or shrinks", for_moves()) } else { String::new() };
+            tracing::info!("sharpening: {} at {:.1}{fast} on a picture of {of}, {}x{}", format!("{kind:?}").to_uppercase(), strength, size[0], size[1]);
         }
         turn_batch(list, &[(from, Is::Read, Is::Home), (out, Is::Written, Is::Home)]);
     }
@@ -228,7 +287,7 @@ impl All {
 pub(super) fn ahead(device: &ID3D12Device, hdr: bool) {
     let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
     let all = all.get_or_insert_default();
-    let choice = Choice::now(hdr);
+    let choice = Choice::now(hdr, super::upscaler::drawn_part().is_some_and(|part| part < 0.99));
     if choice.strength > 0.0 && all.passes[choice.program].is_none() {
         // (If it fails, the first picture says so.)
         all.passes[choice.program] = new_pass(device, choice).ok();
@@ -245,10 +304,10 @@ fn finish_with(list: &ID3D12GraphicsCommandList7, between: Option<&Prepared>, ou
 }
 
 /// Sharpen a successful intermediate result and return both targets home, including on failure.
-pub(super) fn finish(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, between: Option<&Prepared>, out: &Tex, success: bool) {
+pub(super) fn finish(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, between: Option<&Prepared>, out: &Tex, success: bool, moves: &Moves) {
     finish_with(list, between, &out.resource, success, |prepared| {
         let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
-        all.get_or_insert_default().sharpen(device, list, prepared, &out.resource);
+        all.get_or_insert_default().sharpen(device, list, prepared, &out.resource, moves);
     });
 }
 #[cfg(test)]

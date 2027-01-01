@@ -1,7 +1,7 @@
 //! The library of Darner's releases for neural rendering, called past NGX, which refuses it: nobody signed it. From Darner's `dlss/neural.rs`
 //! (GPL-3.0-or-later).
 //!
-//! Asked where NGX has nothing that works; `LARP_DLSS5_DIRECT=0` leaves it out. In Darner's own renderer the card's device was lost with it within half
+//! Asked where NGX has nothing that works; `LARP_DLSS5_DIRECT=1` opts in. In Darner's own renderer the card's device was lost with it within half
 //! a minute unless Streamline presented the frames. Here, on an RTX 5070, it worked on 10,847 pictures of 2560x1440 in 75 s without that
 //! (`neural_tests.rs`). If the device is lost all the same, the next start has neural rendering off (`neural::lost`). The file is the player's, is never
 //! changed, and counts only if it is exactly the one Darner knows. It answers only a caller of a certain name, so the calls go through a small library of
@@ -61,7 +61,7 @@ impl Direct {
 
 pub(super) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
-    *WANTED.get_or_init(|| std::env::var_os("LARP_DLSS5_DIRECT").is_none_or(|v| v != "0"))
+    *WANTED.get_or_init(|| std::env::var_os("LARP_DLSS5_DIRECT").is_some_and(|v| v == "1"))
 }
 
 /// Loaded once, from `file`, or why not.

@@ -968,8 +968,16 @@ mod tests {
         let pool = Pool { slots: slots.as_ptr() as usize, pad: [0; 3], n: slots.len() as u32 };
         assert_eq!(std::mem::offset_of!(Pool, n), 0x14);
         SYSDEP_FUTEX_READY.store(true, Ordering::Release);
-        // Ask for 4: two are awake, so two sleepers are claimed.
+        // Ask for 4: two are awake, so two sleepers are claimed: with the tree one by who asks, and the other by the first that got up.
+        let awake = || slots.iter().map(|s| s.awake.load(Ordering::SeqCst)).sum::<u32>();
         sysdep_wake_workers(&raw const pool as usize, 4);
+        if WAKE_TREE.load(Ordering::Relaxed) {
+            assert_eq!((awake(), TREE_OWED.load(Ordering::SeqCst)), (3, 1));
+            wake_tree_step(futex_opt_enabled());
+            assert_eq!(TREE_OWED.load(Ordering::SeqCst), 0);
+            // Nothing is owed any more: who gets up now wakes nobody.
+            wake_tree_step(futex_opt_enabled());
+        }
         let awake: Vec<u32> = slots.iter().map(|s| s.awake.load(Ordering::SeqCst)).collect();
         assert_eq!(awake.iter().sum::<u32>(), 4, "{awake:?}");
         // Ask for 2 with four awake: nobody more.

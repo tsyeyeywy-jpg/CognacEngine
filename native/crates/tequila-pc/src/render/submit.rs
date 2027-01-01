@@ -828,6 +828,7 @@ impl Submission {
             group[i] = Some(next);
         }
         for (mut open, list) in group.into_iter().flatten() {
+            lock(&self.end).of.went_ahead(open.touch.as_deref());
             if self.signals.optimize {
                 touched.extend(open.touch.take());
             }

@@ -25,7 +25,7 @@ cargo test --release --locked -- --test-threads=1
 Pop-Location
 
 Push-Location -LiteralPath .\native
-cargo test --release --locked -p tequila-pc --lib -- panels::tequila panels::f1 settings::tests render::upscaler::tests output_preview_tracks scale::tests scene::tests scene::bench::tests render::pace::tests render::frames::tests settings::held::tex_upgrades::tests render::unlock::tests --test-threads=1
+cargo test --release --locked -p tequila-pc --lib -- panels::tequila panels::f1 settings::tests render::upscaler::tests output_preview_tracks scale::tests scene::tests scene::bench::tests render::pace::tests render::frames::tests settings::held::tex_upgrades::tests render::unlock::tests render::neural::tests render::frame_table::tests --test-threads=1
 Pop-Location
 ```
 
@@ -35,4 +35,6 @@ The optional network check is `cargo test --release --locked check_live_github_r
 
 The launcher builds the local Windows program and render pack after the user selects a compatible title. Keep these generated files in the installation directory. The packaging script copies an explicit set of release files from the build outputs. It never packages a user's installation.
 
-On a clean machine, extract the ZIP, launch `congac-launcher.exe`, check the **Updates** tab and follow the [quick start](Quickstart.md). Optional DLSS, FSR or XeSS libraries go into the matching `sdk/` subdirectory. Turn off frame generation when its supporting libraries are absent.
+On a clean machine, extract the ZIP, launch `congac-launcher.exe`, check the **Updates** tab and follow the [quick start](Quickstart.md). Use **Components → Libraries** for optional runtimes. The [component manifest](../launcher/src/components.json) lists each install directory, dependency and file digest. The launcher checks the signature and publisher for vendor files. The optional unsigned openNR model has its own directory and is excluded from automatic recommendations.
+
+For a frame trace choose **Components → DLSS 5 → Run benchmark**. The launcher compares the first 150 seconds of eligible gameplay in two runs. Keep the scene, display settings and GPU constant. In a frame table, `nr_dispatch` records the successful model evaluation since the previous presentation (0 for none, 1 for NGX, 2 for openNR). The result file records the first successful openNR evaluation. It does not indicate sustained performance.

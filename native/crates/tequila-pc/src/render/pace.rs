@@ -159,6 +159,21 @@ impl Clock {
         }
     }
 
+    /// A preempted present can *start* its wait on time but wake several ms late.
+    /// Using its scheduled tick again would then squeeze the next two flips together.
+    /// Do not rebase on small timer noise, on polls, or on an older concurrent wait.
+    fn woke(&mut self, event: usize, turn: &Turn, due: Instant, now: Instant) {
+        if turn.tick <= self.last[event] {
+            return;
+        }
+        if now.saturating_duration_since(due) > grace(self.every) {
+            self.late(event, turn.tick, now);
+            self.last[event] = turn.tick;
+        } else {
+            self.end(event, turn, due);
+        }
+    }
+
     /// How long ago the last tick of an event was, whether it was waited for or not.
     fn behind(&self, event: usize, now: Instant) -> Duration {
         let gone = now.saturating_duration_since(self.since[event]).as_nanos();
@@ -282,14 +297,25 @@ impl Pace {
         let came = left <= limit;
         let slept = left.min(limit);
         if loading.is_zero() {
-            // (What came between the reckoning and here is not waited for on top.)
-            sleep(if rules.opt2 { slept.saturating_sub(now.elapsed()) } else { slept }, place);
+            // Keep the absolute deadline even if descheduled between the clock and the timer.
+            if rules.opt2 {
+                if !slept.is_zero() {
+                    sleep_until(now + slept, place);
+                }
+            } else {
+                sleep(slept, place);
+            }
         } else if !slept.is_zero() {
             // Leave the CPU to the loading threads instead of spinning.
             std::thread::sleep(slept);
         }
         if came {
-            self.clock().end(place, &turn, now + left);
+            let mut clock = self.clock();
+            if event != FRAME && rules.opt2 && rules.afresh && limit >= every && loading.is_zero() {
+                clock.woke(place, &turn, now + left, Instant::now());
+            } else {
+                clock.end(place, &turn, now + left);
+            }
         }
         let [with, at_once, without, time] = &self.counts;
         if came { with } else { without }.fetch_add(1, Relaxed);
@@ -358,7 +384,10 @@ fn sleep(time: Duration, event: usize) {
     if time.is_zero() {
         return;
     }
-    let until = Instant::now() + time;
+    sleep_until(Instant::now() + time, event);
+}
+
+fn sleep_until(until: Instant, event: usize) {
     // (A long wait is one while nobody plays, or for a film: whoever touches something then is not kept waiting.)
     while until.saturating_duration_since(Instant::now()) > LONG {
         std::thread::sleep(LOOK);
@@ -496,6 +525,21 @@ mod tests {
         assert_eq!(c.next(0, Duration::ZERO, start + 38 * MS), (4, 2 * MS));
         c.set(20 * MS, start + 50 * MS);
         assert_eq!([0, 2].map(|event| c.next(event, ever, start + 55 * MS)), [(4, Duration::ZERO), (5, 15 * MS)]);
+    }
+
+    #[test]
+    fn a_late_wake_does_not_compress_the_next_flip() {
+        let start = Instant::now();
+        let rules = Rules { opt2: true, smooth: false, afresh: true };
+        for (late, next) in [(1, 40), (8, 48), (27, 67)] {
+            let mut c = Clock { every: 20 * MS, ..Clock::new(start) };
+            let turn = c.begin(2, EVER, 20 * MS, start + 13 * MS, rules);
+            assert_eq!(turn.left, 7 * MS);
+            c.woke(2, &turn, start + 20 * MS, start + (20 + late) * MS);
+            let at = start + (23 + late) * MS;
+            assert_eq!(at + c.begin(2, EVER, 20 * MS, at, rules).left, start + next * MS);
+            assert_eq!(c.since[0], start);
+        }
     }
 
     #[test]

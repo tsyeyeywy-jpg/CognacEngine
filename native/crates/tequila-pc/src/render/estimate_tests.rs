@@ -326,6 +326,14 @@ fn what_rays_would_find_is_estimated() {
     room.run(2, 1);
     let seen = room.shows(REFLECTED).1;
     assert!(seen[0] > 0.5 && seen[0] < 2.1 && (seen[0] / seen[1] - 2.0).abs() < 0.1, "{seen:?}");
+    // Opaque surfaces also receive a finite local contribution. Water still has its own sky.
+    room.run(2, 0);
+    assert_eq!(room.shows(REFLECTED).1, seen);
+    room.run(2, 2);
+    assert_eq!(room.shows(REFLECTED).1, [1.0; 3]);
+    choose(USUAL);
+    room.run(2, 1);
+    assert_eq!(room.shows(REFLECTED).1, [0.0; 3]);
     // A mirror's view gets a tenth of the light around (2, 1, 0.5) on its colours (1, 0.5, 0), where the mirror is; its alpha stays.
     choose(Wanted { share: 0.1, ..USUAL });
     let lit = mirrored(&mut room, 28);

@@ -21,7 +21,7 @@ use crate::d3d::err;
 
 /// Lists that have a clock, by their number: the engine's, then the window's.
 const LISTS: usize = 2048;
-const WINDOWS: usize = 64;
+pub(super) const WINDOWS: usize = 64;
 const ALL: usize = LISTS + WINDOWS;
 /// So long after the last question there still is one (it comes about twice a second).
 const ASKED: Duration = Duration::from_secs(3);
@@ -160,6 +160,9 @@ impl Work {
             // SAFETY: the answers of this list, which the card has written: the list is through, and is not used again before this call is.
             let [from, to] = unsafe { ((self.seen + 16 * number) as *const [u64; 2]).read_volatile() };
             self.sums().worked(from, to);
+            if number >= LISTS && let Some(clock) = super::clock::running() {
+                clock.window(number - LISTS, [from, to]);
+            }
         }
     }
 }
@@ -240,6 +243,9 @@ pub(super) fn window_begins(list: &ID3D12GraphicsCommandList7, number: usize, co
 pub(super) fn window_ends(list: &ID3D12GraphicsCommandList7, number: usize) {
     if let Some(work) = there().filter(|_| number < WINDOWS) {
         work.ends(list, LISTS + number);
+        if let Some(clock) = super::clock::running() {
+            clock.window_ends(number);
+        }
     }
 }
 

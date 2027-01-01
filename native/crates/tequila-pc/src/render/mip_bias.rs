@@ -14,8 +14,11 @@ fn nvidia() -> bool {
 }
 
 /// `wanted`: the player's levels or mode, nought for the engine's own; `part`: how much of the output's width is drawn for an upscaler of ours; `own` and
-/// `second`: the sampler's two numbers.
-pub(super) fn added(wanted: f32, part: Option<f32>, own: f32, second: f32) -> f32 {
+/// `second`: the sampler's two numbers. `screen`: more is made of the picture than the player's size has ([`crate::settings::is_for_screen`]). A number
+/// that was chosen for a picture as large as it is drawn is too little then: the textures go as fine as the part asks for, or as the player, whichever
+/// is finer. Both together are too much: of cloth drawn in 1600x900 and made 2560x1440, -0.68 comes to 36.6 dB of what is right, -0.93 to 35.6 and
+/// -0.25 to 35.3 (`picture_bench.rs`).
+pub(super) fn added(wanted: f32, part: Option<f32>, own: f32, second: f32, screen: bool) -> f32 {
     if wanted == 0.0 {
         return 0.0;
     }
@@ -28,6 +31,8 @@ pub(super) fn added(wanted: f32, part: Option<f32>, own: f32, second: f32) -> f3
         // (Only where the engine has not asked for finer ones already.)
         MIP_STABLE => part.filter(|&p| p < 1.0 && own >= 0.0).map_or(0.0, f32::log2),
         larp_game::settings::MIP_ZERO => 0.0,
+        // (Those the engine marked are finer by the part already.)
+        _ if screen && wanted < 0.0 && own >= 0.0 && second >= 0.0 => part.filter(|&p| p < 1.0).map_or(wanted, |p| wanted.min(p.log2())),
         _ => wanted,
     };
     let mode = [MIP_AUTO, MIP_AUTO_SOFT, MIP_STABLE].contains(&f64::from(wanted));
@@ -68,12 +73,25 @@ mod tests {
 
     #[test]
     fn zero_offset_keeps_the_secondary_bias_and_off_skips_it() {
-        assert_eq!(added(larp_game::settings::MIP_ZERO as f32, None, 0.0, 0.5), 0.5);
-        assert_eq!(added(0.0, None, 0.0, 0.5), 0.0);
+        assert_eq!(added(larp_game::settings::MIP_ZERO as f32, None, 0.0, 0.5, true), 0.5);
+        assert_eq!(added(0.0, None, 0.0, 0.5, true), 0.0);
+    }
+
+    #[test]
+    fn a_number_for_the_full_size_is_no_less_than_a_larger_screen_needs() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+        let of = |wanted, own, second, screen| added(wanted, Some(0.625), own, second, screen);
+        near(of(-0.25, 0.0, 0.0, true), -0.678);
+        near(of(-1.0, 0.0, 0.0, true), -1.0);
+        // Coarser is what the player meant, and a sampler of the engine's that is finer already gets no more than that number.
+        assert_eq!([of(0.5, 0.0, 0.0, true), of(-0.25, -0.5, 0.0, true), of(-0.25, 0.0, 0.0, false)], [0.5, -0.25, -0.25]);
+        assert_eq!(of(-0.25, 0.0, -1.678, true), of(-0.25, 0.0, -1.678, false));
+        assert_eq!(added(-0.25, Some(1.0), 0.0, 0.0, true), -0.25);
     }
 
     #[test]
     fn a_mode_follows_what_is_drawn_and_never_asks_twice() {
+        let added = |wanted, part, own, second| super::added(wanted, part, own, second, false);
         let [auto, soft] = [MIP_AUTO as f32, MIP_AUTO_SOFT as f32];
         let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
         near(added(auto, Some(2.0 / 3.0), 0.0, 0.0), -1.585);
@@ -97,7 +115,7 @@ mod tests {
             assert!((is[0] - plain).abs() < 1e-3 && (is[1] - guide).abs() < 1e-3, "{part} {second}: {is:?}");
         }
         if !nvidia() {
-            assert!((added(STABLE, Some(0.5), 0.0, -2.0) + 1.0).abs() < 1e-5 && (added(0.5, Some(0.5), 0.0, -2.0) + 0.5).abs() < 1e-5);
+            assert!((added(STABLE, Some(0.5), 0.0, -2.0, false) + 1.0).abs() < 1e-5 && (added(0.5, Some(0.5), 0.0, -2.0, false) + 0.5).abs() < 1e-5);
         }
     }
 }

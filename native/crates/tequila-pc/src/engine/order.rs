@@ -595,8 +595,12 @@ impl State {
         }
         let mut last: Vec<_> = t.last.iter().enumerate().filter(|(_, n)| **n > 0).collect();
         last.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
-        let last: Vec<_> = last.iter().take(4).map(|(k, n)| format!("{} {:.0} %", self.name(*k), f64::from(**n) * 100.0 / f64::from(t.frames))).collect();
         let ms = |us: &AtomicU32| f64::from(us.load(Relaxed)) / 1000.0;
+        // (With how long it takes and when it begins: one that is last because it begins late is not made shorter by splitting it.)
+        let last: Vec<_> = last.iter().take(4).map(|(k, n)| {
+            let when = self.kinds.get(*k).map_or_else(String::new, |k| format!(" ({:.1} ms from {:.1})", ms(&k.takes), ms(&k.begins)));
+            format!("{} {:.0} %{when}", self.name(*k), f64::from(**n) * 100.0 / f64::from(t.frames))
+        }).collect();
         let mut long: Vec<_> = self.kinds.iter().enumerate().collect();
         long.sort_by_key(|(_, k)| std::cmp::Reverse(k.takes.load(Relaxed)));
         let long: Vec<_> = long.iter().take(6).map(|(n, k)| format!("{} {:.1} ms from {:.1}", self.name(*n), ms(&k.takes), ms(&k.begins))).collect();
@@ -1223,7 +1227,7 @@ mod tests {
         s.begins();
         let line = s.line().unwrap();
         assert!(line.starts_with("recording: 4 frames of 2 jobs; all done "), "{line}");
-        assert!(line.contains("last done: lighting 100 %; the longest: lighting "), "{line}");
+        assert!(line.contains("last done: lighting 100 % (") && line.contains("); the longest: lighting "), "{line}");
         assert_eq!(s.line(), None);
     }
 

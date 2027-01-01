@@ -17,7 +17,7 @@ cbuffer C : register(b0) {
     float fit, radar, edge;
     // Where the picture begins on the buffer (src/render/canvas.rs); `size` is how large it is there, and black is around it.
     float2 origin;
-    // How many of the picture's texels go into a pixel, across and down.
+    // How many of the picture's texels go into a pixel, across and down. Less than one: the window has more pixels than the picture ([`larger`]).
     float by;
     // How much of the height is black, from above and from below, beside the interface.
     float beside;
@@ -40,6 +40,10 @@ cbuffer C : register(b0) {
     float saturation, vibrance, tint_g;
     float red_gain, green_gain, blue_gain;
     float clarity, hdr_knee;
+    // How much of the contrast between neighbours that a larger window costs comes back, 0 to 1.
+    float crisp;
+    // As `by`, down: a shape that is right to a hundredth counts as the same. For [`larger`] alone.
+    float down;
 };
 SamplerState stretch : register(s0);
 
@@ -137,6 +141,98 @@ float3 mean(Texture2D<float4> picture, float2 p, bool bright) {
     return bright ? pq(sum) : pow(sum, 1.0 / 2.2);
 }
 
+// The picture in a window with more pixels than it has. Windows would mix the four nearest texels, which takes the edge off everything there is in it.
+// This finds out how the edge runs that a pixel lies on and takes a kernel (Lanczos', two lobes) that is long along it and narrow across it: AMD's
+// FidelityFX Super Resolution 1.0, EASU (ffx_fsr1.h), written anew for one pixel shader. Works on numbers as a screen takes them, so before `back`.
+//
+// Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"),
+// to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+// and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+// IN THE SOFTWARE.
+float luma2(float3 c) {
+    return c.b * 0.5 + (c.r * 0.5 + c.g);
+}
+
+// One of the four texels around the place, `w` of it: a above it, b c d in its row, e below.
+void leans(inout float2 dir, inout float len, float w, float a, float b, float c, float d, float e) {
+    float2 across = float2(d - b, e - a);
+    float2 most = float2(max(abs(d - c), abs(c - b)), max(abs(e - c), abs(c - a)));
+    float2 l = saturate(abs(across) / max(most, 1e-6));
+    dir += across * w;
+    len += dot(l * l, 1.0) * w;
+}
+
+void takes(inout float3 sum, inout float all, float2 off, float2 dir, float2 len, float lob, float clp, float3 c) {
+    float2 v = float2(dot(off, dir), dot(off, float2(-dir.y, dir.x))) * len;
+    float d2 = min(dot(v, v), clp);
+    float b = 0.4 * d2 - 1.0, a = lob * d2 - 1.0;
+    float w = (1.5625 * b * b - 0.5625) * a * a;
+    sum += c * w;
+    all += w;
+}
+
+float3 larger(Texture2D<float4> picture, float2 at) {
+    float2 part = float2(by, down);
+    float2 pp = at * part - 0.5;
+    int2 fp = int2(floor(pp));
+    pp -= fp;
+    int2 most = int2(size * part + 0.5) - 1;
+#define TAKEN(x, y) picture.Load(int3(clamp(fp + int2(x, y), 0, most), 0)).rgb
+    float3 b = TAKEN(0, -1), c = TAKEN(1, -1);
+    float3 e = TAKEN(-1, 0), f = TAKEN(0, 0), g = TAKEN(1, 0), h = TAKEN(2, 0);
+    float3 i = TAKEN(-1, 1), j = TAKEN(0, 1), k = TAKEN(1, 1), l = TAKEN(2, 1);
+    float3 n = TAKEN(0, 2), o = TAKEN(1, 2);
+#undef TAKEN
+    float bl = luma2(b), cl = luma2(c), el = luma2(e), fl = luma2(f), gl = luma2(g), hl = luma2(h);
+    float il = luma2(i), jl = luma2(j), kl = luma2(k), ll = luma2(l), nl = luma2(n), ol = luma2(o);
+    float2 dir = 0.0;
+    float len = 0.0;
+    leans(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bl, el, fl, gl, jl);
+    leans(dir, len, pp.x * (1.0 - pp.y), cl, fl, gl, hl, kl);
+    leans(dir, len, (1.0 - pp.x) * pp.y, fl, il, jl, kl, nl);
+    leans(dir, len, pp.x * pp.y, gl, jl, kl, ll, ol);
+    float r = dot(dir, dir);
+    dir = r < 1.0 / 32768.0 ? float2(1.0, 0.0) : dir * rsqrt(r);
+    len *= 0.5;
+    len *= len;
+    float longer = 1.0 / max(abs(dir.x), abs(dir.y));
+    float2 len2 = float2(1.0 + (longer - 1.0) * len, 1.0 - 0.5 * len);
+    float lob = 0.5 + (0.21 - 0.5) * len, clp = 1.0 / lob;
+    float3 sum = 0.0;
+    float all = 0.0;
+    takes(sum, all, float2(0.0, -1.0) - pp, dir, len2, lob, clp, b);
+    takes(sum, all, float2(1.0, -1.0) - pp, dir, len2, lob, clp, c);
+    takes(sum, all, float2(-1.0, 1.0) - pp, dir, len2, lob, clp, i);
+    takes(sum, all, float2(0.0, 1.0) - pp, dir, len2, lob, clp, j);
+    takes(sum, all, float2(0.0, 0.0) - pp, dir, len2, lob, clp, f);
+    takes(sum, all, float2(-1.0, 0.0) - pp, dir, len2, lob, clp, e);
+    takes(sum, all, float2(1.0, 1.0) - pp, dir, len2, lob, clp, k);
+    takes(sum, all, float2(2.0, 1.0) - pp, dir, len2, lob, clp, l);
+    takes(sum, all, float2(2.0, 0.0) - pp, dir, len2, lob, clp, h);
+    takes(sum, all, float2(1.0, 0.0) - pp, dir, len2, lob, clp, g);
+    takes(sum, all, float2(1.0, 2.0) - pp, dir, len2, lob, clp, o);
+    takes(sum, all, float2(0.0, 2.0) - pp, dir, len2, lob, clp, n);
+    float3 least4 = min(min(f, g), min(j, k)), most4 = max(max(f, g), max(j, k));
+    float3 made = clamp(sum / all, least4, most4);
+    if (crisp > 0.0) {
+        // (What is finer than the ring of texels around the place, more of it: never beyond the darkest and the brightest there.)
+        float3 near = lerp(lerp(f, g, pp.x), lerp(j, k, pp.x), pp.y);
+        float3 ring = (lerp(b, c, pp.x) * (1.0 - pp.y) + lerp(n, o, pp.x) * pp.y + lerp(e, i, pp.y) * (1.0 - pp.x) + lerp(h, l, pp.y) * pp.x) * 0.5;
+        float3 least = min(least4, min(min(min(b, c), min(e, h)), min(min(i, l), min(n, o))));
+        float3 highest = max(most4, max(max(max(b, c), max(e, h)), max(max(i, l), max(n, o))));
+        made = clamp(made + crisp * (made - lerp(near, ring, 0.5)), least, highest);
+    }
+    return made;
+}
+
 // The picture's light in the manner of RenoDX: a little toe below middle grey, the highlights rolled off toward the screen's peak in luminance, so
 // that their hue stays, and only the very brightest going some way to white. Paper white stays where it is; the interface is laid over it afterwards.
 float3 renodx(float3 nits) {
@@ -157,7 +253,7 @@ float4 texel(float4 pixel : SV_Position) : SV_Target {
     if (any(at < 0.0) || any(at >= size))
         return float4(0.0, 0.0, 0.0, 1.0);
     Texture2D<float4> picture = ResourceDescriptorHeap[under];
-    float4 c = float4(by == 1.0 ? picture.Load(int3(at, 0)).rgb : mean(picture, at, white > 0.0 ? !(what & UNDER_IS_PLAIN) : (what & UNDER_IS_BRIGHT) != 0), 1.0);
+    float4 c = float4(by == 1.0 ? picture.Load(int3(at, 0)).rgb : by < 1.0 ? larger(picture, at) : mean(picture, at, white > 0.0 ? !(what & UNDER_IS_PLAIN) : (what & UNDER_IS_BRIGHT) != 0), 1.0);
     if (what & UNDER_IS_PLAIN)
         c = brought(c, white);
     if (what & UNDER_IS_BRIGHT)
@@ -183,10 +279,12 @@ float4 texel(float4 pixel : SV_Position) : SV_Target {
             float py = pow(saturate(y0), 0.454545);
             float sw = pow(max(1.0 - py, 0.0), 2.2);
             float sh = shadows * 0.32 * sw;
-            if (y0 > 1e-4)
-                lin *= max((y0 + sh) / y0, 0.0);
-            else if (sh > 0.0)
-                lin += sh * 0.22;
+            // A near-black chroma residual must not be multiplied by the shadow lift.
+            // Fade from a neutral lift to chroma-preserving gain over the first few stops.
+            float keep = smoothstep(0.0, 0.04, y0);
+            float3 raised = lin + max(sh, 0.0) * 0.22;
+            float3 scaled = lin * max(1.0 + sh / max(y0, 0.04), 0.0);
+            lin = lerp(raised, scaled, keep);
         }
         if (abs(highlights) > 1e-4) {
             float hw = white > 0.0 ? smoothstep(0.5, 2.5, y0) : pow(saturate(y0), 2.0);

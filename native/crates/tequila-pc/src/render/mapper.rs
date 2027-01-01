@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::core::Interface;
 
+use super::labels;
 use crate::d3d::err;
 use crate::engine::placement;
 
@@ -492,6 +493,7 @@ impl Mapper {
             Some(_) => (rows.len() as u32, None, Some(from.as_ptr()), tiles.as_ptr()),
             None => (1, Some(&raw const nothing), None, &raw const all),
         };
+        labels::went(if heap.is_some() { "maps" } else { "unmaps" }, 0, all.into(), rows.len() as u64);
         // SAFETY: tiles inside the caller's buffer and heap; the arrays live for the call and are as long as it is told.
         unsafe {
             self.queue.UpdateTileMappings(
@@ -633,6 +635,7 @@ impl Mapper {
             return Ok(());
         }
         self.waits.fetch_add(1, Relaxed);
+        labels::went("waits for mappings", 0, 0, n);
         // SAFETY: a queue of the same device; the signal for the value is on ours already, or the thread that puts it there is on its way. (A device that
         // is gone lets nobody wait.)
         unsafe { queue.Wait(&self.fence, n) }.map_err(err("a wait for mappings"))?;

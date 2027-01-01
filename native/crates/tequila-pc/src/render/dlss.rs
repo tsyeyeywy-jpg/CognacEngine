@@ -195,6 +195,7 @@ pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> R
         return Err("its parameters are laid out in a way we do not know".into());
     }
     super::neural::core_is(&ngx, able);
+    super::neural::report_capabilities(map);
     let there = map.get(slot::GET_I32, c"SuperSampling.Available");
     let why = map.get(slot::GET_I32, c"SuperSampling.FeatureInitResult");
     let rays = [c"SuperSamplingDenoising.Available", c"SuperSamplingDenoising.NeedsUpdatedDriver", c"SuperSamplingDenoising.FeatureInitResult"].map(|n| map.get(slot::GET_I32, n));
@@ -287,6 +288,8 @@ struct Asked {
     /// The one that takes the noise out of rays too ([`super::rr`]), and how many pictures in a row it made.
     rays: Option<Feature>,
     steady: u32,
+    /// So many pictures in a row were DLSS's own.
+    plain: u32,
     /// So many pictures in a row went without what Ray Reconstruction wants to know, and without the wish for it.
     missed: u32,
     unwanted: u32,
@@ -463,8 +466,24 @@ fn halton(mut index: i32, base: i32) -> f32 {
 }
 
 /// How many such places there are for a width drawn and a width shown.
-fn phases(render: u32, output: u32) -> i32 {
-    (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32
+///
+/// The guide's eight for a picture drawn as large as it is shown are too few here: whatever the engine thins out by dots (leaves, hair, one model fading
+/// into another) goes by a noise that counts to eight as well, so each place met the same dots every time and they stayed in the picture, a comb along
+/// edges of a still view. What is drawn has 32 numbers now ([`super::long_noise`]), and 16 places go best with them: what stays of the dots goes from
+/// 0.091 to 0.030, and an edge without dots stands nearer to where it is (0.032 and not 0.073 beside it). Ray Reconstruction has the noise count to 64
+/// and gets 32 places. `LARP_DLSS_PLACES=8`: as before 2.3.5; any number up to 64: so many.
+///
+/// The noise is the same where less is drawn than shown, so those are the least there too: the guide has 21 for 1600x900 on 2560x1440.
+fn phases(render: u32, output: u32, full_size: i32) -> i32 {
+    let guide = (8 * u128::from(output).pow(2)).div_ceil(u128::from(render.max(1)).pow(2)).min(i32::MAX as u128) as i32;
+    full_size.max(guide)
+}
+
+/// The places for a picture drawn in full size.
+fn full_size_places(rays: bool) -> i32 {
+    static SAID: OnceLock<Option<i32>> = OnceLock::new();
+    let said = *SAID.get_or_init(|| std::env::var("LARP_DLSS_PLACES").ok()?.trim().parse().ok().filter(|n| (1..=64).contains(n)));
+    said.unwrap_or(if rays { 32 } else { 16 })
 }
 
 extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
@@ -490,7 +509,7 @@ extern "system" fn query(context: *mut usize, desc: *mut u8) -> u32 {
                 if out.is_null() {
                     return WRONG;
                 }
-                out.write(phases(field(desc, 0x10), field(desc, 0x14)));
+                out.write(phases(field(desc, 0x10), field(desc, 0x14), full_size_places(rr::on())));
             }
             0x1_0005 => {
                 let (index, count) = (field::<i32>(desc, 0x10), field::<i32>(desc, 0x14));
@@ -617,11 +636,13 @@ fn models(asked: Option<u32>, older: bool) -> Vec<u32> {
     }
 }
 
-/// Ray Reconstruction's model for a mode ([`quality`]'s number). Nothing chosen (0): E from Balanced up, F below that. F keeps hair, skin and signs
-/// sharper while the camera turns, but trembles more in the dark. A driver before 580.00 has no F.
-fn rays_model(asked: u32, performance: bool, has_f: bool) -> u32 {
+/// Ray Reconstruction's model for a mode ([`quality`]'s number). Nothing chosen (0): E for a picture made as large as it is drawn, F for a larger one:
+/// from 1600x900 to 2560x1440 F stands nearer to what is right than E everywhere, by day and by night, standing and moving (cloth beside somebody who
+/// walks 41.1 and 36.6 dB, a mirrored street by night 30.2 and 28.6), flickers half as much and takes 0.8 ms less of an RTX 3060
+/// (`picture_bench.rs`, `what_a_larger_output_costs`). A driver before 580.00 has no F.
+fn rays_model(asked: u32, larger: bool, has_f: bool) -> u32 {
     match asked {
-        0 if performance && has_f => RAYS_F,
+        0 if larger && has_f => RAYS_F,
         0 => RAYS_E,
         RAYS_F if !has_f => RAYS_E,
         asked => asked,
@@ -669,12 +690,11 @@ impl Request {
 
 /// Makes a feature with the first of its models that the library takes. The library is ours, and `list` is open.
 fn feature(ngx: &Ngx, list: *mut c_void, request: Request, rays: bool) -> Result<Feature, String> {
-    let performance = matches!(request.quality, 0 | 3);
     if rays {
         let asked = rr::model();
-        let model = |performance| rays_model(asked, performance, has_f());
+        let model = |larger| rays_model(asked, larger, has_f());
         // (In the order of their numbers: performance, balanced, quality, ultra performance, ultra quality, full size.)
-        return feature_with(ngx, list, request, true, Some(asked), model(performance), [true, false, false, true, false, false].map(model));
+        return feature_with(ngx, list, request, true, Some(asked), model(request.quality != 5), [true, true, true, true, true, false].map(model));
     }
     let asked = asked_model();
     let older = super::figures::card_name().is_some_and(|name| is_older(&name)) && !super::unlock::int8_wanted();
@@ -1127,7 +1147,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     let mut all = held(&CONTEXTS);
     let asked = all.as_mut().and_then(|all| all.get_mut(&name)).ok_or("the engine did not begin with it")?;
     // (Nought where the engine has no such mask.)
-    let policy = Masks::now().wants();
+    let policy = if rr::on() { Masks::for_rays() } else { Masks::now() }.wants();
     let wants = |i: usize| asked.other.is_some() || policy[i];
     let mut masks = [(0, 0xD8), (1, 0x108)].map(|(i, offset)| if wants(i) { renderer.textures.get(at(offset)) } else { None });
     if asked.other.is_none() && masks[1].as_ref().is_some_and(|b| masks[0].as_ref().is_some_and(|a| a.id == b.id) || dlss_inputs::mask_format(b, render).is_none()) {
@@ -1222,7 +1242,11 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     let area = if vectors_at_output { output } else { render };
     // Ray Reconstruction as it goes on from picture to picture, beside the engine's next frame ([`overlap`]).
     let goes_on = asked.other.is_none() && asked.last == Some(true) && asked.steady >= STEADY && !reset && !raw::begins();
-    let beside = found.as_ref().filter(|_| goes_on && r.may_end_beside()).zip(asked.rays.as_ref()).zip(NGX.get());
+    let rays = found.as_ref().filter(|_| goes_on && r.may_end_beside()).zip(asked.rays.as_ref()).map(|(found, f)| (Some(found), f));
+    // DLSS alone as it goes on, the same way ([`overlap::plain`]).
+    let goes_on = asked.other.is_none() && asked.last == Some(false) && asked.plain >= STEADY && !reset && !plainly && !cold && !refused && found.is_none();
+    let alone = asked.feature.as_ref().filter(|_| goes_on && overlap::plain() && r.may_end_beside()).map(|f| (None, f));
+    let beside = rays.or(alone).zip(NGX.get());
     overlap::lives(beside.is_some());
     if let Some(((found, f), ngx)) = beside {
         let known = overlap::known();
@@ -1239,7 +1263,13 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                 let _one = held(&ONE);
                 let batch = Batch::new(list);
                 let clean = dlss_inputs::clean(&renderer.device, &batch, [(&color, render), (&vectors, area)]);
-                made = Some(rays_guides(&renderer, &batch, found, (&color, &masks, planes, asked.flags & DEPTH_INVERTED != 0), render, jitter).map(|guides| (clean, guides)));
+                made = Some(match found {
+                    Some(found) => rays_guides(&renderer, &batch, found, (&color, &masks, planes, asked.flags & DEPTH_INVERTED != 0), render, jitter).map(|guides| (clean, Some(guides), None)),
+                    None => {
+                        let mask = masks[1].as_ref().and_then(|through| dlss_inputs::mask(&renderer.device, list, masks[0].as_ref(), through, render));
+                        Ok((clean, None, mask))
+                    }
+                });
                 inputs = super::generate::copied(list, &depth, &vectors, said);
                 neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
                 // (Pictures between the frames are made of a copy of the depth too: one does for both.)
@@ -1255,7 +1285,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             super::neural::recorded(r.last(), inputs);
         }
         let mut reads = room(&mut asked.reads);
-        let made = made.unwrap_or_else(no_list).and_then(|(clean, guides)| {
+        let made = made.unwrap_or_else(no_list).and_then(|(clean, guides, ours)| {
             // (Of the engine's own textures it reads copies too, once it was seen that the next frame waited for one.)
             let mut seen = |tex: &Arc<super::textures::Tex>, ours: Option<&ID3D12Resource>| {
                 let copy = ours.or_else(|| known.twin(tex.id, overlap::RAYS).filter(|t| !t.late).map(|t| &t.twin)).cloned();
@@ -1266,10 +1296,14 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             };
             let (color, depth, vectors) = (seen(&color, clean[0].as_ref()), seen(&depth, depth_copy.as_ref()), seen(&vectors, clean[1].as_ref()));
             let exposure = exposure.as_ref().map(|t| seen(t, None));
+            let mask = match &guides {
+                Some(guides) => guides.mask.cloned(),
+                None => ours.or_else(|| masks[0].as_ref().map(|t| seen(t, None))),
+            };
             let mut done = None;
             let record = |list: &ID3D12GraphicsCommandList7| {
                 let _one = held(&ONE);
-                let prepared = sharpen::between(&renderer.device, &out, output, hdr);
+                let prepared = sharpen::between(&renderer.device, &out, output, render, hdr);
                 let between = prepared.as_ref().map(|p| &p.texture);
                 turn_pair(list, [Some(&out.resource), between], Is::Home, Is::Written);
                 let told = Told {
@@ -1277,14 +1311,18 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     depth: &depth,
                     vectors: &vectors,
                     exposure: exposure.as_ref(),
-                    mask: guides.mask,
+                    mask: mask.as_ref(),
                     out: between.unwrap_or(&out.resource),
                     render,
                     numbers: &numbers,
                     reset: false,
                 };
-                let told = tell_guides(f, found, &guides, || tell(ngx, list, f, &told));
-                sharpen::finish(&renderer.device, list, prepared.as_ref(), &out, told.is_ok());
+                let told = match found.zip(guides.as_ref()) {
+                    Some((found, guides)) => tell_guides(f, found, guides, || tell(ngx, list, f, &told)),
+                    None => tell(ngx, list, f, &told),
+                };
+                let moves = sharpen::Moves { vectors: &vectors, size: area, scale: numbers.vectors_scale, render };
+                sharpen::finish(&renderer.device, list, prepared.as_ref(), &out, told.is_ok(), &moves);
                 done = Some(told);
             };
             // SAFETY: the caller's.
@@ -1293,6 +1331,15 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         });
         done_with(&mut asked.reads, reads);
         match made {
+            Ok(()) if found.is_none() => {
+                raw::made(false);
+                raw_shadows::took(false, 0);
+                asked.steady = 0;
+                done_with(&mut asked.used, used);
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!("PC renderer: DLSS and what comes behind it run beside the next frame"));
+                return Ok(());
+            }
             Ok(()) => {
                 rr::made();
                 raw::made(true);
@@ -1369,7 +1416,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         // block behind the worker that is building SR for a later frame.
         let mut one = (!plainly).then(|| held(&ONE));
         // (To be sharpened, the picture goes into a texture of ours first.)
-        let prepared = sharpen::between(&renderer.device, &out, output, hdr);
+        let prepared = sharpen::between(&renderer.device, &out, output, render, hdr);
         let between = prepared.as_ref().map(|p| &p.texture);
         turn_pair(list, [Some(&out.resource), between], Is::Home, Is::Written);
         let clean = if plainly { [None, None] } else { dlss_inputs::clean(&renderer.device, &batch, [(&color, render), (&vectors, area)]) };
@@ -1414,8 +1461,9 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             if plainly || cold {
                 let (to, format) = (between.unwrap_or(&out.resource), super::passes::plain(DXGI_FORMAT(out.format as i32)));
                 if dlss_inputs::large(&renderer.device, list, &color, (to, format), render, output) {
-                    // (What comes next begins anew.)
+                    // (What comes next begins anew. And whoever asks is told that it is a plain picture.)
                     asked.last = None;
+                    LAST_WAS_RAYS.store(false, Relaxed);
                     if cold && !returning && !menu_or_brief {
                         raw::made(false);
                         raw_shadows::took(false, 0);
@@ -1451,10 +1499,12 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             };
             let mask = made.as_ref().or(masks[0].as_ref().map(|m| &m.resource));
             let done = make(asked.feature.as_ref().ok_or("it is not made")?, asked.last != Some(false), mask);
+            asked.plain = if done.is_ok() && asked.last == Some(false) { asked.plain.saturating_add(1) } else { 0 };
             asked.last = done.is_ok().then_some(false);
             done
         })();
-        sharpen::finish(&renderer.device, list, prepared.as_ref(), &out, made.is_ok());
+        let moves = sharpen::Moves { vectors: clean[1].as_ref().unwrap_or(&vectors.resource), size: area, scale: numbers.vectors_scale, render };
+        sharpen::finish(&renderer.device, list, prepared.as_ref(), &out, made.is_ok(), &moves);
         if made.is_ok() {
             inputs = super::generate::copied(list, &depth, &vectors, said);
         }
@@ -1472,6 +1522,13 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
     }
     done.unwrap_or_else(no_list)
 }
+
+#[cfg(test)]
+#[path = "picture_bench.rs"]
+mod picture_bench;
+#[cfg(test)]
+#[path = "beside_bench.rs"]
+mod beside_bench;
 
 #[cfg(test)]
 mod tests {
@@ -1584,7 +1641,11 @@ mod tests {
 
     #[test]
     fn places_within_a_pixel_are_as_many_as_the_guide_says() {
-        assert_eq!([phases(2560, 2560), phases(1280, 2560), phases(1707, 2560)], [8, 32, 18]);
+        assert_eq!([phases(2560, 2560, 8), phases(1280, 2560, 17), phases(1707, 2560, 17)], [8, 32, 18]);
+        // In full size no place goes with one number of the engine's noise, which counts to eight.
+        assert_eq!([phases(1600, 1600, 17) % 2, phases(1600, 1600, 32), phases(3200, 1600, 17)], [1, 32, 17]);
+        // Less drawn than shown: never fewer than the noise wants, and as many as the guide has where that is more.
+        assert_eq!([phases(1600, 2560, 8), phases(1600, 2560, 16), phases(1600, 2560, 32), phases(1280, 3840, 32)], [21, 21, 32, 72]);
         let all: Vec<[f32; 2]> = (1..=8).map(|i| [halton(i, 2) - 0.5, halton(i, 3) - 0.5]).collect();
         assert!(all.iter().flatten().all(|v| (-0.5..0.5).contains(v)));
         assert_eq!(all[0][0], 0.0);
@@ -1611,7 +1672,7 @@ mod tests {
         assert!(["NVIDIA GeForce RTX 3080 Ti", "NVIDIA GeForce RTX 2070", "NVIDIA RTX A4000", "Quadro RTX 4000"].into_iter().all(is_older));
         let newer = ["NVIDIA GeForce RTX 4080 SUPER", "NVIDIA GeForce RTX 5070", "NVIDIA RTX 2000 Ada Generation", "AMD Radeon RX 9070"];
         assert!(!newer.into_iter().any(is_older));
-        let asked = |model| [(false, true), (true, true), (true, false)].map(|(performance, has_f)| rays_model(model, performance, has_f));
+        let asked = |model| [(false, true), (true, true), (true, false)].map(|(larger, has_f)| rays_model(model, larger, has_f));
         assert_eq!([asked(0), asked(RAYS_F), asked(4)], [[5, 6, 5], [6, 6, 5], [4, 4, 4]]);
     }
 
@@ -1673,6 +1734,110 @@ mod tests {
                 unsafe {
                     (ngx.release)(made.handle as *mut c_void);
                     (ngx.destroy)(made.params as *mut Params);
+                }
+            }
+        }
+    }
+
+    /// What the card takes for a picture drawn in 1600x900, made as large as it is drawn or for the whole window: in a run of its own, without the game.
+    #[test]
+    #[ignore = "needs a card and a driver that have it, and NVIDIA's files (`LARP_DLSS_PATH`); measures"]
+    fn what_a_larger_output_costs() {
+        use super::super::passes::{texture, turn};
+        use super::super::testgpu::{Gpu, committed};
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory4};
+        const EACH: usize = 40;
+        let gpu = Gpu::get().expect("a card");
+        println!("{:?}", prepare(&gpu.device, &super::super::nvidia_files::folders()));
+        let ngx = NGX.get().expect("the driver's part");
+        // SAFETY: plain creations and queries.
+        let (adapter, rate) = unsafe {
+            let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+            let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(gpu.device.GetAdapterLuid()).unwrap();
+            (adapter, gpu.queue.GetTimestampFrequency().unwrap() as f64)
+        };
+        let used = || {
+            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            // SAFETY: a place for the answer.
+            unsafe { adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.unwrap();
+            info.CurrentUsage as f64 / 1048576.0
+        };
+        let mut queries: Option<ID3D12QueryHeap> = None;
+        // SAFETY: a plain creation.
+        unsafe { gpu.device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut queries) }.unwrap();
+        let queries = queries.unwrap();
+        let times = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, 16, D3D12_RESOURCE_FLAG_NONE);
+        let (wide, one, render) = (DXGI_FORMAT_R16G16B16A16_FLOAT, [1, 1], [1600, 900]);
+        let of = |size, format| texture(&gpu.device, size, format).unwrap();
+        let given = [
+            (c"Color", of(render, wide)),
+            (c"Depth", of(render, DXGI_FORMAT_R32_FLOAT)),
+            (c"MotionVectors", of(render, DXGI_FORMAT_R16G16_FLOAT)),
+            (c"ExposureTexture", of(one, DXGI_FORMAT_R32_FLOAT)),
+            (c"DLSS.Input.Bias.Current.Color.Mask", of(render, DXGI_FORMAT_R8_UNORM)),
+            (c"DLSS.Input.DiffuseAlbedo", of(render, wide)),
+            (c"DLSS.Input.SpecularAlbedo", of(render, wide)),
+            (c"GBuffer.Normals", of(render, wide)),
+            (c"DLSSD.SpecularHitDistance", of(render, DXGI_FORMAT_R16_FLOAT)),
+        ];
+        // (Presets by their letters' numbers: D 4, E 5, F 6 of Ray Reconstruction; K 11, L 12, M 13 of DLSS.)
+        for (rays, models) in [(true, [4, 5, 6]), (false, [11, 12, 13])] {
+            for model in models {
+                for output in [[1600, 900], [1920, 1080], [2560, 1440]] {
+                    let request = Request::of(HDR | DEPTH_INVERTED, render, render, output, false);
+                    let before = used();
+                    let made = on_a_list_of_ours(&gpu.device, |list| feature_with(ngx, list.as_raw(), request, rays, Some(model), model, [model; 6]));
+                    let made = match made {
+                        Ok(made) => made,
+                        Err(why) => {
+                            println!("rays {rays}, model {model}, {output:?}: {why}");
+                            continue;
+                        }
+                    };
+                    let out = of(output, wide);
+                    let map = Map(made.params as *mut Params);
+                    given.iter().take(if rays { 9 } else { 5 }).for_each(|(name, t)| map.resource(name, t.as_raw()));
+                    map.resource(c"Output", out.as_raw());
+                    for (name, value) in [(c"MV.Scale.X", 1.0), (c"MV.Scale.Y", 1.0), (c"DLSS.Pre.Exposure", 1.0), (c"DLSS.Exposure.Scale", 1.0), (c"Sharpness", 0.0), (c"FrameTimeDeltaInMsec", 36.0)] {
+                        map.f32(name, value);
+                    }
+                    map.u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
+                    map.u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
+                    let mut took = Vec::new();
+                    for n in 0..EACH {
+                        map.i32(c"Reset", i32::from(n == 0));
+                        map.f32(c"Jitter.Offset.X", (n % 5) as f32 * 0.2 - 0.4);
+                        map.f32(c"Jitter.Offset.Y", (n % 3) as f32 * 0.3 - 0.3);
+                        let mut said = 0;
+                        gpu.run(|l| {
+                            turn(l, &out, Is::Home, Is::Written);
+                            // SAFETY: an open list; all that is named lives until it has run.
+                            unsafe {
+                                l.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                                said = (ngx.evaluate)(l.as_raw(), made.handle as *const c_void, map.0, std::ptr::null());
+                                l.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                                l.ResolveQueryData(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &times, 0);
+                            }
+                            turn(l, &out, Is::Written, Is::Home);
+                        });
+                        assert!(well(said), "{said:#x}");
+                        let t: Vec<u64> = gpu.read_buffer(&times, 0, 16).chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+                        took.push(t[1].wrapping_sub(t[0]) as f64 / rate * 1e3);
+                    }
+                    let memory = used() - before;
+                    // (The first ones may be slower: the card wakes up.)
+                    let mut later = took.split_off(EACH / 4);
+                    later.sort_by(f64::total_cmp);
+                    println!(
+                        "rays {rays}, model {model}, {render:?} -> {output:?} (mode {}): {:.2} ms in the middle, {:.2} at least, {:.2} at most; {memory:.0} MiB",
+                        request.quality, later[later.len() / 2], later[0], later[later.len() - 1]
+                    );
+                    // SAFETY: made by the library for us; the card is through with it.
+                    unsafe {
+                        (ngx.release)(made.handle as *mut c_void);
+                        (ngx.destroy)(made.params as *mut Params);
+                    }
                 }
             }
         }

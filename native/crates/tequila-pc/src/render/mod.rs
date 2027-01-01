@@ -24,10 +24,12 @@ mod ahead;
 mod asked;
 pub mod bindings;
 mod broken;
+mod bus;
 pub(crate) mod buffers;
 mod cached;
 pub(crate) mod canvas;
 mod capture;
+mod antilag;
 mod card;
 mod cardawake;
 pub(crate) mod clock;
@@ -73,6 +75,8 @@ mod given_back;
 pub(crate) mod files;
 mod files_card;
 mod files_tiles;
+mod frame_table;
+pub(crate) use frame_table::flush_frames;
 pub mod frames;
 pub(crate) mod fsr;
 mod fsrfg;
@@ -130,6 +134,7 @@ pub(crate) mod slow;
 pub(crate) mod smooth;
 pub(crate) mod space;
 mod sides;
+mod pictures_ahead;
 mod start;
 mod stock;
 pub(crate) mod strayed;
@@ -151,7 +156,9 @@ mod unlock;
 pub(crate) mod views;
 mod vblanks;
 mod waits;
+mod warm;
 pub(crate) mod warp;
+pub(crate) mod without;
 mod work;
 #[cfg(test)]
 pub(crate) mod testgpu;
@@ -166,9 +173,13 @@ pub(crate) use files::Landing;
 pub use prepare::{compile_everything, only_compiles};
 pub use start::{Places, install};
 
-/// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device.
-pub fn card() -> Result<(), String> {
-    card::make().map_err(|e| format!("PC renderer: {e}"))
+/// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device. `plays`: this
+/// is the game, for which everything missing is compiled first: the driver finishes nothing for another process while this one has a device.
+pub fn card(places: &Places, plays: bool) -> Result<(), String> {
+    if let Some(folder) = start::folder(places) {
+        driver::lives_at(&folder);
+    }
+    card::make(plays.then_some(places)).map_err(|e| format!("PC renderer: {e}"))
 }
 
 /// The player's card: so many-th of [`cards`], from 1 (none: Windows' choice). Before [`card`].
@@ -190,7 +201,7 @@ pub unsafe fn watch_scene_bars(base: usize) {
 
 /// Whether the end of a frame runs beside the next one with the settings as they are now ([`overlap`]).
 pub(crate) fn ends_beside() -> bool {
-    overlap::wanted()
+    overlap::takes_the_queues()
 }
 
 /// The same before the game runs, when nobody knows yet whether Ray Reconstruction is to be had.

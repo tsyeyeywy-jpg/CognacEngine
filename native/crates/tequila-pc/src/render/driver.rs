@@ -85,7 +85,7 @@ fn probe_device(compiler: &ID3D12Device) -> Result<ID3D12Device, String> {
         let factory = factory.ok_or("no device factory for the cache probe")?;
         factory.InitializeFromGlobalState().map_err(err("the compiler's device settings"))?;
         factory.SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON).map_err(err("an independent cache probe"))?;
-        factory.CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut probe).map_err(err("a device for the cache probe"))?;
+        at_home(|| factory.CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut probe)).map_err(err("a device for the cache probe"))?;
         let probe = probe.ok_or("no device for the cache probe")?;
         let identity = |d: &ID3D12Device| d.cast::<IUnknown>().map_err(err("cache probe device identity"));
         if probe.GetAdapterLuid() != luid || identity(&probe)? == identity(compiler)? {
@@ -101,7 +101,8 @@ pub(super) fn probe_cache(compiler: &ID3D12Device) -> bool {
     probe_if(cache_policy(), super::dlss_inputs::says("LARP_PC_PREPARE_PROBE_DEV"), || {
         let probe = probe_device(compiler)?;
         wake(&probe)?;
-        Ok(Place::among(&files()).is_some())
+        // (An empty file is there with every driver, also with one that gives Windows nothing.)
+        Ok(Place::among(&files()).is_some_and(|place| place.keeps_code()))
     })
 }
 
@@ -256,6 +257,10 @@ fn find_ascii(text: &[u8], part: &[u8]) -> Option<usize> {
     text.windows(part.len()).position(|s| s.eq_ignore_ascii_case(part))
 }
 
+fn find_last_ascii(text: &[u8], part: &[u8]) -> Option<usize> {
+    text.windows(part.len()).rposition(|s| s.eq_ignore_ascii_case(part))
+}
+
 fn strip_prefix_ascii<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     let (start, rest) = name.split_at_checked(prefix.len())?;
     start.eq_ignore_ascii_case(prefix).then_some(rest)
@@ -264,7 +269,8 @@ fn strip_prefix_ascii<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
 /// The part of a file's name below `AppData\Local`, if it is one of those the driver or Windows keep shaders in.
 fn of_shaders(file: &str) -> Option<&str> {
     const LOCAL: &[u8] = br"\AppData\Local\";
-    let name = &file[find_ascii(file.as_bytes(), LOCAL)? + LOCAL.len()..];
+    // (The last one: what stands for the profile may lie below the profile itself, [`lives_at`].)
+    let name = &file[find_last_ascii(file.as_bytes(), LOCAL)? + LOCAL.len()..];
     FOLDERS.iter().any(|f| strip_prefix_ascii(name, f).is_some()).then_some(name)
 }
 
@@ -299,7 +305,73 @@ fn number(n: &str) -> bool {
 }
 
 fn local() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    HOME.get().map(|home| home.join(LOCAL)).or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+}
+
+// ---- Where they keep them ------------------------------------------------------------------------------------------------------------------
+
+/// The folder that stands for the user's profile with the driver and Windows, if theirs has no room ([`lives_at`]).
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+const LOCAL: &str = r"AppData\Local";
+/// What the driver finishes for a whole preparation comes to two or three GiB, in files that double in length. With less than this free on the disk of
+/// the user's profile it has nowhere to put it.
+const PROFILE_NEEDS: u64 = 4 << 30;
+/// And so much is to be free where it goes instead: the files, and what stays free for the saves and for what we keep ourselves.
+const HOME_NEEDS: u64 = 12 << 30;
+
+/// The driver keeps the finished code in the user's profile, on Windows' disk. Where that is full, nothing is kept, and each pipeline a draw wants is
+/// compiled in play, for 100 to 600 ms: then it lives in `folder`, beside what we keep, and stays there from then on. `LARP_PC_DRIVER_HOME=0`: always
+/// in the profile; `1`: always there. Before the first device.
+pub(super) fn lives_at(folder: &Path) {
+    let home = folder.join("driver");
+    let (local, asked) = (home.join(LOCAL), std::env::var("LARP_PC_DRIVER_HOME").ok());
+    let profile = std::env::var_os("LOCALAPPDATA").map_or(u64::MAX, |at| crate::system::free_on_disk(Path::new(&at)));
+    if !moves(asked.as_deref(), local.is_dir(), profile, || crate::system::free_on_disk(folder)) {
+        return;
+    }
+    // (The driver makes the last folders only, and its first process goes without a file then.)
+    if let Err(why) = std::fs::create_dir_all(&local) {
+        tracing::warn!("PC renderer: {}: {why}; the driver keeps its finished code in the user's profile", local.display());
+        return;
+    }
+    tracing::info!("PC renderer: the driver keeps its finished code in {} (the disk of the user's profile has {} MiB free)", home.display(), profile >> 20);
+    let _ = HOME.set(home);
+}
+
+/// Nothing of it stays there: the player wants all of it compiled anew. (Before [`lives_at`], and before anybody has a device.)
+pub(super) fn moves_out(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder.join("driver")) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// `there`: it lived there before. `profile`, `own`: what is free on the two disks; `u64::MAX`: nobody knows.
+fn moves(asked: Option<&str>, there: bool, profile: u64, own: impl FnOnce() -> u64) -> bool {
+    match asked.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => false,
+        Some("1" | "on" | "true" | "yes") => true,
+        _ => there || profile < PROFILE_NEEDS && (HOME_NEEDS..u64::MAX).contains(&own()),
+    }
+}
+
+/// Makes a device. The driver and Windows ask where the user's profile is while they do that, and never again: only for so long it is [`HOME`].
+pub(super) fn at_home<T>(makes: impl FnOnce() -> T) -> T {
+    const PROFILE: &str = "USERPROFILE";
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Back(Option<std::ffi::OsString>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            // SAFETY: Windows guards the environment by itself.
+            unsafe { self.0.as_ref().map_or_else(|| std::env::remove_var(PROFILE), |was| std::env::set_var(PROFILE, was)) }
+        }
+    }
+    let Some(home) = HOME.get() else { return makes() };
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _back = Back(std::env::var_os(PROFILE));
+    // SAFETY: as above.
+    unsafe { std::env::set_var(PROFILE, home) };
+    makes()
 }
 
 /// Where Windows keeps the finished code of a program's pipelines: the file of a folder that is named after the card.
@@ -313,7 +385,30 @@ pub(super) struct Place {
     pub bytes: u64,
 }
 
+/// A file of Windows' with less than this in it has no finished code of thousands of pipelines: they come to 1,280 MiB.
+const CODE: u64 = 1 << 20;
+
 impl Place {
+    /// Whether Windows does keep finished code there. NVIDIA's 32.0.16.1088 has the file made, 45,056 bytes of an empty table, and never gives it
+    /// anything: the only finished code is in the driver's own file then. That was switched off or deleted, because "Windows has it", and each pipeline a
+    /// draw wanted for the first time took 100 to 600 ms from disk instead of one or two.
+    pub(super) fn keeps_code(&self) -> bool {
+        local().is_some_and(|local| self.keeps_code_in(&local))
+    }
+
+    fn keeps_code_in(&self, local: &Path) -> bool {
+        // (What was written last may still stand in the file beside it.)
+        let beside = || {
+            let all = std::fs::read_dir(local.join(WINDOWS).join(&self.name)).ok()?.flatten();
+            let of_card = |path: &PathBuf| {
+                path.extension().is_some_and(|e| e.as_encoded_bytes().eq_ignore_ascii_case(b"dxcache-wal"))
+                    && path.file_name().is_some_and(|name| find_ascii(name.as_encoded_bytes(), b"_VEN_").is_some())
+            };
+            all.map(|file| file.path()).filter(of_card).filter_map(|path| std::fs::metadata(path).ok()).map(|m| m.len()).max()
+        };
+        self.bytes >= CODE || number(&self.name) && beside().is_some_and(|bytes| bytes >= CODE)
+    }
+
     /// The one among a program's files, `names` as [`files`] said them there. (Only the smallest of the folder's files is seen in the process.)
     pub(super) fn among(names: &[String]) -> Option<Place> {
         Self::among_in(&local()?, names)
@@ -338,6 +433,24 @@ impl Place {
         };
         let file = all.filter(of_card).filter_map(|path| std::fs::metadata(path).ok()).max_by_key(std::fs::Metadata::len)?;
         Some(Place { name: folder.to_owned(), made: file.creation_time(), bytes: file.len() })
+    }
+
+    /// Of a program's files, `names` as [`files`] said them there, the one of the driver's own with the most in it.
+    pub(super) fn of_driver(names: &[String]) -> Option<Place> {
+        let local = local()?;
+        let all = names.iter().filter_map(|name| of_program(name));
+        let all = all.filter_map(|name| Some(Place { name: name.to_owned(), made: 0, bytes: std::fs::metadata(local.join(name)).ok()?.len() }));
+        all.max_by_key(|place| place.bytes)
+    }
+
+    /// Windows keeps nothing with this driver; it is a file of the driver's own.
+    pub(super) fn is_drivers(&self) -> bool {
+        of_program(&self.name).is_some()
+    }
+
+    /// That file is there still, with most of what was in it. (Somebody may have tidied up, or the driver itself, which keeps so much and no more.)
+    pub(super) fn has_drivers(&self) -> bool {
+        self.is_drivers() && local().is_some_and(|local| std::fs::metadata(local.join(&self.name)).is_ok_and(|m| m.len() >= self.bytes / 2))
     }
 
     /// It is there still, with all that was in it.
@@ -479,6 +592,87 @@ fn forget_in(local: &Path, names: &[String]) -> u64 {
 mod tests {
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn the_driver_moves_only_from_a_full_disk_to_one_with_room() {
+        const GIB: u64 = 1 << 30;
+        for (asked, there, profile, own, expected) in [
+            (None, false, 100 * GIB, 100 * GIB, false),
+            (None, false, GIB, 100 * GIB, true),
+            (None, false, GIB, GIB, false),
+            (None, false, GIB, u64::MAX, false),
+            (None, false, u64::MAX, 100 * GIB, false),
+            (None, true, 100 * GIB, GIB, true),
+            (Some("0"), true, GIB, 100 * GIB, false),
+            (Some(" On "), false, 100 * GIB, GIB, true),
+        ] {
+            assert_eq!(moves(asked, there, profile, || own), expected, "{asked:?} {there} {profile} {own}");
+        }
+        assert_eq!(of_shaders(r"\Device\HarddiskVolume3\Users\a\AppData\Local\larp\driver\appdata\local\NVIDIA\DXCache\12ab.nvph"), Some(r"NVIDIA\DXCache\12ab.nvph"));
+    }
+
+    /// In a process of its own: the profile and the driver's home are the whole program's.
+    #[test]
+    fn a_device_made_at_home_keeps_its_files_there() {
+        const CHILD: &str = "TEQUILA_TEST_DRIVER_HOME";
+        const NAME: &str = "render::driver::tests::a_device_made_at_home_keeps_its_files_there";
+        let folder = crate::render::compiled::tests::folder("driver-home");
+        if std::env::var_os(CHILD).is_none() {
+            std::fs::create_dir_all(&folder).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"])
+                .env(CHILD, &folder).env("LARP_PC_DRIVER_HOME", "1").output().unwrap();
+            let there = folder.join(r"driver\AppData\Local");
+            let kept = std::fs::read_dir(there.join(NVIDIA)).map_or(0, |all| all.flatten().count());
+            let nvidia = String::from_utf8_lossy(&run.stdout).contains("NVIDIA");
+            moves_out(&folder).unwrap();
+            assert!(!there.exists() && moves_out(&folder).is_ok());
+            std::fs::remove_dir_all(&folder).unwrap();
+            assert!(run.status.success(), "{run:?}");
+            assert!(kept > 0 || !nvidia, "{run:?}");
+            return;
+        }
+        let was = std::env::var_os("USERPROFILE");
+        lives_at(Path::new(&std::env::var_os(CHILD).unwrap()));
+        let Some(gpu) = at_home(Gpu::get) else { return };
+        assert_eq!(std::env::var_os("USERPROFILE"), was, "only for so long");
+        wake(&gpu.device).unwrap();
+        println!("{:?} {:?}", files(), Place::of_driver(&files()));
+    }
+
+    /// What another process compiles while this one has a device (`TRY=held`), or has none (`TRY=gone`): whether this one finds it finished. In processes
+    /// of their own; `OF` is what makes the programs others than those of the last try.
+    #[test]
+    #[ignore = "a question to the driver, in a process of its own"]
+    fn what_another_process_compiled_is_found() {
+        let how = std::env::var("TRY").unwrap();
+        let of: u32 = std::env::var("OF").unwrap().parse().unwrap();
+        let make = || {
+            let mut device: Option<ID3D12Device> = None;
+            // SAFETY: a plain creation on the first card.
+            unsafe { windows::Win32::Graphics::Direct3D12::D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+            device.unwrap()
+        };
+        let all = |device: &ID3D12Device| {
+            let mut took: Vec<_> = (0..300).map(|n| compile(device, of * 1000 + n).unwrap().as_secs_f64() * 1e3).collect();
+            took.sort_by(f64::total_cmp);
+            println!("{how}: {:.2} ms in the middle, {:.2} at the most; {:?}", took[150], took[299], files());
+        };
+        let device = make();
+        if how == "other" {
+            return all(&device);
+        }
+        wake(&device).unwrap();
+        println!("{how}, with a device: {:?}", files());
+        let device = (how == "held").then_some(device);
+        println!("{how}, before the other one: {:?}", files());
+        let other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["render::driver::tests::what_another_process_compiled_is_found", "--exact", "--ignored", "--nocapture"])
+            .env("TRY", "other").output().unwrap();
+        print!("{}", String::from_utf8_lossy(&other.stdout).lines().filter(|l| l.contains("in the middle")).map(|l| format!("{l}\n")).collect::<String>());
+        let device = device.unwrap_or_else(make);
+        all(&device);
+        all(&device);
+    }
 
     #[test]
     fn driver_cache_policy_defaults_to_auto_and_recognizes_overrides() {
@@ -663,6 +857,14 @@ mod tests {
             assert_eq!(Place::among_in(&local, &[name.to_owned()]), None);
         }
         assert!(!Place { name: "..".into(), made: 0, bytes: 0 }.is_in(&local));
+        // An empty table is no cache; one whose last pages are still beside it is.
+        std::fs::create_dir_all(&folder).unwrap();
+        let empty = Place { bytes: 45_056, ..place };
+        assert!(!empty.keeps_code_in(&local));
+        file("F4EB.dxcache-wal", CODE as usize);
+        assert!(!empty.keeps_code_in(&local), "Direct3D's own");
+        file("6F75_VEN_10DE&DEV_2F04.dxcache-wal", CODE as usize);
+        assert!(empty.keeps_code_in(&local) && Place { bytes: CODE, name: "..".into(), ..empty }.keeps_code_in(&local));
         let _ = std::fs::remove_dir_all(&local);
     }
 

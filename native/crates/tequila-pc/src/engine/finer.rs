@@ -5,6 +5,13 @@
 //! there then. The engine has a scale for just that (`exp2(-bias)`, `scales[2]`), but every quality of its texture streaming turns it off, and it
 //! takes 1 in its place ([`SCALE`]). That 1 becomes a number of ours: how much larger the screen is than what is drawn, at most one level's worth.
 //!
+//! A picture drawn as large as it is made (DLAA, 1600x900 1:1) had 1 there, so this did nothing: the levels came for 900 rows, though the console asks
+//! for those of 2160, the window shows it on 1440, and the samplers were told to read a finer level (`mip_bias = -0.25`) that was never loaded. So the
+//! window's size and what the player adds to the samplers count as well ([`more`]), as long as the card has room to spare ([`share`]): all of it, or half
+//! a step. Where the picture is made larger than the player's size for the screen ([`crate::settings::is_for_screen`]) all that is finer goes by that:
+//! he chose a size his card has room for.
+//! `LARP_TEXTURE_FOR_SCREEN=0`: only the part that is drawn, as before 2.3.5.
+//!
 //! And from 28 m/s on (about 100 km/h) it holds back every texture that would get finer: things of less than 7 m stay at their coarsest, the rest
 //! at the second or third count of levels. The comparison for that ([`SPEED`]) reads a number of ours, too: the engine's own, or one nobody reaches.
 //! (What else goes by that speed, the order things are loaded in among it, reads the engine's as before.)
@@ -39,6 +46,51 @@ fn scale(part: Option<f32>) -> f32 {
     part.filter(|&p| p > 0.0).map_or(1.0, |p| (1.0 / p).clamp(1.0, MOST))
 }
 
+/// How much finer than for the picture as it is made: `shown`, how much larger the window shows it; `asked`, how many levels finer the player has the
+/// samplers read.
+fn more(shown: f32, asked: f32) -> f32 {
+    let sound = |n: f32, least: f32, most: f32| if n.is_finite() { n.clamp(least, most) } else { least };
+    sound(shown, 1.0, MOST) * sound(asked, 0.0, 1.0).exp2()
+}
+
+/// So many MiB of the card's memory have to be free for half of what is finer to be asked for, and for all of it.
+const BEGINS: [u64; 2] = [1792, 2560];
+/// With less than this it is given up again, half first. (Far below where it begins: what goes makes room, and would bring it back at once.)
+const ENDS: [u64; 2] = [1024, 1280];
+
+/// How many halves of what is finer the card has room for beyond what the picture needs by itself; `was`: so many a moment ago.
+fn share(was: u32, memory: Option<[u64; 2]>) -> u32 {
+    let Some([used, room]) = memory else { return 0 };
+    let free = room.saturating_sub(used) >> 20;
+    let stays = |n: u32| free >= if was >= n { ENDS } else { BEGINS }[n as usize - 1];
+    match () {
+        () if stays(2) => 2,
+        () if stays(1) => 1,
+        () => 0,
+    }
+}
+
+/// The same for this frame; the card is asked every 32nd.
+fn halves() -> u32 {
+    static NOW: AtomicU32 = AtomicU32::new(0);
+    static TURN: AtomicU32 = AtomicU32::new(0);
+    if TURN.fetch_add(1, Relaxed) % 32 == 0 {
+        NOW.store(share(NOW.load(Relaxed), crate::render::card_memory_used()), Relaxed);
+    }
+    NOW.load(Relaxed)
+}
+
+/// Between what it is without room and all of it, in even steps of levels. (Hundredths: a window's size is no round number.)
+fn stepped(least: f32, all: f32, halves: u32) -> f32 {
+    let all = all.clamp(least.clamp(1.0, MOST), MOST);
+    (least * (all / least).powf(halves.min(2) as f32 / 2.0) * 100.0).round() / 100.0
+}
+
+fn for_screen() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| super::enabled("LARP_TEXTURE_FOR_SCREEN"))
+}
+
 /// Once a frame, on the thread that looks after the engine's settings.
 pub(crate) fn frame() {
     let on = WANTED.load(Relaxed);
@@ -48,7 +100,14 @@ pub(crate) fn frame() {
     }
     // SAFETY: two numbers of ours and one of the engine's, four bytes at an address of four's multiple each, there as long as the program is.
     let [ours, from, its] = [ours, from, its].map(|at| unsafe { &*(at as *const AtomicU32) });
-    let new = scale(on.then(crate::render::upscaler::streaming_part));
+    let part = on.then(crate::render::upscaler::streaming_part);
+    let new = if on && for_screen() {
+        let all = scale(part) * more(crate::render::upscaler::shown_larger(), crate::render::samplers::finer_by());
+        let least = if crate::settings::is_for_screen() { 1.0 } else { scale(part) };
+        stepped(least, all, halves())
+    } else {
+        scale(part)
+    };
     let was = f32::from_bits(ours.swap(new.to_bits(), Relaxed));
     from.store(if on { NOBODY_S.to_bits() } else { its.load(Relaxed) }, Relaxed);
     static WAS: AtomicBool = AtomicBool::new(false);
@@ -114,6 +173,30 @@ mod tests {
             assert_eq!(scale(Some(part)), 1.0, "{part}");
         }
         assert_eq!(scale(None), 1.0);
+    }
+
+    #[test]
+    fn the_window_and_the_samplers_ask_for_more() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+        near(more(1.0, 0.0), 1.0);
+        // 1600x900 on a screen of 2560x1440, and a quarter of a level finer.
+        near(more(1.6, 0.25), 1.6 * 1.1892);
+        near(more(0.8, -0.5), 1.0);
+        near(more(9.0, 5.0), MOST * 2.0);
+        near(more(f32::NAN, f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn finer_ones_come_only_with_room_to_spare_and_stay_while_there_is_some() {
+        let free = |mib: u64| Some([(12 << 30) - (mib << 20), 12 << 30]);
+        let from = |was: u32| [900, 1100, 1300, 1800, 2600].map(|mib| share(was, free(mib)));
+        assert_eq!([from(0), from(1), from(2)], [[0, 0, 0, 1, 2], [0, 1, 1, 1, 2], [0, 1, 2, 2, 2]]);
+        // Nobody says how much there is, or more is taken than there should be.
+        assert_eq!([share(2, None), share(2, Some([5, 4]))], [0, 0]);
+        // 1600x900 made 2560x1440 for the screen: nothing, half a step and all of it; and what an upscaler's mode has by itself is never taken away.
+        assert_eq!([0, 1, 2, 9].map(|n| stepped(1.0, 1.6, n)), [1.0, 1.26, 1.6, 1.6]);
+        assert_eq!([0, 1, 2].map(|n| stepped(1.5, 1.5 * 1.19, n)), [1.5, 1.64, 1.79]);
+        assert_eq!([0, 2].map(|n| stepped(2.0, 3.0, n)), [2.0, 2.0]);
     }
 
     /// The two instructions as they are in the program, somewhere of our own.

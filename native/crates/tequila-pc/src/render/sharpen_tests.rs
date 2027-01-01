@@ -117,37 +117,31 @@ fn compiled(hdr: bool, cas: bool, tile: bool, native: bool) -> Vec<u8> {
     }
 }
 
-/// The reference is already rounded to FP16. Only highlights over the five-tap
-/// limit may differ, and all three channels must be scaled by the same factor.
-fn check_hdr_cas(input: &[u8], native: &[u16], classic: &[u16], [w, h]: [u32; 2]) {
+/// For light ours goes by its own scale: the whole range of half floats fits below 1, where the classic version ends in an asymptote. So the numbers are
+/// not the same. What has to hold: nothing gets brighter than its neighbours allow, evenly lit places stay as they are, and nothing is lost.
+fn check_light(input: &[u8], native: &[u16], kind: Kind, [w, h]: [u32; 2]) {
     // The test generates only nonnegative, finite halves.
     let half = |v: u16| {
         let (e, m) = (i32::from(v >> 10), f32::from(v & 1023));
         if e == 0 { m * 2f32.powi(-24) } else { (1024.0 + m) * 2f32.powi(e - 25) }
     };
-    let peak = |x, y| {
-        let first = (8 * (y * w + x)) as usize;
-        let rgb = &input[first..first + 6];
-        rgb.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).max().unwrap()
+    let pixel = |x: i32, y: i32| {
+        let first = (8 * (y.clamp(0, h as i32 - 1) * w as i32 + x.clamp(0, w as i32 - 1))) as usize;
+        [0, 2, 4, 6].map(|c| u16::from_le_bytes([input[first + c], input[first + c + 1]]))
     };
-    for (i, (now, was)) in native.chunks_exact(4).zip(classic.chunks_exact(4)).enumerate() {
-        let (x, y) = (i as u32 % w, i as u32 / w);
-        let cross = [
-            peak(x, y), peak(x.saturating_sub(1), y), peak((x + 1).min(w - 1), y),
-            peak(x, y.saturating_sub(1)), peak(x, (y + 1).min(h - 1)),
-        ];
-        let limit = half(*cross.iter().max().unwrap()) * (5.0 / 3.0);
-        let before = half(*was[..3].iter().max().unwrap());
-        if before <= limit {
-            assert_eq!(now, was, "unaffected CAS pixel at {x},{y}");
-            continue;
-        }
-        assert_eq!(now[3], was[3]);
-        for c in 0..3 {
-            let expected = half(was[c]) * (limit / before);
-            // Rounding of both FP16 samples and the reference peak.
-            let tolerance = expected * 0.0015 + 2f32.powi(-24);
-            assert!((half(now[c]) - expected).abs() <= tolerance, "CAS at {x},{y} channel {c}: {now:?} from {was:?}");
+    let peak = |of: &[[u16; 4]]| half(of.iter().flat_map(|p| &p[..3]).copied().max().unwrap());
+    for (i, now) in native.chunks_exact(4).enumerate() {
+        let (x, y) = ((i as u32 % w) as i32, (i as u32 / w) as i32);
+        let around = |all: bool| (-1..=1).flat_map(|b| (-1..=1).map(move |a| (a, b))).filter(|&(a, b)| all || a * b == 0).map(|(a, b)| pixel(x + a, y + b)).collect::<Vec<_>>();
+        let (cross, block) = (around(false), around(true));
+        let limit = match kind {
+            Kind::Cas => (peak(&cross) * (5.0 / 3.0)).min(peak(&block) * 1.25 + 0.25),
+            _ => peak(&cross) * 1.25 + 0.25,
+        };
+        assert_eq!(now[3], pixel(x, y)[3]);
+        assert!(now[..3].iter().all(|&v| v < 0x7C00 && half(v) <= limit * 1.0015), "{kind:?} at {x},{y}: {now:?} over {limit}");
+        if block.iter().all(|p| *p == block[0]) {
+            assert!(now.iter().zip(&block[0]).all(|(a, b)| a.abs_diff(*b) <= 2), "{kind:?} at {x},{y}: {now:?} from {:?}", block[0]);
         }
     }
 }
@@ -158,6 +152,7 @@ fn the_picture_is_the_classic_versions() {
     let Some(gpu) = Gpu::get() else { return };
     let (size, pitch) = ([256u32, 128], 256 * 8);
     let format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let mut one_by_one = Vec::new();
     for (n, kind, hdr) in [(0, Kind::Rcas, false), (1, Kind::Rcas, true), (TILE, Kind::Rcas, true), (2, Kind::Cas, false), (3, Kind::Cas, true)] {
         let mut state = 0x9E37_79B9u32;
         let mut bytes = Vec::new();
@@ -203,8 +198,14 @@ fn the_picture_is_the_classic_versions() {
             let changed = made[0].iter().zip(bytes.chunks_exact(2)).filter(|(a, b)| a.to_le_bytes() != **b).count();
             println!("{kind:?} program {n} hdr={hdr} strength={strength}: {many} of {} numbers differ, by {most} steps of a half at the most; {changed} were changed by it", made[0].len());
             assert!(changed > made[0].len() / 4, "it does something");
-            if kind == Kind::Cas && hdr {
-                check_hdr_cas(&bytes, &made[0], &made[1], size);
+            if hdr {
+                check_light(&bytes, &made[0], kind, size);
+                // In tiles of eight by eight it is the same picture.
+                match n {
+                    1 => one_by_one.push(made[0].clone()),
+                    TILE => assert!(made[0] == one_by_one.remove(0), "tiles at strength {strength}"),
+                    _ => {}
+                }
             } else {
                 assert_eq!(many, 0, "{kind:?} hdr={hdr} strength={strength}: up to {most} steps");
             }
@@ -215,9 +216,74 @@ fn the_picture_is_the_classic_versions() {
 #[test]
 fn a_strength_is_what_each_program_takes_for_it() {
     assert_eq!([Kind::Rcas, Kind::Cas].map(|kind| constants(kind, 0.5, SIZE, false)), [(); 2].map(|_| vec![32, 16, 0.5f32.to_bits(), 0]));
-    assert_eq!([(Kind::Rcas, true, true), (Kind::Rcas, false, true), (Kind::Cas, true, true), (Kind::Rcas, true, false)].map(|(k, h, t)| which(k, h, t)), [TILE, 0, 3, 1]);
+    assert_eq!([(Kind::Rcas, true, true), (Kind::Rcas, false, true), (Kind::Cas, true, true), (Kind::Rcas, true, false)].map(|(k, h, t)| which(k, h, t, false)), [TILE, 0, 3, 1]);
+    // (How it moved is only for RCAS in tiles, of light.)
+    assert_eq!([(Kind::Rcas, true, true), (Kind::Rcas, false, true), (Kind::Cas, true, true), (Kind::Rcas, true, false)].map(|(k, h, t)| which(k, h, t, true)), [MOVES, 0, 3, 1]);
+    assert_eq!([None, Some("0"), Some("0.5"), Some("7"), Some("much")].map(of_moves), [0.8, 0.0, 0.5, 1.0, 0.8]);
     let nis = of_nis(0.5, SIZE, false);
     assert_eq!((f32::from_bits(nis[8]), &nis[18..]), (0.4, &[0, 0, 32, 16, 0, 0, 31, 15, 0, 0][..]));
+}
+
+/// What stands, or moves as it is, is the picture of [`TILE`] to the bit, also beside an edge or a vector that is no number; what grows is as crisp as is
+/// said.
+#[test]
+fn what_grows_is_made_crisper() {
+    let Some(gpu) = Gpu::get() else { return };
+    const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let len = u64::from(PITCH * SIZE[1]);
+    let buffer = || committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, len, D3D12_RESOURCE_FLAG_NONE);
+    let (upload, back) = (buffer(), buffer());
+    let filled = |what: &dyn Fn(u32, u32) -> [u16; 4]| {
+        let bytes: Vec<u8> = (0..SIZE[1]).flat_map(|y| (0..PITCH / 8).map(move |x| (x, y))).flat_map(|(x, y)| what(x, y)).flat_map(u16::to_le_bytes).collect();
+        gpu.write_buffer(&upload, 0, &bytes);
+        let to = texture(&gpu.device, SIZE, FORMAT).unwrap();
+        gpu.copy_rows(&to, &upload, FORMAT, SIZE, PITCH, true);
+        to
+    };
+    let from = filled(&|x, y| {
+        let v = 0x3400 + ((x * 7 + y * 13) % 11) as u16 * 0x20;
+        [v, v + 0x10, v, ONE]
+    });
+    // (A number of eighths as a half.)
+    let eighths = |n: u32| if n == 0 { 0 } else { (((n.ilog2() + 12) << 10) + ((n << (10 - n.ilog2())) & 0x3ff)) as u16 };
+    assert_eq!([0, 1, 8, 12, 64].map(eighths), [0, 0x3000, 0x3C00, 0x3E00, 0x4800]);
+    // It goes by, it goes by faster, it grows by a 32nd both ways, it is torn (beside an edge), no number.
+    let ways: [&dyn Fn(u32, u32) -> [u16; 4]; 5] = [
+        &|_, _| [0x4000, 0x4400, 0, 0],
+        &|_, _| [0x5000, 0x5000, 0, 0],
+        &|x, y| [eighths(x), eighths(y), 0, 0],
+        &|x, _| [if x < 16 { 0 } else { 0x4900 }, 0, 0, 0],
+        &|_, _| [0x7e00, 0, 0, 0],
+    ];
+    let picture = |n: usize, words: &[u32], vectors: &ID3D12Resource| {
+        let reads = [Some((&from, FORMAT)), Some((vectors, FORMAT))];
+        let count = if n == MOVES { 2 } else { 1 };
+        let mut pass = Pass::new(&gpu.device, PROGRAMS[n], words.len() as u32, count, 1).unwrap();
+        let to = texture(&gpu.device, SIZE, FORMAT).unwrap();
+        gpu.run(|l| {
+            turn(l, &from, Is::Home, Is::Read);
+            turn(l, &to, Is::Home, Is::Written);
+            pass.run(&gpu.device, l, words, &reads[..count as usize], &[(&to, FORMAT)], SIZE.map(|s| s.div_ceil(8)));
+            turn(l, &from, Is::Read, Is::Home);
+            turn(l, &to, Is::Written, Is::Home);
+        });
+        gpu.copy_rows(&to, &back, FORMAT, SIZE, PITCH, false);
+        gpu.read_buffer(&back, 0, len)
+    };
+    let (least, most) = (constants(Kind::Rcas, 0.3, SIZE, true), constants(Kind::Rcas, 0.8, SIZE, true));
+    let all = ways.map(&filled);
+    let [still, fast] = [least.clone(), most].map(|words| picture(TILE, &words, &from));
+    for (n, vectors) in all.iter().enumerate() {
+        // (An eighth of a pixel a texel, and the vectors count in quarters: a 32nd.)
+        let moves = Moves { vectors, size: SIZE, scale: [0.25; 2], render: SIZE };
+        let ours = picture(MOVES, &[least.clone(), constants_of_moves(&moves, 0.8).to_vec()].concat(), vectors);
+        for y in 0..SIZE[1] {
+            let row = (y * PITCH) as usize..(y * PITCH + 8 * SIZE[0]) as usize;
+            assert_eq!(ours[row.clone()], if n == 2 { &fast } else { &still }[row], "way {n}, row {y}");
+        }
+    }
+    assert_ne!(still, fast);
+    assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
 }
 
 /// A separate software device, and local sharpening state, so no driver runtime or player settings are required.
@@ -271,7 +337,8 @@ fn sharpening_picture(gpu: &Gpu, all: &mut All, choice: Choice, success: bool, c
             writer.run(&gpu.device, list, &constants(Kind::Rcas, 0.2, SIZE, true), &[Some((&from, FORMAT))], &[(target, FORMAT)], SIZE.map(|n| n.div_ceil(8)));
             turn(list, &from, Is::Read, Is::Home);
         }
-        finish_with(list, prepared.as_ref(), &out, success, |p| all.sharpen(&gpu.device, list, p, &out));
+        let moves = Moves { vectors: &from, size: SIZE, scale: [1.0; 2], render: SIZE };
+        finish_with(list, prepared.as_ref(), &out, success, |p| all.sharpen(&gpu.device, list, p, &out, &moves));
     });
     gpu.copy_rows(&out, &staging, FORMAT, SIZE, PITCH, false);
     let got = gpu.read_buffer(&staging, 0, u64::from(PITCH * SIZE[1]));

@@ -4,6 +4,9 @@
 //! it in a folder that belongs to the path of the program ([`Place`]) and says nowhere what it has. So the names of those that are finished are written
 //! down here, one file for each such folder. It begins with the card, its driver and the time Windows' file was made: if somebody empties the folder,
 //! as Windows offers when it tidies up, there is another file afterwards, and everything is finished once more.
+//!
+//! With NVIDIA's newer drivers Windows' file stays empty, and the driver's own has the code. That one may go or begin anew without a word, so what is
+//! named is believed only while the file is long enough for it ([`holder`]).
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::hash::BuildHasherDefault;
@@ -16,11 +19,41 @@ use super::driver::Place;
 use super::fast::Sum;
 use super::prepare::Access;
 
-/// (What the first kind named was not always there: [`super::driver::without_its_own`].)
-const TAG: &[u8; 8] = b"HPCDONE2";
+/// (What the first kind named was not always there: [`super::driver::without_its_own`]. Nor was that of the second: while the game had a device, the
+/// other process' driver wrote into a second file, which no later start looks into: [`super::prepare::before_the_device`].)
+const TAG: &[u8; 8] = b"HPCDONE3";
 const EACH: usize = size_of::<Name>();
 const BUFFER: usize = 64 << 10;
 type Names = HashSet<Name, BuildHasherDefault<Sum>>;
+
+/// In place of the time: Windows keeps none of it, and the driver's own file has the code ([`Place::keeps_code`]).
+const OF_DRIVER: u64 = u64::MAX;
+/// The finished code of a pipeline comes to 5 KiB and more in the driver's file, of the smallest to one at the least.
+const LEAST: u64 = 1 << 10;
+/// (Of a few a new file says nothing: it begins with 64 KiB.)
+const SOME: u64 = 1000;
+
+/// Who has the code that the names are of. `place`: Windows'; `drivers`: how long the driver's own file is, which has it where Windows keeps nothing.
+/// Where that is too short for what is named, somebody emptied it, and the list begins anew.
+pub(super) fn holder(folder: &Path, head: &[u8; HEAD], place: Place, drivers: u64) -> Place {
+    if place.keeps_code() {
+        return place;
+    }
+    let place = Place { made: OF_DRIVER, ..place };
+    let begins = [&TAG[..], head, &OF_DRIVER.to_le_bytes()].concat();
+    let path = folder.join(format!("finished-{}.bin", place.name));
+    let mut have = vec![0; begins.len()];
+    let names = File::open(&path).and_then(|mut file| {
+        file.read_exact(&mut have)?;
+        Ok((file.metadata()?.len() - have.len() as u64) / EACH as u64)
+    });
+    let names = names.unwrap_or(0);
+    if have == begins && names >= SOME && names * LEAST > drivers {
+        tracing::info!("PC renderer: the driver's own file has {} KiB, too little for the {names} pipelines that were finished: they are once more", drivers >> 10);
+        let _ = std::fs::remove_file(&path);
+    }
+    place
+}
 
 /// See the module.
 pub(super) struct Finished {
@@ -136,6 +169,34 @@ mod tests {
             assert!(names.chunks_exact(EACH).enumerate().all(|(i, name)| name == (i as Name).to_le_bytes()));
             std::fs::remove_dir_all(at).unwrap();
         }
+    }
+
+    #[test]
+    fn names_are_believed_as_long_as_somebody_has_the_code() {
+        let at = folder("finished-holder");
+        std::fs::create_dir_all(&at).unwrap();
+        // (No folder of Windows' has this name.)
+        let place = Place { name: "none".into(), made: 99, bytes: 45_056 };
+        let (head, long) = ([3; HEAD], 64 << 20);
+        let open = |head: &[u8; HEAD], drivers| Finished::open_with(&at, head, &holder(&at, head, place.clone(), drivers), true).unwrap();
+        assert_eq!(holder(&at, &head, Place { bytes: 8 << 20, ..place.clone() }, 0).made, 99, "Windows does keep it");
+        assert_eq!(holder(&at, &head, place.clone(), 0).made, OF_DRIVER);
+        // Half a preparation: the next start goes on there.
+        let fill = || {
+            let names = open(&head, long);
+            (0..SOME + 5).for_each(|n| names.add(n.into()));
+        };
+        fill();
+        assert!(open(&head, long).has(7) && open(&head, (SOME + 5) * LEAST).has(7));
+        assert!(!open(&[4; HEAD], long).has(7), "another driver");
+        fill();
+        assert!(open(&head, long).has(7));
+        assert!(!open(&head, 64 << 10).has(7), "the driver's file is a new one");
+        assert!(!open(&head, long).has(7), "and so it stays");
+        // A few names say nothing.
+        open(&head, long).add(7);
+        assert!(open(&head, 64 << 10).has(7));
+        std::fs::remove_dir_all(at).unwrap();
     }
 
     #[test]

@@ -690,6 +690,35 @@ fn a_larger_picture_is_brought_to_the_window_as_light() {
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
 
+/// A window with more pixels than the picture (1600x900 on a screen of 2560x1440): what is flat stays to the bit, an edge stays narrower than Windows
+/// would leave it, nothing gets darker or lighter than what is around it, and the interface lies where it did.
+#[test]
+fn a_smaller_picture_is_sharp_in_a_window_with_more_pixels() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [40, 25];
+    let textures = Textures::new(&gpu.device).unwrap();
+    // Dark, light from 20 on, and a field of one colour below.
+    let (dark, light, field) = (0xff20_2020, 0xffc0_c0c0, 0xff40_8020);
+    let under = texture(&gpu, &textures, 0x100, SIZE, 28, |x, y| if y >= 14 { field } else if x < 20 { dark } else { light });
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |x, y| if x >= 35 && y >= 20 { 0xff30_60c0 } else { 0 });
+    let mut pass = Pass::new(&gpu.device).unwrap();
+    pass.wanted = || PLAIN;
+    let canvas = Canvas::of(SIZE, Some([64, 40])).in_its_pixels(Some([64, 40]));
+    assert_eq!((canvas.size, canvas.picture), ([64, 40], [64, 40]));
+    let shot = drawn_on(&gpu, &mut pass, canvas, DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, &under, false, Some(&over));
+    assert_eq!([at(&shot, 4, 8), at(&shot, 60, 8), at(&shot, 8, 34), at(&shot, 0, 0), at(&shot, 0, 39)], [dark, light, field, dark, field]);
+    assert_eq!(at(&shot, 63, 39), 0xff30_60c0, "the interface's own corner");
+    let row: Vec<i32> = (0..64).map(|x| eight(at(&shot, x, 8))[0]).collect();
+    assert!(row.iter().all(|v| (0x20..=0xc0).contains(v)) && row.windows(2).all(|w| w[1] >= w[0]), "{row:?}");
+    // How far each pixel is from being either, together: the middle of a pixel lies 0.625 texels on.
+    let between = |v: f64| (v - 32.0).min(192.0 - v).max(0.0);
+    let ours: f64 = row.iter().map(|&v| between(f64::from(v))).sum();
+    let windows: f64 = (0..64).map(|x| between(32.0 + 160.0 * ((f64::from(x) + 0.5) * 0.625 - 0.5 - 19.0).clamp(0.0, 1.0))).sum();
+    assert!(ours < windows, "{ours} {windows} {row:?}");
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
 /// The picture gets brighter as light does, on either kind of screen, and what lies over it stays as it is.
 #[test]
 fn the_picture_is_brighter_under_the_interface() {

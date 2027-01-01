@@ -1,7 +1,7 @@
 //! What the panels say of the renderer ([`crate::panels`]), in the words `tequila-overlay` has for it.
 use tequila_overlay::Now;
 
-use super::{card, cvv, dlss, frames, generate, hdr, hooks, limit, neural, reflex, upscaler, warp};
+use super::{card, cvv, dlss, frames, generate, hdr, hooks, limit, neural, reflex, rr, upscaler, warp};
 
 /// How things stand, for a picture of this size in a window with so many dots an inch, so high inside.
 pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
@@ -12,7 +12,8 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         upscaler::Who::Xess => tequila_overlay::XESS,
         upscaler::Who::Own => 0,
     };
-    let drawn = upscaler::draws_for(output);
+    // The window may show the picture larger than it is made: what is drawn is a part of the picture, not of the window.
+    let drawn = upscaler::draws_for(made(output, upscaler::shown_larger()));
     let (memory, kept) = (card::groups(), super::figures::kept());
     let (count, by) = (generate::wanted().unwrap_or(0), generate::asked().1);
     let size = (output[0] > 0).then_some((output[0], output[1]));
@@ -26,7 +27,9 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
             upscaler::Who::Xess => super::xess::version(),
             _ => None,
         },
+        ray_tracing: super::finds_with_rays(),
         ray_reconstruction: who == upscaler::Who::Dlss && dlss::last_was_rays(),
+        reconstruction_waits: if who == upscaler::Who::Dlss { rr::waits(dlss::last_was_rays(), super::finds_with_rays()) } else { None },
         neural_asked: neural::asked(),
         neural: neural::works(),
         generated_each: count,
@@ -55,5 +58,23 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         starting: false,
         world_for: frames::world_for(),
         window,
+    }
+}
+
+/// How large the picture of a window is made that shows it `larger` times as wide.
+fn made(window: [u32; 2], larger: f32) -> [u32; 2] {
+    window.map(|n| if larger > 1.0 { (n as f32 / larger).round() as u32 } else { n })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::made;
+
+    #[test]
+    fn a_picture_shown_larger_is_said_as_it_is_made() {
+        assert_eq!(made([2560, 1440], 1.6), [1600, 900]);
+        assert_eq!(made([2560, 1440], 1.0), [2560, 1440]);
+        assert_eq!(made([1920, 1080], 1920.0 / 1280.0), [1280, 720]);
+        assert_eq!(made([0, 0], 1.6), [0, 0]);
     }
 }

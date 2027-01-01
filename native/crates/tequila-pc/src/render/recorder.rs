@@ -51,7 +51,7 @@ use super::space::{Space, Wants};
 use super::targets::Targets;
 use super::textures::{COMPUTE, Shape, Tex, Textures};
 use super::waits::{self, Wait};
-use super::{trail, work};
+use super::{trail, without, work};
 use super::views::{Blocks, DrawViews, Mapped, NULL, SYSTEM, TITLE, Views, WORDS, copy_spans, short_word};
 use crate::d3d::err;
 use crate::title::get;
@@ -136,9 +136,10 @@ const GI_RESOLVE: u64 = 0x34fb_51b8_a031_2e82;
 /// Only these verified DXIL binaries have been checked for the unconditional bounds test ahead of *all* stores.
 /// Check the DXBC digest and the thread counts in PSVRuntimeInfo2 (as in parts::group).
 fn shipped_resolve(code: &[u8]) -> bool {
-    const DIGESTS: [[u8; 16]; 2] = [
+    const DIGESTS: [[u8; 16]; 3] = [
         0x989c4f82_dafe26d3_63f92ad7_49a404ab_u128.to_be_bytes(), // shipped render.pack form 83
         0x3a62975e_3f5b4444_ba3872b2_c6dab976_u128.to_be_bytes(), // verified Ada override (b66c1b87)
+        0x3f7e9e65_e8a36cfa_c7a6a139_8fe20c0d_u128.to_be_bytes(), // form 83 of packs made on the player's PC by 2.3.x
     ];
     if code.get(..4) != Some(b"DXBC") || !DIGESTS.iter().any(|d| code.get(4..20) == Some(d.as_slice())) {
         return false;
@@ -989,6 +990,8 @@ struct Fixed {
     viewport: Option<[u32; 6]>,
     scissor: Option<[i32; 4]>,
     pass_scissor: Option<[i32; 4]>,
+    /// Only one pixel of it, by [`without::corner`].
+    corner: bool,
     blend: Option<[u32; 4]>,
     stencil: Option<u32>,
     bounds: Option<[u32; 2]>,
@@ -1034,6 +1037,8 @@ pub(crate) struct Recorder {
     vertex_count: usize,
     active: Option<Pipe>,
     state: usize,
+    /// The light estimate's points have their light for the dispatch that is being recorded ([`Recorder::gather_ahead`]).
+    gathered: bool,
     targets: Targets,
     /// The targets bound in the list are the context's (views and depth's sampled byte).
     targets_of: Option<([usize; 9], u32)>,
@@ -1237,6 +1242,7 @@ impl Recorder {
             vertex_count: 0,
             active: None,
             state: 0,
+            gathered: false,
             targets_of: None,
             bound: Vec::new(),
             object: 0,
@@ -1387,6 +1393,9 @@ impl Recorder {
                 // SAFETY: a fresh list of ours; heaps that live as long as we do.
                 unsafe { open.list.SetDescriptorHeaps(&r.views.heaps()) };
                 work::begins(&open);
+                if let Some(clock) = clock::running() {
+                    clock.begins(&mut open);
+                }
                 self.open = Some(open);
             }
             Err(why) => {
@@ -1946,6 +1955,9 @@ impl Recorder {
                 self.write_down(Pipe::Graphics, "LEFT OUT (targets)", None, None, None);
                 return;
             }
+            if without::programs(self.hashes()) || without::draws(|| self.bound.iter().filter(|b| !b.tex.depth()).count()) {
+                return;
+            }
             let (made, quad) = made;
             if trail::on()
                 && let (Some(open), Some((_, program))) = (&self.open, &self.program)
@@ -2142,6 +2154,9 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (no pipeline)", None, None, None);
                 return;
             };
+            if without::programs(self.hashes()) || without::dispatches(self.hashes()) {
+                return;
+            }
             self.first_word = None;
             if (raw::armed() || raw_shadows::asked())
                 && let Some(hash) = self.hashes()[0]
@@ -2197,17 +2212,29 @@ impl Recorder {
             let Some(cmd) = commands(&self.open, list) else { return };
             self.tracker.emit_said(cmd);
             let role = self.role();
-            if role == Some(Role::Misses) && self.misses_nothing(pipe) {
-                // (A clear of ours, which the engine's waits do not speak of.)
-                self.tracker.memory();
+            if role == Some(Role::Misses) && self.replace_misses(pipe) {
+                // emit_said above has already applied the title's transitions.
+                // run_passes synchronizes all prior accesses before its first UAV
+                // write. Avoid a second, back-to-back global wait here.
                 let Some(cmd) = self.list() else { return };
-                self.tracker.emit(&cmd);
-                self.reflect_nothing(&cmd, pipe);
+                self.fill_misses(&cmd, pipe, &made.plan);
                 self.tracker.memory();
                 self.worked = true;
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (no rays)", None, None, None);
                 return;
+            }
+            if role == Some(Role::Resolves)
+                && let Some(cmd) = self.list()
+                && self.gather_ahead(&cmd, pipe, &made.plan)
+            {
+                // (The list's state was ours.)
+                if !self.arguments(list, pipe, made, 0) {
+                    return;
+                }
+                if clock::running().is_some() {
+                    self.mark_dispatch(object);
+                }
             }
             let proof = if prove::on() {
                 self.list().map(|cmd| self.prove(&cmd, pipe, made, prove::Call::Groups(groups, indirect)))
@@ -2786,10 +2813,15 @@ impl Recorder {
                 state_call!(cmd, RSSetViewports(&[D3D12_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: from, MaxDepth: to }]));
             }
             let pass = ctx!(self, at::SCISSOR);
-            if !self.opt2 || viewport_dirty || self.fixed.pass_scissor != Some(pass) {
+            let corner = without::corner(|| self.bound.iter().filter(|b| !b.tex.depth()).count());
+            if !self.opt2 || viewport_dirty || self.fixed.pass_scissor != Some(pass) || self.fixed.corner != corner {
                 self.fixed.pass_scissor = Some(pass);
+                self.fixed.corner = corner;
                 let [x, y, w, h, ..] = viewport.map(f32::from_bits);
-                let scissor = engine::scissor(pass, [x, y, w, h]);
+                let mut scissor = engine::scissor(pass, [x, y, w, h]);
+                if corner {
+                    scissor = [scissor[0], scissor[1], scissor[0] + 1, scissor[1] + 1];
+                }
                 if self.fixed.scissor != Some(scissor) {
                     self.fixed.scissor = Some(scissor);
                     let [left, top, right, bottom] = scissor;
@@ -3609,6 +3641,7 @@ impl Recorder {
                     continue;
                 }
                 let (va, reusable) = table.map_or((0, false), |i| self.cbv_va(n, i, v.entry, v.end));
+                let va = if n == 0 { super::long_noise::for_drawing(va) } else { va };
                 if va == 0 {
                     let c = table.map(|i| self.cell(n, i, v.entry)).filter(|c| c.record != 0);
                     let says = c.and_then(|c| Views::constants_at(c.record));
@@ -3710,6 +3743,9 @@ impl Recorder {
                 if let Some(to) = words.get_mut(i as usize) {
                     *to = word;
                 }
+            }
+            if prove::on() {
+                proof::given(words);
             }
             match w.at {
                 WordsAt::Constants { param } => {
@@ -4172,7 +4208,8 @@ fn resolve_uses_only_the_shipped_pack_program() {
     assert!(!shipped_resolve(&original.code));
     let selected = pack.program(GI_RESOLVE, Stage::Compute).unwrap();
     if !super::theirs::wanted(GI_RESOLVE) {
-        assert!(shipped_resolve(&selected.code));
+        let digest = u128::from_be_bytes(selected.code[4..20].try_into().unwrap());
+        assert!(shipped_resolve(&selected.code), "{digest:032x}");
         let mut other = selected.code.to_vec();
         other[4] ^= 1;
         assert!(!shipped_resolve(&other));

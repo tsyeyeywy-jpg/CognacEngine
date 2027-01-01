@@ -1,4 +1,5 @@
 // BINDS: 44623b1c6730c931
+// Build: dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -I shaders/replace -Fo 6f225b641c5b0708.compute.dxil shaders/native/6f225b641c5b0708.compute.hlsl
 // Ported from VODKA v0.7.7 (b487da3), GPL-3.0-or-later.
 // CS_TransmissionVolumetrics_Tiled_LocalLights. One 8x8 tile in two Ada waves.
 // Offsets in the march refer to the full-grid program in water_transmission.hlsli.

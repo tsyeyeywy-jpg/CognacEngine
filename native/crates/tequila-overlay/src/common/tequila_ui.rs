@@ -30,9 +30,9 @@ const CONGAC_HEADER_TITLE: &str = "Congac";
 pub(crate) const SHELL_W: f32 = 860.0;
 pub(crate) const SHELL_H: f32 = 540.0;
 const SHADOW_PAD: f32 = 4.0;
-const VISIBLE_ROWS: usize = 11;
+pub(super) const VISIBLE_ROWS: usize = 11;
 /// Default F10 translucency: lets the running game and live color grading show through cleanly.
-const MENU_OPACITY: f32 = 0.80;
+const MENU_OPACITY: f32 = 0.84;
 
 /// Live GPU/system telemetry displayed in the Tequila F10 top bar and ribbon.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -97,6 +97,8 @@ impl TelemetrySnapshot {
             Some("RR ON".to_owned())
         } else if sample.is_some_and(|s| s.neural_rendering) {
             Some("NR ON".to_owned())
+        } else if let Some(why) = crate::rr::waits() {
+            Some(format!("RR OFF: {why}"))
         } else {
             None
         };
@@ -638,7 +640,9 @@ impl MenuLayout {
         let left_card = Rect::new(shell.x, body_y, shell.w, body_h);
         let ribbon = Rect::default();
         let right_advisor = Rect::default();
-        let right_status = Rect::default();
+        // The status area is the right column of the description strip below the rows.
+        let right_status = Rect::new(right_inspector.x + s(556.0), right_inspector.y,
+            (right_inspector.w - s(572.0)).max(s(140.0)), right_inspector.h);
 
         // Compact inline tab bar inside header (starts cleanly after Congac + Native chip).
         let tab_font = s(13.0);
@@ -1600,8 +1604,8 @@ fn paint_inspector_card(
     let pad_x = 16.0 * s;
     let split_x = card.x + 540.0 * s;
     let left_w = (split_x - card.x - pad_x - 16.0 * s).max(160.0 * s);
-    let right_x = split_x + 16.0 * s;
-    let right_w = (card.right() - pad_x - right_x).max(140.0 * s);
+    let right_x = layout.right_status.x;
+    let right_w = layout.right_status.w;
 
     // Vertical divider between description and GPU/CPU/VRAM/FPS impact block.
     canvas.fill_rounded_rect(
@@ -3485,13 +3489,14 @@ mod tests {
             let (canvas, layout) = render_menu(&model, w, h, &theme)
                 .unwrap_or_else(|| panic!("menu must fit {w}x{h}"));
             assert!(canvas.width <= w && canvas.height <= h, "{w}x{h}");
-            assert!(layout.left_card.right() < layout.right_inspector.x);
-            assert!(layout.header.bottom() < layout.ribbon.y);
-            assert!(layout.ribbon.bottom() < layout.left_card.y);
-            assert!(layout.left_card.bottom() < layout.footer.y);
-            assert!(layout.right_status.bottom() <= layout.footer.y);
+            assert!(layout.header.bottom() <= layout.left_card.y);
+            assert!(layout.left_card.bottom() <= layout.right_inspector.y + 0.01);
+            assert!(layout.right_inspector.bottom() <= layout.footer.y + 0.01);
+            assert!(layout.right_status.right() <= layout.right_inspector.right());
+            assert!(layout.right_status.w > 0.0);
             assert_eq!(layout.tab_rects.len(), 4);
-            assert_eq!(layout.row_rects.len(), 14);
+            assert_eq!(layout.row_rects.len(), VISIBLE_ROWS);
+            assert!(layout.row_rects.iter().all(|row| row.y >= layout.left_card.y && row.bottom() <= layout.right_inspector.y));
             assert_eq!(layout.sliders.len(), 1);
             // Every tab pill is non-overlapping and inside the header.
             for pair in layout.tab_rects.windows(2) {
@@ -3656,9 +3661,9 @@ mod tests {
     }
 
     #[test]
-    fn tequila_logo_decodes_and_blits_cleanly() {
-        let px = tequila_logo_pixels();
-        assert_eq!(px.len(), (TEQUILA_LOGO_W as usize) * (TEQUILA_LOGO_H as usize));
+    fn congac_icon_decodes_and_blits_cleanly() {
+        let px = super::super::tequila_perf::congac_icon_pixels();
+        assert_eq!(px.len(), 64 * 64);
         let mut opaque = 0usize;
         for &[r, g, b, a] in px {
             assert!(r <= a && g <= a && b <= a, "premultiplied invariant violated: {:?}", [r, g, b, a]);
@@ -3666,20 +3671,20 @@ mod tests {
                 opaque += 1;
             }
         }
-        assert!(opaque > 5000, "logo sprite unexpectedly empty ({opaque} opaque pixels)");
+        assert!(opaque > 3000, "logo sprite unexpectedly empty ({opaque} opaque pixels)");
         // Corner pixel should remain transparent (no white rectangle halo).
         assert_eq!(px[0][3], 0, "top-left corner must be transparent");
 
         let mut canvas = Canvas::new(160, 80);
         canvas.draw_premul_rgba_bilinear(
-            Rect::new(10.0, 10.0, 110.0, 52.0),
-            TEQUILA_LOGO_W,
-            TEQUILA_LOGO_H,
+            Rect::new(10.0, 10.0, 52.0, 52.0),
+            64,
+            64,
             px,
         );
         assert!(
             canvas.pixels.iter().any(|p| p[3] > 200 && p[0] > 140),
-            "blitted chrome Tequila logo should paint visible bright pixels"
+            "the Congac icon should paint visible highlights"
         );
     }
 

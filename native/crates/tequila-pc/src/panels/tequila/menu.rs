@@ -645,7 +645,7 @@ impl Menu {
     }
 
     fn apply_profile(&mut self, reset: bool) {
-        use crate::panels::live::{LIVE_PERFORMANCE, RR, resettable};
+        use crate::panels::live::{LIVE_PERFORMANCE, resettable};
         let mut target = Vec::new();
         for o in settings::shown() {
             let key = o.def.key;
@@ -654,7 +654,7 @@ impl Menu {
                 if !resettable(key, o.def.page == larp_game::settings::Page::Untested) { continue; }
                 None
             } else {
-                let Some((_, value)) = LIVE_PERFORMANCE.iter().chain([&RR]).find(|(k, _)| *k == key) else { continue };
+                let Some((_, value)) = LIVE_PERFORMANCE.iter().find(|(k, _)| *k == key) else { continue };
                 let Ok(pick) = settings::named(key, value) else { continue };
                 pick
             };
@@ -675,7 +675,7 @@ impl Menu {
         let mut rows = vec![title, limiter_row(),
             row(Band::Plain, vec![span(1, "LIVE GRAPHICS", Tone::Heading), span(WHEN_AT + 6, format!("{}/4", at + 1), Tone::Dim)]), rule()];
         let entries = [
-            ("Performance", "48 FPS", "Cap at 48 FPS, disable frame generation and Ray Reconstruction, use performance scaling and limit texture upgrades."),
+            ("Performance", "48 FPS", "Cap at 48 FPS, disable frame generation and pace texture upgrades. Keep scaling, detail, lighting and shadows."),
             ("Reset graphics", "Defaults", "Reset live graphics to defaults. Keep the frame cap, display, controls and startup settings."),
             ("Undo", "Ctrl+Z", "Undo the last live change or group of changes."),
             ("Redo", "Ctrl+Y", "Restore the last change you undid."),

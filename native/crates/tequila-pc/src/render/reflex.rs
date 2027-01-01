@@ -730,6 +730,7 @@ static POSTING: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn ticking(state: usize) -> usize {
     // SAFETY: what the detour left there: the engine's function, with this signature.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(TICKING.load(Acquire)) };
+    super::antilag::before_input();
     tick_begins();
     let done = original(state);
     tick_ends();

@@ -533,54 +533,76 @@ uint hold_beside(Texture2D<float4> mvTex, Texture2D<float4> zTex, Texture2D<floa
                                   float2(-1.0f, 0.0f), float2(-0.7071f, -0.7071f), float2(0.0f, -1.0f), float2(0.7071f, -0.7071f) };
     static const float RING[3] = { 0.2f, 0.5f, 1.0f };
     // Far away the whole reach is a few pixels: one ring sees it. Inner-ring pass only checks close contacts on a local rise.
-    uint rings = (inner | (HOLD_REACH * metre < 6.0f)) ? 8u : 24u;
+    uint rings = (inner | (HOLD_REACH * metre < 6.0f)) ? 1u : 3u;
     float2 halfPixel = 0.5f + screenParams.xy * (4.0f * 1.1920929e-07f);
-    uint beside = 0u;
-    [loop]
-    for (uint i = 0u; (i < rings) & (beside < 2u); i++)
+    // The outer probe only takes a max and sets a flag. Once a ring hits
+    // the 160 px clamp all later rings have exactly the same eight taps.
+    if (rings == 3u)
     {
-        float  radius = RING[i / 8u] * HOLD_REACH * metre;
-        float  reach = clamp(select(inner, 0.5f * radius, radius), 2.0f + 2.0f * (float)(i / 8u), 160.0f);
-        int2   p = clamp(pix + int2(round(AT[i & 7u] * reach)), 0, last);
-        float2 at = (float2(p) + 0.5f) * screenParams.zw;
-        float2 motion = mvTex.SampleLevel(s, at, 0.0f).xy * mvScale;
-        float2 own = motion * screenParams.xy - viewStep;
-        bool   aboveMoves = dot(own, own) > HOLD_MOVES * HOLD_MOVES;
-        [branch]
-        if (!rests | aboveMoves | any(abs(own - centreOwn) > halfPixel))
+        rings = (RING[0] * HOLD_REACH * metre >= 160.0f) ? 1u :
+                (RING[1] * HOLD_REACH * metre >= 160.0f) ? 2u : 3u;
+    }
+    float fast = HOLD_FAST * metre;
+    float centreLenSq = dot(centreOwn, centreOwn);
+    uint beside = 0u;
+    // The eight taps of a ring are fetched at once: one wait for the memory a ring and not two a tap. What comes of them does not
+    // depend on their order: the most any of them says, and whether any moves.
+    [loop]
+    for (uint ring = 0u; (ring < rings) & (beside < 2u); ring++)
+    {
+        float  radius = RING[ring] * HOLD_REACH * metre;
+        float  reach = clamp(select(inner, 0.5f * radius, radius), 2.0f + 2.0f * (float)ring, 160.0f);
+        float2 motion[8];
+        float  depth[8];
+        uint k;
+        [unroll]
+        for (k = 0u; k < 8u; k++)
         {
-            float d = zTex.Load(int3(p, 0)).x;
-            float there = v.cam8.x / ((v.cam8.y + 1.0f) - d);
-            bool  near = (d != 0.0f) & (abs(there - z) < 1.5f * HOLD_REACH);
-            [branch]
-            if (near & !rests)
-            {
-                float2 ndc = float2(mad(at.x, 2.0f, -1.0f), mad(at.y, -2.0f, 1.0f));
-                float3 pos = there * float3(
-                    mad(v.cam8.z,  ndc.x, mad(v.cam8.w,  ndc.y, v.cam24.x)),
-                    mad(v.cam24.y, ndc.x, mad(v.cam24.z, ndc.y, v.cam24.w)),
-                    mad(v.cam40.x, ndc.x, mad(v.cam40.y, ndc.y, v.cam40.z)));
-                float3 clip = pos.x * v.r0.xyw + pos.y * v.r1.xyw + pos.z * v.r2.xyw + v.r3.xyw;
-                near = clip.z > 0.0f;
-                float2 before = clip.xy / max(clip.z, 9.99999975e-06f);
-                own = (motion - (float2(mad(0.5f, before.x, 0.5f), mad(-0.5f, before.y, 0.5f)) - at)) * screenParams.xy;
-            }
-            bool  leaf = (asuint(matTex.Load(int3(p, 0)).y) & 8u) != 0u;
+            int2 p = clamp(pix + int2(round(AT[k] * reach)), 0, last);
+            motion[k] = mvTex.SampleLevel(s, (float2(p) + 0.5f) * screenParams.zw, 0.0f).xy;
+            depth[k] = zTex.Load(int3(p, 0)).x;
+        }
+        uint over = 0u, faster = 0u, moves = 0u;
+        [unroll]
+        for (k = 0u; k < 8u; k++)
+        {
+            int2   p = clamp(pix + int2(round(AT[k] * reach)), 0, last);
+            float2 at = (float2(p) + 0.5f) * screenParams.zw;
+            float2 step = motion[k] * mvScale;
+            float2 own = step * screenParams.xy - viewStep;
+            bool   looks = !rests | (dot(own, own) > HOLD_MOVES * HOLD_MOVES) | any(abs(own - centreOwn) > halfPixel);
+            float  there = v.cam8.x / ((v.cam8.y + 1.0f) - depth[k]);
+            looks = looks & (depth[k] != 0.0f) & (abs(there - z) < 1.5f * HOLD_REACH);
+            float2 ndc = float2(mad(at.x, 2.0f, -1.0f), mad(at.y, -2.0f, 1.0f));
+            float3 pos = there * float3(
+                mad(v.cam8.z,  ndc.x, mad(v.cam8.w,  ndc.y, v.cam24.x)),
+                mad(v.cam24.y, ndc.x, mad(v.cam24.z, ndc.y, v.cam24.w)),
+                mad(v.cam40.x, ndc.x, mad(v.cam40.y, ndc.y, v.cam40.z)));
+            float3 clip = pos.x * v.r0.xyw + pos.y * v.r1.xyw + pos.z * v.r2.xyw + v.r3.xyw;
+            looks = looks & (rests | (clip.z > 0.0f));
+            float2 before = clip.xy / max(clip.z, 9.99999975e-06f);
+            own = select(rests, own, (step - (float2(mad(0.5f, before.x, 0.5f), mad(-0.5f, before.y, 0.5f)) - at)) * screenParams.xy);
             float ownLenSq = dot(own, own);
-            float fast = HOLD_FAST * metre;
-            bool  overMoves = ownLenSq > HOLD_MOVES * HOLD_MOVES;
-            bool  moved = any(abs(own - centreOwn) > halfPixel) & (ownLenSq > dot(centreOwn, centreOwn));
-            if (near & !leaf & (overMoves | moved))
+            bool  overMoves = looks & (ownLenSq > HOLD_MOVES * HOLD_MOVES);
+            bool  moved = looks & any(abs(own - centreOwn) > halfPixel) & (ownLenSq > centreLenSq);
+            over |= select(overMoves, 1u << k, 0u);
+            faster |= select(overMoves & (ownLenSq >= fast * fast), 1u << k, 0u);
+            moves |= select(overMoves | moved, 1u << k, 0u);
+        }
+        // Do not fetch materials for static receivers. The inner probe is
+        // used only as a yes/no contact check, never for the returned tier.
+        [loop]
+        while (moves != 0u)
+        {
+            k = firstbitlow(moves);
+            moves &= moves - 1u;
+            int2 p = clamp(pix + int2(round(AT[k] * reach)), 0, last);
+            if ((asuint(matTex.Load(int3(p, 0)).y) & 8u) != 0u) continue;
+            nearbyMotion = true;
+            if (inner) return beside;
+            if (((over >> k) & 1u) != 0u)
             {
-                nearbyMotion = true;
-                if (overMoves)
-                {
-                    beside = max(beside, (ownLenSq >= fast * fast) ? 2u : 1u);
-                }
-                else if (inner)
-                {
-                    return beside;
-                }
+                beside = max(beside, 1u + ((faster >> k) & 1u));
             }
         }
     }
@@ -872,6 +894,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float3 normRGB   = gbufNormTex.Load(int3(pix, 0)).xyz;
     uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
     uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
+    uint   giFlags   = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     float3 curDiff   = finite_or(curDiffTex.Load(int3(pix, 0)).xyz * expCur.x, 0.0f);
     float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
 
@@ -910,6 +933,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         mad(cam24.y, ndc.x, mad(cam24.z, ndc.y, cam24.w)),
         mad(cam40.x, ndc.x, mad(cam40.y, ndc.y, cam40.z)));
     float3 pos = rayDir * linearZ;
+    // The history counter and packed diffuse output use the same threshold.
+    float diffDice = hold_dice(pix, curDiff, linearZ);
 
     // Reprojected UV and gather coordinates.
     float2 prevUV = mad(mvScale, mv, uv);
@@ -1274,7 +1299,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 [branch]
                 if (secondaryOnly)
                 {
-                    uint flags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
+                    uint flags = giFlags;
                     bool lone = n < 2.0f;
                     [branch]
                     if (lone)
@@ -1310,7 +1335,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 // (The threshold is another one than that of the rounding below: half a turn on.)
                 // One that still grows has no count of failing frames: where the old light is far above the new one, it shrinks by a step.
                 bool fades = (level.y > HOLD_FADES * level.x) & (holdTop > 2);
-                int grown = select(fades, holdTop - 1, hold_grow(holdTop, frac(hold_dice(uint2(pix), curDiff, linearZ) + 0.5f)));
+                int grown = select(fades, holdTop - 1, hold_grow(holdTop, frac(diffDice + 0.5f)));
                 bool keepDiffuse = opened & secondaryOnly & !holdSpread & (holdMask != 0u);
                 if (keepDiffuse)
                 {
@@ -1376,14 +1401,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 5. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
     float3 diffFinal = finite_radiance_max(diffOut * expCur.y, packFlag != 0u ? 65408.0f : 65504.0f);
-    uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
     bool hasTrans = (giFlags & 8u) != 0u;
 
     if (packFlag != 0u)
     {
         // Where held: up or down by the remainder, so that a move of less than half a step a frame is not lost.
-        uavTab1_736[pix] = asfloat(select(held, pack_rgb9e5_dice(diffFinal, hold_dice(uint2(pix), curDiff, linearZ)),
+        uavTab1_736[pix] = asfloat(select(held, pack_rgb9e5_dice(diffFinal, diffDice),
                                        pack_rgb9e5(diffFinal))).xxxx;
     }
     else
@@ -1534,7 +1558,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             saturate((float)((cur16 >> 11u) & 31u) * 0.0322580636f));
 
         uint2 prevHalfPix = uint2(round(prevPixF * 0.5f));
-        bool  halfKept = (saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y);
+        bool  halfKept = (holdBlend > 0.0f) & (saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y);
         [branch]
         if (beside & halfKept)
         {

@@ -80,6 +80,16 @@ enum Step {
     Key(u8, u32),
     /// One of the player's settings gets another value; their file does not hear of it.
     Set(String, String),
+    /// The player is given a vehicle, by the number of its model ([`crate::trainer::spawn_vehicle`]).
+    Vehicle(u64),
+    /// The player is given the first loadout's weapons.
+    Arms,
+    /// The scene's camera goes there from where it stands, at an even speed, in so many frames. The next step begins at once.
+    Glide(Pose, u32),
+    /// It stands still where it was so many frames from the last picture on its way: what that picture should look like.
+    Stand(i32),
+    /// These programs do not run ([`crate::render::without`]).
+    Without(Vec<String>),
 }
 
 /// The keys a scene can press, by name.
@@ -268,6 +278,26 @@ fn step(words: &[&str]) -> Result<Step, String> {
             }))),
             _ => Err("`camera` takes X Y Z PITCH HEADING [FIELD-OF-VIEW], or off".into()),
         },
+        "glide" => match rest {
+            [x, y, z, pitch, heading, fov, frames] => Ok(Step::Glide(
+                Pose {
+                    at: [number(x, "x")?, number(y, "y")?, number(z, "z")?],
+                    pitch: number(pitch, "pitch")?,
+                    heading: number(heading, "heading")?,
+                    fov: number(fov, "field of view")?,
+                },
+                frames.parse().ok().filter(|n| (1..=10_000).contains(n)).ok_or_else(|| format!("glide: want 1 to 10000 frames, not `{frames}`"))?,
+            )),
+            _ => Err("`glide` takes X Y Z PITCH HEADING FIELD-OF-VIEW FRAMES".into()),
+        },
+        "stand" => {
+            let frames = one("FRAMES from the last picture")?;
+            Ok(Step::Stand(frames.parse().ok().filter(|n| (-300..=300).contains(n)).ok_or_else(|| format!("stand: want -300 to 300 frames, not `{frames}`"))?))
+        }
+        "without" if !rest.is_empty() => {
+            crate::render::without::understood(rest)?;
+            Ok(Step::Without(rest.iter().map(|w| (*w).into()).collect()))
+        }
         "empty" => match rest {
             [] | ["on"] => Ok(Step::Empty(true)),
             ["off"] => Ok(Step::Empty(false)),
@@ -288,7 +318,14 @@ fn step(words: &[&str]) -> Result<Step, String> {
             [key, value @ ..] if !value.is_empty() => Ok(Step::Set((*key).into(), value.join(" "))),
             _ => Err("`set` takes KEY VALUE, as in settings.ini".into()),
         },
-        _ => Err(format!("`{verb}` is not a step: go, clock, weather, wait, ready, shot, measure, camera, freeze, empty, player, key or set")),
+        "arms" if rest.is_empty() => Ok(Step::Arms),
+        "vehicle" => {
+            let name = one("the NAME of a model")?;
+            let all = crate::trainer::VEHICLE_CLASSES.iter().flat_map(|c| c.vehicles);
+            let found = all.into_iter().find(|v| v.1.eq_ignore_ascii_case(name));
+            found.map(|v| Step::Vehicle(v.2)).ok_or_else(|| format!("no vehicle is called `{name}` here"))
+        }
+        _ => Err(format!("`{verb}` is not a step: go, clock, weather, wait, ready, shot, measure, camera, freeze, empty, player, key, set, vehicle, arms, glide, stand or without")),
     }
 }
 
@@ -388,7 +425,7 @@ impl Scene {
     /// One script tick. Gives how the scene ended, once, on the tick it ends.
     fn tick(&mut self, frame: u32, ped_exists: bool, world: &dyn World) -> Option<End> {
         // (The scripts that start tests read these two lines: a game that is played in is not closed.)
-        let theirs = (self.touched)().is_some_and(|ago| ago < THEIRS);
+        let theirs = !keeps() && (self.touched)().is_some_and(|ago| ago < THEIRS);
         if theirs != self.theirs {
             tracing::info!("scene: the player {} the controls, {}", if theirs { "takes" } else { "has left" }, stamp(frame));
             self.theirs = theirs;
@@ -476,7 +513,26 @@ impl Scene {
                             self.doing = Doing::Go(Box::new(Go::new(stop, self.ms)));
                         }
                         Step::Camera(from) => self.hold.set_camera(from),
+                        Step::Glide(to, frames) => {
+                            if !self.hold.glide(to, frames) {
+                                return Some(End::Lost("glide: the scene's camera stands nowhere yet".into()));
+                            }
+                            tracing::info!("scene: the camera goes to {to:?} in {frames} frames, {}", stamp(frame));
+                        }
+                        Step::Stand(frames) => match self.hold.stand(frames) {
+                            Some(pose) => tracing::info!("scene: the camera stands at {pose:?}, {frames} frames from the picture, {}", stamp(frame)),
+                            None => return Some(End::Lost(format!("stand {frames}: the camera was nowhere then"))),
+                        },
+                        Step::Without(words) => {
+                            crate::render::without::leave_out(&words.iter().map(String::as_str).collect::<Vec<_>>());
+                            tracing::info!("scene: without {}, {}", words.join(" "), stamp(frame));
+                        }
                         Step::Key(vk, times) => (0..times).for_each(|_| crate::system::window::press(vk)),
+                        Step::Vehicle(model) => {
+                            crate::trainer::spawn_vehicle(model);
+                            tracing::info!("scene: vehicle {model:#018x} asked for, {}", stamp(frame));
+                        }
+                        Step::Arms => crate::trainer::give_loadout(0),
                         Step::Set(key, value) => {
                             if let Err(why) = crate::settings::try_out(&key, &value) {
                                 return Some(End::Lost(format!("set {key} {value}: {why}")));
@@ -528,7 +584,14 @@ impl Scene {
                             let path = self.shots.join(format!("{name}.png"));
                             tracing::info!("scene: shot {name} asked for {}, {}", path.display(), stamp(frame));
                             self.pictures.ask(&path);
-                            crate::render::contact_sheet(&path.with_extension(""));
+                            self.hold.pictured();
+                            // Reading every render target can stall the queue for hundreds of ms.
+                            // Timed runs can request the final frame alone without losing diagnostic shots elsewhere.
+                            if !std::env::var("LARP_SCENE_CONTACT_SHEETS")
+                                .is_ok_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+                            {
+                                crate::render::contact_sheet(&path.with_extension(""));
+                            }
                             self.doing = Doing::Shot { name, path, since_ms: now };
                         }
                     }
@@ -558,6 +621,7 @@ impl Scene {
                         return None;
                     }
                     let times = latest(&crate::render::frames::last_minute(), *ms as f32);
+                    crate::render::flush_frames();
                     let long: f32 = times.iter().sum();
                     tracing::info!("scene: measure {name}: {} frames in {long:.0} ms, {:.1} a second, {}", times.len(), 1000.0 * times.len() as f32 / long.max(1.0), stamp(frame));
                     if let Some(([p50, p95, p99, max], [late, over50, over100], low)) = frame_stats(&times) {
@@ -599,6 +663,12 @@ impl Scene {
 }
 
 static SCENE: Mutex<Option<Scene>> = Mutex::new(None);
+/// `LARP_SCENE_KEEPS=1`: the scene goes on whoever touches the controls, for a measurement beside somebody who works at the PC.
+fn keeps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SCENE_KEEPS").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// `LARP_SCENE_END=quit`: the title ends after the scene does.
 static QUIT: AtomicBool = AtomicBool::new(false);
 
@@ -798,6 +868,14 @@ mod tests {
         long[0..2].copy_from_slice(&[25.0, 35.0]);
         assert_eq!(frame_stats(&long).unwrap().2, Some(1000.0 / 30.0));
         assert_eq!(parse("key F10\nkey t\nkey space").unwrap(), [Step::Key(0x79, 1), Step::Key(b'T', 1), Step::Key(0x20, 1)]);
+        assert_eq!(parse("vehicle Maverick").unwrap(), [Step::Vehicle(0x7261_f9ea_a39b_720e)]);
+        assert_eq!(parse("arms").unwrap(), [Step::Arms]);
+        let to = Pose { at: [1.0, 2.0, 3.0], pitch: -4.0, heading: 90.0, fov: 35.0 };
+        assert_eq!(parse("glide 1 2 3 -4 90 35 200\nstand -2\nwithout draws0 refits").unwrap(), [Step::Glide(to, 200), Step::Stand(-2), Step::Without(vec!["draws0".into(), "refits".into()])]);
+        for wrong in ["glide 1 2 3 -4 90 200", "glide 1 2 3 -4 90 35 0", "stand 400", "without", "without trees"] {
+            assert!(parse(wrong).is_err(), "{wrong}");
+        }
+        assert!(parse("vehicle bicycle_of_mine").is_err() && parse("vehicle").is_err());
     }
 
     #[test]

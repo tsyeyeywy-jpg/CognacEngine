@@ -22,7 +22,11 @@ pub struct Now {
     pub upscaler: u32,
     pub model: Option<String>,
     pub upscaler_version: Option<String>,
+    /// The active renderer path. Reserved acceleration structure memory can exist on either path.
+    pub ray_tracing: bool,
     pub ray_reconstruction: bool,
+    /// It is asked for and does not make the pictures: why, in a word or two.
+    pub reconstruction_waits: Option<&'static str>,
     /// Neural rendering: asked for, and at work.
     pub neural_asked: bool,
     pub neural: bool,
@@ -145,6 +149,10 @@ mod xess {
 mod rr {
     pub(crate) fn ready() -> bool {
         crate::of(|n| n.ray_reconstruction)
+    }
+
+    pub(crate) fn waits() -> Option<&'static str> {
+        crate::of(|n| n.reconstruction_waits)
     }
 
     /// (Whether another denoiser than the last would be a change: at work, it was the last.)

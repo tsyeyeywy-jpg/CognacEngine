@@ -1,6 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod catalog;
+mod components;
+mod components_ui;
+mod gpu;
+#[allow(dead_code)]
+#[path = "../../native/crates/tequila-pc/src/render/card_probe.rs"]
+mod card_probe;
 mod config;
 mod controls_ui;
 mod mods_ui;
@@ -53,6 +59,7 @@ enum Tab {
     Graphics,
     Controls,
     Mods,
+    Components,
     System,
     Updates,
 }
@@ -60,6 +67,7 @@ enum Tab {
 struct CongacApp {
     cfg: LauncherConfig,
     tab: Tab,
+    components: components_ui::State,
     icon: Option<Bitmap>,
     default_thumb: Option<Bitmap>,
     thumb_cache: HashMap<String, Bitmap>,
@@ -87,9 +95,7 @@ struct CongacApp {
     last_ini_poll: Instant,
     detected_gpu: runner::DetectedGpu,
     sys_cpu_ram: runner::SystemCpuRam,
-    rtx_fsr_alert_pending: bool,
     pending_shader_cpu: Option<String>,
-    prev_fg_pair: (String, String),
     launch_after_prebuild: bool,
     prebuild_launch_on_finish: bool,
     nv_profile_verified: bool,
@@ -213,58 +219,26 @@ impl CongacApp {
         let mut cfg = LauncherConfig::load();
         let detected_gpu = runner::detect_primary_gpu();
         let sys_cpu_ram = runner::detect_system_cpu_ram();
-        let fg_on = !matches!(cfg.frame_generation.as_str(), "" | "off" | "default");
-        let is_rtx_fsr = detected_gpu.is_rtx()
-            && fg_on
-            && cfg.frame_generator.eq_ignore_ascii_case("fsr");
         let mut initial_dirty = false;
-        // RTX 20-series (Turing) and GTX GPUs lack hardware Resizable BAR, which the Native PC Renderer
-        // requires. Keep them on Classic by default unless the user explicitly chose otherwise.
-        if !detected_gpu.supports_rebar() && !cfg.renderer_user_chosen && cfg.native_renderer {
-            cfg.native_renderer = false;
-            initial_dirty = true;
-        }
-        // On RTX 20/30 series, automatically enable MFG Unlocker whenever Frame Generation is enabled
-        // so DLSS Frame Generation works out of the box.
-        if detected_gpu.needs_mfg_unlocker()
-            && fg_on
-            && (cfg.frame_generator.eq_ignore_ascii_case("dlss") || is_rtx_fsr)
-            && !cfg.mfg_unlocker
-        {
-            cfg.mfg_unlocker = true;
-            initial_dirty = true;
-        }
         let nv_profile_verified = if detected_gpu.is_nvidia() {
             runner::is_nv_profile_applied(&cfg)
         } else {
             true
         };
-        if nv_profile_verified && !cfg.nv_profile_applied {
+        if detected_gpu.is_nvidia() && nv_profile_verified && !cfg.nv_profile_applied {
             cfg.nv_profile_applied = true;
             initial_dirty = true;
         }
         // Real hardware / BIOS / OS / NVIDIA DRS Resizable BAR probe
         let rebar_probe = rebar::probe_rebar(&detected_gpu, nv_profile_verified);
-        if matches!(
-            rebar_probe.status,
-            rebar::RebarStatus::GpuUnsupported
-                | rebar::RebarStatus::BiosDisabled { .. }
-                | rebar::RebarStatus::NeedsWin10DevMode { .. }
-        ) && !cfg.renderer_user_chosen
-            && cfg.native_renderer
-        {
-            cfg.native_renderer = false;
-            initial_dirty = true;
-        }
         let graphics_backend_view = cfg.native_renderer;
-        let prev_fg_pair = (cfg.frame_generation.clone(), cfg.frame_generator.clone());
-        let rtx_fsr_alert_pending = is_rtx_fsr && !cfg.suppress_rtx_fsr_alert;
         let settings_ini_stamp = read_file_stamp(&cfg.settings_ini_path());
         let bindings_ini_stamp = read_file_stamp(&cfg.controls_ini_path());
         let default_thumb = icon.as_ref().map(|b| make_rounded_icon(b, 96, 22.0));
         let mut app = Self {
             cfg,
             tab: Tab::Play,
+            components: components_ui::State::new(),
             icon,
             default_thumb,
             thumb_cache: HashMap::new(),
@@ -292,9 +266,7 @@ impl CongacApp {
             last_ini_poll: Instant::now(),
             detected_gpu,
             sys_cpu_ram,
-            rtx_fsr_alert_pending,
             pending_shader_cpu: None,
-            prev_fg_pair,
             launch_after_prebuild: false,
             prebuild_launch_on_finish: true,
             nv_profile_verified,
@@ -363,6 +335,7 @@ impl CongacApp {
     fn launch_now(&mut self, ui: &mut Ui<'_>) {
         // Pull any last-second in-game F10 edits from disk before saving & launching
         self.force_sync_settings_ini(ui, false);
+        if !self.component_preflight(ui) { return; }
         if let Some(warn) = runner::missing_fg_runtime_warning(&self.cfg, &self.detected_gpu) {
             ui.toast(warn);
         }
@@ -401,7 +374,12 @@ impl CongacApp {
     }
 
     fn save_now(&mut self, ui: &mut Ui<'_>) {
-        if let Err(e) = self.cfg.save() {
+        let result = if self.tab == Tab::Components {
+            self.cfg.save_config_json_only().and_then(|()| self.cfg.write_settings_ini())
+        } else {
+            self.cfg.save()
+        };
+        if let Err(e) = result {
             ui.toast(format!("Save failed: {e}"));
         } else {
             self.settings_ini_stamp = read_file_stamp(&self.cfg.settings_ini_path());
@@ -424,7 +402,9 @@ impl CongacApp {
                     }
                     if ui.button("Save").small().primary().clicked() {
                         let name = self.profile_draft.trim().to_string();
-                        if !name.is_empty() {
+                        if config::native_profile_size(&name).is_some() {
+                            ui.toast("This name is used by a native profile".to_owned());
+                        } else if !name.is_empty() {
                             let snap = self.cfg.capture_profile();
                             self.cfg.custom_profiles.insert(name.clone(), snap);
                             self.cfg.active_profile = name.clone();
@@ -491,6 +471,17 @@ impl CongacApp {
                     }
                 }
             });
+            if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
+                ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
+                    ui.text("Native DLAA").text_size(11.0).text_color(TEXT_MUTED);
+                    for &(name, _) in config::NATIVE_PROFILES {
+                        if pill_chip(ui, name, active == name) {
+                            pick = Some(name.to_owned());
+                        }
+                    }
+                    ui.text("Full textures · No frame generation").text_size(11.0).text_color(TEXT_MUTED);
+                });
+            }
             if !self.cfg.custom_profiles.is_empty() {
                 ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
                     ui.text("Saved").text_size(11.0).text_color(TEXT_MUTED);
@@ -601,6 +592,7 @@ impl CongacApp {
                             (Tab::Graphics, "Graphics"),
                             (Tab::Controls, "Controls"),
                             (Tab::Mods, "Mods"),
+                            (Tab::Components, if self.cfg.components_english {"Components"} else {"Компоненты"}),
                             (Tab::System, "System"),
                             (Tab::Updates, "Updates"),
                         ] {
@@ -711,6 +703,15 @@ impl CongacApp {
                                         path.move_to(ix + 8.0, iy + 8.0);
                                         path.line_to(ix + 8.0, iy + 14.0);
                                     }
+                                    Tab::Components => {
+                                        for (dx, dy) in [(1., 1.), (9., 1.), (1., 9.), (9., 9.)] {
+                                            path.move_to(ix+dx, iy+dy);
+                                            path.line_to(ix+dx+5., iy+dy);
+                                            path.line_to(ix+dx+5., iy+dy+5.);
+                                            path.line_to(ix+dx, iy+dy+5.);
+                                            path.line_to(ix+dx, iy+dy);
+                                        }
+                                    }
                                     Tab::System => {
                                         path.move_to(ix + 2.5, iy + 4.5);
                                         path.line_to(ix + 13.5, iy + 4.5);
@@ -808,7 +809,7 @@ impl CongacApp {
                         }
                         ui.text(format!(
                             "{} · FG {} · {}",
-                            self.cfg.upscaler.to_uppercase(),
+                            if !self.detected_gpu.is_rtx() && self.cfg.upscaler == "dlss" { "DLSS !".into() } else {self.cfg.upscaler.to_uppercase()},
                             self.cfg.frame_generation,
                             self.cache_size_label
                         ))
@@ -1319,14 +1320,19 @@ impl CongacApp {
                             ui.row().fill().gap(8).items_center().children(|ui| {
                                 // Compact graphics preset dropdown (the full preset bar lives in Graphics)
                                 let mut names: Vec<String> = PRESET_ORDER.iter().map(|(n, _)| n.to_string()).collect();
+                                if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
+                                    names.extend(config::NATIVE_PROFILES.iter().map(|(n, _)| n.to_string()));
+                                }
+                                let builtins = names.len();
                                 names.extend(self.cfg.custom_profiles.keys().cloned());
                                 let items: Vec<(usize, &str)> =
                                     names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
                                 let mut idx = names.iter().position(|n| *n == self.cfg.active_profile).unwrap_or(0);
                                 ui.text("Preset").text_size(12.0).text_color(TEXT_MUTED);
-                                if ui.select(&mut idx, &items).w(150).changed() {
+                                let wide = if names.get(idx).is_some_and(|n| n.len() > 22) { 270 } else { 150 };
+                                if ui.select(&mut idx, &items).w(wide).changed() {
                                     if let Some(n) = names.get(idx) {
-                                        if idx < PRESET_ORDER.len() {
+                                        if idx < builtins {
                                             apply_builtin = Some(n.clone());
                                         } else {
                                             apply_custom = Some(n.clone());
@@ -1474,6 +1480,7 @@ impl CongacApp {
                             ui.row().w_fill().p(3).gap(3).bg(BG_INPUT).border(1, BORDER_SUB).rounded(8).children(|ui| {
                                 for &(lbl, val) in &[
                                     ("720p", "1280x720"),
+                                    ("900p", "1600x900"),
                                     ("1080p", "1920x1080"),
                                     ("1440p", "2560x1440"),
                                     ("4K", "3840x2160"),
@@ -1538,7 +1545,14 @@ impl CongacApp {
                             });
                             ui.text("FPS, 1% low, VRAM & shader compile ETA").text_size(11.5).text_color(TEXT_MUTED);
                             ui.row().gap(6).items_center().children(|ui| {
-                                ui.text("Toggle in-game with").text_size(11.0).text_color(TEXT_MUTED);
+                                if self.cfg.native_renderer && self.cfg.perf_overlay {
+                                    ui.text("Compact").text_size(11.0).text_color(TEXT_MUTED);
+                                    if ui.switch(&mut self.cfg.compact_perf_overlay, "").changed() {
+                                        self.dirty = true;
+                                    }
+                                } else {
+                                    ui.text("Toggle in-game with").text_size(11.0).text_color(TEXT_MUTED);
+                                }
                                 ui.row().px(6).py(1).bg(BG_PILL).border(1, BORDER_HI).rounded(4).children(|ui| {
                                     ui.text("F9").font_bold().text_size(10.0).text_color(TEXT_PRI);
                                 });
@@ -1593,6 +1607,17 @@ impl CongacApp {
                                     .text_color(TEXT_MUTED);
                             });
                             if ui.switch(&mut self.cfg.steady_indirect_light, "").changed() {
+                                self.dirty = true;
+                            }
+                        });
+                        ui.row().w_fill().h(1).bg(BORDER_SUB).children(|_| {});
+                        ui.row().w_fill().justify_between().items_center().gap(12).children(|ui| {
+                            ui.column().fill().gap(3).children(|ui| {
+                                ui.text("Extended shadows").font_bold().text_size(12.5).text_color(TEXT_PRI);
+                                ui.text("Redistributes sun shadows and extends detail around local lights. Applies on launch.")
+                                    .text_size(11.0).text_color(TEXT_MUTED);
+                            });
+                            if ui.switch(&mut self.cfg.extended_shadows, "").changed() {
                                 self.dirty = true;
                             }
                         });
@@ -2116,7 +2141,9 @@ impl CongacApp {
                 ui,
                 "Upscaler",
                 &mut self.cfg.upscaler,
-                &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "AMD FSR 3"), ("xess", "Intel XeSS")],
+                if self.detected_gpu.is_rtx() {
+                    &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "AMD FSR"), ("xess", "Intel XeSS")]
+                } else { &[("off", "Off (Native)"), ("fsr", "AMD FSR"), ("xess", "Intel XeSS")] },
                 &mut self.dirty,
             );
             setting_slider_f32(ui, "Render Scale", &mut self.cfg.upscaler_scale, 0.33..=1.0, 0.01, &mut self.dirty);
@@ -2135,6 +2162,11 @@ impl CongacApp {
                 &[("off", "Off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")],
                 &mut self.dirty,
             );
+            if !self.detected_gpu.is_rtx() {
+                setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, &[("fsr","AMD FSR"),("xess","Intel XeSS")], &mut self.dirty);
+                ui.text("DLSS, RR, Reflex, INT8 and MFG require NVIDIA RTX.").text_size(11.).text_color(TEXT_MUTED);
+                return;
+            }
             let fg_before = self.cfg.frame_generator.clone();
             setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, FRAME_GENERATOR_OPTS, &mut self.dirty);
             if self.cfg.frame_generator == "xefg_sm86" && fg_before != "xefg_sm86" {
@@ -2158,6 +2190,7 @@ impl CongacApp {
                 "DLSS INT8 Mode",
                 &mut self.cfg.dlss_int8_mode,
                 &[
+                    ("auto", "Auto (opt in under Components)"),
                     ("off", "Off (FP16)"),
                     ("auto-int8", "Auto INT8"),
                     ("auto-perf", "Auto Perf"),
@@ -2369,7 +2402,7 @@ impl CongacApp {
                         ui,
                         "Ray Reconstruction",
                         &mut self.cfg.ray_reconstruction,
-                        &[("default", "Default"), ("off", "Off"), ("on", "On"), ("force on", "Force On")],
+                        &[("default", "Default (off)"), ("off", "Off"), ("on", "On"), ("force on", "Force On")],
                         &mut self.dirty,
                     );
                     if native {
@@ -2439,6 +2472,7 @@ impl CongacApp {
                     ("off", "Off"),
                     ("-1", "-1 (Sharpest)"),
                     ("-0.5", "-0.5 (Sharper)"),
+                    ("-0.25", "-0.25 (Fine detail)"),
                 ],
                 &mut self.dirty,
             );
@@ -3272,6 +3306,13 @@ impl CongacApp {
                                 }
                             });
                             ui.tooltip(&shared_resp, catalog::perf_tooltip("native_shared_fallback"));
+                            let (_, screen_resp) = ui.row().w_fill().justify_between().items_center().children_with_response(|ui| {
+                                ui.text("DLSS output at monitor size (Native)").text_size(12.5).text_color(TEXT_PRI);
+                                if ui.switch(&mut self.cfg.native_output_for_screen, "").changed() {
+                                    self.dirty = true;
+                                }
+                            });
+                            ui.tooltip(&screen_resp, catalog::perf_tooltip("native_output_for_screen"));
                             ui.row().w_fill().h(1).bg(BORDER_SUB).children(|_| {});
                             setting_select(
                                 ui,
@@ -3290,6 +3331,7 @@ impl CongacApp {
 
 impl App for CongacApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.poll_components(ui);
         let mut active_async = false;
         // Graphics backend view follows the active renderer whenever it changes
         self.sync_graphics_backend_view();
@@ -3350,35 +3392,6 @@ impl App for CongacApp {
         self.updater.poll(ui);
         if self.updater.checking || self.updater.installing {
             ui.request_repaint_after(Duration::from_millis(120));
-        }
-
-        // Detect Frame Generation changes (from UI or live F10 sync) on RTX GPUs
-        let cur_fg_pair = (self.cfg.frame_generation.clone(), self.cfg.frame_generator.clone());
-        if cur_fg_pair != self.prev_fg_pair {
-            self.prev_fg_pair = cur_fg_pair;
-            let fg_on = !matches!(self.cfg.frame_generation.as_str(), "" | "off" | "default");
-            if self.detected_gpu.is_rtx() && fg_on {
-                if self.cfg.frame_generator.eq_ignore_ascii_case("fsr") {
-                    if self.detected_gpu.needs_mfg_unlocker() && !self.cfg.mfg_unlocker {
-                        self.cfg.mfg_unlocker = true;
-                        self.dirty = true;
-                    }
-                    if !self.cfg.suppress_rtx_fsr_alert {
-                        self.rtx_fsr_alert_pending = true;
-                    }
-                } else if self.cfg.frame_generator.eq_ignore_ascii_case("dlss")
-                    && self.detected_gpu.needs_mfg_unlocker()
-                    && !self.cfg.mfg_unlocker
-                {
-                    self.cfg.mfg_unlocker = true;
-                    self.dirty = true;
-                    ui.toast("MFG Unlocker enabled automatically for RTX 20/30 DLSS Frame Gen");
-                }
-            }
-        }
-        if self.rtx_fsr_alert_pending {
-            self.rtx_fsr_alert_pending = false;
-            ui.open_dialog("rtx_fsr_fg_alert");
         }
 
         // Modal: Switch to Native PC Renderer (with one-click Quick/Full precompile offer)
@@ -3684,111 +3697,6 @@ impl App for CongacApp {
             });
 
         // Global alert modal: RTX GPU detected with FSR Frame Generation enabled
-        let gpu_name = self.detected_gpu.name.clone();
-        let needs_mfg = self.detected_gpu.needs_mfg_unlocker();
-        ui.dialog("rtx_fsr_fg_alert")
-            .title("DLSS Frame Generation Recommended")
-            .children(|ui| {
-                ui.column().w_fill().gap(12).children(|ui| {
-                    ui.text(
-                        "It is recommended to use DLSS Frame Generation since it is supported on your card. FSR is slower and not as optimized as DLSS Frame Generation.",
-                    )
-                    .text_size(12.5)
-                    .text_color(TEXT_SEC);
-
-                    ui.row()
-                        .w_fill()
-                        .px(12)
-                        .py(9)
-                        .bg(BG_INPUT)
-                        .border(1, BORDER)
-                        .rounded(8)
-                        .justify_between()
-                        .items_center()
-                        .children(|ui| {
-                            ui.text("Detected GPU").text_size(12.0).text_color(TEXT_MUTED);
-                            ui.text(&gpu_name).font_bold().text_size(12.0).text_color(ACCENT_SOFT);
-                        });
-
-                    if needs_mfg {
-                        ui.row()
-                            .w_fill()
-                            .px(12)
-                            .py(9)
-                            .bg(BG_ACTIVE_TINT)
-                            .border(1, BORDER_ACCENT)
-                            .rounded(8)
-                            .children(|ui| {
-                                ui.text(
-                                    "RTX 20/30 series detected. MFG Unlocker has been enabled automatically so DLSS Frame Generation works on your GPU.",
-                                )
-                                .text_size(11.5)
-                                .text_color(ACCENT_SOFT);
-                            });
-                    }
-
-                    ui.row().w_fill().h(1).bg(BORDER_SUB).children(|_| {});
-
-                    ui.row().w_fill().justify_between().items_center().gap(10).children(|ui| {
-                        if ui
-                            .checkbox(&mut self.cfg.suppress_rtx_fsr_alert, "Do not show anymore")
-                            .changed()
-                        {
-                            self.dirty = true;
-                        }
-                        ui.row().gap(8).items_center().children(|ui| {
-                            let (_, keep_btn) = ui
-                                .row()
-                                .h(30)
-                                .px(12)
-                                .bg(BG_PILL)
-                                .border(1, BORDER_HI)
-                                .rounded(8)
-                                .hover(|s| s.bg(BG_RAISED_HI))
-                                .items_center()
-                                .children_with_response(|ui| {
-                                    ui.text("Keep FSR").text_size(12.0).text_color(TEXT_PRI);
-                                });
-                            if keep_btn.clicked() {
-                                ui.close_dialog("rtx_fsr_fg_alert");
-                            }
-
-                            let (_, switch_btn) = ui
-                                .row()
-                                .h(30)
-                                .px(14)
-                                .bg(ACCENT)
-                                .rounded(8)
-                                .hover(|s| s.bg(ACCENT_HOVER))
-                                .items_center()
-                                .children_with_response(|ui| {
-                                    ui.text("Switch to DLSS Frame Gen")
-                                        .font_bold()
-                                        .text_size(12.0)
-                                        .text_color(ACCENT_TEXT);
-                                });
-                            if switch_btn.clicked() {
-                                self.cfg.frame_generator = "dlss".into();
-                                if needs_mfg {
-                                    self.cfg.mfg_unlocker = true;
-                                }
-                                self.prev_fg_pair = (
-                                    self.cfg.frame_generation.clone(),
-                                    self.cfg.frame_generator.clone(),
-                                );
-                                self.dirty = true;
-                                ui.close_dialog("rtx_fsr_fg_alert");
-                                if needs_mfg {
-                                    ui.toast("Switched to DLSS Frame Generation (MFG Unlocker enabled)");
-                                } else {
-                                    ui.toast("Switched to DLSS Frame Generation");
-                                }
-                            }
-                        });
-                    });
-                });
-            });
-
         // Global alert modal: Non-recommended Shader Compile CPU selection
         let sys = self.sys_cpu_ram;
         let rec_tier = sys.recommended_tier();
@@ -3912,12 +3820,14 @@ impl App for CongacApp {
                     &mut self.dirty,
                 ),
                 Tab::Mods => mods_ui::draw_mods_tab(ui, &mut self.mods_ui),
+                Tab::Components => self.draw_components(ui),
                 Tab::System => self.draw_system(ui),
                 Tab::Updates => updater::render_updates_tab(ui, &mut self.updater, &mut self.cfg, &mut self.dirty),
             });
         });
 
         if self.dirty {
+            self.cfg.check_native_profile();
             self.save_now(ui);
         }
     }
@@ -3927,6 +3837,7 @@ const RESOLUTION_OPTS: &[(&str, &str)] = &[
     ("default", "Default"),
     ("1280x720", "1280×720 (720p)"),
     ("1280x800", "1280×800 (16:10)"),
+    ("1600x900", "1600×900 (900p)"),
     ("1664x936", "1664×936"),
     ("1680x1050", "1680×1050 (16:10)"),
     ("1920x800", "1920×800 (21:9)"),
@@ -3951,6 +3862,7 @@ const FRAME_RATE_OPTS: &[(&str, &str)] = &[
     ("45", "45 FPS"),
     ("48", "48 FPS"),
     ("50", "50 FPS"),
+    ("52", "52 FPS"),
     ("60", "60 FPS"),
     ("80", "80 FPS"),
     ("100", "100 FPS"),
@@ -4612,5 +4524,10 @@ fn main() -> Result<(), cpui::Error> {
     if let Some(ref bmp) = icon {
         opts = opts.icon(bmp.clone());
     }
-    cpui::run(opts, CongacApp::new(icon))
+    let mut app=CongacApp::new(icon);
+    if let Some(page) = std::env::args_os().find(|a| matches!(a.to_str(), Some("--components" | "--neural" | "--gpu" | "--gpu-settings"))) {
+        app.tab = Tab::Components;
+        app.components.open_page(&page.to_string_lossy());
+    }
+    cpui::run(opts, app)
 }

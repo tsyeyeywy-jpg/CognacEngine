@@ -47,6 +47,7 @@ mod image;
 mod launcher_click;
 mod launcher_view;
 mod overlay;
+mod pass_pages;
 mod phone_mouse;
 mod phone_only;
 mod phone_overlay;

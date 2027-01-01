@@ -1,0 +1,572 @@
+[
+  {
+    "id": "d3d",
+    "name": "Direct3D 12 Agility SDK",
+    "version": "1.620.2",
+    "source": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2",
+    "license": "Microsoft DirectX",
+    "cards": "all",
+    "folder": "native/D3D12",
+    "dependencies": [],
+    "packages": [
+      {
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+        "size": 35006223,
+        "sha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
+      }
+    ],
+    "files": [
+      {
+        "path": "D3D12Core.dll",
+        "member": "build/native/bin/x64/D3D12Core.dll",
+        "sha256": "70a6d47d335b4a15180544c01a35b84474522a369dc582d85fe057313a3aeaa0",
+        "publisher": "Microsoft"
+      },
+      {
+        "path": "LICENSE.txt",
+        "member": "LICENSE.txt",
+        "sha256": "c30b054818f141f016901bbb6260069bed3bdb0ee30bbad52f389258ec1a50af",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "sdl",
+    "name": "SDL3",
+    "version": "3.4.20",
+    "source": "https://github.com/libsdl-org/SDL/releases/tag/release-3.4.20",
+    "license": "zlib",
+    "cards": "all",
+    "folder": "native/sdl",
+    "dependencies": [],
+    "packages": [
+      {
+        "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip",
+        "size": 1166032,
+        "sha256": "368bed8b24e44ad9ea372990814f2343fcfb9e468abb7f8f4a3bc146c7304752"
+      }
+    ],
+    "files": [
+      {
+        "path": "SDL3.dll",
+        "member": "SDL3.dll",
+        "sha256": "66844f10251cc1c10619ed5d8e4e3224f564900ee6d69ba87d63de782addae40",
+        "publisher": ""
+      },
+      {
+        "path": "LICENSE.txt",
+        "member": "LICENSE.txt",
+        "sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "dlss",
+    "name": "NVIDIA DLSS",
+    "version": "310.9.16",
+    "source": "https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16",
+    "license": "NVIDIA DLSS SDK",
+    "cards": "RTX",
+    "folder": "sdk/dlss",
+    "dependencies": [],
+    "packages": [
+      {
+        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+        "size": 58956912,
+        "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"
+      }
+    ],
+    "files": [
+      {
+        "path": "nvngx_dlss.dll",
+        "member": "nvngx_dlss.dll",
+        "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+        "publisher": "NVIDIA"
+      }
+    ]
+  },
+  {
+    "id": "rr",
+    "name": "Ray Reconstruction",
+    "version": "310.9.16",
+    "source": "https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16",
+    "license": "NVIDIA DLSS SDK",
+    "cards": "RTX",
+    "folder": "sdk/dlss",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [
+      {
+        "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+        "size": 48343664,
+        "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee"
+      }
+    ],
+    "files": [
+      {
+        "path": "nvngx_dlssd.dll",
+        "member": "nvngx_dlssd.dll",
+        "sha256": "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee",
+        "publisher": "NVIDIA"
+      }
+    ]
+  },
+  {
+    "id": "nr",
+    "name": "DLSS 5 · NVIDIA NGX",
+    "version": "310.9.16",
+    "source": "https://www.nvidia.com/en-us/geforce/technologies/dlss/",
+    "license": "NVIDIA SDK (import only)",
+    "cards": "NGX",
+    "folder": "sdk/dlss",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [],
+    "files": [
+      {
+        "path": "nvngx_dlssnr.dll",
+        "member": "OptiScaler/streamline/nvngx_dlssnr.dll",
+        "sha256": "2bc19bc09a7b89dd44f73e2ac0108fcc586e2154bdd0830f242f4f040e28789f",
+        "publisher": "NVIDIA",
+        "size": 266424944
+      }
+    ],
+    "import_archive": {
+      "url": "https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip",
+      "size": 745405590,
+      "sha256": "ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4"
+    }
+  },
+  {
+    "id": "open_nr",
+    "name": "DLSS 5 · openNR",
+    "version": "310.9.16",
+    "source": "https://github.com/ShyVortex/dlss-unlocked/releases/tag/NR-v0.10.11",
+    "license": "Third-party / redistribution unverified",
+    "cards": "RTX 20/30/40",
+    "folder": "dlss-nr-compat",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [],
+    "files": [
+      {
+        "path": "nvngx_dlssnr.dll",
+        "member": "nvngx_dlssnr.dll",
+        "sha256": "cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed",
+        "publisher": "",
+        "size": 276162560
+      }
+    ],
+    "import_archive": {
+      "url": "https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip",
+      "size": 745405590,
+      "sha256": "ccdaeed76f8a1cf4247909b11635b79aa23a727012a7baf867c8b4796f7488e4"
+    }
+  },
+  {
+    "id": "warp",
+    "name": "Reflex 2 Frame Warp",
+    "version": "310.7",
+    "source": "https://developer.nvidia.com/performance-rendering-tools/reflex",
+    "license": "NVIDIA Reflex SDK (import only)",
+    "cards": "RTX",
+    "folder": "sdk/dlss",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [],
+    "files": [
+      {
+        "path": "nvngx_latewarp.dll",
+        "member": "nvngx_latewarp.dll",
+        "sha256": "4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2",
+        "publisher": "NVIDIA",
+        "size": 931952
+      }
+    ]
+  },
+  {
+    "id": "int8",
+    "name": "INT8 Accelerator",
+    "version": "0.4.3-bugfix2",
+    "source": "https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2",
+    "license": "MIT + THIRD_PARTY_NOTICES",
+    "cards": "RTX 20/30",
+    "folder": "bin/sm86",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [
+      {
+        "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
+        "size": 145644848,
+        "sha256": "032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860"
+      }
+    ],
+    "files": [
+      {
+        "path": "dlssg_sm86.dll",
+        "member": "version.dll",
+        "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56",
+        "publisher": ""
+      },
+      {
+        "path": "dlssg_sm86/backend/sm86_backend.dll",
+        "member": "dlssg_sm86/backend/sm86_backend.dll",
+        "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb",
+        "publisher": ""
+      },
+      {
+        "path": "dlssg_sm86/kernels/fg_kernels.dll",
+        "member": "dlssg_sm86/kernels/fg_kernels.dll",
+        "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3",
+        "publisher": ""
+      },
+      {
+        "path": "dlssg_sm86/runtime/nvngx_dlssg.dll",
+        "member": "dlssg_sm86/runtime/nvngx_dlssg.dll",
+        "sha256": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "dlssg_sm86/sr/nvngx_dlss.dll",
+        "member": "dlssg_sm86/sr/nvngx_dlss.dll",
+        "sha256": "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "dlssg_sm86/sr/sr_kernels.dll",
+        "member": "dlssg_sm86/sr/sr_kernels.dll",
+        "sha256": "da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c",
+        "publisher": ""
+      },
+      {
+        "path": "dlssg_sm86/rr/nvngx_dlssd.dll",
+        "member": "dlssg_sm86/rr/nvngx_dlssd.dll",
+        "sha256": "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "dlssg_sm86/rr/rr_kernels.dll",
+        "member": "dlssg_sm86/rr/rr_kernels.dll",
+        "sha256": "66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a",
+        "publisher": ""
+      },
+      {
+        "path": "dlssg_sm86/xefg/xefg_kernels.dll",
+        "member": "dlssg_sm86/xefg/xefg_kernels.dll",
+        "sha256": "00bf4d9a07ba9e855c9af2cdf76037c55ed14ab42a19e7f78917413ca846e73f",
+        "publisher": ""
+      },
+      {
+        "path": "THIRD_PARTY_NOTICES.txt",
+        "member": "THIRD_PARTY_NOTICES.txt",
+        "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9",
+        "publisher": ""
+      },
+      {
+        "path": "LICENSE.md",
+        "member": "LICENSE.md",
+        "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "fsr",
+    "name": "AMD FidelityFX",
+    "version": "2.4.0",
+    "source": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0",
+    "license": "AMD FidelityFX SDK",
+    "cards": "all",
+    "folder": "sdk/fsr",
+    "dependencies": [],
+    "packages": [
+      {
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_loader_dx12.dll",
+        "size": 39184,
+        "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll",
+        "size": 57664272,
+        "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll",
+        "size": 29679376,
+        "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"
+      }
+    ],
+    "files": [
+      {
+        "path": "amd_fidelityfx_loader_dx12.dll",
+        "member": "amd_fidelityfx_loader_dx12.dll",
+        "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+        "publisher": "AMD"
+      },
+      {
+        "path": "amd_fidelityfx_upscaler_dx12.dll",
+        "member": "amd_fidelityfx_upscaler_dx12.dll",
+        "sha256": "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace",
+        "publisher": "AMD"
+      },
+      {
+        "path": "amd_fidelityfx_framegeneration_dx12.dll",
+        "member": "amd_fidelityfx_framegeneration_dx12.dll",
+        "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+        "publisher": "AMD"
+      }
+    ]
+  },
+  {
+    "id": "xess",
+    "name": "Intel XeSS",
+    "version": "3.0.2",
+    "source": "https://github.com/intel/xess/releases/tag/v3.0.2",
+    "license": "Intel Simplified Software License",
+    "cards": "all",
+    "folder": "sdk/xess",
+    "dependencies": [],
+    "packages": [
+      {
+        "url": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
+        "size": 76839749,
+        "sha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990"
+      }
+    ],
+    "files": [
+      {
+        "path": "libxess.dll",
+        "member": "bin/libxess.dll",
+        "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7",
+        "publisher": "Intel"
+      },
+      {
+        "path": "libxess_fg.dll",
+        "member": "bin/libxess_fg.dll",
+        "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27",
+        "publisher": "Intel"
+      },
+      {
+        "path": "libxell.dll",
+        "member": "bin/libxell.dll",
+        "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7",
+        "publisher": "Intel"
+      },
+      {
+        "path": "LICENSE.txt",
+        "member": "LICENSE.txt",
+        "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "sl",
+    "name": "NVIDIA Streamline",
+    "version": "2.14.16",
+    "source": "https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16",
+    "license": "MIT + NVIDIA SDK",
+    "cards": "RTX",
+    "folder": "sdk/dlss",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [
+      {
+        "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+        "size": 276016170,
+        "sha256": "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b"
+      }
+    ],
+    "files": [
+      {
+        "path": "sl.interposer.dll",
+        "member": "bin/x64/sl.interposer.dll",
+        "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.common.dll",
+        "member": "bin/x64/sl.common.dll",
+        "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.dlss.dll",
+        "member": "bin/x64/sl.dlss.dll",
+        "sha256": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.dlss_d.dll",
+        "member": "bin/x64/sl.dlss_d.dll",
+        "sha256": "8dff36fd063094eb1f659e8d4dcd52c7423859a9c4a3df3796084c48412d60ac",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.dlss_g.dll",
+        "member": "bin/x64/sl.dlss_g.dll",
+        "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.reflex.dll",
+        "member": "bin/x64/sl.reflex.dll",
+        "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "sl.pcl.dll",
+        "member": "bin/x64/sl.pcl.dll",
+        "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+        "publisher": "NVIDIA"
+      },
+      {
+        "path": "nvngx_dlssg.dll",
+        "member": "bin/x64/nvngx_dlssg.dll",
+        "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+        "publisher": "NVIDIA"
+      }
+    ]
+  },
+  {
+    "id": "mfg",
+    "name": "Universal MFG-Unlocker",
+    "version": "1.8.2",
+    "source": "https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.2",
+    "license": "MIT",
+    "cards": "RTX 20/30/40",
+    "folder": "bin/mfg",
+    "dependencies": [
+      "sl"
+    ],
+    "packages": [
+      {
+        "url": "https://github.com/dashdogy/MFG-Unlocker/releases/download/v1.8.2/MFGUnlocker-v1.8.2.zip",
+        "size": 7198261,
+        "sha256": "b8cd74e4aed75478e0a93e81e66c26fcb3e4ee22ea4533e3d95df4b2f16c1a35"
+      }
+    ],
+    "files": [
+      {
+        "path": "MFGUnlocker.dll",
+        "member": "MFGUnlocker.dll",
+        "sha256": "b61d7f8441a369b2b2c795b73ed4a17d2ca379ed26ab48f45bd31c50a442089a",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "opti",
+    "name": "OptiScaler",
+    "version": "—",
+    "source": "https://github.com/optiscaler/OptiScaler/releases/tag/nightly",
+    "license": "GPL-3.0",
+    "cards": "unused",
+    "folder": "experimental/optiscaler",
+    "dependencies": [],
+    "packages": [],
+    "files": [
+      {
+        "path": "OptiScaler.dll",
+        "member": "OptiScaler.dll",
+        "sha256": null,
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "bridge",
+    "name": "dlssg-to-xefg",
+    "version": "build-37",
+    "source": "https://github.com/FakeMichau/dlssg-to-xefg/releases/tag/build-37",
+    "license": "GPL-3.0",
+    "cards": "unused",
+    "folder": "experimental/dlssg-to-xefg",
+    "dependencies": [
+      "opti",
+      "xess"
+    ],
+    "packages": [
+      {
+        "url": "https://github.com/FakeMichau/dlssg-to-xefg/releases/download/build-37/dlssg-to-xefg-37.zip",
+        "size": 19513677,
+        "sha256": "58e57ba6f5ed555abafce7f237eb562f3a48371ad4c786391931e78240bdbc04"
+      }
+    ],
+    "files": [
+      {
+        "path": "dlssg_to_xefg_intel_is_better.dll",
+        "member": "custom/dlssg-to-xefg/dlssg/dlssg_to_xefg_intel_is_better.dll",
+        "sha256": "b33753405d17fe92963ad09e829c07e47d9420da353def267921c20160f20064",
+        "publisher": ""
+      },
+      {
+        "path": "LICENSE",
+        "member": "custom/dlssg-to-xefg/LICENSE",
+        "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+        "publisher": ""
+      }
+    ]
+  },
+  {
+    "id": "layers",
+    "name": "D3D12 Debug Layer",
+    "version": "1.620.2",
+    "source": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2",
+    "license": "Microsoft DirectX",
+    "cards": "all",
+    "folder": "native/D3D12",
+    "dependencies": [
+      "d3d"
+    ],
+    "packages": [
+      {
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+        "size": 35006223,
+        "sha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
+      }
+    ],
+    "files": [
+      {
+        "path": "d3d12SDKLayers.dll",
+        "member": "build/native/bin/x64/d3d12SDKLayers.dll",
+        "publisher": "Microsoft",
+        "sha256": "3140822f550003d322b0a0681e0c40af7364c561296a1d7eeb96b3258c9cd32d"
+      }
+    ]
+  },
+  {
+    "id": "state",
+    "name": "D3D12 State Object Compiler",
+    "version": "1.620.2",
+    "source": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2",
+    "license": "Microsoft DirectX",
+    "cards": "all",
+    "folder": "native/D3D12",
+    "dependencies": [
+      "d3d"
+    ],
+    "packages": [
+      {
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+        "size": 35006223,
+        "sha256": "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
+      }
+    ],
+    "files": [
+      {
+        "path": "D3D12StateObjectCompiler.dll",
+        "member": "build/native/bin/x64/D3D12StateObjectCompiler.dll",
+        "publisher": "Microsoft",
+        "sha256": "9b5fdbbaa1bf2dba953a98fd1191c3e8517b197dbbff357d982b34aab307f959"
+      }
+    ]
+  }
+]

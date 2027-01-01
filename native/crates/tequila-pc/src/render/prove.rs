@@ -7,6 +7,9 @@
 //! that. Some frames later a thread compares the three ([`super::super::compared`]) and writes a line for each thing the call wrote to `proofs.txt`.
 //! Nothing depends on two runs of the game being alike.
 //!
+//! `LARP_PC_RENDER_PROVE_FROM=<frame>` begins only there, and `LARP_PC_RENDER_PROVE_EVERY=<frames>` takes one call of a program in so many: what is kept
+//! whole is then of the play and not of the first picture. `LARP_PC_RENDER_PROVE_FOLDERS=<n>`: so many folders for one program.
+//!
 //! What a program that is not the same was given and what came of it goes into a folder of its own, whole: the bytes of its constants, its
 //! views and its results, with a list that says what is what.
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +50,10 @@ struct Wanted {
     most: u32,
     /// Programs whose inputs are kept whole at the first chance.
     whole: Vec<u64>,
+    /// The first frame, frames between two calls of one program (0: by the clock), and folders for one.
+    from: u64,
+    every: u64,
+    folders: u32,
     /// The pipeline form to use as a reference for each candidate.
     there: BTreeMap<(u64, Stage), u8>,
     /// A live device owns the descriptions. Recorder tests use synthetic object numbers.
@@ -78,6 +85,20 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+thread_local! {
+    /// The words the last program of this thread was given.
+    static LAST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Told by the recorder while anything is proved.
+pub(super) fn given(words: &[u32]) {
+    LAST.with(|l| {
+        let mut l = l.borrow_mut();
+        l.clear();
+        l.extend_from_slice(words);
+    });
+}
+
 /// Whether anything is to be proved.
 #[inline]
 pub(super) fn on() -> bool {
@@ -105,7 +126,21 @@ pub(crate) fn asked(pack: &Pack) -> Vec<(u64, u8)> {
     let Some(named) = selection(&said("LARP_PC_RENDER_PROVE")) else { return Vec::new() };
     let folder = std::env::var_os("LARP_PC_RENDER_PROVE_TO").map_or_else(|| std::env::temp_dir().join("tequila-proofs"), Into::into);
     let most = said("LARP_PC_RENDER_PROVE_MOST").trim().parse().unwrap_or(48);
-    begin(pack, named, folder, most, hashes(&said("LARP_PC_RENDER_PROVE_WHOLE")), device::described)
+    let whole = hashes(&said("LARP_PC_RENDER_PROVE_WHOLE"));
+    let code = begin(pack, named, folder, most, whole.clone(), device::described);
+    let number = |name: &str| said(name).trim().parse::<u64>().ok();
+    let mut wanted = locked(&WANTED);
+    if let Some(w) = wanted.as_mut().and_then(Arc::get_mut) {
+        w.from = number("LARP_PC_RENDER_PROVE_FROM").unwrap_or(0);
+        w.every = number("LARP_PC_RENDER_PROVE_EVERY").unwrap_or(0);
+        w.folders = number("LARP_PC_RENDER_PROVE_FOLDERS").map_or(FOLDERS, |n| n.min(16) as u32);
+        for hash in whole {
+            if let Ok(p) = pack.program(hash, Stage::Compute) {
+                say(w, &format!("{hash:016x} SAMPLERS {:?}", p.bindings.static_samplers));
+            }
+        }
+    }
+    code
 }
 
 /// Only called after the proof switch. Ask the same pack as the workers so all
@@ -153,7 +188,7 @@ fn begin(pack: &Pack, named: Vec<u64>, folder: PathBuf, most: u32, whole: Vec<u6
         return Vec::new();
     }
     let compute = there.iter().filter_map(|(&(hash, stage), &form)| (stage == Stage::Compute).then_some((hash, form))).collect();
-    *locked(&WANTED) = Some(Arc::new(Wanted { folder, most, whole, there, describe }));
+    *locked(&WANTED) = Some(Arc::new(Wanted { folder, most, whole, from: 0, every: 0, folders: FOLDERS, there, describe }));
     ON.store(true, Relaxed);
     compute
 }
@@ -161,6 +196,9 @@ fn begin(pack: &Pack, named: Vec<u64>, folder: PathBuf, most: u32, whole: Vec<u6
 /// Whether this call of a program is one to prove, and whether its inputs are wanted whole. (A program has its first few turns at once, the others
 /// now and then, each at another of its calls in the frame.)
 fn turn(wanted: &Wanted, hash: u64, stage: Stage, frame: u64) -> Option<bool> {
+    if frame < wanted.from || wanted.every != 0 && (frame - wanted.from) % wanted.every != 0 {
+        return None;
+    }
     let mut turns = locked(&TURNS);
     let t = turns.entry((hash, stage)).or_default();
     if t.frame != frame {
@@ -169,6 +207,7 @@ fn turn(wanted: &Wanted, hash: u64, stage: Stage, frame: u64) -> Option<bool> {
     let call = t.seen;
     t.seen += 1;
     let (wait, room) = match t.asked {
+        _ if wanted.every != 0 => (0, FLYING),
         0..4 => (0, FLYING),
         4..12 => (2, FLYING / 2),
         _ => (8, FLYING / 4),
@@ -182,7 +221,7 @@ fn turn(wanted: &Wanted, hash: u64, stage: Stage, frame: u64) -> Option<bool> {
         return None;
     }
     (t.asked, t.last) = (t.asked + 1, Some(Instant::now()));
-    Some(t.folders < FOLDERS && (t.differs || wanted.whole.contains(&hash)))
+    Some(t.folders < wanted.folders && (t.differs || wanted.whole.contains(&hash)))
 }
 
 /// A call as the card is to make it.
@@ -467,6 +506,44 @@ impl Recorder {
         }
     }
 
+    /// What a plan's registers show, each in a line of its own, and the words of the program: enough to make the call again elsewhere.
+    unsafe fn bound_by(&mut self, pipe: Pipe, plan: &Plan) -> String {
+        let r = self.shared();
+        let n = usize::from(pipe != Pipe::Graphics);
+        let mut out = String::new();
+        // SAFETY: the caller's.
+        let Some(roots) = (unsafe { pipe.roots(self.ctx) }) else { return out };
+        for stage in &plan.stages {
+            let views = |runs: &[Run], kind: char| -> Vec<(char, u32, u8, u32, u32)> {
+                let mut base = 0;
+                let mut all = Vec::new();
+                for run in runs {
+                    all.extend(run.views.iter().map(|(at, v)| (kind, base + at, v.slot, v.entry, u32::from(v.shift_index))));
+                    base += run.count;
+                }
+                all
+            };
+            let mut all: Vec<_> = (128..).zip(&stage.cbvs).map(|(at, v)| ('b', at, v.slot, v.entry, v.end)).collect();
+            all.extend((128..).zip(&stage.raw_srvs).map(|(at, v)| ('r', at, v.slot, v.entry, u32::from(v.shift_index))));
+            all.extend(views(&stage.srvs, 't'));
+            all.extend(views(&stage.uavs, 'u'));
+            for (kind, register, slot, entry, more) in all {
+                let Some(i) = roots.table_at(slot) else { continue };
+                // SAFETY: the caller's, all the way down.
+                unsafe {
+                    let record = self.cell(n, i, entry).record;
+                    let shown = if record == 0 { None } else { r.views.bytes_shown(record) };
+                    let says = if record == 0 { None } else { r.views.read(record) };
+                    _ = write!(out, "\nBIND {kind}{register} {slot}.{entry} more {more} bytes {shown:x?} {says:?}");
+                }
+            }
+            if let Some(w) = &stage.words {
+                _ = write!(out, "\nWORDS {:?} FROM {:?}", LAST.with(|l| l.borrow().clone()), w.from);
+            }
+        }
+        out
+    }
+
     /// Everything at home, and all that was written there to be seen.
     fn at_home(&mut self, list: &ID3D12GraphicsCommandList7, case: &Case) {
         for i in &case.items {
@@ -735,6 +812,9 @@ impl Recorder {
             self.worked = true;
             // A failed replay still owns copies referenced by the list. Retire
             // them through Proof::drop without comparing an unwritten buffer.
+            if whole {
+                case.said.push_str(&self.bound_by(pipe, &made.plan));
+            }
             let proof = Proof(Some(case));
             if complete { proof } else { nothing }
         }
@@ -918,7 +998,7 @@ fn of_copies(wanted: &Wanted, case: &Case, number: u64, copies: [&[u8]; 4]) -> R
         let mut turns = locked(&TURNS);
         let t = turns.entry((case.hash, case.stage)).or_default();
         t.differs |= worst == Verdict::Different;
-        let keeps = t.folders < FOLDERS && (case.whole || worst == Verdict::Different && t.folders == 0) && WRITTEN.load(Relaxed) < DISK;
+        let keeps = t.folders < wanted.folders && (case.whole || worst == Verdict::Different && t.folders == 0) && WRITTEN.load(Relaxed) < DISK;
         t.folders += u32::from(keeps);
         keeps
     };

@@ -13,6 +13,32 @@
 #define SKIP_HIT (1u << 6)
 #define ROUGH_IN_NORMAL (1u << 7)
 #define FIREFLY_BIAS_FIX (1u << 8)
+#define FAR_HIT (1u << 9)
+
+cbuffer Constants : register(b0) {
+    uint width;
+    uint height;
+    float nov;
+    uint camera;
+    float3 right;
+    float scale_x;
+    float3 up;
+    float scale_y;
+    float3 back;
+    // bit 0: how far mirrored light went is bound; 1: the mask is made; 2: depth; 3: depth inverted; 4: the engine's mask; 5: its mask of what is
+    // seen through; 6: raw rays supply the distance; 7: t1 and t2 are identical; 8: protect rough reflections; 9: far is as far as NVIDIA's guide has it; 10: half-size hit input
+    uint flags;
+    uint hit_width;
+    uint hit_height;
+    float near_plane;
+    float far_plane;
+};
+
+// What a ray that meets nothing went, and the most that any did.
+float larp_far()
+{
+    return (flags & FAR_HIT) != 0u ? 65504.0 : LARP_SKY_HIT;
+}
 
 float larp_valid(float value, float fallback)
 {
@@ -64,12 +90,12 @@ float larp_hit_distance(Texture2D<float> hit_tex, Texture2D<float> depth_tex, ui
                 if (zq <= 0.0 || abs(zq - zc) > eps)
                     continue;
             }
-            inv_sum += w / clamp(d, LARP_MIN_HIT, LARP_SKY_HIT);
+            inv_sum += w / clamp(d, LARP_MIN_HIT, larp_far());
             w_sum += w;
         }
     }
     if (inv_sum > 0.0)
-        hit = lerp(LARP_SKY_HIT, clamp(w_sum / inv_sum, LARP_MIN_HIT, LARP_SKY_HIT),
+        hit = lerp(LARP_SKY_HIT, clamp(w_sum / inv_sum, LARP_MIN_HIT, larp_far()),
             saturate((LARP_ROUGH_CUTOFF - rough) / (LARP_ROUGH_CUTOFF - LARP_FADE_START)));
     return hit;
 }
@@ -111,34 +137,16 @@ float larp_hit_shared(uint2 at, float zc, float rough, bool has_depth)
             float w = centre ? 3.0 : 1.0 / (1.0 + 0.5 * float(dx * dx + dy * dy));
             bool other = !centre && edges && (tap.y <= 0.0 || abs(tap.y - zc) > eps);
             w = tap.x == 0.0 || other ? 0.0 : w;
-            inv_sum += w / clamp(tap.x, LARP_MIN_HIT, LARP_SKY_HIT);
+            inv_sum += w / clamp(tap.x, LARP_MIN_HIT, larp_far());
             w_sum += w;
         }
     }
     if (inv_sum > 0.0)
-        hit = lerp(LARP_SKY_HIT, clamp(w_sum / inv_sum, LARP_MIN_HIT, LARP_SKY_HIT),
+        hit = lerp(LARP_SKY_HIT, clamp(w_sum / inv_sum, LARP_MIN_HIT, larp_far()),
             saturate((LARP_ROUGH_CUTOFF - rough) / (LARP_ROUGH_CUTOFF - LARP_FADE_START)));
     return hit;
 }
 
-cbuffer Constants : register(b0) {
-    uint width;
-    uint height;
-    float nov;
-    uint camera;
-    float3 right;
-    float scale_x;
-    float3 up;
-    float scale_y;
-    float3 back;
-    // bit 0: how far mirrored light went is bound; 1: the mask is made; 2: depth; 3: depth inverted; 4: the engine's mask; 5: its mask of what is
-    // seen through; 6: raw rays supply the distance; 7: t1 and t2 are identical; 8: protect rough reflections; 10: half-size hit input
-    uint flags;
-    uint hit_width;
-    uint hit_height;
-    float near_plane;
-    float far_plane;
-};
 Texture2D<float4> albedo_in : register(t0);
 Texture2D<float4> normals_in : register(t1);
 Texture2D<float4> rough_in : register(t2);
@@ -237,7 +245,7 @@ float convert(uint3 id) {
         specular_out[id.xy] = float4(0.0, 0.0, 0.0, 1.0);
         normals_out[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
         if ((flags & SKIP_HIT) == 0u)
-            hit_out[id.xy] = LARP_SKY_HIT;
+            hit_out[id.xy] = larp_far();
         return 2.0;
     }
     albedo = larp_valid3(albedo);

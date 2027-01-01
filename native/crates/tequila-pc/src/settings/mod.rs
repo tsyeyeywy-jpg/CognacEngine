@@ -689,8 +689,40 @@ fn chosen(opts: &[Opt]) -> Option<(shape::Shape, Option<String>)> {
     }
     let given = given?;
     let ours = |what| opts.iter().find(|o| o.def.target == Target::Ours(what)).and_then(Opt::value).unwrap_or(0.0);
-    let small = std::env::var("LARP_CONSOLE").is_ok_and(|which| which.trim().eq_ignore_ascii_case("series-s"));
-    Some(shape::shape(size_of(given), ours(Ours::AspectRatio) as usize, ours(Ours::Supersampling), small))
+    let (mut shape, why) = shape::shape(size_of(given), ours(Ours::AspectRatio) as usize, ours(Ours::Supersampling), small());
+    if let Some(&(of, output)) = FOR_SCREEN.get()
+        && shape == (shape::Shape { output: of, smaller: None })
+    {
+        shape.output = output;
+    }
+    Some((shape, why))
+}
+
+fn small() -> bool {
+    std::env::var("LARP_CONSOLE").is_ok_and(|which| which.trim().eq_ignore_ascii_case("series-s"))
+}
+
+/// The size the player chose and the larger one the engine makes its picture in for the screen ([`shape::for_screen`]). Settled once, before anything of
+/// the engine runs.
+static FOR_SCREEN: OnceLock<((u32, u32), (u32, u32))> = OnceLock::new();
+
+/// Whether this run's picture is made larger for the screen than the player's size.
+pub(crate) fn is_for_screen() -> bool {
+    FOR_SCREEN.get().is_some()
+}
+
+/// Whether DLSS is to make the picture as large as the screen, though a smaller size was chosen (the scene is drawn in that one as before). Not in a
+/// window with a frame, which would get larger with it. Only if it is asked for (`LARP_PC_OUTPUT_FOR_SCREEN=1`): else the finished picture is
+/// stretched, as it always was.
+fn for_screen(opts: &[Opt]) -> Option<((u32, u32), (u32, u32))> {
+    let is = |target| opts.iter().find(|o| o.def.target == target).and_then(Opt::value);
+    let asked = !small() && engine::wide::for_screen() && is(Target::DisplayMode) != Some(0.0) && engine::wide::asked().is_none();
+    if !asked || !crate::render::upscaler::is_to_be_dlss() {
+        return None;
+    }
+    let (shape, _) = chosen(opts)?;
+    let output = shape::for_screen(shape.output, engine::wide::screen()).filter(|_| shape.smaller.is_none())?;
+    Some((shape.output, output))
 }
 
 /// An environment variable says that the engine's own upscaler stays, so no other can be chosen while the game runs either.
@@ -832,7 +864,8 @@ fn take_in(s: &mut State, key: &str, pick: Option<usize>) -> Result<(PathBuf, &'
     // in the settings block for any subsequent frame reset.
     if def.at_launch() {
         let output = s.output.ok_or("Wait for the first frame before previewing render size.")?;
-        let requested = pick.map(|i| size_of(def.choices[i].value));
+        // (By default what this run began with: where the screen gets more pixels than were chosen, all of them would be drawn else.)
+        let requested = pick.map(|i| size_of(def.choices[i].value)).or_else(|| FOR_SCREEN.get().map(|&(scene, _)| scene));
         if let Some((w, h)) = requested && u64::from(w) * u64::from(output.1) != u64::from(h) * u64::from(output.0) {
             return Err("For a different aspect ratio, change resolution in the launcher.".into());
         }
@@ -1443,6 +1476,14 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     let f = &manager.apply;
     // SAFETY: by contract; the bytes are compared.
     unsafe {
+        if let Some((scene, output)) = state().as_ref().and_then(|s| for_screen(&s.opts)) {
+            let _ = FOR_SCREEN.set((scene, output));
+            crate::render::upscaler::preview_output(output, Some(scene));
+            tracing::info!(
+                "settings: the scene is drawn for {}x{} as chosen, and DLSS makes {}x{} of it for the screen (without LARP_PC_OUTPUT_FOR_SCREEN=1 the finished picture is stretched)",
+                scene.0, scene.1, output.0, output.1
+            );
+        }
         let chosen = state().as_ref().and_then(|s| chosen(&s.opts));
         if let Some((shape::Shape { output: (w, h), smaller }, why)) = chosen {
             // (The game is worth more than the shape of its interface.)

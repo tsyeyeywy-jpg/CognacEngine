@@ -31,6 +31,22 @@ const BEFORE: usize = 16;
 const USED: u32 = 2;
 /// (No description begins like this: a version of this program that knows no such lists passes over them.)
 const NAMES: [u8; 16] = [0xff; 16];
+/// A graphics state used without a depth target. The first two bytes are
+/// invalid as a stage count and stage, so older readers skip just this hint.
+/// It is part of the checksummed payload and survives list compaction.
+const NO_DEPTH: &[u8; 6] = b"\xff\xffNOD1";
+
+pub(super) fn without_depth_words(original: &[u8]) -> Arc<[u8]> {
+    [NO_DEPTH.as_slice(), original].concat().into()
+}
+
+fn drawn_pipeline(words: &[u8]) -> Option<Pipeline> {
+    if let Some(original) = words.strip_prefix(NO_DEPTH) {
+        super::programs::without_depth(&created::pipeline(original).ok()?)
+    } else {
+        created::pipeline(words).ok()
+    }
+}
 /// With more than this of lists in it the file is written anew at a start: in the order they say, without them.
 const LISTS: usize = 256 << 10;
 const WAITING: usize = 1024;
@@ -145,7 +161,7 @@ impl<'a> Said<'a> {
             if let Some(names) = words.strip_prefix(&NAMES).filter(|_| kind == USED) {
                 let known = |n: &[u8; 16]| said.names.get(&Name::from_le_bytes(*n)).copied();
                 said.lists.push((said.met.len(), names.as_chunks::<16>().0.iter().filter_map(known).collect()));
-            } else if let Ok(of) = created::pipeline(words) {
+            } else if let Some(of) = drawn_pipeline(words) {
                 let quad = kind != 0;
                 said.names.entry(name_of(&of, quad)).or_insert_with(|| {
                     said.met.push(((of, quad), words));
@@ -328,14 +344,14 @@ pub(super) fn may_fade(p: &Pipeline) -> bool {
     kind(p).is_some_and(|k| of_the_world(&k))
 }
 
-type Kind<T> = (bool, bool, T, i32);
+pub(super) type Kind<T> = (bool, bool, T, i32);
 
 fn of_the_world<T: AsRef<[i32]>>((_, pixel, targets, depth): &Kind<T>) -> bool {
     *pixel && *depth == WORLD_DEPTH && WORLD.contains(&targets.as_ref())
 }
 
 #[derive(PartialEq, Eq, Hash)]
-struct Targets([i32; 8], u8);
+pub(super) struct Targets([i32; 8], u8);
 
 impl AsRef<[i32]> for Targets {
     fn as_ref(&self) -> &[i32] {
@@ -343,7 +359,7 @@ impl AsRef<[i32]> for Targets {
     }
 }
 
-fn fixed_kind(p: &Pipeline) -> Option<Kind<Targets>> {
+pub(super) fn fixed_kind(p: &Pipeline) -> Option<Kind<Targets>> {
     let g = p.graphics.as_ref()?;
     let mut targets = Targets([0; 8], g.targets.NumRenderTargets.min(8) as u8);
     for (to, f) in targets.0.iter_mut().zip(g.targets.RTFormats).take(usize::from(targets.1)) {
@@ -933,6 +949,31 @@ mod tests {
             assert_eq!(bytes.len(), TAG.len() + BEFORE * 2 + words.len() + 32);
             std::fs::remove_dir_all(&at).unwrap();
         }
+    }
+
+    #[test]
+    fn depthless_draws_warm_the_actual_state_and_keep_the_original() {
+        use windows::Win32::Graphics::Direct3D12::D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT;
+        let mut words = pair(1, 2);
+        words.extend(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT.0.to_le_bytes());
+        words.extend(4u32.to_le_bytes());
+        words.extend(WORLD_DEPTH.to_le_bytes());
+        let plain = of(&words);
+        let variant = super::super::programs::without_depth(&plain).unwrap();
+        let changed = without_depth_words(&words);
+        let mut bytes = TAG.to_vec();
+        bytes.extend(record(&words, 0));
+        bytes.extend(record(&changed, 0));
+        bytes.extend(record(&changed, 1));
+        bytes.extend(record(&changed, 0));
+        let read = Said::of(&bytes);
+        assert_eq!(read.met.len(), 3);
+        for (i, (p, mask)) in [(&plain, false), (&variant, false), (&variant, true)].into_iter().enumerate() {
+            let ((found, got_mask), saved) = &read.met[i];
+            assert_eq!(name_of(found, *got_mask), name_of(p, mask));
+            assert_eq!(name_of(&drawn_pipeline(saved).unwrap(), mask), name_of(p, mask));
+        }
+        assert!(drawn_pipeline(&without_depth_words(&compute(7))).is_none());
     }
 
     #[test]

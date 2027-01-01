@@ -252,7 +252,7 @@ fn a_goal_without_a_cap_takes_the_highest_there_is() {
     let rates = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap().choices;
     let (_, at) = studio::option(&s, "frame_rate", "unlimited").unwrap();
     assert_eq!(rates[menu::pick(at).unwrap()].text, "240");
-    for choice in ["45", "48", "50"] {
+    for choice in ["45", "48", "50", "52"] {
         let (_, at) = studio::option(&s, "frame_rate", choice).unwrap();
         assert_eq!(rates[menu::pick(at).unwrap()].text, choice);
     }

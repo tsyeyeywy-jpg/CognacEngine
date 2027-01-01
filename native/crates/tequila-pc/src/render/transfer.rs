@@ -498,6 +498,9 @@ impl Recorder {
 
     /// Copies bytes from one title address to another.
     pub(crate) fn copy_bytes(&mut self, to: u64, from: u64, len: u64) -> Result<(), String> {
+        if super::without::copies() {
+            return Ok(());
+        }
         let list = self.list().ok_or("no list for a buffer copy")?;
         let r = self.shared();
         let (mut to, mut from, mut len) = (r.space.title_address(to), r.space.title_address(from), len);
@@ -940,9 +943,13 @@ impl Recorder {
             {
                 let whole = |s: &Side| parts(u32::MAX, s.shape());
                 let sides = [(&to_side, whole(&to_side)), (&from_side, whole(&from_side))];
+                let apart = self.copies_apart(&from_side);
                 self.visit(&sides)?.CopyResource(&a.resource, &b.resource);
                 self.wrote(&to_side);
                 self.leave(&sides);
+                if apart {
+                    self.end();
+                }
                 return Ok(());
             }
             let [x, y] = get::<[u32; 2]>(to + end::BOX);
@@ -990,6 +997,7 @@ impl Recorder {
                 }
                 cut => cut,
             };
+            let apart = self.copies_apart(&from_side);
             let list = self.visit(&sides)?;
             if matches!(to_side, Side::Rows(..)) {
                 self.release_for_write(Some(&list));
@@ -1002,8 +1010,26 @@ impl Recorder {
             }
             self.wrote(&to_side);
             self.leave(&sides);
+            if apart {
+                self.end();
+            }
             Ok(())
         }
+    }
+
+    /// The programs at the end of a frame read a copy of this texture: what copies it there goes into a list by itself, which may then run in front of
+    /// the end ([`overlap::copies_ahead`]). Whether it is so; the list is to end behind it.
+    ///
+    /// # Safety
+    /// See [`Self::begin`].
+    unsafe fn copies_apart(&mut self, from: &Side) -> bool {
+        let Side::Ours(t) = from else { return false };
+        if self.compute_queue || !overlap::copies_ahead() || !overlap::live() || listing::on() || !self.known.1.has(t.id) {
+            return false;
+        }
+        self.end();
+        // SAFETY: the caller's.
+        unsafe { self.begin() }
     }
 
     /// A new texture of ours begins as the one of the files that it takes the place of.
@@ -1146,7 +1172,7 @@ impl Recorder {
         if let Side::Ours(t) = side {
             self.tracker.wrote(t);
             if let Some(touch) = self.touch() {
-                touch.writes.push(t.id);
+                touch.copies_into(t.id);
             }
         }
     }

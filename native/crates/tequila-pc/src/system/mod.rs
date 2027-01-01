@@ -53,7 +53,7 @@ pub(crate) use imports::Ours;
 pub(crate) use memory::{Allocate, Free, allocator};
 pub use movies::libraries;
 pub(crate) use larp_core::patience::Patience;
-pub(crate) use saves::{roomy, settle as saves_settle};
+pub(crate) use saves::{free_on_disk, roomy, settle as saves_settle};
 pub(crate) use skip::skip_films;
 pub(crate) use threads::hold_render_threads;
 pub use window::Messages;

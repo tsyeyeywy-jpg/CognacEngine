@@ -649,9 +649,14 @@ fn limiter_headline_inline(limiter: &LimiterInfo, inner_w: f32) -> bool {
 fn limiter_block_h(limiter: &LimiterInfo, inner_w: f32) -> f32 {
     let mut h = 26.0;
     if !limiter_headline_inline(limiter, inner_w) {
-        h += 15.0;
+        h += 15.0 * headline_lines(limiter).count() as f32;
     }
     h + 15.0 * tip_lines(limiter).count() as f32
+}
+
+/// Keep the live memory budget and historical driver counters visible on small outputs.
+pub(super) fn headline_lines(limiter: &LimiterInfo) -> impl Iterator<Item = &str> {
+    limiter.headline.split("  ·  ").map(str::trim).filter(|t| !t.is_empty())
 }
 
 /// The advisor's tip, one line per "  ·  "-separated note.
@@ -1085,10 +1090,10 @@ fn paint_header(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &Gl
     let logo_w = (if snap.mode == HudMode::Simple { 14.0 } else { 16.0 }) * s * CONGAC_BADGE_RATIO;
     let left = r.x + logo_w + 10.0 * s;
     let font = 9.5 * s;
-    let stamp = if snap.mode == HudMode::Simple {
-        build_compact_config_stamp(snap)
-    } else {
-        draw_text!("v{}", snap.build_version)
+    let stamp = match snap.mode {
+        HudMode::Mini => mini_stamp(snap),
+        HudMode::Simple => build_compact_config_stamp(snap),
+        HudMode::Full => draw_text!("v{}", snap.build_version),
     };
     let (tw, _) = Canvas::measure_text(FontStyle::Numeric, font, &stamp);
     let y = text_top(r.center_y(), FontStyle::Numeric, font, &stamp);
@@ -1097,6 +1102,22 @@ fn paint_header(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme: &Gl
         c.draw_text(r.right(), y, FontStyle::Numeric, font, rgba(p.fg_subtle, 235), TextAlign::Right, &stamp);
     } else {
         c.draw_text_ellipsis(left, y, avail, FontStyle::Numeric, font, rgba(p.fg_subtle, 235), &stamp);
+    }
+}
+
+// A swapchain size alone tells us nothing about the internal resolution.
+fn mini_stamp(snap: &PerfSnapshot) -> DrawText {
+    match (snap.render_size, snap.output_size) {
+        (Some((rw, rh)), Some((ow, oh))) if rw > 0 && rh > 0 && ow > 0 && oh > 0 => {
+            if (rw, rh) == (ow, oh) {
+                draw_text!("{rh}p 1:1 · v{}", snap.build_version)
+            } else if rh == oh {
+                draw_text!("{rw} → {ow} px")
+            } else {
+                draw_text!("{rh}p → {oh}p · v{}", snap.build_version)
+            }
+        }
+        _ => draw_text!("v{}", snap.build_version),
     }
 }
 
@@ -1110,7 +1131,8 @@ fn build_compact_config_stamp(snap: &PerfSnapshot) -> DrawText {
             Some((rw, rh)) if rw > 0 && rh > 0 && (rw != ow || rh != oh) => {
                 parts.append_part(format_args!("{} \u{2192} {}", short_res(rw, rh), short_res(ow, oh)));
             }
-            _ => parts.append_part(format_args!("{} native", short_res(ow, oh))),
+            Some((rw, rh)) if rw == ow && rh == oh => parts.append_part(format_args!("{} native", short_res(ow, oh))),
+            _ => parts.append_part(format_args!("{} out", short_res(ow, oh))),
         }
     }
     if let Some(ref up) = snap.upscaler
@@ -1200,7 +1222,8 @@ fn paint_config_line(c: &mut Canvas, r: Rect, s: f32, snap: &PerfSnapshot, theme
         (Some((rw, rh)), Some((ow, oh))) if rw > 0 && ow > 0 && (rw != ow || rh != oh) => {
             draw_text!("{rw}\u{00D7}{rh} \u{2192} {ow}\u{00D7}{oh}")
         }
-        (_, Some((ow, oh))) if ow > 0 => draw_text!("{ow}\u{00D7}{oh} native"),
+        (Some(size), Some((ow, oh))) if size == (ow, oh) && ow > 0 && oh > 0 => draw_text!("{ow}\u{00D7}{oh} native"),
+        (_, Some((ow, oh))) if ow > 0 && oh > 0 => draw_text!("{ow}\u{00D7}{oh} out"),
         _ => DrawText::default(),
     };
     let mut feats = DrawText::default();
@@ -1363,9 +1386,11 @@ fn paint_limiter(c: &mut Canvas, r: Rect, s: f32, lim: &LimiterInfo, theme: &Gla
         let hf = 10.5 * s;
         c.draw_text_ellipsis(hx, text_top(line, FontStyle::Ui, hf, &lim.headline), (r.right() - 10.0 * s - hx).max(8.0), FontStyle::Ui, hf, head_rgb, &lim.headline);
     } else {
-        line += 15.0 * s;
-        let hf = 10.0 * s;
-        c.draw_text_ellipsis(tx, text_top(line, FontStyle::Ui, hf, &lim.headline), max_w, FontStyle::Ui, hf, head_rgb, &lim.headline);
+        for text in headline_lines(lim) {
+            line += 15.0 * s;
+            let hf = 10.0 * s;
+            c.draw_text_ellipsis(tx, text_top(line, FontStyle::Ui, hf, text), max_w, FontStyle::Ui, hf, head_rgb, text);
+        }
     }
     for tip in tip_lines(lim) {
         line += 15.0 * s;
@@ -1576,6 +1601,7 @@ fn short_res(w: u32, h: u32) -> DrawText {
         (2560, 1440) => draw_text!("1440p"),
         (3440, 1440) => draw_text!("3440\u{00D7}1440"),
         (1920, 1080) => draw_text!("1080p"),
+        (1600, 900) => draw_text!("900p"),
         (1280, 720) => draw_text!("720p"),
         _ => draw_text!("{w}\u{00D7}{h}"),
     }
@@ -2059,7 +2085,7 @@ pub(crate) fn render_alert_for_output(
 // ============================================================================
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::overlay::advisor::{GpuFix, Usage, VramFix};
     use crate::overlay::theme::OverlayPalette;
@@ -2229,6 +2255,22 @@ mod tests {
                 warp_deg: 1.4,
             })),
         }
+    }
+
+    #[test]
+    fn mini_stamp_distinguishes_internal_pixels_from_output() {
+        let mut s = sample_snapshot(HudMode::Mini);
+        s.output_size = Some((1600, 900));
+        s.render_size = Some((928, 528));
+        assert!(mini_stamp(&s).starts_with("528p → 900p"));
+        for size in [(1600, 900), (1920, 1080)] {
+            s.output_size = Some(size);
+            s.render_size = Some(size);
+            assert!(mini_stamp(&s).starts_with(&format!("{}p 1:1", size.1)));
+        }
+        s.render_size = None;
+        assert_eq!(&*mini_stamp(&s), "v0.5.0");
+        assert!(!build_compact_config_stamp(&s).contains("native"));
     }
 
     #[test]
@@ -2425,7 +2467,7 @@ mod tests {
         }
     }
 
-    fn encode_png_rgb(width: u32, height: u32, rgb: &[[u8; 3]]) -> Vec<u8> {
+    pub(in super::super) fn encode_png_rgb(width: u32, height: u32, rgb: &[[u8; 3]]) -> Vec<u8> {
         let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
         for y in 0..height as usize {
             raw.push(0);

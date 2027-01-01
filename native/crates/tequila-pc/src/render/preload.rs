@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THR
 use super::ahead::{Wanted, in_order};
 use super::desc::Pipeline;
 use super::frames;
-use super::pipelines::{KEPT, kept_with, memory_here};
+use super::pipelines::{KEPT, Why, kept_with, memory_here};
 use super::prepare::Headroom;
 use super::programs::Programs;
 use crate::panels::waiting::{self, Wish};
@@ -41,6 +41,28 @@ const LOOK: Duration = Duration::from_millis(5);
 const LOOK_IN_PLAY: Duration = Duration::from_millis(250);
 /// How long nothing may get on while the start waits ([`Preload::wait`]).
 const STANDS: Duration = Duration::from_secs(30);
+/// Give a warm driver cache a short head start. Slow disks and recompiles still run in the background.
+const WARM_BUDGET: Duration = Duration::from_secs(7);
+
+/// So many states are made besides, each for its pair of programs ([`super::warm`]): some 0.1 MB for one nothing is drawn with. (Of the 55 pipelines a
+/// draw stood still for in a long drive, 48 had their pair among the first 12,000 of these, 41 among 8,000.)
+const PAIRS: usize = 10_000;
+/// They are made beside the game, so this much stays free, and what the game has not taken yet: with a world around it, it has [`GROWN`].
+const BESIDE: Headroom = Headroom { commit: 6 << 30, ram: 3 << 30 };
+const GROWN: u64 = 10 << 30;
+/// With less than this the states nobody ever drew with go again.
+const SHORT: Headroom = Headroom { commit: 4 << 30, ram: 2 << 30 };
+
+/// Whether the PC is so short of memory that what was only made ahead goes.
+pub(super) fn is_short() -> bool {
+    Headroom::now().is_some_and(|free| free.ram < SHORT.ram || free.commit < SHORT.commit)
+}
+
+/// Whether there is memory for more states beside a game that has `own` by now.
+fn has_room(free: Option<Headroom>, own: u64) -> bool {
+    let coming = GROWN.saturating_sub(own);
+    free.is_some_and(|free| free.ram >= BESIDE.ram + coming && free.commit >= BESIDE.commit + coming)
+}
 
 /// Still to be asked for, for the bar of the start.
 static COMING: AtomicU64 = AtomicU64::new(0);
@@ -96,27 +118,78 @@ pub(super) struct Preload {
     how: How,
     /// So many states are there at the end, if there are so many; 0: none but those by name.
     limit: usize,
-    /// The game begins behind it (`LARP_PC_PRELOAD_WAIT=1`).
+    /// Explicit waits cover the requested batch. Automatic waits only cover the known working set.
     wait: bool,
+    warm: bool,
+    /// So many are made for their programs, once nobody waits for the start.
+    pairs: usize,
 }
 
 impl Preload {
     /// By the environment, and the memory there is now. `most`: how many states stay.
-    pub(super) fn asked(most: usize) -> Preload {
+    pub(super) fn asked(most: usize, cached: bool) -> Preload {
         let of = |name| std::env::var(name).ok();
         let how = How::of(of("LARP_PC_STARTUP_PRELOAD").as_deref(), of("LARP_PC_PRELOAD_ALL").as_deref(), of("LARP_PC_PRELOAD_LIMIT").as_deref());
         let (total, free) = (memory_here(), Headroom::now());
-        let limit = how.limit(total, free, most);
-        let wait = how != How::Names && super::screen::on("LARP_PC_PRELOAD_WAIT");
+        let explicit = of("LARP_PC_PRELOAD_WAIT").map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"));
+        let pairs = Self::pairs_of(of("LARP_PC_WARM_PAIRS").as_deref(), how, kept_with(total) != KEPT, cached);
+        let plan = Preload { pairs, ..Self::plan(how, how.limit(total, free, most), cached, explicit) };
+        let Self { limit, wait, warm, .. } = plan;
         let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
         let [ram, commit] = free.map_or([0.0; 2], |f| [gib(f.ram), gib(f.commit)]);
-        tracing::info!(?how, limit, wait, "PC renderer: pipelines made while the game loads: {ram:.1} of {:.1} GiB of memory are free, {commit:.1} with the page file", gib(total));
-        Preload { how, limit, wait }
+        tracing::info!(?how, limit, wait, warm, pairs, "PC renderer: pipelines made while the game loads: {ram:.1} of {:.1} GiB of memory are free, {commit:.1} with the page file", gib(total));
+        plan
+    }
+
+    fn plan(how: How, limit: usize, cached: bool, explicit: Option<bool>) -> Preload {
+        let warm = cached && how == How::Auto && explicit.is_none();
+        let wait = how != How::Names && explicit.unwrap_or(warm);
+        // The two named lists are queued separately. Do not pad them with
+        // speculative states while a player is waiting for a warm start.
+        Preload { how, limit: if warm { 0 } else { limit }, wait, warm, pairs: 0 }
+    }
+
+    /// `asked`: `LARP_PC_WARM_PAIRS`, a number (0: none). `roomy`: this kind of PC has memory for them. `cached`: all is on disk; else each would be a
+    /// compile of a second or two.
+    fn pairs_of(asked: Option<&str>, how: How, roomy: bool, cached: bool) -> usize {
+        let of = asked.and_then(|n| n.trim().parse().ok()).unwrap_or(if roomy { PAIRS } else { 0 });
+        if cached && how == How::Auto { of } else { 0 }
     }
 
     /// How many states have to be able to stay for it.
     pub(super) fn stays(&self, most: usize) -> usize {
-        if matches!(self.how, How::Most(_)) { most.max(self.limit) } else { most }
+        self.pairs + if matches!(self.how, How::Most(_)) { most.max(self.limit) } else { most }
+    }
+
+    /// How many may be made by name, where `most` stay but for the pairs: with those there is room for new ones beside.
+    pub(super) fn names(&self, most: usize) -> usize {
+        if self.pairs > 0 { most } else { self.stays(most) * 3 / 4 }
+    }
+
+    pub(super) fn pairs(&self) -> usize {
+        self.pairs
+    }
+
+    /// Has these made, chosen for their programs, while the game loads and beside play: one after the other then, on one thread, so that a draw's own
+    /// never stands behind them. As long as there is memory for them and for the game.
+    pub(super) fn pair_up(&self, programs: &Programs, wanted: Vec<Wanted>) {
+        // SAFETY: this thread's own priority.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+        let (began, all, mut low) = (Instant::now(), wanted.len(), false);
+        let came = feed(
+            all,
+            |some| wanted[some].iter().for_each(|(of, quad)| drop(programs.pipelines.prepare_for(of, *quad, Why::Pair))),
+            || {
+                let plays = frames::world_drawn() && !tequila_input::on_loading_screen() && !tequila_input::paused();
+                let own = super::filling::Memory::now().map_or(0, |m| m.own);
+                let short = !has_room(Headroom::now(), own);
+                if short && !std::mem::replace(&mut low, true) {
+                    tracing::info!("PC renderer: pipelines are made for their programs only as memory allows: the game has {} MiB by now", own >> 20);
+                }
+                next(plays, short, true, false, programs.waiting() as usize)
+            },
+        );
+        tracing::info!("PC renderer: {came} of {all} pipelines chosen for their programs were asked for, after {:.0} s", began.elapsed().as_secs_f64());
     }
 
     /// How many are still to be made when `there` are asked for.
@@ -164,6 +237,10 @@ impl Preload {
             let [made, _, waiting] = programs.pipelines_are();
             let left = waiting + COMING.load(Relaxed);
             if over.load(Relaxed) && waiting == 0 {
+                break;
+            }
+            if self.warm && began.elapsed() >= WARM_BUDGET {
+                tracing::info!(left, "PC renderer: finishing pipeline warm-up in the background");
                 break;
             }
             if made != last {
@@ -262,6 +339,22 @@ mod tests {
     }
 
     #[test]
+    fn automatic_wait_only_covers_a_known_warm_start() {
+        let warm = Preload::plan(How::Auto, 6000, true, None);
+        assert!(warm.warm && warm.wait);
+        assert_eq!(warm.room(100), 0);
+        let cold = Preload::plan(How::Auto, 6000, false, None);
+        assert!(!cold.wait && !cold.warm);
+        assert_eq!(cold.room(100), 5900);
+        assert!(!Preload::plan(How::Auto, 6000, true, Some(false)).wait);
+        assert!(!Preload::plan(How::Names, 0, true, Some(true)).wait);
+        assert!(!Preload::plan(How::Most(0), 0, true, None).wait);
+        let all = Preload::plan(How::Most(8000), 8000, true, Some(true));
+        assert!(all.wait && !all.warm);
+        assert_eq!(all.room(100), 7900);
+    }
+
+    #[test]
     fn the_environment_says_how_many() {
         assert_eq!(How::of(None, None, None), How::Auto);
         assert_eq!(How::of(Some("0"), Some("1"), Some("9000")), How::Names, "the way back counts before all else");
@@ -285,9 +378,25 @@ mod tests {
         assert_eq!(How::Most(20_000).limit(64 * GIB, free(44, 100), 16_384), 20_000);
         assert_eq!([How::Names, How::Auto].map(|how| how.limit(64 * GIB, None, 16_384)), [0, 0]);
         // What was asked for stays; by itself nothing changes how many do.
-        let of = |how, limit| Preload { how, limit, wait: false };
+        let of = |how, limit| Preload { how, limit, wait: false, warm: false, pairs: 0 };
         assert_eq!((of(How::Most(usize::MAX), all).stays(16_384), of(How::Auto, 8000).stays(16_384)), (all, 16_384));
         assert_eq!([of(How::Auto, 8000).room(5000), of(How::Auto, 4000).room(5000)], [3000, 0]);
+    }
+
+    #[test]
+    fn pairs_come_beside_what_has_a_name_and_only_where_there_is_room() {
+        let of = |asked, how, roomy, cached| Preload::pairs_of(asked, how, roomy, cached);
+        assert_eq!([(true, true), (true, false), (false, true)].map(|(roomy, cached)| of(None, How::Auto, roomy, cached)), [PAIRS, 0, 0]);
+        assert_eq!([Some("0"), Some(" 700 "), Some("some")].map(|n| of(n, How::Auto, true, true)), [0, 700, PAIRS]);
+        assert_eq!([of(Some("9"), How::Names, true, true), of(None, How::Most(5), true, true), of(Some("9"), How::Auto, false, true)], [0, 0, 9]);
+        let plan = Preload::plan(How::Auto, 6000, true, None);
+        assert_eq!((plan.stays(8192), plan.names(8192)), (8192, 6144), "as before");
+        let plan = Preload { pairs: 1000, ..plan };
+        assert_eq!((plan.stays(8192), plan.names(8192)), (9192, 8192));
+        // The game's own memory is counted before it has it, and not twice.
+        let room = |ram, commit, own| has_room(free(ram, commit), own * GIB);
+        assert_eq!([room(13, 60, 0), room(12, 60, 0), room(12, 60, 1), room(3, 60, 11), room(2, 60, 11), room(9, 5, 11)], [true, false, true, true, false, false]);
+        assert!(!has_room(None, 11 * GIB));
     }
 
     #[test]

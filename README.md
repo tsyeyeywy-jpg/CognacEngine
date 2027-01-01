@@ -8,8 +8,8 @@
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
 
 <p align="center">
-  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.3.0/Congac-2.3.0-win64-portable.zip"><strong>Download 2.3.0 for Windows x64</strong></a>
-  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.3.0/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.0/Congac-2.4.0-win64-portable.zip"><strong>Download 2.4.0 for Windows x64</strong></a>
+  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.0/SHA256SUMS.txt">SHA-256</a>
   &nbsp; · &nbsp; <a href="docs/Quickstart.md#быстрый-старт">Инструкция на русском</a>
   &nbsp; · &nbsp; <a href="docs/Build.md">Build from source</a>
 </p>
@@ -22,12 +22,27 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 ## First launch
 
-1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.3.0) to a writable folder. Open **congac-launcher.exe**.
+1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.0) to a writable folder. Open **congac-launcher.exe**.
 2. Choose **Play → + Add title** and select the executable from your local game installation.
-3. Pick **Native** on supported hardware. Choose **Launch title** and let shader preparation finish. **Quick** covers gameplay, while **Full** prepares the complete set. Subsequent launches reuse the local cache.
-4. Press **F9** to see frame times. Open **F10** to adjust graphics without leaving the game.
+3. Open **Components → Libraries**. Check the detected GPU, then use **Install for my GPU** to add the missing recommended libraries. You can also import verified files from a local folder.
+4. Pick **Native** on supported hardware. Choose **Launch title** and let shader preparation finish. **Quick** covers gameplay, while **Full** prepares the complete set. Subsequent launches reuse the local cache.
+5. Press **F9** to see frame times. Open **F10** to adjust graphics without leaving the game.
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
+
+## New in 2.4 · AMD, Intel and NVIDIA
+
+**Components** brings AMD and Intel support into the launcher alongside NVIDIA. **Your GPU** shows the detected adapter, driver, dedicated memory and Native requirements. Search libraries by name or DLL, filter missing files, review the installation history and roll back a replacement.
+
+| GPU | Native graphics options |
+| --- | --- |
+| AMD Radeon | FidelityFX Super Resolution (FSR), FSR frame generation and an opt-in Anti-Lag 2 driver interface. XeSS is an alternative when supported. |
+| Intel Arc | XeSS Super Resolution, XeSS Frame Generation and XeLL low latency on compatible devices. |
+| NVIDIA GeForce RTX | DLSS Super Resolution, Ray Reconstruction, Reflex and compatible frame generation. The DLSS 5 panel keeps the official NGX result separate from experimental openNR. |
+
+Availability depends on the GPU, driver and installed SDK. FSR and XeSS were exercised on a GeForce RTX 3060. Radeon and Arc hardware, including Anti-Lag 2, still need on-device validation. The launcher leaves experimental modules off by default and excludes them from recommended installs.
+
+**Components → DLSS 5** lets you choose a mode, tune model resolution and compare two runs using FPS, frame time, P95 and dedicated VRAM. On the test RTX 3060, NGX declined the signed neural model. The separately imported unsigned openNR model ran with a measurable frame-time cost. It can cause device loss. Use **Off** to disable it.
 
 ## Tune while playing
 

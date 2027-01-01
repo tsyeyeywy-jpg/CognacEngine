@@ -1209,9 +1209,10 @@ mod tests {
     #[test]
     fn follows_the_load_order_skips_disabled_and_counts() {
         let temp = Temp::new("order");
-        let a = temp.write("mods/a.dll", "");
-        let b = temp.write("mods/b.asi", "");
-        let c = temp.write("mods/c.dll", "");
+        // (Two of the same bytes are one mod.)
+        let a = temp.write("mods/a.dll", "a");
+        let b = temp.write("mods/b.asi", "b");
+        let c = temp.write("mods/c.dll", "c");
         let off = temp.write("mods/disabled/d.dll", "");
         temp.write("mods/removed/e.dll", "");
         temp.write("mods/load-order.txt", "# first\r\n\r\nC.DLL\r\nunknown.dll\r\nd.dll\r\nc.dll\r\n");
@@ -1231,7 +1232,7 @@ mod tests {
     fn homestead_goes_before_the_saved_order_of_its_own_folder_only() {
         let temp = Temp::new("homestead-order");
         for name in ["one/a.dll", "one/b.dll", "one/Homestead.dll", "two/0.dll", "two/homestead.dll"] {
-            temp.write(name, "");
+            temp.write(name, name);
         }
         let file = temp.write("one/load-order.txt", "b.dll\na.dll\nhomestead.dll\n");
         let dirs = ["one", "two"].map(|dir| temp.0.join(dir));
@@ -1260,7 +1261,7 @@ mod tests {
             "menyooStuff/menyooConfig.ini",
             "old.disabled/x.dll",
         ] {
-            temp.write(name, "");
+            temp.write(name, name);
         }
         let root = temp.0.clone();
         let dirs = super::expand_mod_folders(std::slice::from_ref(&root));
@@ -1278,6 +1279,7 @@ mod tests {
                 ModEvent::Loaded(root.join("native_input.dll")),
                 ModEvent::Loaded(mods.join("ViceHook.dll")),
                 ModEvent::LeftToHost { asi: mods.join("Kerosene.asi"), host: mods.join("ViceHook.dll") },
+                ModEvent::Summary { loaded: 2, failed: 0, disabled: 0 },
             ]
         );
     }

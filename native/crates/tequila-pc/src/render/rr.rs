@@ -203,6 +203,18 @@ pub(super) fn on() -> bool {
     enabled() && !no_room_active() && !backing_off()
 }
 
+/// Why it makes no pictures though the player asked for it, in a word or two. (`works`: it made the last one.)
+pub(super) fn waits(works: bool, rays: bool) -> Option<&'static str> {
+    (asked() && !works).then(|| match () {
+        () if !rays => "no ray tracing",
+        () if !is_offered() => "not on this card",
+        () if BACKOFF.permanent() => "refused",
+        () if no_room_active() => "card memory",
+        () if backing_off() => "tries again",
+        () => "no picture yet",
+    })
+}
+
 /// The card has too little memory for it just now.
 static NO_ROOM: AtomicBool = AtomicBool::new(false);
 /// On a card with less than this what it needs does not fit beside generated pictures, nor while memory is short. (One of 10 GB has some 9.3 GiB for us.)
@@ -642,11 +654,21 @@ impl<T: Into<String>> From<T> for Missing {
 }
 
 fn camera(told: &Told, w: &Wanted, now: u64) -> Option<View> {
-    let fits = |c: &&Camera| c.depth == w.depth.id && c.size == w.render && now.abs_diff(c.frame) <= FRESH;
+    let fits = |c: &&Camera| c.depth == w.depth.id && holds(c.size, w.render) && now.abs_diff(c.frame) <= FRESH;
     let of = |ok: &dyn Fn(&&Camera) -> bool| told.cameras.iter().rev().filter(fits).find(ok).map(|c| c.view);
     let moved = |c: &&Camera| c.view.moved(w.jitter, w.render);
     // (One of the frame before is a frame off, and is better than a picture made another way in between.)
-    of(&|c| c.drawn && moved(c)).or_else(|| of(&moved)).or_else(|| of(&|c| c.drawn)).or_else(|| of(&|_| true))
+    of(&|c| c.drawn && moved(c)).or_else(|| of(&moved)).or_else(|| of(&|c| c.drawn)).or_else(|| of(&|_| true)).or_else(|| {
+        // One told with a copy of this depth: as large, of this frame or the one before, and moved by just as much, which no other camera is. Without
+        // any the library cannot say where what is mirrored was a picture ago. (Not where nothing is moved: that is no sign of anything.)
+        let near = |c: &&Camera| c.size == w.render && now.abs_diff(c.frame) <= 1 && w.jitter != [0.0; 2] && moved(c);
+        told.cameras.iter().rev().find(near).map(|c| c.view)
+    })
+}
+
+/// Whether what is drawn in `render` lies in textures so large.
+fn holds(size: [u32; 2], render: [u32; 2]) -> bool {
+    size[0] >= render[0] && size[1] >= render[1]
 }
 
 /// What there is for the picture at frame `now`; an error says what is missing.
@@ -663,7 +685,8 @@ fn look(told: &Told, w: &Wanted, now: u64) -> Result<Found, Missing> {
         let since = told.surfaces.iter().map(|s| now.abs_diff(s.frame)).min().filter(|&age| age > FRESH);
         Missing { why: "the engine's surfaces are not found".into(), since }
     })?;
-    if surfaces.size != w.render {
+    // (Where less is drawn than shown the engine may well have made them larger than it needs.)
+    if !holds(surfaces.size, w.render) {
         return Err(format!("the engine's surfaces are {:?}, the picture is {:?}", surfaces.size, w.render).into());
     }
     let since = now.abs_diff(surfaces.frame);
@@ -676,7 +699,37 @@ fn look(told: &Told, w: &Wanted, now: u64) -> Result<Found, Missing> {
     if view.is_none() {
         without("the engine's camera is not found: it goes on with the surfaces");
     }
-    Ok(Found { view, surfaces: textures, mirrored: super::rr_hit::kept(w.depth.id, now), guides: OnceLock::new(), depth: w.depth.clone() })
+    // (Its texels are those of the whole texture: in a part of one they would be others.)
+    let mirrored = super::rr_hit::kept(w.depth.id, now).filter(|_| surfaces.size == w.render);
+    Ok(Found { view, surfaces: textures, mirrored, guides: OnceLock::new(), depth: w.depth.clone() })
+}
+
+/// How many of the pictures had the camera, and how far mirrored light went. (A warning is said once: it did not tell a first picture from all of them.)
+#[derive(Default)]
+struct Had {
+    pictures: AtomicU32,
+    camera: AtomicU32,
+    distance: AtomicU32,
+}
+
+static HAD: Had = Had { pictures: AtomicU32::new(0), camera: AtomicU32::new(0), distance: AtomicU32::new(0) };
+
+impl Had {
+    /// `Some`: these are the pictures, those with a camera and those with a distance since it last said so (soon at first, then every few minutes).
+    fn count(&self, camera: bool, distance: bool, already: bool) -> Option<[u32; 3]> {
+        self.camera.fetch_add(camera.into(), Relaxed);
+        self.distance.fetch_add(distance.into(), Relaxed);
+        let pictures = self.pictures.fetch_add(1, Relaxed) + 1;
+        (pictures >= if already { 6000 } else { 300 }).then(|| [&self.pictures, &self.camera, &self.distance].map(|n| n.swap(0, Relaxed)))
+    }
+}
+
+fn tell_what_it_had(found: &Found) {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if let Some([pictures, camera, distance]) = HAD.count(found.view.is_some(), found.mirrored.is_some(), SAID.load(Relaxed)) {
+        SAID.store(true, Relaxed);
+        tracing::info!("Ray Reconstruction: of {pictures} pictures {camera} had the engine's camera, {distance} how far mirrored light went");
+    }
 }
 
 /// The last frame in which the engine drew surfaces.
@@ -688,7 +741,7 @@ static USED: AtomicU64 = AtomicU64::new(0);
 
 /// What there is for a picture. Not enough: the log says why.
 pub(super) fn find(r: &Renderer, wanted: &Wanted) -> Result<Found, Missing> {
-    look(&held(&TOLD), wanted, r.space.frames()).inspect_err(|missing| without(&missing.why))
+    look(&held(&TOLD), wanted, r.space.frames()).inspect(tell_what_it_had).inspect_err(|missing| without(&missing.why))
 }
 
 fn without(why: &str) {
@@ -872,6 +925,16 @@ const ROUGH_IN_NORMAL: u32 = 1 << 7;
 const FIREFLY_BIAS_FIX: u32 = 1 << 8;
 /// Two pixels each way lie over one of how far mirrored light went.
 const HALF: u32 = 1 << 10;
+/// What meets nothing went as far as NVIDIA's guide has it (65504), and nothing far is taken for near. Else both end at 64 m.
+const FAR_HIT: u32 = 1 << 9;
+
+/// Where the bound of 64 m stands, whatever is mirrored from farther away is taken for something at 64 m: its place a picture ago is reckoned wrong as
+/// soon as the camera moves, and the wet road smears the houses at its end. Driving at 1600x900 for 2560x1440, the fine detail of the mirrored street
+/// that is right goes from 0.54 to 0.60 of what there is and nothing else changes (`picture_bench.rs`). `LARP_RR_FAR_HIT=0`: as before 2.3.5.
+fn far_hit() -> bool {
+    static FAR: OnceLock<bool> = OnceLock::new();
+    *FAR.get_or_init(|| std::env::var("LARP_RR_FAR_HIT").map_or(true, |v| super::rays::enabled(&v)))
+}
 
 pub(super) fn firefly_fix() -> bool {
     static FIX: OnceLock<bool> = OnceLock::new();
@@ -931,7 +994,7 @@ pub(super) fn guides_in<'a>(
     let [colour, facing, head_on] = &found.surfaces;
     let planes = near_and_far(beside.planes);
     let depth = planes.and_then(|_| found.depth.view_format(0, false, 0)).map(|f| (&found.depth.resource, DXGI_FORMAT(f as i32)));
-    let policy = Masks::now();
+    let policy = Masks::for_rays();
     let [light, through] = beside.masks.map(|m| m.and_then(|t| Some((&t.resource, dlss_inputs::mask_format(t, render)?))));
     // (One of the engine's that our program cannot read goes to the model as it is.)
     let unread = beside.masks[0].filter(|_| light.is_none());
@@ -948,6 +1011,7 @@ pub(super) fn guides_in<'a>(
         (raw.is_some(), SKIP_HIT),
         (policy == Masks::Auto && light.is_none() && firefly_fix(), FIREFLY_BIAS_FIX),
         (distance.is_some() && size.map(|s| 2 * s) == render, HALF),
+        (far_hit(), FAR_HIT),
     ];
     let mut flags: u32 = flags.into_iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum();
     let normal = Some((&facing.resource, seen(facing, NUMBERS)));

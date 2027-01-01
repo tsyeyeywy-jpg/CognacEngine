@@ -35,6 +35,8 @@ fn int8_modes(value: &str) -> Option<[&'static str; 2]> {
     Some(match value.to_ascii_lowercase().as_str() {
         "auto-precision" | "auto-int8" => ["Auto-INT8", "Mixed"],
         "auto-performance" | "auto-perf" => ["Auto-PERF", "Performance"],
+        // (Ours: DLSS stays as NVIDIA ships it.)
+        "rr-int8" => ["Off", "Mixed"],
         "m-int8" | "preset-m-precision" => ["M-INT8", "Mixed"],
         "m-perf" | "preset-m-performance" => ["M-PERF", "Performance"],
         "l-int8" | "preset-l-precision" => ["L-INT8", "Mixed"],
@@ -43,9 +45,9 @@ fn int8_modes(value: &str) -> Option<[&'static str; 2]> {
     })
 }
 
-/// Whether the package is asked for: it brings an RTX 20 or 30 what model M needs, or XeFG SM86 frame generation.
+/// Whether the package is asked for DLSS itself: it brings an RTX 20 or 30 what model M needs, or XeFG SM86 frame generation.
 pub(super) fn int8_wanted() -> bool {
-    var("LARP_DLSS_INT8").is_some_and(|v| int8_modes(&v).is_some()) || sm86_fg_engine().is_some()
+    var("LARP_DLSS_INT8").is_some_and(|v| int8_modes(&v).is_some_and(|[dlss, _]| dlss != "Off")) || sm86_fg_engine().is_some()
 }
 
 /// Optional `[FrameGeneration] Engine=XeSS` (or `DLSS`) override for `dlssg_for_sm86` (`LARP_SM86_FG_ENGINE`).
@@ -225,7 +227,7 @@ mod tests {
         assert!([None, Some("auto"), Some("0"), Some("On")].into_iter().all(|v| unlocker(v.map(str::to_owned)).is_none()));
         assert_eq!(unlocker(Some(r"C:\t\mfg\MFGUnlocker.dll".into())), Some(r"C:\t\mfg\MFGUnlocker.dll".into()));
         assert_eq!((int8_modes("Auto-Precision"), int8_modes("preset-l-performance")), (Some(["Auto-INT8", "Mixed"]), Some(["L-PERF", "Performance"])));
-        assert_eq!((int8_modes("off"), int8_modes("yes")), (None, None));
+        assert_eq!((int8_modes("off"), int8_modes("yes"), int8_modes("rr-int8")), (None, None, Some(["Off", "Mixed"])));
         let ini = int8_ini(["M-INT8", "Mixed"], true, None);
         assert!(ini.contains("[General]\nEnabled=1\n") && ini.contains("[SuperResolution]\nMode=M-INT8\n") && ini.contains("[RayReconstruction]\nMode=Mixed\n"));
     }

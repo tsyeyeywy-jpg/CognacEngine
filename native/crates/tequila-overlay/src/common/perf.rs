@@ -1422,7 +1422,7 @@ mod sampler {
             let neural_rendering = adv_sample.is_some_and(|s| s.neural_rendering)
                 || crate::dlss::nr::epoch() != 0;
             let account = crate::hostmem::now();
-            let rt_active = account.pools[Pool::RayTracing as usize][Place::Card as usize] > 0;
+            let rt_active = crate::of(|n| n.ray_tracing);
             let hdr_active = crate::hdr::hdr_active();
             let reflex_label = if crate::xefg::reserves_latency() {
                 Some("XeLL".to_owned())
@@ -1663,7 +1663,10 @@ mod sampler {
                 let s = layout.scale;
                 // The advisor block: dot, title ("VRAM full"), headline; tip under them.
                 // A headline this long takes its own line under the title.
-                let head = Canvas::measure_text(FontStyle::Ui, 10.0 * s, &info.headline).0;
+                let lines = crate::overlay::tequila_perf::headline_lines(&info).collect::<Vec<_>>();
+                assert_eq!(lines.join("  ·  "), info.headline);
+                assert_eq!(lines.len(), 2);
+                let head = lines.iter().map(|t| Canvas::measure_text(FontStyle::Ui, 10.0 * s, t).0).fold(0.0f32, f32::max);
                 // Each "  ·  " note of the tip takes a line of its own.
                 let tip = info
                     .tip

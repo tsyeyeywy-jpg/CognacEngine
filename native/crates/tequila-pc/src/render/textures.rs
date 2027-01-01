@@ -26,6 +26,7 @@ use super::decode::{self, Part, family, members, pc_format, typeless};
 use super::engine::at;
 use super::fast::Map;
 use super::limit::{self, Pressure};
+use super::pictures_ahead::Ahead;
 use super::resources::{self, Name, Way, What};
 use super::slow::{self, On};
 use super::space::{Space, Wants};
@@ -571,10 +572,11 @@ struct Cards {
     share_casts: bool,
     sizes: AllocationSizes,
     copies: Option<Copies>,
+    ahead: OnceLock<Ahead>,
 }
 
 /// A fresh committed resource, with exactly the same initial state and casts on either thread.
-fn committed(
+pub(super) fn committed(
     device: &ID3D12Device10,
     desc: &D3D12_RESOURCE_DESC1,
     list: &[DXGI_FORMAT],
@@ -1033,7 +1035,7 @@ impl Textures {
         let share_casts = on("LARP_PC_TEXTURES_CASTS");
         let copies = if on("LARP_PC_TEX_HITCH_OPT") { Copies::new(device.clone(), share_casts) } else { None };
         Ok(Textures {
-            cards: Cards { stand_in, device, share_casts, sizes: AllocationSizes::default(), copies },
+            cards: Cards { stand_in, device, share_casts, sizes: AllocationSizes::default(), copies, ahead: OnceLock::new() },
             opt2: on("LARP_PC_TEXTURES_OPT2"),
             trackers: None,
             live: RwLock::new(Live { by_object: Map::default(), index: on("LARP_PC_TEXTURES_INDEX").then(Index::default) }),
@@ -1119,6 +1121,20 @@ impl Textures {
         self.make_with_clear(title, self.initial_clear(0, title.flags))
     }
 
+    /// What play begins with is made ahead from the next run on, by the list in this folder ([`super::pictures_ahead`]).
+    pub(super) fn make_ahead(&self, folder: &std::path::Path, rays: bool) {
+        if super::dlss_inputs::says("LARP_PC_PICTURES_AHEAD") {
+            let _ = self.cards.ahead.set(Ahead::new(self.cards.device.clone(), folder, rays));
+        }
+    }
+
+    fn note_made(&self, desc: &D3D12_RESOURCE_DESC1, list: &[DXGI_FORMAT], clear: Option<&D3D12_CLEAR_VALUE>) {
+        if let Some(ahead) = self.cards.ahead.get().filter(|a| a.listens()) {
+            let bytes = self.cards.sizes.of(&self.cards.device, desc).SizeInBytes;
+            ahead.made(desc, list, clear, bytes, self.frame.load(Relaxed));
+        }
+    }
+
     fn make_with_clear(&self, title: Shape, value: Option<D3D12_CLEAR_VALUE_0>) -> Result<Tex, String> {
         let (format, flags) = self.plan(&title);
         let (mut casts, list) = if flags & DEPTH == 0 {
@@ -1140,7 +1156,17 @@ impl Textures {
         };
         let create = |format, flags, list: &[DXGI_FORMAT]| {
             let cv = value.and_then(|v| clear_format(format, flags, list).map(|fmt| D3D12_CLEAR_VALUE { Format: fmt, Anonymous: v }));
-            committed(&self.cards.device, &desc(format, flags), list, cv.as_ref(), false)
+            let asked = desc(format, flags);
+            let ahead = self.cards.ahead.get();
+            if let Some(ready) = ahead.and_then(|a| a.take(&asked, list, cv.as_ref())) {
+                self.note_made(&asked, list, cv.as_ref());
+                return Ok(Some(ready));
+            }
+            let made = committed(&self.cards.device, &asked, list, cv.as_ref(), false);
+            if matches!(made, Ok(Some(_))) {
+                self.note_made(&asked, list, cv.as_ref());
+            }
+            made
         };
         let copies = self.cards.copies.as_ref().filter(|_| flags == 0 && title.samples == 1);
         let original = desc(format, flags);
@@ -1156,6 +1182,9 @@ impl Textures {
             None => card::again(|| create(format, flags, &list), || {
                 if let Some(copies) = &self.cards.copies {
                     copies.release();
+                }
+                if let Some(ahead) = self.cards.ahead.get() {
+                    ahead.release();
                 }
                 if let Some(drops) = &self.drops {
                     drops.drain();
@@ -1667,6 +1696,9 @@ impl Textures {
     /// A frame ended: what was released [`FRAMES`] ago is used by no list.
     pub(crate) fn frame(&self) {
         let now = self.frame.fetch_add(1, Relaxed) + 1;
+        if let Some(ahead) = self.cards.ahead.get() {
+            ahead.frame(now);
+        }
         let mut done = Vec::new();
         let mut bytes = 0;
         {

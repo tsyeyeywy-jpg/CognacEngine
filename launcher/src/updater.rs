@@ -267,11 +267,42 @@ pub fn is_schannel_revocation_error(code: Option<i32>, stderr: &str) -> bool {
         || lower.contains("0x80092013")
 }
 
+fn curl() -> Command {
+    let mut cmd = Command::new(Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32/curl.exe"));
+    cmd.creation_flags(CREATE_NO_WINDOW).arg("-q");
+    cmd
+}
+
+/// Shared package transport. Components require strict TLS even on redirects.
+/// A loopback HTTP endpoint is accepted only in the unit test binary.
+pub(crate) fn download(url: &str, path: &Path, limit: u64, mut progress: impl FnMut(u64) -> bool) -> Result<(), String> {
+    use std::process::Stdio;
+    let local = cfg!(test) && url.starts_with("http://127.0.0.1:");
+    if !local && !url.starts_with("https://") { return Err("HTTPS".into()); }
+    let protocols = if local { "=http" } else { "=https" };
+    let mut child = curl().args(["-fsSL", "--proto", protocols, "--proto-redir", protocols, "--connect-timeout", "12",
+        "--max-time", "300", "--max-filesize", &limit.to_string(), "-A", "Congac-Launcher/1.0", "-o"]).arg(path)
+        .arg(url).stderr(Stdio::null()).spawn().map_err(|_| "curl")?;
+    loop {
+        if !progress(path.metadata().map_or(0, |m| m.len())) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cancel".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("network".into()),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(90)),
+            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Err("network".into()); }
+        }
+    }
+}
+
 /// Runs curl.exe with strict TLS + revocation checking by default.
 /// Falls back to `--ssl-no-revoke` ONLY if Windows Schannel cannot reach the CRL/OCSP server.
 pub fn curl_with_revocation_fallback(args: &[&str]) -> Result<std::process::Output, String> {
     let run = |no_revoke: bool| -> Result<std::process::Output, String> {
-        let mut cmd = Command::new("curl.exe");
+        let mut cmd = curl();
         if no_revoke {
             cmd.arg("--ssl-no-revoke");
         }
@@ -292,6 +323,10 @@ pub fn curl_with_revocation_fallback(args: &[&str]) -> Result<std::process::Outp
 }
 
 fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
+    fetch_feed(LAUNCHER_VERSION)
+}
+
+fn fetch_feed(installed: &str) -> Result<Vec<ReleaseInfo>, String> {
     let out = curl_with_revocation_fallback(&[
         "-fsSL",
         "--connect-timeout",
@@ -308,10 +343,15 @@ fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
         let brief = stderr.lines().last().unwrap_or("HTTP error").trim();
         return Err(format!("Could not reach GitHub releases: {brief}"));
     }
-    parse_github_releases(&out.stdout)
+    parse_feed(&out.stdout, installed)
 }
 
+#[cfg(test)]
 fn parse_github_releases(json: &[u8]) -> Result<Vec<ReleaseInfo>, String> {
+    parse_feed(json, LAUNCHER_VERSION)
+}
+
+fn parse_feed(json: &[u8], installed: &str) -> Result<Vec<ReleaseInfo>, String> {
     let arr: Vec<serde_json::Value> =
         serde_json::from_slice(json).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
 
@@ -371,7 +411,7 @@ fn parse_github_releases(json: &[u8]) -> Result<Vec<ReleaseInfo>, String> {
             released_at,
             assets,
         };
-        if show_release(&release, LAUNCHER_VERSION) {
+        if show_release(&release, installed) {
             releases.push(release);
         }
     }
@@ -416,7 +456,7 @@ fn pick_checksum_asset<'a>(rel: &'a ReleaseInfo, zip_name: &str) -> Option<&'a R
         })
 }
 
-fn parse_expected_sha256(raw: &str, target_file: &str) -> Option<String> {
+pub(crate) fn parse_expected_sha256(raw: &str, target_file: &str) -> Option<String> {
     let target_lc = target_file.to_ascii_lowercase();
     let mut bare = None;
     for line in raw.lines() {
@@ -443,7 +483,7 @@ fn parse_expected_sha256(raw: &str, target_file: &str) -> Option<String> {
 }
 
 /// Pure-Rust streaming FIPS 180-4 SHA-256 over a file (no external dependencies).
-fn sha256_file(path: &Path) -> Result<String, String> {
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
     use std::io::Read;
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -611,34 +651,9 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
         format!("congac-{}.zip", rel.tag)
     };
     let dl_path = stage_root.join(&dl_name);
-    let dl_path_str = dl_path.to_string_lossy().into_owned();
-
-    // 2. Download the release package (strict TLS by default, revocation fallback only on Schannel CRL error)
-    let out = match curl_with_revocation_fallback(&[
-        "-fsSL",
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "300",
-        "-A",
-        "CONGAC-Launcher/1.0",
-        "-o",
-        &dl_path_str,
-        &asset.url,
-    ]) {
-        Ok(o) => o,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&stage_root);
-            return InstallOutcome::Failed(format!("Download failed: {e}"));
-        }
-    };
-    if !out.status.success() || !dl_path.exists() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let brief = stderr.lines().last().unwrap_or("HTTP error").trim();
+    if let Err(e) = download(&asset.url, &dl_path, 8 << 30, |_| true) {
         let _ = std::fs::remove_dir_all(&stage_root);
-        return InstallOutcome::Failed(format!("Download failed ({brief})"));
+        return InstallOutcome::Failed(format!("Download failed: {e}"));
     }
 
     // 3. Verify SHA-256 hash before extracting or executing anything
@@ -1185,8 +1200,11 @@ mod tests {
     #[test]
     #[ignore = "uses the public production GitHub feed"]
     fn check_live_github_release_feed() {
-        let releases = fetch_github_releases().unwrap();
+        // Development builds can be newer than the public feed. Validate its assets using
+        // the oldest client, and independently verify the actual update eligibility.
+        let releases = fetch_feed("0.0.0").unwrap();
         let latest = releases.first().expect("public release");
+        assert_eq!(available(latest), is_newer_version(&latest.tag, LAUNCHER_VERSION));
         let zip = pick_release_zip(latest).unwrap();
         let checksum = pick_checksum_asset(latest, &zip.name).unwrap();
         println!("{} {} {}", latest.tag, zip.name, checksum.name);

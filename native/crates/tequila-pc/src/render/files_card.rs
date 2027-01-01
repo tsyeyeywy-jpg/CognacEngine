@@ -65,6 +65,44 @@ const AT_ONCE: u64 = 64 << 20;
 /// Bytes of rows the card gets in one frame for textures that are shown already and become finer: what Classic lets go (`PACE_BUDGET_MB` in
 /// `larp_gpu::mips`). However many of them the engine asks for in a frame (`max_tex_upgrades_per_frame`), they do not all come in one.
 const FINER_A_FRAME: u64 = 48 << 20;
+/// Only the present thread writes this. A copy worker snapshots it once per
+/// frame, keeping its limit stable even when another present finishes early.
+// Remaining microseconds. Five frames at 48 Hz used to stretch out to
+// 200 ms at 25 Hz and the governor disappeared just below that rate.
+static RECOVERY: AtomicU32 = AtomicU32::new(0);
+const RECOVERY_US: u32 = 100_000;
+const STRICT_US: u32 = 40_000;
+
+fn recover(previous: u32, took: Duration, usual: Duration) -> u32 {
+    if usual.is_zero() || usual > Duration::from_millis(50) {
+        return 0;
+    }
+    let noise = (usual / 8).max(Duration::from_millis(2));
+    if took > usual + noise {
+        return RECOVERY_US;
+    }
+    // Retain the five-frame upper bound on faster machines. A turn on a
+    // slower card must not keep upgrades throttled for twice as long.
+    if previous == 0 { return 0; }
+    let elapsed = took.as_micros().clamp(u128::from(RECOVERY_US / 5), u128::from(RECOVERY_US));
+    previous.saturating_sub(elapsed as u32)
+}
+
+/// A burst of new views must be ready now. Only copies that refine a texture
+/// already on screen are spread out after a late frame. No LOD is discarded.
+pub(super) fn presented(took: Duration, usual: Duration) {
+    let was = RECOVERY.load(Relaxed);
+    let mut now = recover(was, took, usual);
+    // Keep the steady path to arithmetic and a relaxed read. The pacing
+    // thread already published idle state, so never poll input under RATE.
+    if now != 0 && (!super::files::stream_opt() || super::idle::resting() || super::generate::asked().0 != 0 || tequila_input::on_loading_screen()) {
+        now = 0;
+    }
+    if now != was {
+        RECOVERY.store(now, Relaxed);
+    }
+}
+
 /// When none begins for so long, as while the game loads, the next frame is taken to have begun.
 const FRAME_MOST: Duration = Duration::from_millis(250);
 /// Where the card wants a level's rows to begin.
@@ -78,7 +116,7 @@ const AHEAD: u64 = 4 << 20;
 /// Places given back to the heaps under one lock.
 const GIVEN: usize = 32;
 
-/// Sets of our own numbers and addresses, kept while the queue of jobs is locked.
+/// Sets of our own numbers and addresses, kept while selecting jobs.
 type HashSet<T> = std::collections::HashSet<T, BuildHasherDefault<Sum>>;
 
 struct Options {
@@ -548,8 +586,33 @@ impl Job {
 #[derive(Default)]
 struct Pending {
     jobs: VecDeque<Job>,
+    /// Empty storage exchanged with the single consumer for a long scan.
+    spare: VecDeque<Job>,
+    selecting: bool,
     /// A producer has already asked the worker to look since the last selection, even if some jobs are paced.
     notified: bool,
+}
+
+/// The worker owns the old prefix. Producers can keep submitting to Pending
+/// while cache dependencies and the upload budget are worked out. A producer
+/// can itself hold the texture handle lock, needed by the draw threads.
+struct Selecting<'a> {
+    pending: &'a Mutex<Pending>,
+    jobs: VecDeque<Job>,
+}
+
+impl Drop for Selecting<'_> {
+    fn drop(&mut self) {
+        let mut pending = lock(self.pending);
+        // A request that arrived during selection cannot overtake a deferred
+        // upload or a cache fill. Preserve the producer's wake notification.
+        if !self.jobs.is_empty() {
+            self.jobs.append(&mut pending.jobs);
+            std::mem::swap(&mut self.jobs, &mut pending.jobs);
+        }
+        pending.spare = std::mem::take(&mut self.jobs);
+        pending.selecting = false;
+    }
 }
 
 struct Event(HANDLE);
@@ -911,9 +974,9 @@ impl Card {
             return;
         }
         let mut back = lock(&self.back);
-        let beside = limit::beside();
+        let left = limit::beside().then(|| limit::left([used, room]));
         let (now, stayed) = *back;
-        if let Some(next) = fetch_back_step(now, stayed, outside, used, room, beside) {
+        if let Some(next) = fetch_back_step(now, stayed, outside, used, room, left) {
             match next.0 {
                 Back::Moving(_, _) if !matches!(now, Back::Moving(_, _)) => {
                     tracing::info!("PC renderer: Windows moved {} MiB of the card's memory out, and there is room again: the files' textures move into new memory", outside >> 20);
@@ -1090,11 +1153,21 @@ impl Card {
         }
     }
 
+    /// A queue under selection still has work even while its shared tail is empty.
+    pub(super) fn queued(&self) -> bool {
+        let pending = match self.pending.try_lock() {
+            Ok(p) => p,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => return true,
+        };
+        pending.selecting || !pending.jobs.is_empty()
+    }
+
     /// Whether the card, or the worker, has something of ours to do.
     fn busy(&self) -> bool {
         if self.options.opt2 {
             // Never wait for a list that is being sent with the jobs locked: a frame that begins wants those. While one is sent there is work.
-            if !lock(&self.pending).jobs.is_empty() {
+            if self.queued() {
                 return true;
             }
             let sent = match self.sent.try_lock() {
@@ -1162,6 +1235,28 @@ impl Card {
         let _ = unsafe { SetEvent(self.woken[0].0) };
     }
 
+    fn select(&self, acknowledge: bool, choose: impl FnOnce(&mut VecDeque<Job>) -> Vec<Job>) -> Vec<Job> {
+        const BURST: usize = 32;
+        let mut pending = lock(&self.pending);
+        // Only one copy worker selects jobs. A second caller must never
+        // publish the tail before the prefix has been restored.
+        if pending.selecting {
+            return Vec::new();
+        }
+        if acknowledge {
+            pending.notified = false;
+        }
+        if pending.jobs.len() < BURST || !(self.options.opt2 && self.options.stream && self.options.queue) {
+            return choose(&mut pending.jobs);
+        }
+        pending.selecting = true;
+        let spare = std::mem::take(&mut pending.spare);
+        let jobs = std::mem::replace(&mut pending.jobs, spare);
+        drop(pending);
+        let mut scan = Selecting { pending: &self.pending, jobs };
+        choose(&mut scan.jobs)
+    }
+
     /// Brings `pace` up to date: the frame, and whose jobs somebody waits for.
     fn look(&self, pace: &mut Pace, jobs: &VecDeque<Job>) {
         pace.turn(self.frames.load(Relaxed), Instant::now());
@@ -1189,10 +1284,16 @@ impl Card {
         if !(self.options.opt2 && self.options.queue && self.options.skip_empty) {
             return Vec::new();
         }
-        let mut pending = lock(&self.pending);
-        let jobs = &mut pending.jobs;
+        self.select(false, |jobs| self.choose_ahead(pace, jobs))
+    }
+
+    fn choose_ahead(&self, pace: &mut Pace, jobs: &mut VecDeque<Job>) -> Vec<Job> {
         // (Mostly there is no such thing.)
-        if jobs.len() < 2 || jobs.iter().filter(|j| j.kept.is_some()).map(Job::bytes).sum::<u64>() < AHEAD {
+        let mut finer = 0;
+        if jobs.len() < 2 || !jobs.iter().filter(|j| j.kept.is_some()).any(|j| {
+            finer += j.bytes();
+            finer >= AHEAD
+        }) {
             return Vec::new();
         }
         self.look(pace, jobs);
@@ -1242,9 +1343,10 @@ impl Card {
 
     /// Jobs for one list, those `pace` lets go.
     fn next(&self, pace: &mut Pace) -> Vec<Job> {
-        let mut pending = lock(&self.pending);
-        pending.notified = false;
-        let jobs = &mut pending.jobs;
+        self.select(true, |jobs| self.choose_next(pace, jobs))
+    }
+
+    fn choose_next(&self, pace: &mut Pace, jobs: &mut VecDeque<Job>) -> Vec<Job> {
         if jobs.is_empty() {
             return Vec::new();
         }
@@ -1297,7 +1399,9 @@ impl Card {
     /// A frame begins: it has bytes for finer levels again, and whatever waits for them goes.
     pub(super) fn begins(&self) {
         self.frames.fetch_add(1, Relaxed);
-        if !lock(&self.pending).jobs.is_empty() {
+        // A frame restores the budget even when the worker is in the middle
+        // of a scan. Do not block the frame or miss the wake in that case.
+        if self.queued() {
             // SAFETY: our event.
             let _ = unsafe { SetEvent(self.woken[0].0) };
         }
@@ -1310,7 +1414,7 @@ impl Card {
             return;
         }
         let Ok(mut pending) = self.pending.try_lock() else { return };
-        if pending.jobs.is_empty() || self.frames.load(Relaxed) != pace.frame || self.left.load(Relaxed) <= self.check_at.load(Relaxed) {
+        if pending.selecting || pending.jobs.is_empty() || self.frames.load(Relaxed) != pace.frame || self.left.load(Relaxed) <= self.check_at.load(Relaxed) {
             return;
         }
         let Ok(hurried) = self.hurried.try_lock() else { return };
@@ -1322,7 +1426,7 @@ impl Card {
         while room > 0 && jobs.len() - was < 8 {
             let fits = |next: &mut Job| {
                 let bytes = next.bytes();
-                bytes <= room && (next.kept.is_none() || bytes == 0 || pace.spent + bytes <= FINER_A_FRAME)
+                bytes <= room && (next.kept.is_none() || bytes == 0 || pace.spent + bytes <= pace.allowance())
             };
             let Some(next) = pending.jobs.pop_front_if(fits) else { break };
             let bytes = next.bytes();
@@ -1337,6 +1441,12 @@ impl Card {
         if jobs.len() != was {
             self.counts.batched.fetch_add((jobs.len() - was) as u64, Relaxed);
         }
+    }
+
+    /// The next update of a dynamic texture may arrive while the draw
+    /// waits for the previous one. Never stall a producer on this hint.
+    pub(super) fn hurried(&self, handle: u64) -> bool {
+        self.options.stream && self.hurried.try_lock().is_ok_and(|w| w.contains(&handle))
     }
 
     /// Somebody waits for what a handle is to show: until what this gives back goes, nothing of the handle's is held for a later frame, which may begin
@@ -1550,14 +1660,25 @@ struct Pace {
     frame: u64,
     since: Option<Instant>,
     spent: u64,
+    recovery: u32,
     /// Handles nothing is held of ([`Card::hurry`]).
     hurried: Vec<u64>,
 }
 
 impl Pace {
+    fn allowance(&self) -> u64 {
+        match self.recovery {
+            0 => FINER_A_FRAME,
+            left if left > RECOVERY_US - STRICT_US => FINER_A_FRAME / 3,
+            _ => FINER_A_FRAME * 2 / 3,
+        }
+    }
+
     /// Everything may be spent again once another frame began, or none did for a while.
     fn turn(&mut self, frame: u64, now: Instant) {
-        if self.frame != frame || self.since.is_none_or(|t| now.duration_since(t) >= FRAME_MOST) {
+        let paused = self.since.is_some_and(|t| now.duration_since(t) >= FRAME_MOST);
+        if self.frame != frame || self.since.is_none() || paused {
+            self.recovery = if paused { 0 } else { RECOVERY.load(Relaxed) };
             (self.frame, self.since, self.spent) = (frame, Some(now), 0);
         }
     }
@@ -1582,7 +1703,7 @@ impl Batch {
         if self.bytes >= AT_ONCE || self.waiting.contains(&handle) {
             return false;
         }
-        if finer && bytes > 0 && pace.spent > 0 && pace.spent + bytes > FINER_A_FRAME && !pace.hurried.contains(&handle) {
+        if finer && bytes > 0 && pace.spent > 0 && pace.spent + bytes > pace.allowance() && !pace.hurried.contains(&handle) {
             self.waiting.insert(handle);
             return false;
         }
@@ -1605,7 +1726,7 @@ pub(super) struct Worker {
 
 impl Worker {
     fn defer(&self, card: &Card, pressure: Pressure) -> bool {
-        defer_compaction(pressure, super::dlss_inputs::vram_trim(), self.last_upload.map(|at| at.elapsed()), || !lock(&card.pending).jobs.is_empty())
+        defer_compaction(pressure, super::dlss_inputs::vram_trim(), self.last_upload.map(|at| at.elapsed()), || card.queued())
     }
 
     #[cfg(test)]
@@ -1769,7 +1890,7 @@ impl Worker {
     /// Whether the card has nothing to do for us.
     #[cfg(test)]
     pub(super) fn idle(&self, card: &Card) -> bool {
-        self.flights.is_empty() && lock(&card.pending).jobs.is_empty() && lock(&card.moves).is_empty()
+        self.flights.is_empty() && !card.queued() && lock(&card.moves).is_empty()
     }
 
     /// Sends some textures to other places.
@@ -2190,6 +2311,20 @@ mod tests {
         assert!(goes(1, now) && !goes(1, now + FRAME_MOST / 2));
         assert!(goes(2, now + FRAME_MOST / 2) && !goes(2, now + FRAME_MOST));
         assert!(goes(2, now + FRAME_MOST / 2 + FRAME_MOST));
+    }
+
+    #[test]
+    fn late_frames_spread_only_extra_levels_and_recover() {
+        let normal = Duration::from_micros(20_833);
+        assert_eq!(recover(0, normal + Duration::from_millis(1), normal), 0);
+        let mut pace = Pace { recovery: recover(0, normal * 2, normal), hurried: vec![4], ..Pace::default() };
+        let jobs = [(1, true, 16 << 20), (2, true, 2 << 20), (3, false, 8 << 20), (4, true, 16 << 20)];
+        assert_eq!(pace.picks(jobs.into_iter()), [true, false, true, true]);
+        for mb in [16, 16, 32, 32, 32, 48] {
+            assert_eq!(pace.allowance(), mb << 20);
+            pace.recovery = recover(pace.recovery, normal, normal);
+        }
+        assert_eq!(recover(5, normal, Duration::ZERO), 0);
     }
 
     #[test]
@@ -2850,19 +2985,24 @@ mod tests {
     fn fetch_back_respects_beside_reserve_and_aborts_when_room_drops() {
         let room = 8 << 30;
         let outside = OUTSIDE + (16 << 20);
-        // 512 MiB free passes ROOM (384 MiB) but fails limit::left >= HEAP[1] when beside is enabled.
+        // 512 MiB free passes ROOM (384 MiB) but not the tenth that stays free where the player wants textures beside the card.
         let tight_used = room - (512 << 20);
-        assert!(fetch_back_step(Back::No, 0, outside, tight_used, room, false).is_some_and(|(s, _)| matches!(s, Back::Wanted(_))));
-        assert!(fetch_back_step(Back::No, 0, outside, tight_used, room, true).is_some_and(|(s, _)| matches!(s, Back::No)));
+        let left = |by_hand, used| Some(limit::left_by(by_hand, [used, room]));
+        assert!(fetch_back_step(Back::No, 0, outside, tight_used, room, None).is_some_and(|(s, _)| matches!(s, Back::Wanted(_))));
+        assert!(fetch_back_step(Back::No, 0, outside, tight_used, room, left(true, tight_used)).is_some_and(|(s, _)| matches!(s, Back::No)));
         let moving = Back::Moving(Instant::now(), outside);
-        assert!(fetch_back_step(moving, 0, outside, tight_used, room, true).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
-        assert!(fetch_back_step(moving, 0, outside, room - HEAP[1] + 1, room, false).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
-        assert!(fetch_back_step(moving, 0, outside, room - (2 << 30), room, true).is_none());
+        assert!(fetch_back_step(moving, 0, outside, tight_used, room, left(true, tight_used)).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
+        assert!(fetch_back_step(moving, 0, outside, room - HEAP[1] + 1, room, None).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
+        assert!(fetch_back_step(moving, 0, outside, room - (2 << 30), room, left(true, room - (2 << 30))).is_none());
+        // The guard leaves less: there it begins, and ends once a heap would no longer fit above its quarter of a gigabyte.
+        assert!(fetch_back_step(Back::No, 0, outside, tight_used, room, left(false, tight_used)).is_some_and(|(s, _)| matches!(s, Back::Wanted(_))));
+        let brink = room - (287 << 20);
+        assert!(fetch_back_step(moving, 0, outside, brink, room, left(false, brink)).is_some_and(|(s, left)| matches!(s, Back::No) && left == outside));
     }
 }
 
-fn fetch_back_step(now: Back, stayed: u64, outside: u64, used: u64, room: u64, beside: bool) -> Option<(Back, u64)> {
-    let has_left = !beside || limit::left([used, room]) >= HEAP[1] as i64;
+fn fetch_back_step(now: Back, stayed: u64, outside: u64, used: u64, room: u64, left: Option<i64>) -> Option<(Back, u64)> {
+    let has_left = left.is_none_or(|left| left >= HEAP[1] as i64);
     let wanted = |stayed: u64| outside >= stayed + OUTSIDE && used + ROOM <= room && has_left;
     let abort = used + HEAP[1] > room || !has_left;
     let next = match now {

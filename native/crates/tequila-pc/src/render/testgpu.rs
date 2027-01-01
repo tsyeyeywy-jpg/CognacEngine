@@ -9,6 +9,11 @@ pub(crate) struct Gpu {
     pub(crate) queue: ID3D12CommandQueue,
 }
 
+/// For threads that wait for the card.
+pub(crate) struct Shared<T>(pub(crate) T);
+// SAFETY: D3D12's objects may be used from any thread.
+unsafe impl<T: Interface> Send for Shared<T> {}
+
 pub(crate) fn committed(device: &ID3D12Device, heap: D3D12_HEAP_TYPE, bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> ID3D12Resource {
     let mut r: Option<ID3D12Resource> = None;
     let desc = D3D12_RESOURCE_DESC {

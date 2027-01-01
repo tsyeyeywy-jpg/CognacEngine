@@ -15,7 +15,7 @@ use super::desc::Pipeline;
 use super::fast::Map;
 use super::light;
 use super::objects;
-use super::pipelines::{KEPT, Made, Missing, Pipelines};
+use super::pipelines::{KEPT, Made, Missing, Pipelines, Why};
 use super::slow::{self, On};
 
 /// After so many turns what was drawn with in them is written down ([`Drawn::lately`]).
@@ -190,10 +190,10 @@ impl Programs {
         self.pipelines.want(&made).then_some(made)
     }
 
-    /// Makes what was drawn with in earlier runs, the first of `before` first, and leaves room for what is new. (Behind what a draw waits for.)
+    /// Makes what was drawn with in earlier runs, the first of `before` first, up to `most` of them. (Behind what a draw waits for.)
     /// `there`: so many were asked for this way already. Returned: how many are now.
-    pub(crate) fn ahead(&self, before: &[Wanted], there: usize) -> usize {
-        let room = (self.pipelines.most() * 3 / 4).saturating_sub(there);
+    pub(crate) fn ahead(&self, before: &[Wanted], there: usize, most: usize) -> usize {
+        let room = most.saturating_sub(there);
         before.iter().take(room).for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
         there + before.len().min(room)
     }
@@ -202,9 +202,9 @@ impl Programs {
     pub(crate) fn soon(&self, of: &Pipeline) {
         // (Not behind the thousands a start makes ahead: it is drawn with in the next frames, and takes up to half a second.)
         if self.pipelines.most() > KEPT && may_fade(of) {
-            drop(self.pipelines.prepare_next(of, true));
+            drop(self.pipelines.prepare_next(of, true, Why::Created));
         }
-        drop(self.pipelines.prepare_next(of, false));
+        drop(self.pipelines.prepare_next(of, false, Why::Created));
         let named = [("compute", of.compute), ("mesh", of.mesh), ("vertex", of.vertex), ("pixel", of.pixel)];
         let named: Vec<_> = named.iter().filter_map(|(stage, hash)| hash.map(|h| format!("{stage} {h:016x}"))).collect();
         tracing::info!("PC renderer: a pipeline no list has is made as soon as it was created: {}", named.join(" with "));
@@ -270,7 +270,7 @@ impl Programs {
                 // What is drawn whole now fades sooner or later: its form for that is there by then, and nobody waits for it. (On a PC with memory enough:
                 // there are two states of it then.)
                 if self.pipelines.most() > KEPT && may_fade(&of) {
-                    let _ = self.pipelines.prepare(&of, true);
+                    let _ = self.pipelines.prepare_for(&of, true, Why::Follows);
                 }
                 self.note(&of, false, &words);
                 let (samples, sample_mask) = of.graphics.as_ref().map_or((1, 1), |g| (g.samples.Count.max(1), g.sample_mask));
@@ -296,9 +296,14 @@ impl Programs {
             return p;
         }
         p.no_depth.get_or_init(|| {
-            let of = without_depth(&p.of).unwrap_or_else(|| p.of.clone());
+            let of = without_depth(&p.of).expect("graphics state with a depth format");
+            let whole = self.pipelines.get(&of, false);
+            // Record the actual state for next time. Replaying the original words
+            // here warmed a different PSO on every run, including the masked form.
+            let words = super::ahead::without_depth_words(&p.words);
+            self.note(&of, false, &words);
             Box::new(Program {
-                whole: self.pipelines.get(&of, false), of, words: p.words.clone(), quad: OnceLock::new(),
+                whole, of, words, quad: OnceLock::new(),
                 no_depth: OnceLock::new(), samples: p.samples, sample_mask: p.sample_mask, light: p.light, role: p.role,
             })
         })
@@ -397,7 +402,7 @@ impl Programs {
         format!(
             "pipelines: {} objects of the engine's ({} not understood), {} made in {:.0} ms of threads (longest {:.0} ms), {} of them from disk in {:.0} ms, {} gone again ({} \
              may stay), {} waiting, {} failed; \
-             {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs; {} begun ahead and then waited for; {}",
+             {} draws left out until theirs is there, {} for good; waited {} ms; {} root signatures; {}; {} drawn with so far, in all runs; {} begun ahead and then waited for; {}; {}",
             n(&c.objects),
             n(&c.unknown),
             s.made,
@@ -416,6 +421,7 @@ impl Programs {
             self.pipelines.kept(),
             self.drawn.as_ref().map_or(0, Drawn::len),
             s.raised,
+            super::pipelines::foreseen(),
             super::meshtrim::line(),
         )
     }

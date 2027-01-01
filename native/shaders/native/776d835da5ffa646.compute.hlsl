@@ -1,4 +1,5 @@
 // BINDS: 80194b5259187bcb
+// Build: dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -I shaders/replace -Fo 776d835da5ffa646.compute.dxil shaders/native/776d835da5ffa646.compute.hlsl
 // 776d835da5ffa646, CS_Gather_Classified_18. One 8 x 4 tile per wave.
 // ud[1] = unused, table 1, packed raw SRV shifts, split-dispatch group base.
 // All 31 table SRVs and the eight bundled UAVs match the cached bindings.

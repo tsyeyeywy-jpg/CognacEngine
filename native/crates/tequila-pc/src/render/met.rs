@@ -28,6 +28,9 @@ const PROGRAMS: &str = "programs-wanted.bin";
 const PROGRAMS_TAG: &[u8; 8] = b"VICPSHD1";
 /// How often what is new is looked through at the least: a pipeline is at once.
 const OFTEN: Duration = Duration::from_secs(2);
+/// With so many in it this PC's own list is as good as any that comes with the renderer: the engine creates some 84,000 while it starts. (A first run
+/// that was broken off has fewer, and would have all the others made one by one.)
+const WHOLE: usize = 60_000;
 /// So many of a run are made as soon as they are created. More of them are no corner nobody has been to, but a game no list is of.
 const AT_ONCE: u64 = 2000;
 
@@ -119,7 +122,7 @@ impl Met {
 struct Book {
     pipelines: File,
     known: HashSet<Name>,
-    /// There is a list besides this PC's own.
+    /// What is in no list is new to the engine too: there is a list besides this PC's own, or that is a whole one.
     listed: bool,
     /// (There is none before there is a program to write.)
     programs: (PathBuf, HashSet<u64>),
@@ -127,6 +130,10 @@ struct Book {
 
 impl Book {
     fn open(folder: &Path, lists: &[created::List]) -> Result<Book, String> {
+        Self::open_with(folder, lists, WHOLE)
+    }
+
+    fn open_with(folder: &Path, lists: &[created::List], enough: usize) -> Result<Book, String> {
         let path = folder.join(PIPELINES);
         let of = |e: std::io::Error| format!("{}: {e}", path.display());
         std::fs::create_dir_all(folder).map_err(of)?;
@@ -134,7 +141,7 @@ impl Book {
         for list in lists.iter().filter(|l| l.path != path && l.path.exists()) {
             known.extend(list.get()?.iter().map(|p| name_of(p, false)));
         }
-        let listed = !known.is_empty();
+        let others = known.len();
         let mut pipelines = OpenOptions::new().write(true).create(true).truncate(false).open(&path).map_err(of)?;
         let have = std::fs::read(&path).map_err(of)?;
         // (A list that is none, or the last of it cut short, is written over.)
@@ -146,6 +153,8 @@ impl Book {
         if whole == 0 {
             pipelines.write_all(created::TAG).map_err(of)?;
         }
+        // (Without the last nothing was ever made ahead where no list came with the renderer, and every new one was compiled while a draw waited.)
+        let listed = others > 0 || known.len() >= enough;
         Ok(Book { pipelines, known, listed, programs: (folder.join(PROGRAMS), HashSet::new()) })
     }
 
@@ -258,5 +267,16 @@ mod tests {
         std::fs::write(&own, b"something else").unwrap();
         run(&[5], &[]);
         assert_eq!(hashes(), [5]);
+        // No list came with the renderer: what is new to this PC's own is made at once when that is a whole one, and not before.
+        asked.take();
+        let lists = [own.clone(), folder.join("there is none")].map(created::List::new);
+        for (hash, enough, makes) in [(6, 3, vec![]), (7, 2, vec![7]), (7, 2, vec![])] {
+            let met = Met::new(there.clone());
+            let mut book = Book::open_with(&folder, &lists, enough).unwrap();
+            met.pipeline(&compute(hash));
+            met.look(&mut book, &make);
+            assert_eq!(asked.take(), makes, "{hash} of at least {enough}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -270,7 +270,8 @@ fn f10_live_tools_confirm_reset_and_undo() {
     check("frame_rate", "60");
     press(&mut menu, menu::CONFIRM, &[]);
     for &(key, value) in crate::panels::live::LIVE_PERFORMANCE { check(key, value); }
-    check("ray_reconstruction", "off");
+    check("ray_reconstruction", "default");
+    check("upscaler_mode", "balanced");
     assert_eq!(std::fs::read_to_string(&file).unwrap().matches("frame_rate = 48").count(), 1);
     press(&mut menu, menu::DOWN, &[]);
     for _ in 0..2 { press(&mut menu, menu::CONFIRM, &[]); }
@@ -280,7 +281,7 @@ fn f10_live_tools_confirm_reset_and_undo() {
     check("frame_rate", "48");
     check("global_illumination_quality", "low");
     press(&mut menu, 0, &[17, b'Z']);
-    check("upscaler_mode", "performance");
+    check("upscaler_mode", "balanced");
     press(&mut menu, 0, &[17, b'Z']);
     check("upscaler_mode", "balanced");
     check("frame_rate", "60");

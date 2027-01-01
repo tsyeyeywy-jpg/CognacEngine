@@ -505,7 +505,7 @@
         "look.tag.listening": "Appuyez sur une touche",
         "look.tag.same_key": "Même touche que {0}",
         "look.live.profile_performance": "Performance · 48 FPS",
-        "look.live.profile_performance_help": "Limit to 48 real FPS, switch off frame generation and reduce rendering cost. Ctrl + Z to undo.",
+        "look.live.profile_performance_help": "Cap at 48 FPS without frame generation. Keep scaling, lighting and shadows. Ctrl + Z to undo.",
         "look.live.reset_graphics": "Reset live graphics",
         "look.live.reset_help": "Reset LIVE and RESET picture settings. Keep the frame cap, display and startup settings. Ctrl + Z to undo.",
         "look.live.applied": "Graphics applied. Ctrl + Z to undo.",

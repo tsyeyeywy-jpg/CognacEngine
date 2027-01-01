@@ -224,7 +224,7 @@ fn independent(a: &overlap::Touch, b: &overlap::Touch) -> bool {
 
 /// The list says all it touches, and that is ranges of buffers alone.
 fn known(t: &overlap::Touch) -> bool {
-    t.is_all(false) && t.reads.is_empty() && !t.heaps && !t.wrote_own && !t.copied_own && !t.bytes_written.is_empty()
+    t.is_all(false) && t.reads.is_empty() && t.writes.is_empty() && !t.heaps && !t.wrote_own && !t.copied_own && !t.bytes_written.is_empty()
 }
 
 /// [`independent`] with every range held against every other (`LARP_PC_COMMANDS_OPT=0`).

@@ -47,6 +47,13 @@ const TOLD_AFTER: Duration = Duration::from_secs(2);
 // ---- What is wanted -----------------------------------------------------------------------------------------------------------------------
 
 static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// Successful work submitted since the last sample. Loading a DLL or creating
+/// a model ahead of time does not count. 0 = none, 1 = NGX, 2 = direct.
+static NR_DISPATCH: AtomicU32 = AtomicU32::new(0);
+pub(super) fn take_dispatch() -> u32 {
+    NR_DISPATCH.swap(0, Relaxed)
+}
 /// How much of the picture's width and height the model works at (bits of a float).
 static PART: AtomicU32 = AtomicU32::new(1f32.to_bits());
 /// Counts how often it was switched: what was refused before is tried again.
@@ -572,7 +579,42 @@ fn why_not(able: GetParams, ngx: Ngx, said: &str) -> String {
         }
     }
     let file = folders().into_iter().map(|folder| folder.join(LIBRARY)).any(|f| f.is_file() && !darner_s(&f));
+    if let Some([major, minor]) = old {
+        report_ngx(&format!("driver {major}.{minor:02}"));
+    } else if there == Some(0) {
+        report_ngx("unavailable");
+    } else if file {
+        report_ngx("refused");
+    }
     reason(said, file, darners(), old, there == Some(0))
+}
+
+/// Query the actual NGX capability map even when the user has not enabled the effect.
+/// An absent entry is not evidence of hardware incompatibility. Success needs a real dispatch.
+pub(super) fn report_capabilities(map: Map) {
+    if std::env::var_os("LARP_NR_RESULT").is_none() { return; }
+    let available = map.get(slot::GET_I32, c"DLSSNR.Available");
+    let update = map.get(slot::GET_I32, c"DLSSNR.NeedsUpdatedDriver");
+    tracing::info!("DLSSNR NGX: Available={available:?}, NeedsUpdatedDriver={update:?}");
+    if update.is_some_and(|v| v != 0) {
+        let [major, minor] = [c"DLSSNR.MinDriverVersionMajor", c"DLSSNR.MinDriverVersionMinor"].map(|n| map.get(slot::GET_U32, n).unwrap_or(0));
+        report_ngx(&format!("driver {major}.{minor:02}"));
+    } else if available == Some(0) {
+        report_ngx("unavailable");
+    }
+}
+
+// Anonymous status, separate from the log which may include user paths. Never overwrite an existing file.
+fn report_ngx(status: &str) {
+    use std::io::Write;
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        if let Some(path) = std::env::var_os("LARP_NR_RESULT")
+            && let Ok(mut file) = std::fs::File::create_new(path)
+        {
+            let _ = file.write_all(status.as_bytes());
+        }
+    });
 }
 
 fn reason(said: &str, file: bool, other: Option<PathBuf>, old: Option<[u32; 2]>, none: bool) -> String {
@@ -1073,6 +1115,22 @@ pub(super) unsafe fn over(
             #[cfg(test)]
             {
                 s.worked += 1;
+            }
+            let direct = made.features[0].direct.is_some();
+            NR_DISPATCH.store(if direct { 2 } else { 1 }, Relaxed);
+            if direct {
+                static FIRST_DIRECT: OnceLock<()> = OnceLock::new();
+                FIRST_DIRECT.get_or_init(|| {
+                    tracing::info!("openNR: first successful evaluation at {:?}, {} pass(es)", made.key.work, made.features.len());
+                    if let Some(path) = std::env::var_os("LARP_OPENNR_RESULT")
+                        && let Ok(mut file) = std::fs::File::create_new(path)
+                    {
+                        use std::io::Write;
+                        let _ = file.write_all(b"evaluated");
+                    }
+                });
+            } else {
+                report_ngx("ok");
             }
             s.say(&made.status, true);
             Some((made.out.clone(), seen))

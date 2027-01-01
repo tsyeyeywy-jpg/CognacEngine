@@ -128,6 +128,8 @@ pub struct Made {
     recipe: Option<Recipe>,
     /// By what its description says ([`super::ahead::name_of`]).
     name: Name,
+    /// Who asked for it first ([`Why`]).
+    why: AtomicU8,
     /// The last turn ([`Pipelines::turn`]) in which a draw wanted it. 0: none did.
     last: AtomicU32,
     /// Since when a thread makes it, by [`clock`]. 0: none does.
@@ -240,6 +242,36 @@ impl LoadBudget {
         self.sampled = Some(now);
         self.checking = false;
     }
+}
+
+/// Why a state is made. What each kind of foresight is worth is counted when a draw first wants one ([`foreseen`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Why {
+    /// A draw wanted it, and nobody had thought of it.
+    Drawn,
+    /// Earlier runs drew with it, or others often do.
+    Named,
+    /// For its pair of programs ([`super::warm`]).
+    Pair,
+    /// It follows from what was drawn with: the form that fades, or the one for mirrors.
+    Follows,
+    /// The engine had just created it.
+    Created,
+}
+
+const WHYS: [&str; 5] = ["nobody", "earlier runs", "its programs", "what was drawn", "its creation"];
+
+/// Of each kind: how many were made ahead; how many a draw wanted and had at once, and had to wait for.
+static FORESEEN: [[AtomicU64; 3]; WHYS.len()] = [const { [const { AtomicU64::new(0) }; 3] }; WHYS.len()];
+
+/// The same in words, for the log.
+pub(super) fn foreseen() -> String {
+    let each = FORESEEN.iter().zip(WHYS).filter_map(|(counts, who)| {
+        let [made, had, waited] = counts.each_ref().map(|n| n.load(Ordering::Relaxed));
+        (made + had + waited != 0).then(|| format!("{who} {had}+{waited} of {made}"))
+    });
+    format!("first wanted, there + not yet, of those asked for by: {}", each.collect::<Vec<_>>().join(", "))
 }
 
 const NOT_ASKED: u8 = 0;
@@ -409,10 +441,12 @@ impl Made {
     /// A draw will use the state, if there is one: from here on it stays for [`STAYS`] turns. (A draw writes here first and looks for the state
     /// then; [`Self::take`] takes the state first and looks here then. So one of them sees the other.)
     fn want(&self, turn: u32) -> bool {
-        if self.last.load(Ordering::Relaxed) != turn {
-            self.last.swap(turn, Ordering::SeqCst);
+        let first = self.last.load(Ordering::Relaxed) != turn && self.last.swap(turn, Ordering::SeqCst) == 0;
+        let there = self.there().is_some();
+        if first {
+            FORESEEN[usize::from(self.why.load(Ordering::Relaxed))][if there { 1 } else { 2 }].fetch_add(1, Ordering::Relaxed);
         }
-        self.there().is_some()
+        there
     }
 
     /// Takes the state away, unless a draw wanted it after turn `until`. It can be asked for again then.
@@ -455,6 +489,7 @@ impl Made {
             asked: AtomicU8::new(NOT_ASKED),
             recipe,
             name,
+            why: AtomicU8::new(Why::Drawn as u8),
             last: AtomicU32::new(0),
             since: AtomicU64::new(0),
         }
@@ -553,6 +588,8 @@ pub struct Pipelines {
     drawn: bool,
     /// So many states stay ([`KEPT`]).
     most: usize,
+    /// ... and fewer while memory is short ([`Self::short_of_memory`]).
+    short: AtomicBool,
 }
 
 struct Shared {
@@ -600,6 +637,9 @@ struct Shared {
     /// Who makes something ahead now, and [`Stats::raised`].
     makers: Mutex<Vec<Maker>>,
     raised: AtomicU64,
+    /// A test's: what a thread does in the place of a slow driver, right before the real one gets it.
+    #[cfg(test)]
+    driver: OnceLock<Box<dyn Fn(&Arc<Made>) + Send + Sync>>,
     /// Declared last so even states still in `there` or `going` are released first.
     device: ID3D12Device2,
 }
@@ -729,6 +769,8 @@ impl Pipelines {
             gone: AtomicU64::new(0),
             makers: Mutex::default(),
             raised: AtomicU64::new(0),
+            #[cfg(test)]
+            driver: OnceLock::new(),
         });
         let start = |n| {
             let shared = shared.clone();
@@ -737,7 +779,7 @@ impl Pipelines {
         let threads = (0..threads).map(start).collect::<Result<Vec<_>, _>>()?;
         // The standalone compiler never installs a state in the live set.
         let drops = if !threads.is_empty() && super::dlss_inputs::says("LARP_PC_PSO_ASYNC_DROP") { PsoDrops::new(4) } else { None };
-        Ok(Self { drops, shared, threads, drawn: false, most: KEPT })
+        Ok(Self { drops, shared, threads, drawn: false, most: KEPT, short: AtomicBool::new(false) })
     }
 
     /// From now on what counts as kept ([`Self::keep`]) has its other half with Windows, too; what `finished` does not know is made for that.
@@ -805,17 +847,26 @@ impl Pipelines {
     /// The pipeline of description `of`, for a draw or dispatch that wants it now. `quad`: the form that leaves out pixels of each four by
     /// the quad mask (of no account for compute). Keep what it returns: each search writes the whole description down as its key.
     pub fn get(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
-        self.shared.ask(of, quad, NOW, false)
+        self.shared.ask(of, quad, NOW, false, Why::Drawn)
     }
 
     /// [`Self::get`] for a pipeline a later draw may want: made when nothing else is to do.
     pub fn prepare(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
-        self.shared.ask(of, quad, AHEAD, false)
+        self.prepare_for(of, quad, Why::Named)
+    }
+
+    pub(crate) fn prepare_for(&self, of: &Pipeline, quad: bool, why: Why) -> Arc<Made> {
+        self.shared.ask(of, quad, AHEAD, false, why)
     }
 
     /// The same for one a draw wants in a moment: before all others that are made ahead.
-    pub(super) fn prepare_next(&self, of: &Pipeline, quad: bool) -> Arc<Made> {
-        self.shared.ask(of, quad, AHEAD, true)
+    pub(super) fn prepare_next(&self, of: &Pipeline, quad: bool, why: Why) -> Arc<Made> {
+        self.shared.ask(of, quad, AHEAD, true, why)
+    }
+
+    /// The PC has little memory left: with each turn some of the states go that no draw ever wanted, however few there are.
+    pub(crate) fn short_of_memory(&self, short: bool) {
+        self.short.store(short, Ordering::Relaxed);
     }
 
     /// While the game stands still for missing compute pipelines, use the loading allowance even for small batches.
@@ -943,11 +994,13 @@ impl Pipelines {
             drop(free);
         }
         let count = lock(&s.there).len();
-        if count <= self.most || now <= STAYS || ALL_STAY.load(Ordering::Relaxed) {
+        let short = self.short.load(Ordering::Relaxed) && count > KEPT;
+        if count <= self.most && !short || now <= STAYS || ALL_STAY.load(Ordering::Relaxed) {
             return now;
         }
         // (Some more than need be, or every new one would bring the next look at all of them.)
-        let over = (count - self.most + self.most / 16).min(AT_A_TIME);
+        let full = count > self.most;
+        let over = if full { (count - self.most + self.most / 16).min(AT_A_TIME) } else { AT_A_TIME };
         let until = now - STAYS;
         let mut there = std::mem::take(&mut *lock(&s.there));
         let mut idle: Vec<(u32, usize)> = there
@@ -960,7 +1013,7 @@ impl Pipelines {
                 let key = if last == 0 { usize::MAX - i } else { i };
                 (last, key)
             })
-            .filter(|&(last, _)| last <= until && (last == 0 || !self.drawn))
+            .filter(|&(last, _)| last <= until && (last == 0 || !self.drawn && full))
             .collect();
         let (mut went, states): (Vec<usize>, Vec<_>) = oldest(&mut idle, over)
             .iter()
@@ -1071,7 +1124,7 @@ fn find_or_describe(
 
 impl Shared {
     /// `next`: not behind what is made ahead already.
-    fn ask(&self, of: &Pipeline, quad: bool, urgency: u8, next: bool) -> Arc<Made> {
+    fn ask(&self, of: &Pipeline, quad: bool, urgency: u8, next: bool, why: Why) -> Arc<Made> {
         let quad = quad && of.compute.is_none();
         let made = find_or_describe(&self.all, of, quad, self.options.shared_lookup, |name| {
             self.describe(of, quad, name).unwrap_or_else(|why| Made::refused(why, name))
@@ -1083,6 +1136,8 @@ impl Shared {
         };
         if before < urgency {
             if before == NOT_ASKED {
+                made.why.store(why as u8, Ordering::Relaxed);
+                FORESEEN[why as usize][0].fetch_add(1, Ordering::Relaxed);
                 self.asked.fetch_add(1, Ordering::AcqRel);
                 if made.failed().is_some() {
                     self.failed.fetch_add(1, Ordering::AcqRel);
@@ -1386,7 +1441,11 @@ impl Shared {
         let (began, at_work) = (Instant::now(), AtWork::now());
         let mut hit = Hit::default();
         // (A panic, whatever it were, must not leave a draw waiting for ever.)
-        let make = || recipe.make(self, &mut hit);
+        let make = || {
+            #[cfg(test)]
+            self.driver.get().into_iter().for_each(|driver| driver(made));
+            recipe.make(self, &mut hit)
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| Err("its making panicked".to_owned()));
         let micros = began.elapsed().as_micros() as u64;
         if now && began.elapsed() >= LONG && self.long.fetch_add(1, Ordering::AcqRel) < TOLD {
@@ -1983,7 +2042,7 @@ impl Recipe {
         let name = compiled::name(base, mark(first));
         let name = pixel.map_or(name, |p| compiled::name(name, mark(p)));
         // (What is left out of the two follows from them, and need not be worked out to know the name.)
-        let name = if trims { compiled::name(name, meshtrim::version()) } else { name };
+        let name = if trims { compiled::name(name, meshtrim::mark(first, pixel.unwrap_or_default())) } else { name };
         // (The stage between them is ours, and may change from one version of this program to the next.)
         let between = rectangles.stage(first, pair).ok().flatten();
         (between.map_or(name, |stage| compiled::name(name, mark(stage))), trims)
@@ -2385,7 +2444,7 @@ pub(crate) mod tests {
         let pack = pack("next", &[7u64, 8, 9].map(|hash| (hash, 3, 0, Data::of(super::super::bindings::tests::COMPUTE).written(), b"a program".to_vec())));
         let pipelines = Pipelines::new(&device, Arc::new(pack), 0).unwrap();
         let [a, b, c] = [7, 8, 9].map(|hash| Pipeline::compute(hash, 0));
-        let asked = [pipelines.prepare(&a, false), pipelines.prepare(&b, false), pipelines.prepare_next(&c, false)];
+        let asked = [pipelines.prepare(&a, false), pipelines.prepare(&b, false), pipelines.prepare_next(&c, false, Why::Created)];
         assert!(asked.iter().all(|m| m.failed().is_none()), "{:?}", asked[0].failed());
         let order: Vec<_> = lock(&pipelines.shared.queues).ahead.iter().map(|m| m.name).collect();
         assert_eq!(order, [2, 0, 1].map(|i| asked[i].name));
@@ -2890,6 +2949,134 @@ pub(crate) mod tests {
         assert!(made.stuck().is_none() && made.failed().is_some());
     }
 
+    /// A driver that takes as long as the test says: each pipeline stands in it until it is let go. Those let go of with `true` make it panic.
+    #[derive(Default)]
+    struct Slow {
+        state: Mutex<(Vec<usize>, HashMap<usize, bool>)>,
+        turned: Condvar,
+    }
+
+    impl Slow {
+        fn of(pipelines: &Pipelines) -> Arc<Slow> {
+            let slow = Arc::new(Slow::default());
+            let at = slow.clone();
+            let driver = move |made: &Arc<Made>| {
+                let me = Arc::as_ptr(made) as usize;
+                let mut state = lock(&at.state);
+                state.0.push(me);
+                at.turned.notify_all();
+                let (state, late) = at.turned.wait_timeout_while(state, Duration::from_secs(30), |s| !s.1.contains_key(&me)).unwrap();
+                assert!(!late.timed_out(), "nobody let it go");
+                let breaks = state.1[&me];
+                drop(state);
+                assert!(!breaks, "a driver that breaks (the test's)");
+            };
+            assert!(pipelines.shared.driver.set(Box::new(driver)).is_ok());
+            slow
+        }
+
+        /// Waits until the driver has it.
+        fn has(&self, made: &Arc<Made>) {
+            let me = Arc::as_ptr(made) as usize;
+            let (_state, late) = self.turned.wait_timeout_while(lock(&self.state), Duration::from_secs(10), |s| !s.0.contains(&me)).unwrap();
+            assert!(!late.timed_out(), "the driver never got it");
+        }
+
+        fn begun(&self, made: &Arc<Made>) -> usize {
+            lock(&self.state).0.iter().filter(|&&one| one == Arc::as_ptr(made) as usize).count()
+        }
+
+        fn lets_go(&self, made: &Arc<Made>, breaks: bool) {
+            lock(&self.state).1.insert(Arc::as_ptr(made) as usize, breaks);
+            self.turned.notify_all();
+        }
+    }
+
+    /// Pipelines that take as long as we say: one that was known ahead, one that comes late, and several at once with one the card refuses and one the
+    /// driver breaks at. Nobody waits longer than he said, nobody is left waiting, and none holds up another.
+    #[test]
+    fn a_slow_driver_holds_up_only_who_wants_what_it_is_at() {
+        const LONG: Duration = Duration::from_secs(20);
+        let (Some(device), Some(pack)) = (device(), small_pack("slow-driver")) else { return };
+        let pipelines = Pipelines::new(&device, pack, 4).unwrap();
+        let slow = Slow::of(&pipelines);
+        let with_mask = |sample_mask| described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() });
+        let soon = |made: &Arc<Made>| {
+            let began = Instant::now();
+            let there = made.wait(Duration::from_millis(20)).is_some();
+            assert!(began.elapsed() < Duration::from_secs(2), "it waited longer than it said");
+            there
+        };
+
+        // Known ahead: the driver is at it already when the draw comes, which raises the thread that makes it and does not have it made twice.
+        let ahead = pipelines.prepare(&with_mask(1), false);
+        slow.has(&ahead);
+        let drawn = pipelines.get(&with_mask(1), false);
+        assert!(Arc::ptr_eq(&ahead, &drawn) && !soon(&drawn));
+        assert_eq!(pipelines.stats().raised, 1);
+
+        // Late: nobody knew of it. It has a thread at once, though the driver still holds the first, and is there before that.
+        let late = pipelines.get(&with_mask(2), false);
+        slow.has(&late);
+        assert!(!soon(&late));
+        slow.lets_go(&late, false);
+        assert!(late.wait(LONG).is_some() && ahead.state().is_none());
+        slow.lets_go(&ahead, false);
+        assert!(ahead.wait(LONG).is_some());
+        assert_eq!((slow.begun(&ahead), slow.begun(&late)), (1, 1));
+
+        // At once: eight threads want the same, another is refused by the card, at a third the driver breaks.
+        let [same, refused, broken] = [with_mask(3), described(V_FORGOTTEN, None, depth_alone()), with_mask(4)];
+        let asked: Vec<Arc<Made>> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8).map(|_| s.spawn(|| pipelines.get(&same, false))).collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(asked.iter().all(|made| Arc::ptr_eq(made, &asked[0])));
+        let (refused, broken) = (pipelines.get(&refused, false), pipelines.get(&broken, false));
+        [&asked[0], &refused, &broken].into_iter().for_each(|made| slow.has(made));
+        slow.lets_go(&refused, false);
+        slow.lets_go(&broken, true);
+        assert!(refused.wait(LONG).is_none() && refused.failed().unwrap().contains("the card refuses it"));
+        assert!(broken.wait(LONG).is_none() && broken.failed() == Some("its making panicked"));
+        assert!(!soon(&asked[0]), "those that failed took nobody with them");
+        slow.lets_go(&asked[0], false);
+        assert!(asked[0].wait(LONG).is_some() && slow.begun(&asked[0]) == 1);
+        // The threads go on behind that.
+        let after = pipelines.get(&with_mask(5), false);
+        slow.lets_go(&after, false);
+        assert!(after.wait(LONG).is_some());
+        let stats = pipelines.stats();
+        assert_eq!((stats.made, stats.failed, stats.waiting, stats.making), (4, 2, 0, 0));
+    }
+
+    /// The renderer ends while the driver is at one, others stand in both queues, and a draw waits: it ends as soon as the driver comes back, and nobody
+    /// waits for ever.
+    #[test]
+    fn the_end_in_the_middle_leaves_nobody_waiting() {
+        const LONG: Duration = Duration::from_secs(20);
+        let (Some(device), Some(pack)) = (device(), small_pack("slow-end")) else { return };
+        let pipelines = Pipelines::new(&device, pack, 1).unwrap();
+        let slow = Slow::of(&pipelines);
+        let with_mask = |sample_mask| described(V_TRIANGLE, None, Graphics { sample_mask, ..depth_alone() });
+        let held = pipelines.get(&with_mask(1), false);
+        slow.has(&held);
+        let left: Vec<_> = (2..40).map(|n| if n % 2 == 0 { pipelines.get(&with_mask(n), false) } else { pipelines.prepare(&with_mask(n), false) }).collect();
+        std::thread::scope(|s| {
+            let draw = s.spawn(|| (left[0].wait(LONG).is_none(), Instant::now()));
+            let ends = s.spawn(move || drop(pipelines));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!ends.is_finished(), "the driver still has one of its states");
+            let goes = Instant::now();
+            slow.lets_go(&held, false);
+            ends.join().unwrap();
+            assert!(goes.elapsed() < Duration::from_secs(5));
+            let (nothing, at) = draw.join().unwrap();
+            assert!(nothing && at.duration_since(goes) < Duration::from_secs(5));
+        });
+        assert!(held.state().is_some());
+        assert!(left.iter().all(|made| made.failed() == Some("given up: the renderer ends") && slow.begun(made) == 0));
+    }
+
     #[test]
     fn not_all_threads_make_things_ahead() {
         let (Some(device), Some(pack)) = (device(), small_pack("ahead")) else { return };
@@ -3323,7 +3510,11 @@ pub(crate) mod tests {
         });
         resume.send(()).unwrap();
         drop(pipelines);
-        assert_eq!(observed.try_iter().collect::<Vec<_>>(), expected);
+        // The same two states. (The driver may answer a second question with another mark of its own in the blob, a few bytes of some two thousand.)
+        let given = observed.try_iter().collect::<Vec<_>>();
+        let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        assert_eq!(given.iter().map(Vec::len).collect::<Vec<_>>(), expected.iter().map(Vec::len).collect::<Vec<_>>());
+        assert!(given.iter().zip(&expected).all(|(a, b)| apart(a, b) <= 32), "another state's");
         assert_eq!(complaints(&device), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -54,6 +54,9 @@ use crate::console::Console;
 /// The key that dismisses an alert, as its text says. F8 is taken by the
 /// vehicle auto-center cycle (`larp_hle` mnk) and, in diagnostics builds,
 /// by the pass recorder; F5, F6, F7, F9 and F10 are VODKA's too.
+#[path = "estimate.rs"]
+mod estimate;
+
 pub const DISMISS_KEY: &str = "F11";
 
 /// How often the worker samples and decides.
@@ -414,22 +417,7 @@ impl Config {
     }
 
     fn estimate_gb(&self) -> f64 {
-        // RTX 3070 anchors in hundredths of a GiB. The 6.80 Series X
-        // measurement already includes the 1.10 cost of 4K output.
-        let base = match self.console {
-            Console::SeriesS => 540,
-            Console::SeriesX => 570,
-        };
-        let pixels = u64::from(self.output.0) * u64::from(self.output.1);
-        let resolution = if pixels >= 3840 * 2160 { 110 } else if pixels >= 2560 * 1440 { 50 } else { 0 };
-        let fg = match self.fg {
-            0 | 1 => 0,
-            2 => 45,
-            3 => 60,
-            _ => 75,
-        };
-        let extras = 90 * i32::from(self.rr) + 80 * i32::from(self.neural) + 25 * i32::from(self.warp);
-        f64::from(base + resolution + fg + extras) / 100.0
+        estimate::estimate(matches!(self.console, Console::SeriesX), self.output, self.fg as u32, self.rr, self.neural, self.warp)
     }
 
     fn fit(&self, budget: u64, arch: &str) -> &'static str {

@@ -18,6 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::fast::Map;
 
+pub(super) mod aside;
+mod early;
+mod halves;
+#[cfg(test)]
+mod drawn_tests;
+
 /// Pairs that hold fewer groups at a time than this take part. `LARP_MESH_TRIM`: those below [`ENOUGH`] unset or with `1`, none with `0`, every
 /// pair that gets more of them with `all`. NVIDIA only: [`groups`] was measured there.
 fn below() -> u32 {
@@ -80,6 +86,8 @@ fn marks(mesh: &[u8], pixel: &[u8]) -> Option<Marks> {
 struct Analysis {
     room: OnceLock<Option<u32>>,
     may: OnceLock<bool>,
+    together: OnceLock<Option<Together>>,
+    aside: OnceLock<bool>,
 }
 
 #[derive(Default)]
@@ -169,7 +177,78 @@ pub(super) fn packs(mesh: &[u8], pixel: &[u8]) -> bool {
 
 /// Part of the name of what the driver made of such a pair: another number when something here changes what comes out.
 pub(super) fn version() -> &'static [u8] {
-    if says_vertices() { b"as many primitives as vertices 1" } else { b"without what nothing reads 1" }
+    let together = || joins().then(|| Together { more: halves::crosses(), early: early::on() });
+    match () {
+        () if says_vertices() => b"as many primitives as vertices 1",
+        () if aside::on() => left(together()),
+        () => together().map_or(WITHOUT, Together::named),
+    }
+}
+
+const WITHOUT: &[u8] = b"without what nothing reads 1";
+
+/// What is done to a pair whose halves go together.
+#[derive(Clone, Copy)]
+struct Together {
+    /// More than two in a column, and cross products left to the pixel program ([`halves`]).
+    more: bool,
+    /// What the mesh program asks the renderer's table for it asks at its beginning ([`early`]).
+    early: bool,
+}
+
+impl Together {
+    fn named(self) -> &'static [u8] {
+        match (self.more, self.early) {
+            (false, false) => b"without what nothing reads, halves together 3",
+            (true, false) => b"without what nothing reads, products and bytes together 1",
+            (false, true) => b"without what nothing reads, halves together 3, asks early 1",
+            (true, true) => b"without what nothing reads, products and bytes together 1, asks early 1",
+        }
+    }
+}
+
+/// The names of those that leave most of it in a buffer besides ([`aside`]).
+fn left(together: Option<Together>) -> &'static [u8] {
+    match together.map(|t| (t.more, t.early)) {
+        None => b"without what nothing reads, left aside 1",
+        Some((false, false)) => b"without what nothing reads, halves together 3, left aside 1",
+        Some((true, false)) => b"without what nothing reads, products and bytes together 1, left aside 1",
+        Some((false, true)) => b"without what nothing reads, halves together 3, asks early 1, left aside 1",
+        Some((true, true)) => b"without what nothing reads, products and bytes together 1, asks early 1, left aside 1",
+    }
+}
+
+/// The same of one pair that takes part: what was made of one whose halves are left alone stays good.
+pub(super) fn mark(mesh: &[u8], pixel: &[u8]) -> &'static [u8] {
+    match () {
+        () if says_vertices() => version(),
+        () if leaves(mesh, pixel) => left(together(mesh, pixel)),
+        () => together(mesh, pixel).map_or(WITHOUT, Together::named),
+    }
+}
+
+/// Whether a pair leaves what it hands on in a buffer ([`aside`]).
+fn leaves(mesh: &[u8], pixel: &[u8]) -> bool {
+    let get = || aside::on() && aside::may(mesh, pixel, below().min(ENOUGH));
+    analysis(mesh, pixel).map_or_else(get, |a| *a.aside.get_or_init(get))
+}
+
+/// Whether two 16-bit numbers go into one ([`halves`]). `LARP_MESH_HALVES=0`: not.
+fn joins() -> bool {
+    static JOINS: OnceLock<bool> = OnceLock::new();
+    *JOINS.get_or_init(|| super::dlss_inputs::says("LARP_MESH_HALVES"))
+}
+
+/// Whether a pair that holds fewer groups at a time than [`ENOUGH`] holds more of them with its halves put together. An RTX 3060 at 1.9 GHz took
+/// so many microseconds a group with two, three, four, five and ten at a time: 0.036, 0.021, 0.015, 0.014 and 0.012 without reads,
+/// 0.37, 0.25, 0.19, 0.15 and 0.09 with 64 reads in a row, 0.75, 0.50, 0.37, 0.31 and 0.18 with 160. What the pixel program then has to weigh itself
+/// costs it 0.014 ms a million pixels, with 32 numbers.
+fn together(mesh: &[u8], pixel: &[u8]) -> Option<Together> {
+    let get = || {
+        let more = joins().then(|| halves::may(mesh, pixel, below().min(ENOUGH))).flatten()?;
+        Some(Together { more, early: early::on() && early::may(mesh) })
+    };
+    analysis(mesh, pixel).map_or_else(get, |a| *a.together.get_or_init(get))
 }
 
 /// Whether such a pair takes part, from what the two say of themselves.
@@ -179,7 +258,7 @@ pub(super) fn may(mesh: &[u8], pixel: &[u8]) -> bool {
         let (outputs, inputs) = (rows(part(&mesh, OSG1)?)?, rows(part(&pixel, ISG1)?)?);
         gain(&mesh, &outputs, &Pixel::new(&pixel, &inputs), below()).map(|_| ())
     };
-    let get = || says_vertices() || below() != 0 && may().is_some();
+    let get = || says_vertices() || below() != 0 && (may().is_some() || together(mesh, pixel).is_some() || leaves(mesh, pixel));
     analysis(mesh, pixel).map_or_else(get, |a| *a.may.get_or_init(get))
 }
 
@@ -220,7 +299,20 @@ fn rewrite(mesh: &[u8], pixel: &[u8], below: u32, vertices: bool) -> Option<Pair
     if below == 0 {
         return None;
     }
-    trimmed(mesh, pixel, below)
+    let joined = || {
+        let [grown, pixel] = halves::joined(mesh, pixel, below.min(ENOUGH))?;
+        let [mesh, pixel] = trimmed(&grown, &pixel, u32::MAX)?;
+        // (Without outputs it asks for the same.)
+        let asks = early::on().then(|| early::rewritten(&mesh)).flatten();
+        Some([asks.unwrap_or(mesh), pixel])
+    };
+    let fewer = joins().then(joined).flatten().or_else(|| trimmed(mesh, pixel, below));
+    let aside = || {
+        let (mesh, pixel) = fewer.as_ref().map_or((mesh, pixel), |[mesh, pixel]| (mesh, pixel));
+        let [mesh, pixel] = aside::rewritten(mesh, pixel, below.min(ENOUGH))?;
+        trimmed(&mesh, &pixel, u32::MAX)
+    };
+    aside::on().then(aside).flatten().or(fewer)
 }
 
 /// The program with its number of vertices for that of its primitives ([`says_vertices`]).
@@ -409,14 +501,16 @@ fn gather(bits: u8, kept: u8) -> u8 {
     columns.enumerate().fold(0, |out, (to, from)| out | (bits >> from & 1) << to)
 }
 
-/// The strings of `table` at the places `used`, in their order, and where they start now.
+/// The strings of `table` at the places `used`, each where it is first named, and where they start now.
 fn strings(table: &[u8], used: impl Iterator<Item = u32>, start: usize) -> Option<(Vec<u8>, BTreeMap<u32, u32>)> {
-    let mut places: BTreeMap<u32, u32> = used.map(|at| (at, 0)).collect();
+    let mut places = BTreeMap::new();
     let mut out = Vec::new();
-    for (&from, to) in &mut places {
-        *to = (start + out.len()) as u32;
-        let text = table.get(from as usize..)?;
-        out.extend_from_slice(&text[..=text.iter().position(|&b| b == 0)?]);
+    for from in used {
+        if let std::collections::btree_map::Entry::Vacant(place) = places.entry(from) {
+            place.insert((start + out.len()) as u32);
+            let text = table.get(from as usize..)?;
+            out.extend_from_slice(&text[..=text.iter().position(|&b| b == 0)?]);
+        }
     }
     Some((out, places))
 }
@@ -668,7 +762,7 @@ struct Module<'a> {
     records: Vec<u64>,
 }
 
-/// What stands in the place of an item: records, each its code and operands.
+/// What stands in the place of an item, or behind the end of a block: records, each its code and operands.
 type Edits = Map<usize, Vec<Vec<u64>>>;
 
 impl<'a> Module<'a> {
@@ -754,6 +848,19 @@ impl<'a> Module<'a> {
         }
     }
 
+    /// Whether the instruction `r` makes a value; `None` for one that is not known here.
+    fn makes(&self, types: &[usize], r: &[u64]) -> Option<bool> {
+        match (*r.first()?, r) {
+            (34, [_, _, flags, of, _, ..]) if flags >> 15 & 1 != 0 && flags >> 17 & 1 == 0 => {
+                let &[21, _, returns, ..] = self.record(*types.get(*of as usize)?) else { return None };
+                Some(self.record(*types.get(returns as usize)?) != [2])
+            }
+            (2 | 3 | 16 | 19 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => Some(true),
+            (10 | 11 | 12 | 44, _) => Some(false),
+            _ => None,
+        }
+    }
+
     fn with(&self, edits: &Edits) -> Option<Vec<u8>> {
         let mut out = Out { bytes: Vec::with_capacity(self.data.len()), ..Out::default() };
         let mut lengths = Vec::new();
@@ -763,15 +870,16 @@ impl<'a> Module<'a> {
                 (What::Enter, _) => {
                     out.copy(self.data, &item.bits);
                     out.align();
-                    lengths.push(out.bytes.len());
+                    lengths.push((out.bytes.len(), item.width));
                     out.fixed(0, 32);
                 }
-                (What::Leave, _) => {
+                (What::Leave, behind) => {
                     out.fixed(0, item.width);
                     out.align();
-                    let at = lengths.pop()?;
+                    let (at, width) = lengths.pop()?;
                     let words = (out.bytes.len() - at) / 4 - 1;
                     put(&mut out.bytes, at, words as u32);
+                    behind.into_iter().flatten().for_each(|r| out.record(r, width));
                 }
                 (_, Some(records)) => records.iter().for_each(|r| out.record(r, item.width)),
                 _ => out.copy(self.data, &item.bits),
@@ -791,6 +899,18 @@ struct Use {
     function: u64,
     element: usize,
     column: u32,
+}
+
+/// The array that says which outputs depend on which inputs, and where it stands.
+struct ViewState {
+    /// The records of the metadata that names it and of the constant.
+    reference: usize,
+    constant: usize,
+    kind: u64,
+    value: u64,
+    /// The type of its numbers.
+    of: u64,
+    words: Vec<u64>,
 }
 
 /// A program, seen from one of its signatures.
@@ -815,6 +935,16 @@ struct Program<'a> {
     uses: Vec<Use>,
     /// Every call: its record and the number of the value made next.
     calls: Vec<(usize, u64)>,
+    /// The name and the record of each function, by its number.
+    functions: Map<u64, String>,
+    declared: Map<u64, usize>,
+    /// The record of each value that is worked out from two others, a number of another kind, or one of several others: a choice of two, or by
+    /// the way that led there.
+    made: Map<u64, usize>,
+    /// How many values stand outside of the function.
+    own: u64,
+    /// The instructions that end a block, by their numbers.
+    ends: Vec<u64>,
     /// The entry's metadata and that of its signatures.
     entry: u64,
     signatures: u64,
@@ -841,6 +971,11 @@ impl<'a> Program<'a> {
             elements: Vec::with_capacity(rows.len()),
             uses: Vec::with_capacity(rows.len()),
             calls: Vec::new(),
+            functions: Map::default(),
+            declared: Map::default(),
+            made: Map::default(),
+            own: 0,
+            ends: Vec::new(),
             entry: 0,
             signatures: 0,
         };
@@ -879,6 +1014,7 @@ impl<'a> Program<'a> {
                     if *declared == 0 && module.record(*self.types.get(*kind as usize)?).len() != 3 {
                         return None;
                     }
+                    self.declared.insert(*next, i);
                     *next += 1;
                 }
                 (CONSTANTS, [1, of]) => kind = *of,
@@ -903,17 +1039,13 @@ impl<'a> Program<'a> {
                 // The number of blocks, and places in a source.
                 (FUNCTION, [1 | 33 | 35, ..]) => {}
                 (FUNCTION, [code, ..]) => {
-                    let makes = match (code, r) {
-                        (34, [_, _, flags, of, _, ..]) if flags >> 15 & 1 != 0 && flags >> 17 & 1 == 0 => {
-                            calls.push((i, instruction, *next));
-                            let &[21, _, returns, ..] = module.record(*self.types.get(*of as usize)?) else { return None };
-                            module.record(*self.types.get(returns as usize)?) != [2]
-                        }
-                        (2 | 3 | 16 | 19 | 20 | 26 | 28 | 29 | 38 | 43 | 46, _) => true,
-                        (10 | 11 | 12 | 44, _) => false,
-                        _ => return None,
-                    };
-                    *next += u64::from(makes);
+                    match code {
+                        34 => calls.push((i, instruction, *next)),
+                        2 | 3 | 16 | 29 => _ = self.made.insert(*next, i),
+                        10 | 11 | 12 => self.ends.push(instruction),
+                        _ => {}
+                    }
+                    *next += u64::from(module.makes(&self.types, r)?);
                     instruction += 1;
                 }
                 _ => {}
@@ -923,11 +1055,13 @@ impl<'a> Program<'a> {
             0 => &["loadInput", "evalSnapped", "evalSampleIndex", "evalCentroid", "attributeAtVertex"],
             _ => &["storeVertexOutput"],
         };
+        self.own = values;
+        self.functions = functions;
         self.calls = calls.iter().map(|&(item, _, next)| (item, next)).collect();
         for (item, instruction, next) in calls {
             let r = module.record(item);
             let function = next.checked_sub(r[4])?;
-            let Some(name) = functions.get(&function) else { continue };
+            let Some(name) = self.functions.get(&function) else { continue };
             if name.split('.').nth(2).is_some_and(|op| named.contains(&op)) {
                 let operand = |at: usize| self.integer(next.checked_sub(*r.get(at)?)?);
                 let (element, column) = (operand(6)?.try_into().ok()?, operand(8)?.try_into().ok()?);
@@ -1141,18 +1275,7 @@ impl<'a> Program<'a> {
     /// The array that says which outputs depend on which inputs: how many columns there are of
     /// both, then a set of outputs for each input. It gets a length of its own, and so a type.
     fn edit_view_state(&self, keep: &[u8], edits: &mut Edits) -> Option<()> {
-        let Some(&named) = self.named.get(&text("dx.viewIdState")) else { return Some(()) };
-        let &[_, node] = self.module.record(named) else { return None };
-        let &[_, reference] = self.meta(node + 1)? else { return None };
-        let &[2, kind, value] = self.meta(reference)? else { return None };
-        let &[11, length, of] = self.module.record(*self.types.get(kind as usize)?) else { return None };
-        let constant = self.constants.get(&value)?.1;
-        let old: Vec<u64> = match self.module.record(constant) {
-            [2] => vec![0; length as usize],
-            [22, words @ ..] => words.to_vec(),
-            [7, values @ ..] => values.iter().map(|&v| Some(self.integer(v)? as u32 as u64)).collect::<Option<_>>()?,
-            _ => return None,
-        };
+        let Some(ViewState { reference, kind, value, constant, of, words: old }) = self.view_state()? else { return Some(()) };
         let columns = self.columns(keep);
         let new = match (&old[..], self.side) {
             ([0, _, rest @ ..], 1) => [&[0, columns as u64][..], rest].concat(),
@@ -1172,14 +1295,32 @@ impl<'a> Program<'a> {
             self.append(edits, *self.types.last()?, vec![array.to_vec()]);
         }
         edits.insert(constant, vec![vec![1, number], [vec![22], new].concat(), vec![1, kind]]);
-        edits.insert(self.metadata[reference as usize - 1], vec![vec![2, number, value]]);
+        edits.insert(reference, vec![vec![2, number, value]]);
         Some(())
+    }
+
+    fn view_state(&self) -> Option<Option<ViewState>> {
+        let Some(&named) = self.named.get(&text("dx.viewIdState")) else { return Some(None) };
+        let &[_, node] = self.module.record(named) else { return None };
+        let &[_, reference] = self.meta(node + 1)? else { return None };
+        let &[2, kind, value] = self.meta(reference)? else { return None };
+        let &[11, length, of] = self.module.record(*self.types.get(kind as usize)?) else { return None };
+        let constant = self.constants.get(&value)?.1;
+        let words: Vec<u64> = match self.module.record(constant) {
+            [2] => vec![0; length as usize],
+            [22, words @ ..] => words.to_vec(),
+            [7, values @ ..] => values.iter().map(|&v| Some(self.integer(v)? as u32 as u64)).collect::<Option<_>>()?,
+            _ => return None,
+        };
+        Some(Some(ViewState { reference: self.metadata[reference as usize - 1], kind, value, constant, of, words }))
     }
 
     /// The signature part.
     fn signature(&self, old: &[u8], keep: &[u8]) -> Option<Vec<u8>> {
         let kept: Vec<_> = self.rows.iter().zip(keep).filter(|&(_, &kept)| kept != 0).collect();
-        let (mut names, places) = strings(old, kept.iter().map(|(r, _)| r.at(4)), 8 + 32 * kept.len())?;
+        // (The compiler writes the names as the program's elements come, which is not the order of their registers.)
+        let used = self.elements.iter().filter(|e| keep[e.1] != 0).map(|e| self.rows[e.1].at(4));
+        let (mut names, places) = strings(old, used, 8 + 32 * kept.len())?;
         // The SDK's compiler fills up the last word (its table for validation is longer, too).
         if word(part(self.container, PSV0)?, 0)? >= 52 {
             names.resize(names.len().next_multiple_of(4), 0);
@@ -1257,7 +1398,8 @@ impl<'a> Program<'a> {
         // The names and lists of indices still in use, in their order.
         let entry = if size >= 52 { word(&info, 48)? } else { 0 };
         let used = elements.iter().map_while(|e| word(e, 0)).chain([0, entry]);
-        let (mut texts, places) = strings(texts, used, 0)?;
+        // (Here they stay in the order they had.)
+        let (mut texts, places) = strings(texts, used.collect::<std::collections::BTreeSet<_>>().into_iter(), 0)?;
         texts.resize(texts.len().next_multiple_of(4), 0);
         if size >= 52 {
             put(&mut info, 48, places[&entry]);
@@ -1740,7 +1882,7 @@ mod tests {
     fn simultaneous_rewrites_share_bit_exact_containers_and_negative_results() {
         let (mesh, pixel) = (program(1, &OUTPUTS, Vec::new()), program(0, &inputs(READ), Vec::new()));
         let cache = Cache::default();
-        let expected = trimmed(&mesh, &pixel, ENOUGH).unwrap();
+        let expected = rewrite(&mesh, &pixel, ENOUGH, false).unwrap();
         let get = || cache.rewrite(&mesh, &pixel, ENOUGH, false).unwrap();
         let pairs = std::thread::scope(|s| {
             let runs: Vec<_> = (0..16).map(|_| s.spawn(get)).collect();
@@ -1756,7 +1898,7 @@ mod tests {
         let mut unsigned = mesh.clone();
         unsigned[4..20].fill(0);
         assert!(marks(&unsigned, &pixel).is_none());
-        assert_eq!(cache.rewrite(&unsigned, &pixel, ENOUGH, false).as_deref(), trimmed(&unsigned, &pixel, ENOUGH).as_ref());
+        assert_eq!(cache.rewrite(&unsigned, &pixel, ENOUGH, false).as_deref(), rewrite(&unsigned, &pixel, ENOUGH, false).as_ref());
     }
 
     #[test]
@@ -1767,7 +1909,7 @@ mod tests {
         let at = Container::parse(&pixel).unwrap().part(ISG1).unwrap().offset;
         pixel[at + 16 + 32 + 25] = 0; // The bitcode still reads two columns here.
         pixel[4..20].fill(0); // No digest, so even the column cache is bypassed.
-        let expected = trimmed(&mesh, &pixel, ENOUGH).unwrap();
+        let expected = rewrite(&mesh, &pixel, ENOUGH, false).unwrap();
         let mark = digest(&pixel);
         pixel[4..20].copy_from_slice(&mark);
         let cache = Cache::default();
@@ -1777,7 +1919,7 @@ mod tests {
                 s.spawn(|| {
                     start.wait();
                     // All workers consult the same column cache, then the same rewrite cache.
-                    assert_eq!(trimmed(&mesh, &pixel, ENOUGH).as_ref(), Some(&expected));
+                    assert_eq!(rewrite(&mesh, &pixel, ENOUGH, false).as_ref(), Some(&expected));
                     for _ in 0..4 {
                         assert_eq!(cache.rewrite(&mesh, &pixel, ENOUGH, false).as_deref(), Some(&expected));
                     }
@@ -1931,17 +2073,20 @@ mod tests {
             let may = may(&m.code, &p.code);
             looking += start.elapsed();
             if !may {
+                assert!(halves::joined(&m.code, &p.code, ENOUGH).is_none(), "{line}");
                 continue;
             }
             can += 1;
+            let before = room(&m.code, &p.code);
             let start = std::time::Instant::now();
-            let pair = trimmed(&m.code, &p.code, ENOUGH);
+            let pair = rewrite(&m.code, &p.code, ENOUGH, false);
             time += start.elapsed();
             let Some(pair) = pair else {
                 println!("not trimmed: {line}");
                 continue;
             };
             new += 1;
+            println!("{line}: {before:?} -> {:?}, {} -> {} and {} -> {} bytes", room(&pair[0], &pair[1]), m.code.len(), pair[0].len(), p.code.len(), pair[1].len());
             assert!(!super::super::values::misfit(&super::super::values::handed_on(&pair[0]).unwrap(), &super::super::values::taken(&pair[1]).unwrap(), true).is_some_and(|why| panic!("{line}: {why}")));
             if let Some(folder) = &folder {
                 for (bytes, stage) in pair.iter().zip(["mesh", "pixel"]) {

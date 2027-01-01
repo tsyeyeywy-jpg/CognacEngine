@@ -24,6 +24,17 @@ type Read<'a> = &'a dyn Fn(usize, usize) -> Option<Vec<u8>>;
 /// The most pixels the interface's plane may have in the memory the engine has for its pictures. (Tequila's: fine up to here, and twice as wide failed.)
 const LARGEST_PLANE: u64 = 6450 * 2700;
 
+/// The main monitor's size in its own pixels.
+pub(crate) fn screen() -> Option<(u32, u32)> {
+    options::screen()
+}
+
+/// `LARP_PC_OUTPUT_FOR_SCREEN=1`: DLSS makes a picture as large as the screen of a smaller one. Else it is made as large as the player chose, and the
+/// window shows it larger.
+pub(crate) fn for_screen() -> bool {
+    larp_core::switch::on("LARP_PC_OUTPUT_FOR_SCREEN")
+}
+
 /// What the player's file says, if it counts.
 fn from_file() -> Option<&'static Options> {
     static FILE: OnceLock<Option<Options>> = OnceLock::new();

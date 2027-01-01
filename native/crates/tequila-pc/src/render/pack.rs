@@ -205,6 +205,9 @@ const BUILTIN_NATIVE: &[BuiltinNative] = &[
     BuiltinNative { hash: 0x6800_ca45_31a4_15e8, stage: Stage::Quad, expected_binds: "a00ff4bc84da1c5b", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/6800ca4531a415e8.quad-mask-pixel.dxil") },
     BuiltinNative { hash: 0x6e3d_d0a7_22db_7fbd, stage: Stage::Pixel, expected_binds: "c46ed00c8333c195", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/6e3dd0a722db7fbd.pixel.dxil") },
     BuiltinNative { hash: 0x6e3d_d0a7_22db_7fbd, stage: Stage::Quad, expected_binds: "b5b74876f8672744", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/6e3dd0a722db7fbd.quad-mask-pixel.dxil") },
+    // Both compute kernels require waves of 32. Keep the pack's usual form on other vendors and on a different binding layout.
+    BuiltinNative { hash: 0x6f22_5b64_1c5b_0708, stage: Stage::Compute, expected_binds: "44623b1c6730c931", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/6f225b641c5b0708.compute.dxil") },
+    BuiltinNative { hash: 0x776d_835d_a5ff_a646, stage: Stage::Compute, expected_binds: "80194b5259187bcb", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/776d835da5ffa646.compute.dxil") },
     BuiltinNative { hash: 0x7923_14ea_e4f7_da77, stage: Stage::Mesh, expected_binds: "57c21e5923ad785c", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/792314eae4f7da77.mesh.dxil") },
     BuiltinNative { hash: 0x7bde_fdfd_e461_f6e3, stage: Stage::Pixel, expected_binds: "424d2e3960730684", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/7bdefdfde461f6e3.pixel.dxil") },
     BuiltinNative { hash: 0x7bde_fdfd_e461_f6e3, stage: Stage::Quad, expected_binds: "06273df02bf5ba90", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/7bdefdfde461f6e3.quad-mask-pixel.dxil") },
@@ -275,6 +278,13 @@ const BUILTIN_NATIVE: &[BuiltinNative] = &[
     BuiltinNative { hash: 0xe5a6_ec76_5799_0b89, stage: Stage::Quad, expected_binds: "7e298cd268871ac2", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e5a6ec7657990b89.quad-mask-pixel.dxil") },
     BuiltinNative { hash: 0xe819_d0b3_1c21_3166, stage: Stage::Pixel, expected_binds: "5ffd2b5aba98ac49", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e819d0b31c213166.pixel.dxil") },
     BuiltinNative { hash: 0xe819_d0b3_1c21_3166, stage: Stage::Quad, expected_binds: "c5e2251f43c92423", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e819d0b31c213166.quad-mask-pixel.dxil") },
+    // The checkerboard shadow masks (CS_GenerateShadowMasks_Checkerboard*, with 5cf0_0dc3 above): the pixel of a pair that is not traced is the mean of the
+    // traced ones around it on the same surface, and each of the two is written where it belongs. The engine copies the partner and writes the two the
+    // wrong way round in every other row: soft edges on skin and cloth were a pattern of dots.
+    BuiltinNative { hash: 0x208e_39fa_fbdf_639d, stage: Stage::Compute, expected_binds: "1291e9da18805576", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/208e39fafbdf639d.compute.dxil") },
+    BuiltinNative { hash: 0x4760_8b6c_1315_2cd1, stage: Stage::Compute, expected_binds: "3a820ac47270b948", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/47608b6c13152cd1.compute.dxil") },
+    BuiltinNative { hash: 0xb53d_d5ba_ea7a_c7da, stage: Stage::Compute, expected_binds: "1291e9da18805576", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/b53dd5baea7ac7da.compute.dxil") },
+    BuiltinNative { hash: 0xe6ac_855a_4cdd_b16d, stage: Stage::Compute, expected_binds: "6014b5a1215fd8d5", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/e6ac855a4cddb16d.compute.dxil") },
 ];
 
 struct BuiltinNative {
@@ -744,6 +754,15 @@ pub(crate) mod tests {
         let code = pack.program(hash, Stage::Compute).unwrap().code;
         assert_eq!(&*code, &old);
         assert!(pack.alternate(hash, Stage::Compute, &code).is_none());
+    }
+
+    /// The table is looked through from the front: a second entry for a program would never run, or hide that a file was written over.
+    #[test]
+    fn every_program_of_ours_stands_in_the_table_once() {
+        let mut seen = std::collections::HashSet::new();
+        for b in BUILTIN_NATIVE {
+            assert!(seen.insert((b.hash, b.stage as u8)), "{:016x} {:?} is there twice", b.hash, b.stage);
+        }
     }
 
     /// A preparation counts for the programs it was made with ([`super::super::prepare`]).

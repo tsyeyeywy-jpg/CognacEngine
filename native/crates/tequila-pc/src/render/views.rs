@@ -54,7 +54,9 @@ pub(crate) const NULL: u32 = 606_782;
 pub(crate) const ARENA: u32 = 606_783;
 /// t252..t255 of every root signature.
 pub(crate) const SYSTEM: u32 = 606_784;
-const RING: u32 = SYSTEM + 4;
+/// What mesh programs leave for pixel programs: how far they have come, and the numbers ([`super::meshtrim::aside`]).
+pub(crate) const ASIDE: u32 = SYSTEM + 4;
+const RING: u32 = ASIDE + 2;
 pub(crate) const SLOTS: u32 = 1_000_000;
 /// Views a recorder takes at a time.
 pub(crate) const BLOCK: u32 = 256;
@@ -617,6 +619,8 @@ pub(crate) struct Views {
     guards: Option<Guards>,
     /// Formats the card reads buffers in, and those shaders write them in: a bit for each. (A view in another takes the card down.)
     texels: [u128; 2],
+    /// What [`ASIDE`]'s two views show.
+    aside: Option<[ID3D12Resource; 2]>,
     shifts: Mapped,
     strides: Mapped,
     /// The draws' tables (t252), the persistent records' words first.
@@ -644,7 +648,7 @@ pub(crate) struct Views {
     shapes: Shapes,
     described: Samplers,
     /// The record of each sampler the card was told of, and what was added to them.
-    sampled: Mutex<((u32, u32), HashMap<u32, samplers::Record>)>,
+    sampled: Mutex<((u32, u32, (u32, bool)), HashMap<u32, samplers::Record>)>,
     /// The slots that show textures of the files' kind. Such a texture is ours as soon as something is copied into it.
     shows: Box<[Mutex<HashMap<u32, Shown>>]>,
     /// Views of textures of ours nothing was done with so far, by the object: their slots show nothing.
@@ -768,6 +772,7 @@ impl Views {
             plain: Heap::new(device, kind, SLOTS, false)?,
             guards: (space.shadows.is_some() && super::screen::on("LARP_PC_GUARD_OPT")).then(|| Guards::new(options.opt3)),
             texels: texels(device),
+            aside: None,
             shifts: Mapped::new(device, u64::from(LISTED) * 4)?,
             strides: Mapped::new(device, u64::from(LISTED) * 4)?,
             tables,
@@ -816,6 +821,9 @@ impl Views {
             v.raw(SYSTEM + n, &m.resource, 0, (m.bytes / 4) as u32);
         }
         v.says(ARENA, 0, 0, 0, 1);
+        if super::meshtrim::aside::asked() {
+            v.leaves_aside()?;
+        }
         if v.options.defer {
             v.deferred = Some(Box::new(Deferred::new(device, &v.plain)?));
             tracing::info!("PC renderer: deferring descriptor reuse for {FRAMES} frames (LARP_PC_DEFER_VIEWS=0 disables it)");
@@ -979,6 +987,48 @@ impl Views {
             // SAFETY: a view of a live buffer in our own heap.
             unsafe { self.device.CreateShaderResourceView(buffer, Some(&desc), h.at(slot)) };
         }
+    }
+
+    /// The buffers that mesh programs leave their numbers in ([`super::meshtrim::aside`]): how far they have come, and the numbers. Both begin as
+    /// any buffer does, and a shader that writes there brings them into the state for that by itself.
+    fn leaves_aside(&mut self) -> Result<(), String> {
+        use super::meshtrim::aside::{ROOM, SPARE};
+        let made = |bytes: u32| {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes.into(),
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let mut buffer: Option<ID3D12Resource> = None;
+            // SAFETY: a plain creation.
+            unsafe { self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer) }
+                .map_err(err("the room for what mesh programs leave"))?;
+            buffer.ok_or_else(|| "no room for what mesh programs leave".to_owned())
+        };
+        let buffers = [made(4)?, made(ROOM + SPARE)?];
+        for ((buffer, slot), bytes) in buffers.iter().zip(ASIDE..).zip([4, ROOM + SPARE]) {
+            let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV { NumElements: bytes / 4, Flags: D3D12_BUFFER_UAV_FLAG_RAW, ..Default::default() },
+                },
+            };
+            for h in [&self.plain, &self.visible.seen] {
+                // SAFETY: a view of a live buffer in our own heap.
+                unsafe { self.device.CreateUnorderedAccessView(buffer, None, Some(&desc), h.at(slot)) };
+            }
+        }
+        tracing::info!("PC renderer: mesh programs leave what they hand on in {} MiB of a buffer (LARP_MESH_ASIDE=0: they hand it on)", ROOM >> 20);
+        self.aside = Some(buffers);
+        Ok(())
     }
 
     /// What programs and the recorder are told of the slot beside its view: the card's address of its bytes, the word with their short
@@ -2338,13 +2388,18 @@ impl Views {
         let began = Instant::now();
         let waits = &self.waits[slot as usize];
         let now = waits.load(Acquire);
+        if now & WORTH == 0 {
+            return;
+        }
+        let handle = self.whose[slot as usize].load(Acquire);
+        let turn = self.turns[slot as usize].load(Acquire);
         let (first, limit) = (now / CAME, if now & OFTEN != 0 { BRING_AGAIN } else { BRING });
         // (One the title writes itself may be written faster than it is brought. The next to come may have been read before the last write, the one
         // behind it was not: nobody waits for a third.)
         let there = |w: u8| w & COMING == 0 || w & WRITTEN != 0 && (w / CAME + COUNTED - first) % COUNTED >= 2;
         // (What makes it finer may be held for a later frame, and that frame may begin only after this.)
-        let hurried = self.files.hurry(self.whose[slot as usize].load(Acquire));
-        let came = self.files.wait(limit, || there(waits.load(Acquire)));
+        let hurried = self.files.hurry(handle);
+        let came = self.files.wait(limit.saturating_sub(began.elapsed()), || there(waits.load(Acquire)) || !self.there(slot, turn));
         drop(hurried);
         let took = began.elapsed().as_micros() as u64;
         let c = &self.counts;
@@ -2353,9 +2408,13 @@ impl Views {
         c.bringing_most.fetch_max(took, Relaxed);
         slow::spent(On::Textures, began.elapsed());
         if !came {
-            let w = waits.fetch_and(!WORTH, Release);
+            // A fresh arrival or a different owner must keep its own wait flag.
+            let w = waits.load(Acquire);
+            if !there(w) && self.there(slot, turn) && self.whose[slot as usize].load(Acquire) == handle {
+                let _ = waits.compare_exchange(w, w & !WORTH, Release, Relaxed);
+            }
             if n < 12 {
-                tracing::info!("PC renderer: slot {slot} ({w:#x}) was waited for in vain: {}", self.files.said_of(slot));
+                tracing::info!("PC renderer: slot {slot} ({w:#x}) was waited for in vain: {}", self.files.said_of(handle, slot, turn));
             }
         }
     }

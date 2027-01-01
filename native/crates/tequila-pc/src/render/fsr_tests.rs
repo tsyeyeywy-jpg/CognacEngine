@@ -129,9 +129,12 @@ fn the_player_s_upscaler_takes_the_place_of_amd_s_in_a_copy() {
 fn the_library_draws_a_picture_larger() {
     let gpu = Gpu::get().expect("a card");
     install(&gpu.device);
+    assert!(there(), "no FSR upscaler");
+    println!("FSR provider discovered in LARP_FSR_PATH");
     let create = Create { header: alone(CREATE), flags: 1 << 3, most: [640, 360], output: [1280, 720], message: None };
     // SAFETY: a description as the engine's.
     let mut context = unsafe { Context::new(&gpu.device, (&raw const create).cast()) }.expect("a context");
+    println!("FSR provider {:?}", version());
     let of = |size, format| texture(&gpu.device, size, format).unwrap();
     let (color, depth, vectors) = (of([640, 360], DXGI_FORMAT_R16G16B16A16_FLOAT), of([640, 360], DXGI_FORMAT_R32_FLOAT), of([640, 360], DXGI_FORMAT_R16G16_FLOAT));
     let out = of([1280, 720], DXGI_FORMAT_R16G16B16A16_FLOAT);

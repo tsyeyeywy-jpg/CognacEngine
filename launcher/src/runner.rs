@@ -393,6 +393,18 @@ fn input_backend(cfg: &LauncherConfig) -> InputBackend {
     }
 }
 
+/// What `dlss_int8_mode` comes to. Auto: whole numbers for Ray Reconstruction on the native renderer with an RTX 20 or 30, where the package is there
+/// (`has`); from 1600x900 to 2560x1440 it then takes 10.6 ms of an RTX 3060 instead of 16.6 (model E) or 14.7 (F). Newer cards are as fast without it.
+fn int8_mode(cfg: &LauncherConfig, card: impl FnOnce() -> RtxGen, has: bool) -> &str {
+    let rebuilt = || cfg.native_renderer && cfg.ray_tracing && cfg.upscaler == "dlss" && matches!(cfg.ray_reconstruction.as_str(), "on" | "force on");
+    match cfg.dlss_int8_mode.as_str() {
+        "" => "off",
+        "auto" if has && rebuilt() && matches!(card(), RtxGen::Rtx20 | RtxGen::Rtx30) => "rr-int8",
+        "auto" => "off",
+        chosen => chosen,
+    }
+}
+
 /// Env vars shared by Classic (`CONGAC_*`) and Native (`LARP_*`): XeSS SDK, XeFG SM86, DLSS INT8,
 /// ultrawide, and the pause menu NativeQuit entry.
 fn apply_shared_env(cmd: &mut Command, cfg: &LauncherConfig, prefix: &str) {
@@ -403,18 +415,23 @@ fn apply_shared_env(cmd: &mut Command, cfg: &LauncherConfig, prefix: &str) {
         cmd.env_remove(var("XESS_PATH"));
     }
     let sm86_dir = resolve_path(r".\bin\sm86");
-    let xefg_sm86 = cfg.frame_generator == "xefg_sm86";
+    let supports_sm86 = matches!(cfg.selected_rtx.unwrap_or_else(|| detect_primary_gpu().rtx_gen), RtxGen::Rtx20 | RtxGen::Rtx30);
+    let xefg_sm86 = supports_sm86 && cfg.frame_generator == "xefg_sm86";
     if xefg_sm86 {
         cmd.env(var("SM86_FG_ENGINE"), "xess");
     } else {
         cmd.env_remove(var("SM86_FG_ENGINE"));
     }
-    if cfg.dlss_int8_mode != "off" && !cfg.dlss_int8_mode.is_empty() {
-        cmd.env(var("DLSS_INT8"), &cfg.dlss_int8_mode);
+    let int8 = if supports_sm86 {
+        int8_mode(cfg, || cfg.selected_rtx.unwrap_or_else(|| detect_primary_gpu().rtx_gen),
+            cfg.int8_auto_opt_in && sm86_dir.join(r"dlssg_sm86\backend\sm86_backend.dll").is_file())
+    } else { "off" };
+    if int8 != "off" {
+        cmd.env(var("DLSS_INT8"), int8);
     } else {
         cmd.env_remove(var("DLSS_INT8"));
     }
-    if xefg_sm86 || (cfg.dlss_int8_mode != "off" && !cfg.dlss_int8_mode.is_empty()) {
+    if xefg_sm86 || int8 != "off" {
         cmd.env(var("DLSS_INT8_DIR"), &sm86_dir);
     } else {
         cmd.env_remove(var("DLSS_INT8_DIR"));
@@ -641,7 +658,7 @@ pub fn launch_game(cfg: &LauncherConfig) -> Result<RunningGame, String> {
         cmd.env_remove("CONGAC_FG_BACKEND");
     }
 
-    if cfg.mfg_unlocker {
+    if cfg.mfg_unlocker && cfg.selected_rtx != Some(RtxGen::None) {
         let mfg_dll = resolve_path(r".\bin\mfg\MFGUnlocker.dll");
         if mfg_dll.is_file() {
             cmd.env("CONGAC_MFG_UNLOCKER", &mfg_dll);
@@ -1012,7 +1029,7 @@ pub fn is_nv_profile_applied(cfg: &LauncherConfig) -> bool {
 fn sync_native_d3d12(native_dir: &Path) {
     let src_d3d12 = resolve_path(".\\D3D12\\D3D12Core.dll");
     let dst_d3d12 = native_dir.join("D3D12").join("D3D12Core.dll");
-    if !src_d3d12.is_file() {
+    if native_dir.parent().is_some_and(|root| root.join(".components/d3d/.snapshot").exists()) || !src_d3d12.is_file() {
         return;
     }
     let needs_copy = match (fs::metadata(&src_d3d12), fs::metadata(&dst_d3d12)) {
@@ -1524,6 +1541,7 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
 
     let threads = native_compile_threads(cfg);
     let native_mode = cfg.native_renderer;
+    let adapter_luid = cfg.adapter_luid;
     let native_shared_fallback = cfg.native_shared_fallback;
     let beer_rr = cfg.beer_rr;
     let console_arg = cfg.console.cli_arg().to_string();
@@ -1678,6 +1696,8 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
                 }
             ));
             let mut comp = Command::new(&native_exe);
+            if let Some(id) = adapter_luid { comp.env("LARP_PC_ADAPTER_LUID", format!("{id:016x}")); }
+            comp.env("LARP_PC_DRIVER_PROFILE", "0");
             comp.current_dir(&native_dir)
                 .env("TEMP", &temp_dir)
                 .env("TMP", &temp_dir)
@@ -1869,9 +1889,45 @@ fn launch_native_game(
     cmd.env("TMP", &temp_dir);
     cmd.env("LARP_GAME_DIR", work_dir);
     cmd.env("LARP_DATA_DIR", &data_dir);
+    if let Some(id) = cfg.adapter_luid { cmd.env("LARP_PC_ADAPTER_LUID", format!("{id:016x}")); }
+    let sdl = native_dir.join("sdl");
+    if sdl.join("SDL3.dll").is_file() { cmd.env("LARP_SDL_PATH", sdl); }
+    if let Some(p) = &cfg.frame_table { cmd.env("LARP_FRAME_TABLE", p); }
+    if let Some(p) = &cfg.ngx_report { cmd.env("LARP_NR_RESULT", p); }
+    cmd.env("LARP_PC_DRIVER_PROFILE", "0");
+    // Streamline probes DLSS-G on startup even on cards where the driver rejects it.
+    // Keep DLSS SR, RR, Reflex and Frame Warp on their normal NGX/NVAPI paths.
+    if matches!(cfg.selected_rtx, Some(RtxGen::None | RtxGen::Rtx20 | RtxGen::Rtx30))
+        && !cfg.mfg_unlocker && cfg.frame_generator != "xefg_sm86" && cfg.frame_generation == "off"
+    {
+        cmd.env("LARP_NATIVE_STREAMLINE", "0");
+    }
+    let amd = cfg.selected_vendor == Some(0x1002);
+    let rtx = cfg.selected_rtx.is_some_and(|generation| generation != RtxGen::None);
+    cmd.env_remove("LARP_OPENNR_RESULT");
+    if let Some(path) = &cfg.open_nr_result {
+        cmd.env("LARP_OPENNR_RESULT", path);
+    }
+    cmd.env("LARP_DLSS5_DIRECT", if rtx && cfg.direct_nr { "1" } else { "0" });
+    if rtx && cfg.direct_nr {
+        cmd.env("LARP_NR_GUARDRAILS", "1");
+        cmd.env("LARP_PC_NR_PRESSURE", "1");
+    }
+    cmd.env("LARP_AMD_ANTILAG2", if amd && cfg.amd_antilag { "1" } else { "0" });
+    let int8_path = cfg.settings_ini_path().with_file_name("fsr4-int8").join("amd_fidelityfx_upscaler_dx12.dll");
+    if amd && cfg.ini_values.get("fsr4_int8").is_some_and(|v| v == "on") && int8_path.is_file() {
+        cmd.env("LARP_FSR4_INT8", "1");
+    }
+    if rtx && cfg.frame_warp && resolve_path(&cfg.dlss_path).join("nvngx_latewarp.dll").is_file() {
+        cmd.env("LARP_FRAME_WARP_BACKEND", "ngx");
+    }
+    if amd && cfg.rdna_compat {
+        cmd.env("LARP_COMPILER_GUARD", "1").env("LARP_AMD_GLASS_PREPASS", "0");
+    }
     cmd.env("LARP_CACHE_DIR", &native_cache_dir);
     cmd.env("LARP_MODS_DIR", resolve_path(r".\mods"));
     cmd.env("LARP_CONSOLE", cfg.console.cli_arg());
+    native_profile_environment(&mut cmd, cfg);
     // Skip the blocking full-compile popup only when the user intentionally chose Quick Pre-build
     // AND a real graphics pipeline list existed when Quick ran. On a fresh PC (ComputeOnly / NotCompiled)
     // or Full Pre-build (ready-*.bin present -> <1 ms), keep LARP_PC_RENDER_PREPARE=1.
@@ -1901,7 +1957,11 @@ fn launch_native_game(
     if !cfg.fsr_path.is_empty() {
         cmd.env("LARP_FSR_PATH", resolve_path(&cfg.fsr_path));
     }
-    if cfg.mfg_unlocker {
+    // The 1:1 presets make no frames in between. With the unlocker there every picture went through Streamline all the same,
+    // and a frame needed about 10 ms longer until the card was through with it.
+    let one_to_one = crate::config::native_profile_size(&cfg.active_profile).is_some() && cfg.frame_generation == "off";
+    cmd.env_remove("LARP_MFG_UNLOCKER").env_remove("LARP_MFG_UNLOCKER_DLL");
+    if cfg.mfg_unlocker && !one_to_one && cfg.selected_rtx != Some(RtxGen::None) {
         let mfg_dll = resolve_path(r".\bin\mfg\MFGUnlocker.dll");
         if mfg_dll.is_file() {
             cmd.env("LARP_MFG_UNLOCKER", &mfg_dll);
@@ -1914,8 +1974,14 @@ fn launch_native_game(
     if cfg.dlss_preset != "default" {
         cmd.env("LARP_DLSS_PRESET", &cfg.dlss_preset);
     }
-    cmd.env("LARP_PERF_OVERLAY", if cfg.perf_overlay { "1" } else { "0" });
+    let overlay = match (cfg.perf_overlay, cfg.compact_perf_overlay) {
+        (false, _) => "0",
+        (true, true) => "mini",
+        (true, false) => "1",
+    };
+    cmd.env("LARP_PERF_OVERLAY", overlay);
     cmd.env("LARP_STEADY_INDIRECT_LIGHT", if cfg.steady_indirect_light { "1" } else { "0" });
+    apply_shadow_settings(&mut cmd, cfg.extended_shadows);
     apply_shared_env(&mut cmd, cfg, "LARP");
     if cfg.subrender_workers != "default" && !cfg.subrender_workers.is_empty() {
         cmd.env("LARP_SUBRENDER_WORKERS", &cfg.subrender_workers);
@@ -1925,6 +1991,7 @@ fn launch_native_game(
     } else {
         cmd.env_remove("LARP_PC_RENDER_SHARED");
     }
+    cmd.env("LARP_PC_OUTPUT_FOR_SCREEN", if cfg.native_output_for_screen { "1" } else { "0" });
     cmd.env("LARP_FRAME_WARP_WITH_FG", if cfg.frame_warp_with_fg { "1" } else { "0" });
     cmd.env("LARP_FRAME_WARP_LOOKAHEAD", format!("{:.2}", cfg.frame_warp_lookahead.clamp(0.0, 1.0)));
     cmd.env("LARP_FRAME_WARP_MAX_DEG", format!("{:.1}", cfg.frame_warp_max_deg.clamp(0.5, 8.0)));
@@ -1966,13 +2033,16 @@ fn launch_native_game(
 
     if !cfg.show_console {
         cmd.env("LARP_QUIET", "1");
-        cmd.env("LARP_LOG", "off");
+        cmd.env("LARP_LOG", "info");
         cmd.env("LARP_STALL_S", "0");
     } else {
         cmd.env("LARP_QUIET", "0");
         cmd.env("LARP_LOG", &cfg.log_level);
-        cmd.env("LARP_LOG_FILE", temp_dir.join("congac-native-last.log"));
     }
+    // Always kept, with the run before it: without it nobody can say afterwards why a frame took long.
+    let log = temp_dir.join("congac-native-last.log");
+    let _ = fs::rename(&log, temp_dir.join("congac-native-previous.log"));
+    cmd.env("LARP_LOG_FILE", log);
 
     let child = cmd
         .spawn()
@@ -1986,9 +2056,79 @@ fn launch_native_game(
     })
 }
 
+fn native_profile_environment(cmd: &mut Command, cfg: &LauncherConfig) {
+    if crate::config::native_profile_size(&cfg.active_profile).is_none() {
+        return;
+    }
+    // These variables can pin an old scale or a reconstruction mode over
+    // settings.ini. Clear them only for the selected native profile, leaving
+    // the in-game controls editable and the parent environment untouched.
+    for key in [
+        "LARP_UPSCALER", "LARP_UPSCALER_SCALE", "LARP_RR", "LARP_RR_FORCE",
+        "LARP_RR_RAW_TITLE", "LARP_FRAME_GENERATION", "LARP_MIP_BIAS",
+        "LARP_SHARPENER", "LARP_SHARPENING",
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
+// Cascade coverage and the distance for detailed local-light shadows.
+fn apply_shadow_settings(cmd: &mut Command, enabled: bool) {
+    if enabled {
+        cmd.env("LARP_CSM_LAMBDA", "0.78")
+            .env("LARP_LOCAL_TIER_BOOST", "1.25")
+            .env("LARP_LOCAL_BUBBLE_SCALE", "1.25");
+    }
+}
+
 #[cfg(test)]
 mod gpu_detect_tests {
+    #[test]
+    fn native_resolution_uses_editable_ini_values() {
+        let mut cfg = super::LauncherConfig::default();
+        cfg.native_renderer = true;
+        let mut cmd = std::process::Command::new("congac-native.exe");
+        cmd.env("LARP_UPSCALER_SCALE", "0.58").env("LARP_RR", "1");
+        super::native_profile_environment(&mut cmd, &cfg);
+        assert_eq!(cmd.get_envs().filter(|(_, value)| value.is_some()).count(), 2);
+        assert!(cfg.apply_graphics_preset("900p 1:1"));
+        super::native_profile_environment(&mut cmd, &cfg);
+        assert!(cmd.get_envs().all(|(_, value)| value.is_none()));
+    }
+
+    #[test]
+    fn shadows_keep_draw_distance_and_generation_independent() {
+        let mut cmd = std::process::Command::new("congac-native.exe");
+        super::apply_shadow_settings(&mut cmd, false);
+        assert_eq!(cmd.get_envs().count(), 0);
+        super::apply_shadow_settings(&mut cmd, true);
+        let settings: std::collections::BTreeMap<_, _> = cmd.get_envs().map(|(k, v)| {
+            (k.to_str().unwrap(), v.unwrap().to_str().unwrap())
+        }).collect();
+        assert_eq!(settings.len(), 3);
+        assert_eq!(settings["LARP_CSM_LAMBDA"], "0.78");
+        assert_eq!(settings["LARP_LOCAL_BUBBLE_SCALE"], "1.25");
+        assert_eq!(settings["LARP_LOCAL_TIER_BOOST"], "1.25");
+    }
+
     use super::{RtxGen, classify_gpu_name};
+
+    #[test]
+    fn whole_numbers_come_by_themselves_only_where_they_save_something() {
+        let mut cfg = super::LauncherConfig::default();
+        let mode = |cfg: &super::LauncherConfig, card, has| super::int8_mode(cfg, || card, has).to_owned();
+        (cfg.native_renderer, cfg.ray_tracing, cfg.upscaler, cfg.ray_reconstruction) = (true, true, "dlss".into(), "force on".into());
+        assert_eq!(cfg.dlss_int8_mode, "auto");
+        assert_eq!([RtxGen::Rtx20, RtxGen::Rtx30, RtxGen::Rtx40, RtxGen::None].map(|card| mode(&cfg, card, true)), ["rr-int8", "rr-int8", "off", "off"]);
+        assert_eq!(mode(&cfg, RtxGen::Rtx30, false), "off");
+        cfg.ray_reconstruction = "off".into();
+        assert_eq!(mode(&cfg, RtxGen::Rtx30, true), "off");
+        // (What is chosen stays that.)
+        cfg.dlss_int8_mode = "m-perf".into();
+        assert_eq!(mode(&cfg, RtxGen::Rtx40, false), "m-perf");
+        (cfg.dlss_int8_mode, cfg.ray_reconstruction) = ("off".into(), "on".into());
+        assert_eq!(mode(&cfg, RtxGen::Rtx30, true), "off");
+    }
 
     #[test]
     fn classifies_rtx_generations() {

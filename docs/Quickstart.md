@@ -1,13 +1,25 @@
-# Congac 2.3.0 · Quick start
+# Congac 2.4.0 · Quick start
 
 [Русский](#быстрый-старт) · [Source and documentation](https://github.com/tsyeyeywy-jpg/CognacEngine) · [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases)
 
 1. Extract the **entire** ZIP to a writable folder on a Windows x64 PC. Keep the `native`, `bin`, `D3D12` and `shader-replace` directories beside the launcher.
 2. Start **congac-launcher.exe**. In **Play**, use **+ Add title** to choose the supported executable from your own local game installation.
 3. Select **Native** on compatible hardware and click **Launch title**. The launcher prepares a local Windows program and rendering data. Allow shader preparation to finish. The first run can take several minutes or longer. Classic is available for systems where Native is unavailable.
-4. During play, press **F9** to cycle the performance display. Press **F10** to open graphics. **T → Performance → Enter twice** applies a 48 FPS cap with lighter settings. **T → Reset graphics** restores live graphics defaults while keeping the cap and controls. **Ctrl+Z** undoes a change and **Ctrl+Y** restores it.
+4. During play, press **F9** to cycle the performance display. Press **F10** to open graphics. **T → Performance → Enter twice** caps the game at 48 FPS, disables frame generation and Frame Warp, and keeps resolution, draw distance, lighting and shadows. **T → Reset graphics** restores live graphics defaults while keeping the cap and controls. **Ctrl+Z** undoes a change and **Ctrl+Y** restores it.
 
 **LIVE** takes effect immediately. **RESET** refreshes rendering in the same session and may briefly pause the picture. **Next start** applies when you relaunch the title. The 48 FPS cap is a target, and frame rate varies with hardware, scene and cache state.
+
+### Components
+
+Open **Components → Your GPU** to check the adapter, driver and Native requirements. Select **Libraries → Install for my GPU** for recommended downloads. **Import folder** checks files available offline. Close the game before replacing or rolling back a library.
+
+Radeon supports a choice of FSR and compatible XeSS paths. Anti-Lag 2 requires driver support and pauses during frame generation. Intel Arc can use supported XeSS, XeFG and XeLL features. Radeon and Arc hardware validation is pending. NVIDIA RTX users can check NGX and opt in to experimental unsigned openNR in **DLSS 5**. Restore **Off** if unstable. Run the same route twice with identical graphics settings to compare frame times.
+
+### Native rendering at 900p or 1080p
+
+On a GeForce RTX system with the DLSS runtime installed, choose **Native** and select **900p 1:1** or **1080p 1:1** from **Play → Preset** or **Graphics → Native DLAA**. Both profiles use DLAA at 100%, full texture detail, local reflection estimates and the existing view distance or higher. They use hardware ray tracing for the light, with low ray-traced shadows, and turn off frame generation, Frame Warp and Ray Reconstruction. **Graphics → Ray tracing** switches the rays off, which gains about 1 ms on an RTX 3060 and makes dark scenes darker. The new output size applies on launch. Selecting a resolution alone leaves the render scale unchanged.
+
+Check **F9** during play. The compact display reads **900p 1:1** or **1080p 1:1** when the rendered and displayed dimensions match. An arrow shows scaling. If no render size is available, the overlay cannot confirm 1:1.
 
 Fresh installs start at 1280 × 720 with frame generation, hardware ray tracing and external upscalers off. Install compatible vendor libraries separately if required. The default locations are `sdk/dlss`, `sdk/fsr` and `sdk/xess`. The portable ZIP includes Direct3D 12 Agility. No game files or generated title executables are included.
 
@@ -18,9 +30,21 @@ The launcher checks GitHub for newer stable packages. Review them under **Update
 1. Распакуй **весь** архив в папку с правом записи. Оставь рядом с лаунчером папки `native`, `bin`, `D3D12` и `shader-replace`.
 2. Открой **congac-launcher.exe** и выбери **Play → + Add title**. Укажи исполняемый файл поддерживаемой игры из своей локальной копии.
 3. На совместимом ПК выбери **Native → Launch title**. Дождись подготовки программы, графических ресурсов и шейдеров. Первый запуск может занять несколько минут и дольше. Если Native недоступен, выбери Classic.
-4. **F9** переключает показатели производительности. **F10** открывает графику. Нажми **T**, выбери **Performance** и дважды нажми **Enter**. Включится профиль с лимитом 48 FPS. **Reset graphics** сбрасывает графику с сохранением лимита и управления. **Ctrl+Z** отменяет изменение, **Ctrl+Y** возвращает его.
+4. **F9** переключает показатели производительности. **F10** открывает графику. Нажми **T**, выбери **Performance** и дважды нажми **Enter**. Профиль ставит лимит 48 FPS и отключает генерацию кадров и Frame Warp. Разрешение, дальность, свет и тени сохраняются. **Reset graphics** сбрасывает графику с сохранением лимита и управления. **Ctrl+Z** отменяет изменение, **Ctrl+Y** возвращает его.
 
 **LIVE** применяется сразу. **RESET** обновляет графику в текущей сессии с возможной короткой паузой. **Next start** вступает в силу после перезапуска игры. Лимит в 48 FPS не гарантирует такую частоту во всех сценах.
+
+### Компоненты
+
+В разделе **Components → Your GPU** проверьте видеокарту, драйвер и требования Native. Вкладка переключается на русский язык. Нажмите **Библиотеки → Установить для моей карты** или выберите **Импорт набора**, если файлы уже есть на диске. Перед заменой и откатом закройте игру.
+
+Для Radeon доступны FSR и совместимые режимы XeSS. Anti-Lag 2 требует поддержки драйвера и при генерации кадров приостанавливается. Для Intel Arc предусмотрены XeSS, XeFG и XeLL. Проверка на физических Radeon и Arc ещё нужна. В разделе **DLSS 5** для RTX можно проверить результат NGX, отдельно выбрать экспериментальный неподписанный openNR и сравнить два запуска на одном маршруте. При нестабильности выберите **Выкл.**
+
+### Рендер в 900p или 1080p
+
+На GeForce RTX с установленными библиотеками DLSS выбери **Native**, затем **900p 1:1** или **1080p 1:1** в **Play → Preset** или **Graphics → Native DLAA**. Оба профиля включают DLAA при масштабе 100%, полную детализацию текстур и расчёт отражений по освещению сцены. Дальность прорисовки сохраняется на уровне 100% или выше. Свет считает аппаратная трассировка с низким качеством трассируемых теней. Генерация кадров, Frame Warp и Ray Reconstruction отключены. Переключатель **Graphics → Ray tracing** отключает лучи: на RTX 3060 это даёт около 1 мс, а тёмные сцены становятся темнее. Размер кадра применяется при запуске игры. Если поменять только разрешение, масштаб рендера останется прежним.
+
+Во время игры проверь **F9**. Пометка **900p 1:1** или **1080p 1:1** означает, что размеры рендера и вывода совпадают. Стрелка показывает масштабирование. Если движок ещё не сообщил разрешение рендера, отметка 1:1 не появится.
 
 Новая установка запускается в 1280 × 720 без генерации кадров, аппаратной трассировки и внешнего масштабирования. Дополнительные библиотеки при необходимости устанавливаются в `sdk/dlss`, `sdk/fsr` и `sdk/xess`. Файлы игры в архив не входят.
 

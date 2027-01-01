@@ -234,6 +234,9 @@ struct Hold {
     /// to the next. The first is what is seen as an uneven motion whatever the
     /// frame times say.
     strays: Vec<(i64, i64)>,
+    /// Likewise: how long after the one before it the card was through with each frame. (When the picture is handed over is another matter: the
+    /// calls come in pairs of a long and a short one while the card goes on evenly.)
+    ends: Vec<i64>,
     lend: Lend,
 }
 
@@ -381,6 +384,7 @@ impl Hold {
         let Self { margin, ready, keep, by_frame, steady, counts, free, room, turned, .. } = *self;
         let Self { useful, looks, long, pause, pauses, kept, each, lend, .. } = *self;
         let strays = std::mem::take(&mut self.strays);
+        let ends = std::mem::take(&mut self.ends);
         *self = Self {
             margin,
             ready,
@@ -400,6 +404,7 @@ impl Hold {
             kept,
             each,
             strays,
+            ends,
             ..Self::default()
         };
     }
@@ -697,7 +702,11 @@ impl Hold {
             if frames == 1 && self.strays.len() < 1 << 12 {
                 self.strays.push((took - (way.began - ahead.began), took - self.periods.back().copied().unwrap_or(took)));
             }
+            if self.ends.len() < 1 << 12 {
+                self.ends.push(took / frames);
+            }
             note(&way, least, dry);
+            super::frame_table::card_done(took / frames, dry, way.done - way.began);
             self.lend.done(dry);
             keep(&mut self.periods, took / frames, PERIODS);
             keep(&mut self.works, (took - dry).max(0) / frames, PERIODS);
@@ -1070,7 +1079,10 @@ pub(super) fn line() -> Option<String> {
     }
     let (need, period) = (hold.need().unwrap_or(0), hold.period().unwrap_or(0));
     let strays = std::mem::take(&mut hold.strays);
+    let mut ends = std::mem::take(&mut hold.ends);
     drop(hold);
+    ends.sort_unstable();
+    let end = |share: usize| ends.get(ends.len().saturating_sub(1) * share / 100).map_or(0.0, |&us| us as f64 / 1e3);
     let ms = |us: i64, n: u32| us as f64 / 1e3 / f64::from(n.max(1));
     let (motion, card): (Vec<_>, Vec<_>) = strays.into_iter().unzip();
     let ([motion, motion95], [card, card95]) = (spread(motion), spread(card));
@@ -1078,7 +1090,8 @@ pub(super) fn line() -> Option<String> {
         "tick hold since the last line: {} of {} ticks held, {:.1} ms each, the longest {:.1} ms; {} frames, {} behind a present that \
          stood, from the tick to the card being done {:.1} ms each; the most urgent submission early by {:.1} ms on average; the card without work in {} frames, \
          {:.2} ms per frame; needed {:.1} ms before the card is free, a frame every {:.1} ms; a picture off the world's time by {:.2} ms, 95th \
-         percentile {:.2}; the card's time from one frame to the next off by {:.2} ms, 95th percentile {:.2}",
+         percentile {:.2}; the card's time from one frame to the next off by {:.2} ms, 95th percentile {:.2}; \
+         the card's frames {:.1} ms in the middle, 95th percentile {:.1}, 99th {:.1}, the longest {:.1}",
         c.held,
         c.ticks,
         ms(c.held_us, c.held),
@@ -1095,6 +1108,10 @@ pub(super) fn line() -> Option<String> {
         motion95,
         card,
         card95,
+        end(50),
+        end(95),
+        end(99),
+        end(100),
     ))
 }
 

@@ -863,9 +863,7 @@ pub const TEQUILAS: usize = 129;
 /// HDR fields, whether HDR is on (`hdr` decides), the defaults the title's
 /// own menu starts from, and the filmic switch.
 ///
-/// Tequila's rows are the truth: they stand first, as `crates/larp-game` of
-/// the repository's root has them (a test compares the two). The rows after
-/// them are this program's alone.
+/// The shared graphics settings come first, followed by native-only options.
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -1009,6 +1007,7 @@ pub const SETTINGS: &[Setting] = &[
             c("45", 45.0),
             c("48", 48.0),
             c("50", 50.0),
+            c("52", 52.0),
             c("60", 60.0),
             c("80", 80.0),
             c("100", 100.0),
@@ -1592,7 +1591,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "rr_preset",
         page: Page::Picture,
         label: "Ray Reconstruction preset",
-        about: "The model Ray Reconstruction works with. Auto: E, and F for Performance and Ultra Performance where the driver has it.",
+        about: "The model Ray Reconstruction works with. Auto: F where the picture is made larger than it is drawn and the driver has it, E in full size.",
         target: Target::RrPreset,
         choices: &[c("auto", 0.0), c("d", 4.0), c("e", 5.0), c("f", 6.0)],
         when: When::Now,
@@ -2419,7 +2418,7 @@ mod tests {
     fn the_frame_rate_cap_offers_the_rates_the_launcher_does() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         let rates: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
-        assert_eq!(rates, [20.0, 25.0, 30.0, 40.0, 60.0, 80.0, 100.0, 120.0, 144.0, 240.0]);
+        assert_eq!(rates, [20.0, 25.0, 30.0, 40.0, 45.0, 48.0, 50.0, 52.0, 60.0, 80.0, 100.0, 120.0, 144.0, 240.0]);
         for c in def.choices {
             assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
         }
@@ -2502,42 +2501,19 @@ mod tests {
         }
     }
 
-    /// Tequila's table, as its own crate has it.
-    #[allow(dead_code)]
-    #[path = "../../../../../../crates/larp-game/src/settings.rs"]
-    mod tequila;
-
+    // The standalone distribution has a single settings table. The two in-game
+    // menus also validate their choices against it in tequila-pc.
     #[test]
-    fn tequilas_rows_come_first_and_are_the_truth() {
-        // Its renderer reads these once, at the start; here they count at once, and say so.
-        let live = ["depth_of_field", "vignette", "dark_edges", "heat_haze"];
-        // Which files are wanted (Frame Warp needs none here), and that it is changed at once.
-        let said_otherwise = ["frame_generator", "frame_warp", "frame_warp_reach"];
-        assert!(SETTINGS.len() > tequila::SETTINGS.len());
-        assert_eq!(TEQUILAS, tequila::SETTINGS.len());
-        for (ours, theirs) in SETTINGS.iter().zip(tequila::SETTINGS) {
-            let key = theirs.key;
-            assert_eq!((ours.key, ours.label, ours.env), (key, theirs.label, theirs.env));
-            assert_eq!(format!("{:?}", ours.page), format!("{:?}", theirs.page), "{key}");
-            assert_eq!(format!("{:?}", ours.target), format!("{:?}", theirs.target), "{key}");
-            assert_eq!(ours.target.layer_default(), theirs.target.layer_default(), "{key}");
-            assert_eq!(ours.target.in_block(), theirs.target.in_block(), "{key}");
-            let values: Vec<_> = theirs.choices.iter().map(|c| (c.text, c.value)).collect();
-            assert_eq!(ours.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), values, "{key}");
-            if live.contains(&key) {
-                assert_eq!(ours.when, When::Now, "{key}");
-            } else {
-                assert_eq!(format!("{:?}", ours.when), format!("{:?}", theirs.when), "{key}");
-                assert!(said_otherwise.contains(&key) || ours.about == theirs.about, "{key}");
-            }
+    fn the_shared_rows_end_at_the_last_common_graphics_setting() {
+        let (shared, native) = SETTINGS.split_at(TEQUILAS);
+        assert_eq!(shared.last().unwrap().key, "manual_mip_bias");
+        assert_eq!(native.first().unwrap().key, "path_tracing");
+        for item in native {
+            assert!(shared.iter().all(|row| row.key != item.key), "{}", item.key);
         }
-    }
-
-    /// (No value of ours could be taken for one of Tequila's.)
-    #[test]
-    fn the_rows_after_them_are_unknown_to_tequila() {
-        for ours in &SETTINGS[tequila::SETTINGS.len()..] {
-            assert!(tequila::SETTINGS.iter().all(|s| s.key != ours.key), "{}", ours.key);
+        for key in ["frame_rate", "depth_of_field", "vignette", "dark_edges", "heat_haze"] {
+            let item = shared.iter().find(|row| row.key == key).unwrap();
+            assert_eq!(item.when, When::Now, "{key}");
         }
     }
 

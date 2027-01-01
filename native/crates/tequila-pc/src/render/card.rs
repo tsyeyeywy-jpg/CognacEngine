@@ -362,7 +362,9 @@ fn device_of(card: &IDXGIAdapter1) -> Result<ID3D12Device, String> {
 }
 
 /// Makes the device of the first card that can do all it takes. An error says what each card lacks. Call once.
-pub(super) fn make() -> Result<(), String> {
+///
+/// `places`: of the game, for which what is missing is compiled before it has its device ([`super::prepare::before_the_device`]).
+pub(super) fn make(places: Option<&super::Places>) -> Result<(), String> {
     watched();
     cvv::probe::ask_windows();
     let mut refused = Vec::new();
@@ -375,7 +377,9 @@ pub(super) fn make() -> Result<(), String> {
             ONCE.call_once(super::unlock::before_the_device);
             driver_profile::ask_for_room();
         }
-        let device = match device_of(&card) {
+        // (Where another maker's driver keeps things nobody has looked at yet.)
+        let made = || if said.VendorId == driver_profile::NVIDIA { super::driver::at_home(|| device_of(&card)) } else { device_of(&card) };
+        let device = match made() {
             Ok(device) => device,
             Err(why) => {
                 refused.push(format!("{name}: {why}"));
@@ -390,6 +394,10 @@ pub(super) fn make() -> Result<(), String> {
                 refused.push(reason);
                 continue;
             }
+        };
+        let device = match places {
+            Some(places) => super::prepare::before_the_device(device, places).map_or_else(made, Ok)?,
+            None => device,
         };
         super::guard::for_card(said.VendorId, said.DeviceId);
         super::driver::leaves_programs(&device, said.VendorId);

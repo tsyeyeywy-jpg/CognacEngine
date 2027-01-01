@@ -100,6 +100,16 @@ impl Masks {
         *MASKS.get_or_init(|| Masks::of(&std::env::var("LARP_DLSS_BIAS_MASK").unwrap_or_default()))
     }
 
+    /// Those for Ray Reconstruction: `LARP_RR_BIAS_MASK=auto`, `title`, `fallback` or `0`, else what is said of all of them. NVIDIA's guide for it
+    /// knows no such mask.
+    pub(super) fn for_rays() -> Masks {
+        static MASKS: OnceLock<Masks> = OnceLock::new();
+        if super::without::mask() {
+            return Masks::None;
+        }
+        *MASKS.get_or_init(|| std::env::var("LARP_RR_BIAS_MASK").map_or_else(|_| Masks::now(), |v| Masks::of(&v)))
+    }
+
     /// Whether the engine's two masks are wanted: where light of its own is, and what is seen through.
     pub(super) fn wants(self) -> [bool; 2] {
         static BOTH: OnceLock<bool> = OnceLock::new();

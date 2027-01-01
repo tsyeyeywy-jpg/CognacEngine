@@ -175,6 +175,11 @@ pub(super) struct Library {
 }
 
 static FSR: OnceLock<Library> = OnceLock::new();
+// The loader can find FG but not the upscaler. Contexts must stay with their creating provider.
+static SEPARATE: OnceLock<Library> = OnceLock::new();
+fn scaling() -> Option<&'static Library> {
+    SEPARATE.get().or_else(|| FSR.get())
+}
 /// The one that was made last.
 static MADE: Mutex<Option<String>> = Mutex::new(None);
 
@@ -195,10 +200,9 @@ pub(super) fn library() -> Option<&'static Library> {
     FSR.get()
 }
 
-/// Loads the library of `folder` and asks it what it has for this card.
-fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
+fn load(path: &Path) -> Result<Library, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let path = std::path::absolute(folder.join(LIBRARY)).map_err(|e| e.to_string())?;
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect();
     // SAFETY: a text with an end. (The libraries it needs are looked for beside it.)
     let library = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
@@ -219,6 +223,12 @@ fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
             dispatch: std::mem::transmute::<usize, unsafe extern "C" fn(*mut *mut c_void, *const Header) -> u32>(export(c"ffxDispatch")?),
         }
     };
+    Ok(fsr)
+}
+
+fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
+    let path = folder.join(LIBRARY);
+    let fsr = load(&path)?;
     let of = |kind| versions(&fsr, device, kind);
     let (upscalers, generators) = (of(CREATE), of(CREATE_GENERATOR));
     let names = |versions: &[(u64, String)]| versions.iter().map(|v| v.1.as_str()).collect::<Vec<_>>().join(", ");
@@ -228,7 +238,18 @@ fn prepare(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
     });
     let _ = FSR.set(fsr);
     if upscalers.is_empty() {
-        return Err(format!("{} has no upscaler for this card (is {UPSCALER} beside it?)", path.display()));
+        let direct = folder.join(UPSCALER);
+        if !direct.is_file() || !super::nvidia_files::signed(&direct) {
+            return Err(format!("loader returned no upscaler, missing or untrusted {UPSCALER}"));
+        }
+        let separate = load(&direct)?;
+        let offered = versions(&separate, device, CREATE);
+        if offered.is_empty() {
+            return Err(format!("both loader and {UPSCALER} returned no compatible version"));
+        }
+        SEPARATE.set(separate).map_err(|_| "upscaler already selected")?;
+        UPSCALES.store(true, Relaxed);
+        return Ok(format!("direct {UPSCALER}, versions {}", names(&offered)));
     }
     UPSCALES.store(true, Relaxed);
     Ok(format!("{}; versions: {}", path.display(), names(&upscalers)))
@@ -247,7 +268,9 @@ pub(super) fn versions(fsr: &Library, device: &ID3D12Device, kind: u64) -> Vec<(
     let mut count = 0u64;
     let mut ask = Versions { header: alone(VERSIONS), of: kind, device: device.as_raw(), count: &mut count, ids: std::ptr::null_mut(), names: std::ptr::null_mut() };
     // SAFETY: a question without a context, and a place for the number.
-    if unsafe { (fsr.query)(std::ptr::null_mut(), &mut ask.header) } != 0 || count == 0 {
+    let result = unsafe { (fsr.query)(std::ptr::null_mut(), &mut ask.header) };
+    if result != 0 || !(1..=256).contains(&count) {
+        tracing::warn!("FSR query {kind:#x}: result {result}, providers {count}");
         return Vec::new();
     }
     let (mut ids, mut names) = (vec![0u64; count as usize], vec![std::ptr::null(); count as usize]);
@@ -256,7 +279,7 @@ pub(super) fn versions(fsr: &Library, device: &ID3D12Device, kind: u64) -> Vec<(
     if unsafe { (fsr.query)(std::ptr::null_mut(), &mut ask.header) } != 0 {
         return Vec::new();
     }
-    ids.into_iter().zip(names.into_iter().map(text)).collect()
+    ids.into_iter().zip(names.into_iter().map(text)).take(count as usize).collect()
 }
 
 /// The version a context works with, as the library names it.
@@ -272,7 +295,7 @@ pub(super) fn install(device: &ID3D12Device) {
     let named: Option<PathBuf> = std::env::var_os("LARP_FSR_PATH").filter(|p| !p.is_empty()).map(PathBuf::from);
     let beside = || crate::mods::beside("fsr");
     // (A folder somebody names is taken as it is.)
-    let own = OWN.load(Relaxed) && named.is_none();
+    let own = OWN.load(Relaxed);
     let Some(mut folder) = named.or_else(beside).filter(|f| f.join(LIBRARY).is_file()) else {
         let why = format!("there is no {LIBRARY} in the folder fsr beside the program, or in LARP_FSR_PATH");
         tracing::info!("FSR: not to be had: {why}");
@@ -347,7 +370,7 @@ unsafe impl Send for Context {}
 impl Drop for Context {
     /// (Only when the card is through with all it recorded.)
     fn drop(&mut self) {
-        if let Some(fsr) = FSR.get() {
+        if let Some(fsr) = scaling() {
             // SAFETY: made by the library, and nobody uses it any more.
             unsafe { (fsr.destroy)(&mut self.0, std::ptr::null()) };
         }
@@ -360,7 +383,7 @@ impl Context {
     /// # Safety
     /// `desc` is the engine's description of an upscaler, with its chain.
     pub(super) unsafe fn new(device: &ID3D12Device, desc: *const u8) -> Result<Context, String> {
-        let fsr = FSR.get().ok_or("it is not there")?;
+        let fsr = scaling().ok_or("it is not there")?;
         // SAFETY: by contract.
         let mut engine = unsafe { desc.cast::<Create>().read_unaligned() };
         if !Exposure::asked().found {
@@ -417,7 +440,7 @@ impl Context {
         unsafe { std::ptr::copy_nonoverlapping(desc, copy.as_mut_ptr().cast(), 8 * words) };
         copy[1] = 0;
         // SAFETY: a context of the library's, a question it knows.
-        Some(unsafe { (FSR.get()?.query)(&mut self.0, copy.as_mut_ptr().cast()) })
+        Some(unsafe { (scaling()?.query)(&mut self.0, copy.as_mut_ptr().cast()) })
     }
 
     /// Records a picture. The textures, in the order the description has them, are at home and are left there.
@@ -425,7 +448,7 @@ impl Context {
     /// # Safety
     /// `desc` is the engine's description of a picture; `list` is open and ours, and what is named stays until the card is through with it.
     pub(super) unsafe fn record(&mut self, list: &ID3D12GraphicsCommandList7, desc: *const u8, textures: [Option<&ID3D12Resource>; OUT + 1], sharpness: f32) -> Result<(), String> {
-        let fsr = FSR.get().ok_or("it is not there")?;
+        let fsr = scaling().ok_or("it is not there")?;
         // SAFETY: by contract.
         let mut picture = unsafe { desc.cast::<Picture>().read_unaligned() };
         picture.header.next = std::ptr::null_mut();

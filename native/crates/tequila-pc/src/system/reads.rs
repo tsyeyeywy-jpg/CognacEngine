@@ -171,11 +171,13 @@ struct Lanes {
     sometime: usize,
     /// When something more urgent came last.
     pressed: Option<Instant>,
+    /// How many reads further on the disk is told of. The very next one is taken by another thread before it is of any use.
+    ahead: usize,
 }
 
 impl Default for Lanes {
     fn default() -> Lanes {
-        Lanes { waiting: Default::default(), paid: [0; 3], before: Some(0), rebase: true, most: None, sometime: 0, pressed: None }
+        Lanes { waiting: Default::default(), paid: [0; 3], before: Some(0), rebase: true, most: None, sometime: 0, pressed: None, ahead: 0 }
     }
 }
 
@@ -260,7 +262,7 @@ impl Lanes {
         if guard && self.waiting[..lane].iter().any(|q| !q.is_empty()) {
             return None;
         }
-        self.waiting[lane].front().map(|next| next.read)
+        self.waiting[lane].get(self.ahead).map(|next| next.read)
     }
 }
 
@@ -324,10 +326,49 @@ struct Counts {
     zlib_us: AtomicU64,
     bcpack_us: AtomicU64,
     failed: AtomicU64,
+    /// Of these the disk was told ahead.
+    told: AtomicU64,
+    /// Those that whoever asked did himself, and the longest he was at it with one lot.
+    inline: AtomicU64,
+    inline_us: AtomicU64,
+}
+
+/// Reads the disk is to be told of (`LARP_PC_READ_AHEAD=0`: each thread tells it of the next one, and of none while something is urgent, as before).
+#[derive(Default)]
+struct Hints {
+    waiting: Mutex<VecDeque<Read>>,
+    more: Condvar,
+}
+
+impl Hints {
+    /// Older ones are of no use any more once so many wait.
+    const MOST: usize = 64;
+
+    /// (Whoever says it does not wait for it: a hint is no more than that.)
+    fn add(&self, read: Read) {
+        let Ok(mut waiting) = self.waiting.try_lock() else { return };
+        if waiting.len() >= Self::MOST {
+            waiting.pop_front();
+        }
+        waiting.push_back(read);
+        drop(waiting);
+        self.more.notify_one();
+    }
+
+    fn next(&self) -> Read {
+        let mut waiting = lock(&self.waiting);
+        loop {
+            if let Some(read) = waiting.pop_front() {
+                return read;
+            }
+            waiting = self.more.wait(waiting).unwrap_or_else(|e| e.into_inner());
+        }
+    }
 }
 
 /// The threads and what they have to do.
 struct Reads {
+    hints: Option<Hints>,
     lanes: Mutex<Lanes>,
     more: Condvar,
     places: Mutex<Places>,
@@ -499,6 +540,7 @@ impl Reads {
             guard: enabled("LARP_PC_PREFETCH_GUARD"),
             unpin: shield::on(std::env::var("LARP_PC_READ_UNPIN").ok().as_deref(), false),
             shield,
+            hints: enabled("LARP_PC_READ_AHEAD").then(Hints::default),
         }
     }
 
@@ -557,7 +599,15 @@ impl Reads {
             crate::engine::placement::behind(!(self.unpin && critical && reader < shield::READERS));
             let raised = shield::raise(self.shield.lift(reader, urgent, texture, waited));
             super::quiet::next(urgent, texture);
-            self.finish(next, &mut room, behind.filter(|_| !self.guard || !critical));
+            let behind = match &self.hints {
+                Some(hints) => {
+                    // (Whoever tells the disk is none of those a frame may wait for.)
+                    behind.into_iter().for_each(|read| hints.add(read));
+                    None
+                }
+                None => behind.filter(|_| !self.guard || !critical),
+            };
+            self.finish(next, &mut room, behind);
             drop(raised);
         }
     }
@@ -582,6 +632,18 @@ impl Reads {
             lock(&self.places).remove(read.to, number);
         }
         left.one_less(ok);
+    }
+
+    /// Tells the disk of reads that are some places from their turn, one after the other.
+    fn tell(&self) {
+        let Some(hints) = &self.hints else { return };
+        loop {
+            let read = hints.next();
+            let began = Instant::now();
+            self.soon(&read);
+            self.counts.told.fetch_add(1, Relaxed);
+            self.counts.prefetch_us.fetch_max(began.elapsed().as_micros() as u64, Relaxed);
+        }
     }
 
     fn soon(&self, read: &Read) {
@@ -817,8 +879,13 @@ pub(super) fn now(all: Vec<Read>) -> bool {
         left.ask();
         start(URGENT, all);
     }
-    for read in mine {
-        ROOM.with_borrow_mut(|room| reads().finish(read, room, None));
+    if !mine.is_empty() {
+        let (began, n) = (Instant::now(), mine.len() as u64);
+        for read in mine {
+            ROOM.with_borrow_mut(|room| reads().finish(read, room, None));
+        }
+        reads().counts.inline.fetch_add(n, Relaxed);
+        reads().counts.inline_us.fetch_max(began.elapsed().as_micros() as u64, Relaxed);
     }
     left.wait();
     left.failed.load(SeqCst) == 0
@@ -838,7 +905,7 @@ pub(super) fn line() -> String {
     format!(
         "files: {} reads, {:.1} MiB to {:.1} MiB, {} textures as they were kept, {}; {} ms reading, {} ms unpacking, {} ms the longest wait, {waiting} waiting, {} tried again, {} failed; {}; \
          urgent={} soon={} background={} urgent_queue_max_us={} soon_queue_max_us={} background_queue_max_us={} caller_wait_max_us={} \
-         prefetch_max_us={} to_decode_max_us={} zlib_max_us={} bcpack_max_us={} {}",
+         prefetch_max_us={} told_ahead={} inline={} inline_max_us={} to_decode_max_us={} zlib_max_us={} bcpack_max_us={} {}",
         take(&counts.reads),
         mb(take(&counts.stored)),
         mb(take(&counts.bytes)),
@@ -852,7 +919,7 @@ pub(super) fn line() -> String {
         reads.store.as_ref().map_or_else(|| "nothing is kept".into(), Store::line),
         take(&counts.started[URGENT]), take(&counts.started[SOON]), take(&counts.started[SOMETIME]),
         take(&counts.queue_us[URGENT]), take(&counts.queue_us[SOON]), take(&counts.queue_us[SOMETIME]),
-        take(&counts.blocked), take(&counts.prefetch_us), take(&counts.to_decode_us), take(&counts.zlib_us), take(&counts.bcpack_us), shield::line(),
+        take(&counts.blocked), take(&counts.prefetch_us), take(&counts.told), take(&counts.inline), take(&counts.inline_us), take(&counts.to_decode_us), take(&counts.zlib_us), take(&counts.bcpack_us), shield::line(),
     )
 }
 
@@ -868,7 +935,11 @@ pub(super) fn install(threads: usize, store: Option<Store>) -> Result<(), String
     let workers = workers(threads, logical, scale, std::env::var("LARP_PC_READ_WORKERS").ok().as_deref());
     let config = reads();
     let background = background(workers, enabled("LARP_PC_FILES_OPT2"));
-    lock(&config.lanes).most = background;
+    {
+        let mut lanes = lock(&config.lanes);
+        lanes.most = background;
+        lanes.ahead = if config.hints.is_some() { workers * 2 } else { 0 };
+    }
     tracing::info!(
         workers, logical, base = threads, frame_threads, scale, background,
         batch = config.group, rebase = lock(&config.lanes).rebase, lazy_places = config.lazy_places, prefetch_guard = config.guard, unpin = config.unpin,
@@ -884,6 +955,12 @@ pub(super) fn install(threads: usize, store: Option<Store>) -> Result<(), String
             .name(format!("pc-reads-{i}"))
             .spawn(move || reads().work(i))
             .map_err(|e| format!("a thread that reads files: {e}"))?;
+    }
+    if reads().hints.is_some() {
+        std::thread::Builder::new()
+            .name("pc-reads-ahead".into())
+            .spawn(|| reads().tell())
+            .map_err(|e| format!("the thread that tells the disk what comes: {e}"))?;
     }
     if reads().store.is_some() {
         std::thread::Builder::new()

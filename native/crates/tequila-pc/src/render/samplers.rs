@@ -38,7 +38,7 @@ impl Samplers {
 
     /// What the engine keeps for the sampler it describes. `None`: there is no room for another one.
     pub(super) fn record(&self, described: &[u32; 27]) -> Option<Record> {
-        let d = sharpened(plain(described), self.finer);
+        let d = plain(described);
         // SAFETY: 52 bytes of numbers.
         let words = unsafe { (&raw const d).cast::<Desc>().read() };
         let mut said = [described[12]; 14];
@@ -51,6 +51,7 @@ impl Samplers {
         let said = (r[0] == TAG).then(|| self.numbers.at(r[1] as usize)).flatten()?;
         // SAFETY: the 52 bytes of a description, as they were put there.
         let d = unsafe { (&raw const *said).cast::<D3D12_SAMPLER_DESC>().read() };
+        let d = sharpened(d, in_turns(self.finer));
         Some(moved(d, (self.bias)(d.MipLODBias, f32::from_bits(said[13]))))
     }
 }
@@ -77,8 +78,30 @@ pub(crate) fn set_bias(bias: Option<f64>) {
 }
 
 /// What it goes by now: where this changes, what the card was told is out of date.
-pub(super) fn goes_by() -> (u32, u32) {
-    (BIAS.load(Relaxed), super::upscaler::drawn_part().map_or(0, f32::to_bits))
+pub(super) fn goes_by() -> (u32, u32, (u32, bool)) {
+    (BIAS.load(Relaxed), super::upscaler::drawn_part().map_or(0, f32::to_bits), in_turns(finer()))
+}
+
+/// For measuring what the filter costs ([`super::sides`]): with at most 8 or 4 texels in turns with what is asked for, or for the engine's own such ones alone.
+fn in_turns((texels, all): (u32, bool)) -> (u32, bool) {
+    match () {
+        () if super::sides::before("aniso8") => (texels.min(8), all),
+        () if super::sides::before("aniso4") => (texels.min(4), all),
+        () if super::sides::before("anisoown") => (texels, false),
+        () => (texels, all),
+    }
+}
+
+/// How many levels finer the player has them read, beyond what goes by the part that is drawn (none of the modes: those are that part).
+pub(crate) fn finer_by() -> f32 {
+    let part = if crate::settings::is_for_screen() { super::upscaler::drawn_part() } else { None };
+    beyond(f32::from_bits(BIAS.load(Relaxed)), part)
+}
+
+/// `part`: the one that is drawn, where the player's number counts from it ([`super::mip_bias::added`]).
+fn beyond(wanted: f32, part: Option<f32>) -> f32 {
+    let by_part = part.filter(|&p| p > 0.0 && p < 1.0).map_or(0.0, |p| -p.log2());
+    if (-3.0..0.0).contains(&wanted) { (-wanted - by_part).max(0.0) } else { 0.0 }
 }
 
 /// For a sampler with these two numbers of the engine's.
@@ -86,12 +109,13 @@ fn bias(own: f32, second: f32) -> f32 {
     let (wanted, part) = (f32::from_bits(BIAS.load(Relaxed)), super::upscaler::drawn_part());
     static SAID: AtomicU32 = AtomicU32::new(u32::MAX);
     static OPT: OnceLock<bool> = OnceLock::new();
-    let most = added(wanted, part, 0.0, 0.0);
+    let screen = crate::settings::is_for_screen();
+    let most = added(wanted, part, 0.0, 0.0, screen);
     let bits = most.to_bits();
     if (!*OPT.get_or_init(|| super::dlss_inputs::says("LARP_PC_SAMPLERS_OPT")) || SAID.load(Relaxed) != bits) && SAID.swap(bits, Relaxed) != bits {
         tracing::info!("PC renderer: {most:+.3} is added to the level of most textures (part of the output that is drawn: {part:?})");
     }
-    added(wanted, part, own, second)
+    added(wanted, part, own, second, screen)
 }
 
 /// Whether it reads a picture to be looked at. (Not where it compares, or takes the least or greatest, or reads one level alone: those are for

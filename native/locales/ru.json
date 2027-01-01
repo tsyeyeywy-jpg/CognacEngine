@@ -504,7 +504,7 @@
         "look.tag.listening": "Нажмите клавишу",
         "look.tag.same_key": "Та же клавиша, что {0}",
         "look.live.profile_performance": "Производительность · 48 FPS",
-        "look.live.profile_performance_help": "Лимит 48 реальных FPS, без генерации кадров. Снижает нагрузку на процессор и видеокарту. Ctrl + Z отменяет изменения.",
+        "look.live.profile_performance_help": "Лимит 48 FPS без генерации кадров. Настройки света, теней и разрешения сохраняются. Ctrl + Z для отмены.",
         "look.live.reset_graphics": "Сбросить графику без перезапуска",
         "look.live.reset_help": "Сбрасывает графику LIVE и RESET. Сохраняет лимит FPS, параметры экрана и запуска. Ctrl + Z отменяет изменения.",
         "look.live.applied": "Графика применена. Ctrl + Z для отмены.",

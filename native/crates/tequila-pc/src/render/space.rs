@@ -109,8 +109,16 @@ impl Reserve {
     }
 }
 
-/// The first buffers use about 892 MiB here, over 400 MiB in one frame. Count heaps already taken towards that, too.
-const FIRST_HEAPS: u64 = (832 << 20) / HEAP;
+/// The first buffers use about 856 MiB here, over 480 MiB in one frame of the loading screen. Count heaps already taken towards that, too.
+const FIRST_HEAPS: u64 = (896 << 20) / HEAP;
+/// Until this frame (or the world) they stay, used or not. The loading screen's one comes some seven seconds after them, at frame 76 to 121; let go
+/// after five without use they were made anew in it, which took 290 to 540 ms.
+const FIRST_FRAMES: u64 = 300;
+
+/// Whether the startup stock is still to be used.
+fn starting(frame: u64, world: bool, short: bool, pressure: Pressure) -> bool {
+    frame < FIRST_FRAMES && !world && !short && pressure != Pressure::Tight
+}
 
 fn first_heaps(made: u64, frame: u64, world: bool, short: bool) -> bool {
     made < FIRST_HEAPS && frame < 150 && !world && !short
@@ -379,6 +387,9 @@ struct Backing {
     shown: HashMap<Place, (u32, u32)>,
     /// Tiles with nothing in them: heap and number.
     free: BTreeSet<(u32, u32)>,
+    /// Only partially occupied local heaps, fullest first. Never move a tile that
+    /// already has a GPU address, even when its CPU owner has gone away.
+    partial: Option<BTreeSet<(u32, u32)>>,
     /// Do not give out old spill tiles when pressure returns to Normal.
     beside: BTreeSet<(u32, u32)>,
     /// Bytes of active, individually dealt heaps requested on the card.
@@ -415,6 +426,35 @@ impl Backing {
         self.free.len() + if spill { self.beside.len() } else { 0 }
     }
 
+    fn occupancy(&mut self, n: u32, used: u32) {
+        let tiles = &mut self.heaps[n as usize];
+        let was = std::mem::replace(&mut tiles.used, used);
+        if let Some(partial) = &mut self.partial
+            && tiles.heap.as_ref().is_some_and(|h| h.local && !h.spill)
+        {
+            const COUNT: u32 = (HEAP / GRANULE) as u32;
+            if (1..COUNT).contains(&was) {
+                partial.remove(&(COUNT - was, n));
+            }
+            if (1..COUNT).contains(&used) {
+                partial.insert((COUNT - used, n));
+            }
+        }
+    }
+
+    fn take_tile(&mut self, spill: bool) -> Option<(u32, u32)> {
+        let tile = if !spill && let Some(&(_, n)) = self.partial.as_ref().and_then(BTreeSet::first) {
+            // The free list is ordered by heap, then tile. Keep adjacent runs together.
+            let tile = *self.free.range((n, 0)..=(n, u32::MAX)).next()?;
+            self.free.remove(&tile);
+            tile
+        } else {
+            self.free_in(spill).pop_first()?
+        };
+        self.occupancy(tile.0, self.heaps[tile.0 as usize].used + 1);
+        Some(tile)
+    }
+
     fn users(&self, g: u64) -> u32 {
         self.held.get(&g).map_or(0, |h| h.users)
     }
@@ -437,14 +477,15 @@ impl Backing {
                 return true;
             }
         };
-        let heap = &mut self.heaps[tile.0 as usize];
+        let heap = &self.heaps[tile.0 as usize];
         if heap.shows.is_empty() {
             return false;
         }
         self.places.remove(&g);
         self.copied.remove(&g);
-        heap.used -= 1;
-        if heap.used == 0 {
+        let left = heap.used - 1;
+        self.occupancy(tile.0, left);
+        if left == 0 {
             self.empty.push_back((now, tile.0, Instant::now()));
         }
         self.free_in(spill).insert(tile);
@@ -483,7 +524,7 @@ pub(crate) enum Wants {
 }
 
 /// `LARP_PC_RENDER_SPACE=1`: the log has every address that is named without a buffer, and every buffer that lies with others.
-fn says() -> bool {
+pub(super) fn says() -> bool {
     static SAYS: OnceLock<bool> = OnceLock::new();
     *SAYS.get_or_init(|| std::env::var_os("LARP_PC_RENDER_SPACE").is_some_and(|v| v == "1"))
 }
@@ -960,7 +1001,11 @@ impl Space {
             },
             parts: (0..SPAN / STEP).map(|_| OnceLock::new()).collect(),
             shown: (0..SHOWS).map(|_| OnceLock::new()).collect(),
-            backing: Mutex::new(Backing { second, ..Backing::default() }),
+            backing: Mutex::new(Backing {
+                second,
+                partial: super::screen::on("LARP_PC_SPACE_PACK").then(BTreeSet::new),
+                ..Backing::default()
+            }),
             copied_granules: AtomicUsize::new(0),
             mapper: Mapper::new(device)?,
             worker: AtomicBool::new(false),
@@ -1538,6 +1583,7 @@ impl Space {
         let (resource, flags) = made(both).or_else(|_| made(D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER))?;
         // SAFETY: a plain query.
         let va = unsafe { resource.GetGPUVirtualAddress() };
+        super::bus::shows(va, to - from, from);
         Ok(Shown { resource, va, from, to, later: Default::default(), heap, flags })
     }
 
@@ -1746,12 +1792,11 @@ impl Space {
                 self.counts.given_back.fetch_add(GRANULE, Relaxed);
             }
         }
-        let mut reserve = Reserve::current();
+        let reserve = Reserve::current();
         // Do not dismantle the worker's startup stock while it is still preparing the first world.
-        if reserve.immediate && now < 150 && self.worker.load(Acquire) && !super::frames::world_drawn() && limit::pressure() != Pressure::Tight {
-            reserve.immediate = false;
+        if !(self.worker.load(Acquire) && starting(now, super::frames::world_drawn(), card::short(), limit::pressure())) {
+            self.heaps_go(&mut b, now, reserve);
         }
-        self.heaps_go(&mut b, now, reserve);
         if self.worker.load(Acquire) {
             let to_do = self.refill(&b, reserve).is_some() || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
             drop(b);
@@ -2024,9 +2069,7 @@ impl Space {
                         self.counts.at_once.fetch_add(1, Relaxed);
                         slow::spent(On::Heaps, hurry.elapsed());
                     }
-                    // (The first ones first: the heaps behind them run empty.)
-                    let tile = b.free_in(spill).pop_first().ok_or_else(|| undo(b, &fresh, "no tile".into()))?;
-                    b.heaps[tile.0 as usize].used += 1;
+                    let tile = b.take_tile(spill).ok_or_else(|| undo(b, &fresh, "no tile".into()))?;
                     b.places.insert(g, tile);
                 }
                 runs.add(g / PER, 0, (g % PER) as u32, b.places[&g]);
@@ -3241,6 +3284,51 @@ mod tests {
     }
 
     #[test]
+    fn packing_fills_the_densest_local_heap_and_preserves_live_aliases() {
+        let Some(gpu) = Gpu::get() else { return };
+        for pack in [false, true] {
+            let space = Space::new(&gpu.device).unwrap();
+            space.lock().partial = pack.then(BTreeSet::new);
+            let at = 3 << 30;
+            space.hold(at, 3 * HEAP).unwrap();
+            let live = at + 2 * HEAP;
+            let alias = space.short(live, 64).unwrap();
+            let bytes = bytes_of(39, 64);
+            // SAFETY: the vector covers 64 bytes in a held tile.
+            unsafe { space.write(live, bytes.as_ptr(), 64) }.unwrap();
+            // Leave one empty heap, one half full, and one with a single hole.
+            space.let_go(at, HEAP);
+            space.let_go(at + HEAP, HEAP / 2);
+            space.let_go(live + GRANULE, GRANULE);
+            (0..FRAMES).for_each(|_| space.frame());
+            let other = 5 << 30;
+            space.hold(other, 2 * GRANULE).unwrap();
+            {
+                let b = space.lock();
+                let local = (0..3).all(|i| b.heap(i).unwrap().local);
+                let tiles = [0, 1].map(|i| b.places[&(other / GRANULE + i)]);
+                if pack && local {
+                    assert_eq!(tiles, [(2, 1), (1, 0)]);
+                    assert_eq!(b.heaps[0].used, 0);
+                    assert_eq!(b.partial.as_ref().unwrap().len(), 1);
+                } else if !pack || (0..3).all(|i| !b.heap(i).unwrap().local) {
+                    assert_eq!(tiles, [(0, 0), (0, 1)]);
+                }
+            }
+            let (window, offset) = space.place(alias).unwrap();
+            assert_eq!(gpu.read_buffer(window, offset, 64), bytes);
+            space.let_go(other, 2 * GRANULE);
+            space.let_go(at + HEAP + HEAP / 2, HEAP / 2);
+            space.let_go(live, GRANULE);
+            space.let_go(live + 2 * GRANULE, HEAP - 2 * GRANULE);
+            (0..FRAMES).for_each(|_| space.frame());
+            let b = space.lock();
+            assert!(b.partial.as_ref().is_none_or(BTreeSet::is_empty));
+            assert_eq!(b.free.len() as u64, 3 * HEAP / GRANULE);
+        }
+    }
+
+    #[test]
     fn normal_pressure_keeps_the_stock_burst_reserve() {
         assert_eq!((SPARE, LOW), (48, 512));
         assert_eq!(LOW as u64 * GRANULE, 32 << 20);
@@ -3552,6 +3640,9 @@ mod tests {
         assert!(!first_heaps(1, 150, false, false));
         assert!(!first_heaps(1, 50, true, false));
         assert!(!first_heaps(1, 50, false, true));
+        assert!(starting(FIRST_FRAMES - 1, false, false, Pressure::Small));
+        assert!(!starting(FIRST_FRAMES, false, false, Pressure::Normal));
+        assert!(!starting(90, true, false, Pressure::Normal) && !starting(90, false, true, Pressure::Normal) && !starting(90, false, false, Pressure::Tight));
     }
 
     #[test]
@@ -3997,10 +4088,11 @@ mod tests {
         // A piece as the title's heaps are made of, and memory from somewhere else: a reservation with two committed runs in it.
         pieces::open_with(&gpu.device).expect("a device that opens memory");
         let piece = pieces::new(20 << 20, 0).expect("a piece") as u64;
-        let runs = 0x11_0000_0000u64;
-        // SAFETY: memory of our own at a low address, as the title's is.
+        // SAFETY: memory of our own at a low address, as the title's is. (Whatever else runs in this process may have some of them.)
+        let free = |&at: &u64| unsafe { !VirtualAlloc(Some(at as *const _), 64 << 20, MEM_RESERVE, PAGE_READWRITE).is_null() };
+        let runs = (0x11..0x100u64).map(|n| n << 32).find(free).expect("the test's addresses are taken");
+        // SAFETY: the same memory.
         unsafe {
-            assert!(!VirtualAlloc(Some(runs as *const _), 64 << 20, MEM_RESERVE, PAGE_READWRITE).is_null(), "the test's addresses are taken");
             for (from, len) in [(0u64, 20usize << 20), (24 << 20, 1 << 20)] {
                 assert!(!VirtualAlloc(Some((runs + from) as *const _), len, MEM_COMMIT, PAGE_READWRITE | PAGE_WRITECOMBINE).is_null());
             }

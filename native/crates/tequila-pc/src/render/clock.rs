@@ -8,6 +8,8 @@
 //! With work on more than one queue the report also says how long each of them worked and how long two did at once ([`beside`]), and with
 //! `LARP_PC_RENDER_TIMELINE=<folder>` the last lists before each report are written there, one a line: the queue, when it began and ended, and what
 //! was in it. (The timings across queues assume their timestamps can be compared directly; the clock does not calibrate individual queues.)
+//! With the clock on, LARP_PC_QUEUE_TRACE=<new file> keeps every list, tagged at close before fence completion can reorder the results.
+//! The optional window intervals come from the existing overlay timer in work.rs. No queue waits for the trace.
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -17,6 +19,9 @@ use windows::Win32::Graphics::Direct3D12::*;
 use super::recorder::Open;
 use super::submit::CARDS;
 use crate::d3d::err;
+
+#[path = "queue_trace.rs"]
+mod queue_trace;
 
 /// Timestamps of a list at most: what comes behind the last but one counts for the kind before. (With 64, long lists of dispatches gave their second half
 /// to one program, and the structures for rays had no line.)
@@ -38,8 +43,13 @@ pub(crate) const ROWS: u64 = 6;
 /// Of the structures for rays: what is unpacked and looked up for them, and those of instances.
 pub(crate) const UNPACKING: u64 = 7;
 pub(crate) const TOPS: u64 = 8;
+/// From here on: the passes of ours that follow the engine's ([`super::recorder::estimate`]).
+pub(crate) const OURS: u64 = 0x100;
 /// What keeps the card awake ([`super::cardawake`]).
 const AWAKE: u64 = 9;
+/// For timelines alone: what a list does in front of its first work (layouts, waits), and the window's lists.
+const FIRST: u64 = 10;
+const WINDOW: u64 = 11;
 
 /// What those are called ([`super::trail`]).
 pub(super) fn called(kind: u64) -> &'static str {
@@ -69,6 +79,7 @@ pub(crate) struct Clock {
     called: Mutex<HashMap<usize, u64>>,
     /// Where timelines go, how many there are, and the lists of the next one.
     lined: Option<(PathBuf, Mutex<(u32, VecDeque<Lined>)>)>,
+    trace: Option<Mutex<queue_trace::Trace>>,
 }
 
 /// Since the last report.
@@ -222,7 +233,10 @@ impl Clock {
             let (heap, answers) = (marks.ok_or("no timestamps")?, answers.ok_or("no room for timestamps")?);
             let mut seen = std::ptr::null_mut();
             answers.Map(0, None, Some(&mut seen)).map_err(err("timestamps for the processor"))?;
-            Ok(Clock { heap, answers, seen: seen as usize, rate, sums: Mutex::default(), names: Mutex::default(), called: Mutex::default(), lined: lined() })
+            Ok(Clock {
+                heap, answers, seen: seen as usize, rate, sums: Mutex::default(), names: Mutex::default(),
+                called: Mutex::default(), lined: lined(), trace: queue_trace::open(rate),
+            })
         }
     }
 
@@ -234,7 +248,42 @@ impl Clock {
         // SAFETY: a list that is open; a place of its own in the heap.
         unsafe { open.list.EndQuery(&self.heap, D3D12_QUERY_TYPE_TIMESTAMP, (open.number * MARKS + open.marks.len()) as u32) };
         open.marks.push(kind);
-        lock(&self.names).entry(kind).or_insert_with(name);
+        lock(&self.names).entry(kind).or_insert_with(|| {
+            let text = name();
+            if let Some(trace) = &self.trace {
+                lock(trace).name(kind, &text);
+            }
+            text
+        });
+    }
+
+    /// A list was opened. (Only a timeline tells what comes in front of the first work from a pause of the card's.)
+    pub(crate) fn begins(&self, open: &mut Open) {
+        if self.lined.is_some() || self.trace.is_some() {
+            self.mark(open, FIRST, || "in front of the first work".into());
+        }
+    }
+
+    /// Window lists are read back on reuse. Tag the slot while the list is still being recorded.
+    pub(super) fn window_ends(&self, slot: usize) {
+        if let Some(trace) = &self.trace {
+            lock(trace).window_ends(slot, super::frames::so_far() + 1);
+        }
+    }
+
+    /// The window's list ran then, in the card's ticks.
+    pub(super) fn window(&self, slot: usize, ran: [u64; 2]) {
+        if let Some(trace) = &self.trace {
+            lock(trace).window(slot, ran);
+        }
+        if let Some((_, lists)) = &self.lined {
+            lock(&self.names).entry(WINDOW).or_insert_with(|| "the window's".into());
+            let lists = &mut lock(lists).1;
+            if lists.len() == LINED {
+                lists.pop_front();
+            }
+            lists.push_back(Lined { queue: CARDS + 1, name: 0, kinds: vec![WINDOW], at: ran.to_vec() });
+        }
     }
 
     /// The list is closed next.
@@ -244,6 +293,9 @@ impl Clock {
         }
         if self.lined.is_some() {
             lock(&self.called).insert(open.number, open.name);
+        }
+        if let Some(trace) = &self.trace {
+            lock(trace).close(open.number);
         }
         let first = (open.number * MARKS) as u32;
         let count = open.marks.len() as u32;
@@ -271,6 +323,10 @@ impl Clock {
         }
         let (from, to) = (at[0], at[marks.len()]);
         s.spans.push(Span { from, to, queue: which });
+        drop(s);
+        if let Some(trace) = &self.trace {
+            lock(trace).landed(which, number, marks, at);
+        }
         if let Some((_, lists)) = &self.lined {
             let lists = &mut lock(lists).1;
             if lists.len() == LINED {
@@ -284,6 +340,9 @@ impl Clock {
     /// What keeps the card awake ran from then until then.
     pub(crate) fn counted(&self, ran: [u64; 2]) {
         lock(&self.sums).counts.push(ran);
+        if let Some(trace) = &self.trace {
+            lock(trace).awake(ran);
+        }
         if let Some((_, lists)) = &self.lined {
             lock(&self.names).entry(AWAKE).or_insert_with(|| "keeps the card awake".into());
             let lists = &mut lock(lists).1;
@@ -296,6 +355,9 @@ impl Clock {
 
     pub(crate) fn frame(&self) {
         lock(&self.sums).frames += 1;
+        if let Some(trace) = &self.trace {
+            lock(trace).frame(super::frames::now(), super::frames::so_far());
+        }
     }
 
     /// The last lists, for a file: a line each, by their beginnings. Times in microseconds from the first one's.
@@ -328,6 +390,9 @@ impl Clock {
             };
             if let Err(e) = std::fs::write(folder.join(format!("timeline-{n}.txt")), self.timeline()) {
                 tracing::warn!("PC renderer: no timeline in {}: {e}", folder.display());
+            }
+            if super::labels::on() {
+                let _ = std::fs::write(folder.join(format!("labels-{n}.txt")), super::labels::events());
             }
         }
         let mut s = std::mem::take(&mut *lock(&self.sums));

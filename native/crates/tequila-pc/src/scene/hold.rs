@@ -50,6 +50,12 @@ pub(super) struct Hold {
     /// Where the scene has its pictures taken from; whether it is so.
     camera: Option<Pose>,
     camera_up: bool,
+    /// The camera goes from there to there in so many ticks, and how many it has done.
+    glide: Option<(Pose, Pose, u32, u32)>,
+    /// Where it stood in the last ticks, the newest last.
+    stood: std::collections::VecDeque<(u32, Pose)>,
+    /// The tick in which the last picture on the way was asked for.
+    asked: u32,
     /// The player has the controls.
     theirs: bool,
 }
@@ -77,6 +83,28 @@ impl Hold {
     /// None: from the title's own cameras.
     pub(super) fn set_camera(&mut self, from: Option<Pose>) {
         self.camera = from;
+        self.glide = None;
+    }
+
+    /// From where the scene's camera stands to there, in so many ticks. False: it has none.
+    pub(super) fn glide(&mut self, to: Pose, ticks: u32) -> bool {
+        self.glide = self.camera.map(|from| (from, to, ticks.max(1), 0));
+        self.glide.is_some()
+    }
+
+    /// A picture is asked for now. (One of a camera that stands is what one taken on the way is held against: the one on the way counts.)
+    pub(super) fn pictured(&mut self) {
+        if self.glide.is_some() {
+            self.asked = self.ticks;
+        }
+    }
+
+    /// The camera stands still where it was so many ticks from the last picture's that was taken on the way.
+    pub(super) fn stand(&mut self, from_the_picture: i32) -> Option<Pose> {
+        let tick = self.asked.checked_add_signed(from_the_picture)?;
+        let (_, pose) = *self.stood.iter().rev().find(|(t, _)| *t == tick)?;
+        self.set_camera(Some(pose));
+        Some(pose)
     }
 
     /// While the player has the controls nothing holds the camera, the player or time.
@@ -99,9 +127,21 @@ impl Hold {
     pub(super) fn tick(&mut self, world: &dyn World) -> Result<(), String> {
         self.ticks = self.ticks.wrapping_add(1);
         let (frozen, hidden) = (self.frozen && !self.theirs, self.hidden && !self.theirs);
+        if let Some((from, to, ticks, done)) = &mut self.glide {
+            *done += 1;
+            self.camera = Some(from.towards(to, *done as f32 / *ticks as f32));
+            if *done >= *ticks {
+                self.glide = None;
+            }
+        }
         match self.camera.as_ref().filter(|_| !self.theirs) {
             Some(from) => {
                 world.show_from(from)?;
+                // (Whoever asks for where a picture was taken does so within seconds of it.)
+                if self.stood.len() == 1000 {
+                    self.stood.pop_front();
+                }
+                self.stood.push_back((self.ticks, *from));
                 self.camera_up = true;
             }
             None if self.camera_up => {
@@ -215,6 +255,22 @@ mod tests {
         assert!(tick(&mut hold).is_empty());
         hold.set_theirs(false);
         assert_eq!(tick(&mut hold), ["from 5 2 3", "wind 0", "scale 0", "visible false"]);
+    }
+
+    #[test]
+    fn the_camera_glides_at_an_even_speed_and_stands_where_a_picture_was_taken() {
+        let pose = |x: f32, heading: f32| Pose { at: [x, 2.0, 3.0], pitch: 0.0, heading, fov: 50.0 };
+        let mut hold = Hold::default();
+        assert!(!hold.glide(pose(5.0, 90.0), 4), "from nowhere");
+        hold.set_camera(Some(pose(1.0, 350.0)));
+        tick(&mut hold);
+        assert!(hold.glide(pose(5.0, 10.0), 4));
+        assert_eq!((tick(&mut hold), tick(&mut hold)), (vec!["from 2 2 3".to_owned()], vec!["from 3 2 3".to_owned()]));
+        hold.pictured();
+        assert_eq!((tick(&mut hold), tick(&mut hold), tick(&mut hold)), (vec!["from 4 2 3".to_owned()], vec!["from 5 2 3".to_owned()], vec!["from 5 2 3".to_owned()]));
+        assert_eq!(hold.stand(-1), Some(pose(2.0, 355.0)), "the short way round north");
+        assert_eq!(tick(&mut hold), ["from 2 2 3"]);
+        assert_eq!(hold.stand(-20), None);
     }
 
     #[test]

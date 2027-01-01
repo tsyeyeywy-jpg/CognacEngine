@@ -896,18 +896,13 @@ fn describe(s: &State, (i, n): (Item, usize)) -> String {
     };
     format!("{} = {value}", label_of(s, i))
 }
-use crate::panels::live::{LIVE_PERFORMANCE, RR};
+use crate::panels::live::LIVE_PERFORMANCE;
 
 fn live_graphics(s: &State, reset: bool) -> Snapshot {
     if !reset {
-        let mut picks: Snapshot = LIVE_PERFORMANCE.iter().filter_map(|&(k, v)| option(s, k, v)).filter(|&(item, _)| {
+        let picks: Snapshot = LIVE_PERFORMANCE.iter().filter_map(|&(k, v)| option(s, k, v)).filter(|&(item, _)| {
             matches!(item, Item::Opt(i) if s.opts[i].ready && !matches!(s.opts[i].when(s.live), When::Start(_)))
         }).collect();
-        if let Some(i) = extra::start(RR.0)
-            && !extra::fixed(i) && not_ready(s, Item::Start(i)).is_none()
-        {
-            picks.push((Item::Start(i), 0));
-        }
         return picks;
     }
     let mut picks = Vec::new();
@@ -980,7 +975,11 @@ pub(in crate::panels::f1) fn check_live_changes(s: &mut State) {
     act(s, CONFIRM);
     let profile = snapshot(s);
     assert!(profile.contains(&option(s, "frame_rate", "48").unwrap()));
-    assert!(profile.contains(&option(s, "upscaler_mode", "performance").unwrap()));
+    for key in ["upscaler_mode", "draw_scale", "directional_shadow_quality", "lighting_quality"] {
+        let i = s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let value = |snap: &Snapshot| snap.iter().find(|(k, _)| *k == Item::Opt(i)).map(|&(_, v)| v);
+        assert_eq!(value(&profile), value(&before), "{key}");
+    }
     edit(s).cursor = 11;
     act(s, CONFIRM);
     act(s, CONFIRM);

@@ -15,7 +15,17 @@
 //! numbers say the same place. It stands in the 2,048 bytes of the frame's numbers, and is changed where the engine has written those and hands them over
 //! ([`super::buffers::Buffers::unlocked`]): nothing for the card to do. The block is known by its words, which say the number in three ways; one that says
 //! something else is left alone. `SHI8_LONG_NOISE=0`: eight, as the engine has it; and see [`wanted`].
+//!
+//! Without Ray Reconstruction the engine's own filters for rays, shadows and light, which are all programs that compute, are to go on with eight. What
+//! is thinned out by dots is drawn, though, and only DLSS smooths that. So a second block with another number lies beside the engine's, and is what
+//! programs that draw are given in its place ([`for_drawing`]). Its number does not count through to 64: that takes the dots away but has the edges
+//! shiver, as an eye sees some four pictures at once. Reckoned with the engine's noise for a seam thinned out by 0.35 and 0.6 (what stays of the dots,
+//! and how an average of four pictures shivers): eight numbers in DLSS's eight places 0.091 and 0.010, 64 in 17 places 0.021 and 0.037; the four
+//! rounds of [`ROUNDS`] in 16 places 0.030 and 0.021, the best of all orders of up to four rounds. `LARP_NOISE_DRAWN=0`: they are given the engine's.
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+use super::views::Mapped;
 
 /// Bytes of the frame's numbers, and where the five words are.
 pub(super) const BLOCK: u64 = 0x800;
@@ -25,6 +35,9 @@ pub(super) type Words = [u32; 5];
 /// The engine's count, and ours.
 const SHORT: u32 = 8;
 const LONG: u32 = 64;
+
+/// Which eights of the 64 the programs that draw go through without Ray Reconstruction, and in which order.
+const ROUNDS: [u32; 4] = [0, 3, 4, 7];
 
 /// The number, if the words behind it are it once more: as a place among 4x2 (its bits by turns), and among 3x3.
 fn number([n, x, y, third, row]: Words) -> Option<u32> {
@@ -41,7 +54,7 @@ struct Count {
 }
 
 impl Count {
-    /// What is to stand there instead.
+    /// What is to stand there instead, if all are to have 64.
     fn next(&mut self, object: usize, words: Words) -> Option<u32> {
         let n = number(words)?;
         if !self.known.contains(&object) {
@@ -81,17 +94,122 @@ fn chosen(said: Option<bool>, by_model: impl FnOnce() -> bool) -> bool {
     said.unwrap_or_else(by_model)
 }
 
-/// The engine has written `object`, a block of [`BLOCK`] bytes, whose words these are: the number that goes there, if it is the frame's.
-pub(super) fn instead(object: usize, words: Words) -> Option<u32> {
-    if !wanted() {
+/// The numbers for the block itself, if it is to have another, and for the one beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Numbers {
+    pub(super) all: Option<u32>,
+    pub(super) drawn: u32,
+}
+
+fn numbers(n: u32, all: bool) -> Numbers {
+    let (low, round) = (n % SHORT, n / SHORT);
+    if all { Numbers { all: Some(n), drawn: n } } else { Numbers { all: None, drawn: low + SHORT * ROUNDS[round as usize % ROUNDS.len()] } }
+}
+
+/// The engine has written `object`, a block of [`BLOCK`] bytes, whose words these are: the numbers that go there, if it is the frame's.
+pub(super) fn instead(object: usize, words: Words) -> Option<Numbers> {
+    let rays = wanted();
+    let all = rays && !only_drawn();
+    if !all && !for_drawn() {
         return None;
     }
     let mut count = COUNT.lock().unwrap_or_else(PoisonError::into_inner);
     let n = count.next(object, words)?;
-    if n >= SHORT && !std::mem::replace(&mut count.said, true) {
+    if all && n >= SHORT && !std::mem::replace(&mut count.said, true) {
         tracing::info!("PC renderer: the engine's noise counts {LONG} pictures, not {SHORT}");
     }
-    Some(n)
+    // (With Ray Reconstruction there are 32 places: 32 numbers would come round together with them.)
+    Some(if rays && !all { Numbers { all: None, drawn: n } } else { numbers(n, all) })
+}
+
+/// `LARP_RR_NOISE=drawn`: with Ray Reconstruction too only programs that draw get the long noise, and what looks into the light the engine's own.
+fn only_drawn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_RR_NOISE").is_ok_and(|v| v.trim() == "drawn"))
+}
+
+/// `LARP_NOISE_DRAWN=0`: programs that draw are given the engine's own block.
+fn for_drawn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let not = std::env::var("LARP_NOISE_DRAWN").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+        !not && said(std::env::var("SHI8_LONG_NOISE").ok().as_deref()) != Some(false)
+    })
+}
+
+/// So many blocks of the engine's have one beside them. (It has two. Each place on the card counts by itself: a block is written anew only when the
+/// card is through with the frame that read it, and so is the one beside it.)
+const BESIDE: usize = 8;
+
+/// Where the engine's blocks are on the card, in the order of ours (0: none, or that one is not to be used).
+static PLACES: [AtomicU64; BESIDE] = [const { AtomicU64::new(0) }; BESIDE];
+static COUNTED: AtomicU32 = AtomicU32::new(0);
+/// Our blocks, one behind the other.
+static OURS: OnceLock<Option<Mapped>> = OnceLock::new();
+
+fn ours() -> Option<&'static Mapped> {
+    let made = || {
+        let card = super::card::get()?;
+        Mapped::new(&card.device, BLOCK * BESIDE as u64)
+            .inspect_err(|why| tracing::warn!("PC renderer: no room for a second block of the frame's numbers: {why}"))
+            .ok()
+    };
+    OURS.get_or_init(made).as_ref()
+}
+
+/// The block at `va` on the card was written, all of it, and these are its bytes: the one beside it gets them too, with the number for what is drawn.
+///
+/// # Safety
+/// [`BLOCK`] bytes at `from` can be read.
+pub(super) unsafe fn written(va: u64, from: usize, number: u32) {
+    // (A root view of constants begins on a multiple of 256 bytes; of one that does not a copy is bound, whose place says nothing.)
+    if va == 0 || va % 256 != 0 {
+        return;
+    }
+    let known = PLACES.iter().position(|p| p.load(Relaxed) == va);
+    let which = known.unwrap_or_else(|| COUNTED.fetch_add(1, Relaxed) as usize);
+    if which >= BESIDE {
+        // More of them than there is room for: none is to be left with what an older frame wrote.
+        COUNTED.store(BESIDE as u32, Relaxed);
+        return;
+    }
+    let Some(ours) = ours() else { return };
+    let mut all = [0u32; BLOCK as usize / 4];
+    // SAFETY: the caller's; the mapping has room for each of ours, and no frame the card still works on reads this one (see [`BESIDE`]).
+    unsafe {
+        std::ptr::copy_nonoverlapping(from as *const u8, all.as_mut_ptr().cast(), BLOCK as usize);
+        all[AT / 4] = number;
+        std::ptr::copy_nonoverlapping(all.as_ptr().cast::<u8>(), (ours.cpu + which * BLOCK as usize) as *mut u8, BLOCK as usize);
+    }
+    PLACES[which].store(va, Release);
+}
+
+/// The block at `va` was written in part, or with something else: until it is the frame's again nobody is given the one beside it.
+pub(super) fn in_part(va: u64) {
+    if va != 0 && let Some(p) = PLACES.iter().find(|p| p.load(Relaxed) == va) {
+        p.store(0, Release);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!("PC renderer: the frame's numbers were written in part; what is drawn gets the engine's own block then");
+        }
+    }
+}
+
+/// What a program that draws is given in place of constants at `va`.
+#[inline]
+pub(super) fn for_drawing(va: u64) -> u64 {
+    if va == 0 || COUNTED.load(Relaxed) == 0 {
+        return va;
+    }
+    let Some(which) = PLACES.iter().position(|p| p.load(Acquire) == va) else { return va };
+    if !super::sides::before("noise") && for_drawn() && let Some(Some(ours)) = OURS.get() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.load(Relaxed) && !SAID.swap(true, Relaxed) {
+            tracing::info!("PC renderer: what is drawn has a noise of its own, {} numbers long; what is computed keeps the engine's", SHORT as usize * ROUNDS.len());
+        }
+        return ours.va + which as u64 * BLOCK;
+    }
+    va
 }
 
 #[cfg(test)]
@@ -100,6 +218,15 @@ mod tests {
 
     fn words(n: u32) -> Words {
         [n, n & 1 | n >> 1 & 2, n >> 1 & 1, n % 3, n / 3]
+    }
+
+    #[test]
+    fn what_is_drawn_goes_through_four_rounds_and_keeps_the_lowest_bits() {
+        let all: Vec<u32> = (0..64).map(|n| numbers(n, false).drawn).collect();
+        assert!((0..64).all(|n| all[n as usize] % 8 == n % 8 && all[n as usize] < LONG && numbers(n, false).all.is_none()));
+        assert_eq!(all[..32], all[32..]);
+        assert_eq!(all.iter().step_by(8).copied().collect::<Vec<_>>(), [0, 24, 32, 56, 0, 24, 32, 56]);
+        assert_eq!(numbers(41, true), Numbers { all: Some(41), drawn: 41 });
     }
 
     /// The five words as five frames had them.

@@ -428,12 +428,18 @@ pub(crate) fn copy(at: u64, len: usize) -> Option<Vec<u8>> {
     if at < 0x1_0000 || (at >> 47) != 0 || len == 0 || len > (64 << 20) {
         return None;
     }
+    let read = |at: u64, into: &mut [u8]| {
+        let mut done = 0usize;
+        // SAFETY: a copy of our own process's memory into our buffer; a missing
+        // page makes the call fail.
+        let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, into.as_mut_ptr().cast(), into.len(), &mut done) };
+        ok != 0 && done == into.len()
+    };
+    if let Some(piece) = crate::pass_pages::copy(at, len, read) {
+        return piece;
+    }
     let mut buf = vec![0u8; len];
-    let mut done = 0usize;
-    // SAFETY: a copy of our own process's memory into our buffer; a missing
-    // page makes the call fail.
-    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, buf.as_mut_ptr().cast(), len, &mut done) };
-    (ok != 0 && done == len).then_some(buf)
+    read(at, &mut buf).then_some(buf)
 }
 
 pub(crate) fn rd_u32(b: &[u8], o: usize) -> u32 {
@@ -1766,11 +1772,21 @@ fn feed_mouse_buttons() {
 }
 
 
+/// `key`'s source record, found or made by the game's own find-or-insert (its answer). One made just now may have moved the others.
+fn source_record(find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize, base: usize, key: u32) -> [u8; 0x40] {
+    static KNOWN: std::sync::Mutex<std::collections::BTreeSet<u32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut out = [0u8; 0x40];
+    find_insert(base + SOURCES_CAP, out.as_mut_ptr(), &key);
+    if KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key) {
+        crate::pass_pages::forget();
+    }
+    out
+}
+
 /// The value (key + 8) of `key`'s source record, found or made by the game's
 /// own find-or-insert; checked to hold `key`.
 fn record_value(find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize, base: usize, key: u32) -> Option<u64> {
-    let mut out = [0u8; 0x40];
-    find_insert(base + SOURCES_CAP, out.as_mut_ptr(), &key);
+    let out = source_record(find_insert, base, key);
     let gbase = u64::from_le_bytes(out[0..8].try_into().unwrap());
     let idx = u64::from(u32::from_le_bytes(out[0xc..0x10].try_into().unwrap()));
     if gbase == 0 {
@@ -1827,6 +1843,21 @@ fn note_preset(c: &[u8], count: usize, cands: &[u64]) {
     }
 }
 
+/// How long the passes take, for the log: they are on the game's own thread.
+fn note_pass(took: std::time::Duration, pages: usize) {
+    /// About every two minutes.
+    const TOLD: u64 = 300;
+    static SPENT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    let us = took.as_micros() as u64;
+    let n = SPENT[0].fetch_add(1, Ordering::Relaxed) + 1;
+    SPENT[1].fetch_add(us, Ordering::Relaxed);
+    SPENT[2].fetch_max(us, Ordering::Relaxed);
+    if n == TOLD {
+        let [_, sum, most] = [0, 1, 2].map(|i| SPENT[i].swap(0, Ordering::Relaxed));
+        tracing::info!("native input: the bindings were looked over {n} times in {} us each, {most} us at most ({pages} pages the last time)", sum / n);
+    }
+}
+
 fn bind_keyboard() {
     let table = native_bindings();
     if table.is_empty() {
@@ -1838,6 +1869,7 @@ fn bind_keyboard() {
     let alloc: extern "win64" fn(usize, usize) -> usize = unsafe { std::mem::transmute(base + GAME_ALLOC) };
     let find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize = unsafe { std::mem::transmute(base + MAP_FIND_INSERT) };
     let append: extern "win64" fn(usize, usize, usize) = unsafe { std::mem::transmute(base + LIST_APPEND) };
+    let began = std::time::Instant::now();
     lock(base + SYSTEM_LOCK);
     // Every bound key gets its source record NOW, before any set names it: the
     // game's per-source walk (0xeeae10) looks up a mapping's other sources with
@@ -1865,6 +1897,8 @@ fn bind_keyboard() {
             }
         }
     }
+    // From here on what is read of the mappings goes by pages, until the lock is given back.
+    let pass = crate::pass_pages::Pass::begin();
     let (mut sets, mut added, mut listed, mut bits) = (0u64, 0u64, 0u64, 0u32);
     // The actions on this frame, by name hash (the gym's set is told by its own actions being on).
     let mut active: std::collections::HashSet<u32> = Default::default();
@@ -1953,6 +1987,7 @@ fn bind_keyboard() {
                             hash == action_hash(LEAN_ACTION),
                             hash,
                         ) {
+                            crate::pass_pages::forget();
                             sets += 1;
                             added += 1;
                         }
@@ -2006,8 +2041,7 @@ fn bind_keyboard() {
                     }
                     // Their records before any set names them or any list is read.
                     for key in mine.iter().map(|m| m.1).chain(own_source) {
-                        let mut out = [0u8; 0x40];
-                        find_insert(base + SOURCES_CAP, out.as_mut_ptr(), &key);
+                        source_record(find_insert, base, key);
                     }
                     if !want.is_empty() || !replace.is_empty() {
                         // A mapping (0x60, built by 0x1405630)
@@ -2024,6 +2058,7 @@ fn bind_keyboard() {
                             // entry gets the key as its SECOND source instead (the game
                             // combines the two, larger wins), the count unchanged.
                             if patch_seconds(m, &entries, table, alloc, false, 0, None, false, hash == action_hash(LEAN_ACTION), hash) {
+                                crate::pass_pages::forget();
                                 sets += 1;
                                 added += 1;
                             }
@@ -2085,6 +2120,7 @@ fn bind_keyboard() {
                             std::sync::atomic::fence(Ordering::Release);
                             ((m + 0x10) as *mut u64).write_volatile(new_set as u64);
                         }
+                        crate::pass_pages::forget();
                         if let Some(source) = own_source {
                             note_prompt_set(new_set, source, hash);
                         } else if let Some((button, source)) = moved {
@@ -2116,6 +2152,7 @@ fn bind_keyboard() {
                                 let Some(kval) = record_value(find_insert, base, source) else { continue };
                                 if !list_has(kval + which * 0x10, m) {
                                     append(kval as usize, (kval + which * 0x10) as usize, m as usize);
+                                    crate::pass_pages::forget();
                                     listed += 1;
                                 }
                             }
@@ -2134,7 +2171,10 @@ fn bind_keyboard() {
             }
         }
     }
+    let pages = pass.pages();
+    drop(pass);
     unlock(base + SYSTEM_LOCK);
+    note_pass(began.elapsed(), pages);
     crate::prompt_rebind::note_prying(prying);
     let other = no_dial_hashes().iter().any(|h| active.contains(h));
     let dial = !other && dial_axes().iter().all(|h| active.contains(h));
@@ -3716,6 +3756,7 @@ fn created_mappings_pass(
         let Some(src) = press_source(Standin { button: 0, action: *hash, own: true }) else { continue };
         let mut out = [0u8; 0x40];
         find_insert(base as usize + SOURCES_CAP, out.as_mut_ptr(), &src);
+        crate::pass_pages::forget();
         let set = alloc(8, 0x10 + 12);
         if set == 0 {
             continue;
@@ -3735,6 +3776,7 @@ fn created_mappings_pass(
         let ctor: extern "win64" fn(usize, usize, *const u8) -> usize = unsafe { std::mem::transmute(base as usize + MAPPING_CTOR) };
         let id = [ctl as u8, (ctl >> 8) as u8, stamp, 0];
         let m = ctor(ctx as usize, set, id.as_ptr()) as u64;
+        crate::pass_pages::forget();
         tracing::info!(action = %name, ctl = format_args!("{ctl:#x}"), source = format_args!("{src:#x}"), mapping = format_args!("{m:#x}"), context = format_args!("{ctx:#x}"), anchor = format_args!("{anchor:#010x}"), "native input: mapping CREATED for an action the game left without one");
         made.push((*hash, m, src, anchor));
     }
@@ -3750,9 +3792,11 @@ fn created_mappings_pass(
         let active = mb[0x41] == 1;
         if anchor_active != active {
             set_active(m as usize, u8::from(anchor_active));
+            crate::pass_pages::forget();
         }
         if anchor_active && let Some(val) = record_value(find_insert, base as usize, src) && !list_has(val, m) {
             append(val as usize, val as usize, m as usize);
+            crate::pass_pages::forget();
         }
     }
 }

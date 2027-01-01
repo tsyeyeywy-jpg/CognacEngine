@@ -1179,6 +1179,9 @@ impl Recorder {
                 if at_once.is_some_and(|most| i != 0 && i % most == 0) {
                     rays::build_barrier(list, Edge::Built, compute);
                 }
+                if b.again && b.of.kind != TOP && super::without::refits() {
+                    continue;
+                }
                 if b.of.kind == TOP {
                     self.mark(clock::TOPS, || "structures for rays: of instances".into());
                 } else {

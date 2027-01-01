@@ -31,12 +31,51 @@
 #ifndef SHARPEN_RCAS_TILE
 #define SHARPEN_RCAS_TILE 0
 #endif
+// SHARPEN_MOVES (rcas_hdr_moves.dxbc, of the tiled RCAS for light: the same call with SHARPEN_RCAS_TILE=1 SHARPEN_MOVES=1): what grows or shrinks
+// from picture to picture is made crisper. The model keeps less of its fine detail (`picture_bench.rs`).
+#ifndef SHARPEN_MOVES
+#define SHARPEN_MOVES 0
+#endif
 cbuffer Params : register(b0) {
     uint g_width;
     uint g_height;
     float g_strength;
     uint g_pad;
+#if SHARPEN_MOVES
+    float2 g_per_texel; // from a step of the vectors between two texels to a share of the distance
+    uint2 g_moves_size;
+    float g_most;
+    float g_from;
+    float g_until;
+    float g_pad2;
+#endif
 };
+#if SHARPEN_MOVES
+Texture2D<float2> g_moves : register(t1);
+float2 moved(int2 at) {
+    return g_moves.Load(int3(clamp(at, int2(0, 0), int2(g_moves_size) - 1), 0));
+}
+// The smaller of the two steps to both sides: beside an edge one side is still the same surface. (Beside the picture's there is only one.)
+float step_of(float before, float here, float after, int at, int far, int size) {
+    float a = after - here, b = here - before;
+    bool only_a = at < far, only_b = at + far >= size;
+    return only_a || !only_b && abs(a) < abs(b) ? a : b;
+}
+float strength_at(int2 pos) {
+    float s = saturate(g_strength);
+    const int FAR = 8; // (the vectors are halves: a step between neighbours would be their rounding)
+    int2 at = min(int2((float2(pos) + 0.5) * float2(g_moves_size) / float2(g_width, g_height)), int2(g_moves_size) - 1);
+    float2 here = moved(at);
+    float x = step_of(moved(at - int2(FAR, 0)).x, here.x, moved(at + int2(FAR, 0)).x, at.x, FAR, int(g_moves_size.x)) * g_per_texel.x / FAR;
+    float y = step_of(moved(at - int2(0, FAR)).y, here.y, moved(at + int2(0, FAR)).y, at.y, FAR, int(g_moves_size.y)) * g_per_texel.y / FAR;
+    // By how much of itself the surface has grown or shrunk. (More than a tenth is no surface; a number that is none fails the comparisons.)
+    float grows = abs(x + y) * 0.5;
+    // (Halves are rounded to a 1024th of themselves: what moves far in a picture has to grow by more to be seen to.)
+    float from = g_from + length(here * g_per_texel) / (1024.0 * FAR);
+    float by = grows > from && grows < 0.1 ? saturate((grows - from) / (g_until - g_from)) : 0.0;
+    return lerp(s, max(s, saturate(g_most)), by);
+}
+#endif
 
 Texture2D<float4> g_src : register(t0);
 RWTexture2D<float4> g_dst : register(u0);
@@ -183,7 +222,11 @@ void main(
     float4 h_tap = g_tile[gtid.y + 2u][gtid.x + 1u];
 
     float max_lin = max(max(max(b_tap.w, d_tap.w), max(f_tap.w, h_tap.w)), e_tap.w);
+#if SHARPEN_MOVES
+    float s = strength_at(pos);
+#else
     float s = saturate(g_strength);
+#endif
     float3 outRGB = rcas_filter(b_tap.rgb, d_tap.rgb, e_tap.rgb, f_tap.rgb, h_tap.rgb, s);
 
     g_dst[pos] = float4(from_work(outRGB, max_lin), center.a);

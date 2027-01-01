@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
 use super::slow::Slow;
 
 /// Films, menus and the pictures while the game loads have a few hundred draws; the world has thousands.
-const WORLD: u64 = 1000;
+pub(super) const WORLD: u64 = 1000;
 /// How often the log hears of the rate.
 const SAID: Duration = Duration::from_secs(5);
 
@@ -312,10 +312,11 @@ pub(super) fn shown() {
         });
         let (took, usual) = (now.saturating_duration_since(rate.last), SHOWN.usual());
         SHOWN.one(took);
+        super::frame_table::shown(took);
+        super::bus::frame();
         if world_drawn() {
             super::sides::shown(took, usual);
-        }
-        if world_drawn() {
+            super::files_card::presented(took, usual);
             crate::engine::jobs::frame(took);
         }
         let felt = rate.slow.frame(so_far(), took, usual).filter(|_| world_drawn());

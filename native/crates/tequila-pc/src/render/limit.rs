@@ -196,7 +196,7 @@ pub(super) fn left(stands: [u64; 2]) -> i64 {
     left_by(by_hand(), stands)
 }
 
-fn left_by(by_hand: bool, [used, room]: [u64; 2]) -> i64 {
+pub(super) fn left_by(by_hand: bool, [used, room]: [u64; 2]) -> i64 {
     let most = if by_hand { spill_at(room) } else { room.saturating_sub(GUARDED) };
     most as i64 - used as i64
 }
@@ -319,8 +319,12 @@ mod tests {
     #[test]
     fn a_tenth_stays_free_and_half_a_gigabyte_at_the_least() {
         const GIB: u64 = 1 << 30;
-        assert_eq!(left([4 * GIB, 10 * GIB]), 5 * GIB as i64);
-        assert_eq!(left([4 * GIB, 4 * GIB]), -(FREE as i64));
-        assert_eq!(left([GIB, 0]), -(GIB as i64));
+        assert_eq!(left_by(true, [4 * GIB, 10 * GIB]), 5 * GIB as i64);
+        assert_eq!(left_by(true, [4 * GIB, 4 * GIB]), -(FREE as i64));
+        assert_eq!(left_by(true, [GIB, 0]), -(GIB as i64));
+        // Where only the guard sees to it, a quarter of a gigabyte does.
+        assert_eq!(left_by(false, [4 * GIB, 10 * GIB]), (6 * GIB - GUARDED) as i64);
+        assert_eq!(left_by(false, [4 * GIB, 4 * GIB]), -(GUARDED as i64));
+        assert_eq!(left_by(false, [GIB, 0]), -(GIB as i64));
     }
 }

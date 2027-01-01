@@ -1,24 +1,12 @@
 // Only choices that can be applied in this session. Keep the cap when resetting
 // graphics, just as Reset All does. No controller, display or save settings.
 pub(super) const LIVE_PERFORMANCE: &[(&str, &str)] = &[
+    // Keep the player's render resolution, upscaler, light and shadow choices.
     ("frame_rate", "48"),
     ("frame_generation", "off"),
-    ("upscaler", "default"),
-    ("upscaler_mode", "performance"),
-    ("scaling_mode", "1/2"),
-    ("draw_scale", "50%"),
-    ("crowd_density", "40%"),
-    ("traffic_density", "40%"),
+    ("frame_warp", "off"),
     ("max_tex_upgrades_per_frame", "5"),
-    ("directional_shadow_quality", "low"),
-    ("local_shadow_quality", "low"),
-    ("mirror_quality", "low"),
-    ("water_lighting_quality", "low"),
-    ("volumetrics_lighting_quality", "low"),
 ];
-
-/// The expanded menu exposes this separately as a switch.
-pub(super) const RR: (&str, &str) = ("ray_reconstruction", "off");
 
 /// Only graphics. The cap, display, controls and startup-only settings stay put.
 pub(super) fn resettable(key: &str, advanced: bool) -> bool {

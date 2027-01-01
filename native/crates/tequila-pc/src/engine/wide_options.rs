@@ -79,7 +79,7 @@ fn parse(text: &str, screen: impl FnOnce() -> Option<(u32, u32)>) -> Options {
 }
 
 /// The main monitor's size in its own pixels, whatever Windows makes everything larger by.
-fn screen() -> Option<(u32, u32)> {
+pub(super) fn screen() -> Option<(u32, u32)> {
     use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
     // SAFETY: plain questions; the thread is as it was afterwards.

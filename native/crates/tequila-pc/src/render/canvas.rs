@@ -88,6 +88,26 @@ impl Canvas {
         Canvas { size: size.map(|n| n as u32), at: [(size[0] - w) as u32 / 2, (size[1] - h) as u32 / 2], picture }
     }
 
+    /// The same with every pixel the window has, if those are more than the picture's: it is made larger by us then (`larger` in shaders/screen.hlsl)
+    /// and not by Windows, which mixes neighbours and leaves nothing sharp. What the engine draws stays as large as it was. A window that has the
+    /// screen's own pixels can also be shown without going through the desktop's composition, at every refresh of the screen.
+    pub(super) fn in_its_pixels(self, inside: Option<[u32; 2]>) -> Canvas {
+        let Some(inside) = inside.filter(|n| !STRETCHES.load(Relaxed) && !n.contains(&0)) else { return self };
+        let [w, h] = self.size.map(f64::from);
+        let [iw, ih] = inside.map(f64::from);
+        let times = (iw / w).min(ih / h);
+        // (Up to four times: what is smaller than that is no game's picture.)
+        if !(1.01..=4.0).contains(&times) || inside.iter().any(|&n| n > 16384) {
+            return self;
+        }
+        // (A shape that is right to a hundredth is the same, as above.)
+        if self.at == [0; 2] && (iw * h - ih * w).abs() * 100.0 <= ih * w {
+            return Canvas { size: inside, at: [0; 2], picture: inside };
+        }
+        let picture = [0, 1].map(|i| ((f64::from(self.picture[i]) * times).round() as u32).clamp(1, inside[i]));
+        Canvas { size: inside, at: [0, 1].map(|i| (inside[i] - picture[i]) / 2), picture }
+    }
+
     /// Where an interface that takes `fit` of the picture's width (in the middle) lies in the window: left, top, width, height, of 1.
     pub(super) fn interface(&self, fit: f32) -> [f32; 4] {
         let [w, h] = self.size.map(|n| n as f32);
@@ -115,5 +135,22 @@ mod tests {
         let [x, y, w, h] = Canvas::made([3440, 1440], Some([3440, 1440])).interface(2560.0 / 3440.0);
         assert!((x - 440.0 / 3440.0).abs() < 1e-5 && (w - 2560.0 / 3440.0).abs() < 1e-5 && (y, h) == (0.0, 1.0));
         assert_eq!(Canvas::made([2560, 1440], Some([5120, 1440])).interface(1.0), [0.25, 0.0, 0.5, 1.0]);
+    }
+
+    #[test]
+    fn a_window_with_more_pixels_uses_them_all() {
+        let at = |picture, inside| {
+            let c = Canvas::made(picture, Some(inside)).in_its_pixels(Some(inside));
+            (c.size, c.at, c.picture)
+        };
+        assert_eq!(at([1600, 900], [2560, 1440]), ([2560, 1440], [0, 0], [2560, 1440]));
+        assert_eq!(at([1920, 1080], [2560, 1440]), ([2560, 1440], [0, 0], [2560, 1440]));
+        assert_eq!(at([1600, 900], [1600, 900]), ([1600, 900], [0, 0], [1600, 900]), "texel for texel");
+        assert_eq!(at([2560, 1440], [1920, 1080]).0, [2560, 1440], "a smaller window is Windows' affair");
+        assert_eq!(at([1600, 900], [3440, 1440]), ([3440, 1440], [440, 0], [2560, 1440]), "black beside it");
+        assert_eq!(at([1600, 900], [1920, 1200]), ([1920, 1200], [0, 60], [1920, 1080]));
+        assert_eq!(at([1600, 900], [0, 0]).0, [1600, 900], "a window that is put away");
+        assert_eq!(at([1600, 900], [2560, 1430]), ([2560, 1430], [0, 0], [2560, 1430]), "nearly");
+        assert_eq!(Canvas::made([1600, 900], None).in_its_pixels(None).size, [1600, 900]);
     }
 }

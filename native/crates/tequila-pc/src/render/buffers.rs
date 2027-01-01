@@ -1032,6 +1032,11 @@ impl Buffers {
                 Ok(true) => {
                     self.counts.shown.fetch_add(1, Relaxed);
                     self.book(object).insert(object, Record { address: s.address, len: s.len, shown: true });
+                    if super::space::says() {
+                        // SAFETY: the caller's.
+                        let (count, stride) = unsafe { (get::<u32>(object + 8), get::<u16>(object + 0xc) & 0xfff) };
+                        tracing::info!("PC renderer: buffer {object:#x} is shown in place: {count} of {stride} bytes at {:#x}, bind {:#x}, flags {:#x}", s.address, s.bind, s.flags);
+                    }
                     true
                 }
                 Ok(false) => {
@@ -1108,9 +1113,16 @@ impl Buffers {
                 unsafe {
                     let at = (from + long_noise::AT) as *mut u32;
                     if let Some(n) = long_noise::instead(object, at.cast::<long_noise::Words>().read_unaligned()) {
-                        at.write_unaligned(n);
+                        if let Some(all) = n.all {
+                            at.write_unaligned(all);
+                        }
+                        long_noise::written(self.space.va(s.address), from, n.drawn);
+                    } else {
+                        long_noise::in_part(self.space.va(s.address));
                     }
                 }
+            } else {
+                long_noise::in_part(self.space.va(s.address));
             }
         }
         if self.space.in_arena(s.address) {

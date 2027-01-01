@@ -58,6 +58,10 @@ const KEPT_CAP_SMALL: u64 = 384 << 20;
 const KEPT_CAP_GUARDED: u64 = 256 << 20;
 const KEPT_CAP_TRIM: u64 = 320 << 20;
 const KEPT_CAP_MIDDLE: u64 = 768 << 20;
+/// Only a quarter of free *local* space over this mark can be borrowed for quick turns.
+const TURN_HEADROOM: u64 = 3 << 30;
+/// Let view lookups through during a burst of evictions.
+const RETIRE_BATCH: usize = 64;
 const KEPT_CAP_LARGE: u64 = 1536 << 20;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
@@ -117,11 +121,21 @@ impl Recycle {
             return kept_room(budget, spare, kept, beside).min(KEPT_CAP_SMALL);
         }
         let most = kept_most(budget, spare, kept, beside, manual_mb);
-        if automatic && self.trim && budget.is_some_and(|(room, used)| room <= 12 << 30 || room.saturating_sub(used) < 2560 << 20) {
-            most.min(KEPT_CAP_TRIM)
-        } else {
-            most
+        let Some((room, used)) = budget.filter(|_| automatic && self.trim) else { return most };
+        let free = room.saturating_sub(used);
+        // A 12 GiB card typically has an 11 GiB DXGI budget. With several GiB
+        // free it used to evict even recently seen views at 320 MiB. Grow
+        // gradually, without counting holes in partially occupied heaps twice.
+        if room > 10 << 30 && room <= 12 << 30 && self.pressure == Pressure::Normal && !self.short && beside == 0 {
+            if kept_wide() && automatic {
+                // The cache pays for its own room: what it holds is no less free for having been filled. A quarter of the free room gave some 680 MiB
+                // with 4.5 GiB free, and a drive through the city dropped 11 000 textures in half a minute while it read 15 000.
+                let free = free.saturating_add(kept);
+                return kept_room(budget, spare, kept, beside).min(KEPT_CAP_LARGE).min(KEPT_CAP_TRIM + free.saturating_sub(TURN_HEADROOM) / 4 * 3);
+            }
+            return most.min(KEPT_CAP_TRIM + free.saturating_sub(TURN_HEADROOM) / 4);
         }
+        if room <= 12 << 30 || free < 2560 << 20 { most.min(KEPT_CAP_TRIM) } else { most }
     }
 }
 
@@ -133,6 +147,12 @@ fn under_pressure(most: u64, budget: Option<(u64, u64)>, pressure: Pressure, ena
     } else {
         most
     }
+}
+
+/// `LARP_PC_KEPT_WIDE=0`: a card of 12 GiB keeps as little as one of 8 while others have room for the most of it.
+fn kept_wide() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_PC_KEPT_WIDE"))
 }
 
 fn kept_asked() -> Option<&'static str> {
@@ -396,12 +416,15 @@ impl Store {
 
     /// Lets go of those nobody has, but for so many bytes. How many went.
     fn trim(&mut self, bytes: u64) -> u64 {
-        self.trim_into(bytes, None)
+        self.trim_into(bytes, self.times, None)
     }
 
-    fn trim_into(&mut self, bytes: u64, mut retired: Option<&mut Vec<Arc<Tex>>>) -> u64 {
+    // A resubmitted texture gets a new keep number. Do not chase new arrivals
+    // across batches or reclaim a texture that was reused while unlocked.
+    fn trim_into(&mut self, bytes: u64, through: u64, mut retired: Option<&mut Vec<Arc<Tex>>>) -> u64 {
         let mut n = 0;
         while (bytes == 0 || self.kept_bytes > bytes)
+            && self.kept.first_key_value().is_some_and(|(&id, _)| id <= through)
             && let Some((_, name)) = self.kept.pop_first()
         {
             if let Some(s) = self.named.remove(&name) {
@@ -410,6 +433,9 @@ impl Store {
                     retired.push(s.tex);
                 }
                 n += 1;
+                if retired.is_some() && n == RETIRE_BATCH as u64 {
+                    break;
+                }
             }
         }
         n
@@ -592,7 +618,26 @@ impl Leaving {
     }
 }
 
+/// Totals for the frame-end report. These move with the records under the
+/// same lock. Walking every live texture to compute them used to block both
+/// draw threads and uploads during a change of view.
+#[derive(Default)]
+struct Live {
+    slots: usize,
+    flying: u64,
+    open: usize,
+}
+
+impl Live {
+    fn prune(&mut self, r: &mut Record, who: &dyn Shows) {
+        let before = r.slots.len();
+        r.slots.retain(|&slot, &mut (turn, _)| who.there(slot, turn));
+        self.slots -= before - r.slots.len();
+    }
+}
+
 struct Books {
+    live: Live,
     /// By a handle's number: which generation of it is the one there is, and that.
     all: Vec<(u16, Option<Box<Record>>)>,
     free: VecDeque<u32>,
@@ -616,6 +661,10 @@ impl Books {
         record(&mut self.all, handle)
     }
 
+    fn counted(&mut self, handle: u64) -> Option<(&mut Record, &mut Live)> {
+        Some((record(&mut self.all, handle)?, &mut self.live))
+    }
+
     fn insert(&mut self, r: Record) -> Option<u64> {
         let n = match self.free.pop_front() {
             Some(n) => n,
@@ -626,6 +675,9 @@ impl Books {
             None => return None,
         };
         let (generation, place) = &mut self.all[n as usize];
+        self.live.slots += r.slots.len();
+        self.live.flying += u64::from(r.flying);
+        self.live.open += r.changes.len();
         *place = Some(Box::new(r));
         Some(handles::handle_of(n, *generation))
     }
@@ -636,6 +688,9 @@ impl Books {
         let (n, _) = handles::parts(handle)?;
         let (generation, place) = &mut self.all[n as usize];
         let r = place.take()?;
+        self.live.slots -= r.slots.len();
+        self.live.flying -= u64::from(r.flying);
+        self.live.open -= r.changes.len();
         *generation = generation.wrapping_add(1).max(1);
         self.free.push_back(n);
         if let Some(p) = &r.own {
@@ -820,7 +875,7 @@ impl Files {
         let first_left = Arc::new(AtomicU64::new(u64::MAX));
         Ok(Arc::new(Files {
             card: Card::new(device)?,
-            books: Mutex::new(Books { all: Vec::new(), free: VecDeque::new(), plain: BTreeMap::new(), store: Store::default(), leaving: Leaving::default(), first_left: first_left.clone() }),
+            books: Mutex::new(Books { live: Live::default(), all: Vec::new(), free: VecDeque::new(), plain: BTreeMap::new(), store: Store::default(), leaving: Leaving::default(), first_left: first_left.clone() }),
             buffers: RwLock::default(),
             reading: AtomicUsize::new(0),
             blocks: Arc::default(),
@@ -917,15 +972,16 @@ impl Files {
 
     /// Completes what is complete, in the order it was asked for.
     fn advance(&self, books: &mut Books, handle: u64) {
-        let Books { all, store, .. } = books;
+        let Books { all, store, live, .. } = books;
         let Some(r) = record(all, handle) else { return };
         while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
             let c = r.changes.pop_front().expect("just seen");
-            self.complete(store, handle, r, c);
+            live.open -= 1;
+            self.complete(store, handle, r, c, live);
         }
     }
 
-    fn complete(&self, store: &mut Store, handle: u64, r: &mut Record, c: Change) {
+    fn complete(&self, store: &mut Store, handle: u64, r: &mut Record, c: Change, live: &mut Live) {
         let (Some(l), Some(tex)) = (r.layout.clone(), c.tex) else { return };
         let since = c.since.unwrap_or_else(Instant::now);
         let mut name = c.name;
@@ -982,6 +1038,7 @@ impl Files {
             name = name.filter(|&n| whole && store.enter(n, r.key, &tex));
         }
         r.flying += 1;
+        live.flying += 1;
         self.card.send(Job { handle, into: tex.clone(), uploads, kept, since });
         if let (Some(n), Some(old)) = (r.name.take(), r.latest.take()) {
             store.leave(n, &old);
@@ -1136,11 +1193,11 @@ impl Files {
                 handle
             }
         };
-        let r = books.get(handle)?;
+        let (r, live) = books.counted(handle)?;
         let p = r.own.as_mut()?;
         p.alone = None;
         if std::mem::take(&mut p.left) {
-            self.read_again(handle, r);
+            self.read_again(handle, r, live);
         }
         Some(handle)
     }
@@ -1152,15 +1209,24 @@ impl Files {
 
     /// What lies in the title's memory now is on its way to the card: at once, or behind the one that is. (One nobody has begun to read yet takes
     /// it along: whoever waits for the last write waits for one less then.)
-    fn read_again(&self, handle: u64, r: &mut Record) {
+    fn read_again(&self, handle: u64, r: &mut Record, live: &mut Live) {
         let (Some(p), Some(layout)) = (&mut r.own, &r.layout) else { return };
         p.again = r.flying > 0 && p.begun;
         if r.flying > 0 {
             return;
         }
         (r.flying, p.begun) = (1, false);
+        live.flying += 1;
         let load = Load { handle, tex: Tex::new(&self.card, &r.key, layout, 0), layout: layout.clone(), bytes: Bytes::At(p.address) };
-        lock(&self.loads.0).push_back(load);
+        let mut all = lock(&self.loads.0);
+        // A plain texture has at most one load in flight. This is the
+        // follow-up read when the title wrote it during the first one.
+        if !all.is_empty() && self.card.hurried(handle) {
+            all.push_front(load);
+        } else {
+            all.push_back(load);
+        }
+        drop(all);
         self.loads.1.notify_one();
     }
 
@@ -1210,9 +1276,9 @@ impl Files {
             let (mut bytes, first) = (0, round.1);
             for n in 0..all.len() {
                 let handle = all[(first + n) % all.len()];
-                let Some(r) = books.get(handle) else { continue };
+                let Some((r, live)) = books.counted(handle) else { continue };
                 if let Some(who) = &who {
-                    r.slots.retain(|&slot, &mut (turn, _)| who.there(slot, turn));
+                    live.prune(r, who.as_ref());
                 }
                 let (Some(p), Some(layout)) = (&mut r.own, &r.layout) else { continue };
                 if r.slots.is_empty() {
@@ -1235,14 +1301,14 @@ impl Files {
         for (handle, address, bytes) in looks {
             let Some(sum) = with_copy(address, bytes, |copy| copy.map(|c| c.0)) else { continue };
             let mut books = self.books();
-            let Some(r) = books.get(handle).filter(|r| r.flying == 0) else { continue };
+            let Some((r, live)) = books.counted(handle).filter(|(r, _)| r.flying == 0) else { continue };
             let Some(p) = r.own.as_mut() else { continue };
             if p.sum == Some(sum) {
                 p.seen = None;
             } else if p.seen.replace(sum) == Some(sum) {
                 self.counts.unsaid.fetch_add(1, Relaxed);
                 let what = format!("{address:#x}: {:?}", r.layout.as_ref().map(|l| l.desc));
-                self.read_again(handle, r);
+                self.read_again(handle, r, live);
                 drop(books);
                 self.odd("a texture in memory the title wrote without a word", || what);
             }
@@ -1311,14 +1377,15 @@ impl Files {
                     by.push(handle);
                 }
             }
-            books.get(handle).map_or(Vec::new(), |r| {
+            books.counted(handle).map_or(Vec::new(), |(r, live)| {
                 r.flying -= 1;
+                live.flying -= 1;
                 r.came = r.came.wrapping_add(1);
                 if tex.is_some() {
                     _before = std::mem::replace(&mut r.shown, tex.cloned());
                 }
                 if r.own.as_ref().is_some_and(|p| p.again) {
-                    self.read_again(handle, r);
+                    self.read_again(handle, r, live);
                 }
                 // (A slot whose handle never had anything keeps what it showed before.)
                 if r.shown.is_some() || r.own.is_some() { r.asks() } else { Vec::new() }
@@ -1440,14 +1507,32 @@ impl Files {
         let recycle = Recycle { pressure, short: super::card::short(), trim: super::dlss_inputs::vram_trim() };
         let most = recycle.limit(budget, spare, kept, beside, kept_asked());
         let target = under_pressure(most, budget, pressure, limit::trims().cache);
-        let gone = if stream_opt() { books.store.trim_into(target, Some(&mut retired)) } else { books.store.trim(target) };
-        if target < most && kept > target {
-            self.counts.pressure_trimmed.fetch_add(kept - books.store.kept_bytes, Relaxed);
+        let through = books.store.times;
+        // During a turn, do not keep the one copy worker retiring thousands
+        // of old views while first views queue behind it. Yield only the
+        // final 64 MiB of automatic housekeeping, with ample local memory.
+        // Explicit user caps, spill and memory pressure must be met in full.
+        let stream = stream_opt();
+        let may_yield = stream && recycle.trim && !recycle.short && pressure == Pressure::Normal
+            && kept_asked().is_none() && beside == 0 && target > 0
+            && budget.is_some_and(|(room, used)| room > 10 << 30 && room.saturating_sub(used) >= TURN_HEADROOM);
+        loop {
+            let before = books.store.kept_bytes;
+            let gone = if stream { books.store.trim_into(target, through, Some(&mut retired)) } else { books.store.trim(target) };
+            if target < most && before > target {
+                self.counts.pressure_trimmed.fetch_add(before - books.store.kept_bytes, Relaxed);
+            }
+            let left = books.store.kept_bytes.saturating_sub(target);
+            let more = retired.len() == RETIRE_BATCH && left > 0;
+            drop(books);
+            // Dropping the last reference can enqueue a COM resource for collection.
+            retired.clear();
+            self.counts.trimmed.fetch_add(gone, Relaxed);
+            if !more || (may_yield && left <= 64 << 20 && self.card.queued()) {
+                break;
+            }
+            books = self.books();
         }
-        drop(books);
-        // Dropping the last reference can enqueue a COM resource for collection. Keep that out of the handle lock.
-        drop(retired);
-        self.counts.trimmed.fetch_add(gone, Relaxed);
     }
 
     // ---- Views.
@@ -1455,18 +1540,20 @@ impl Files {
     /// The view of a handle is written into a slot in this turn: what there is to show, and it is told of everything that comes.
     pub(crate) fn view(&self, handle: u64, slot: u32, turn: u32, words: Option<&[u32; 10]>) -> Seen {
         let mut books = self.books();
-        let Some(r) = books.get(handle) else {
+        let Some((r, live)) = books.counted(handle) else {
             drop(books);
             self.stale("a view", handle);
             return Seen::Nothing;
         };
         if r.slots.len() >= r.look_at {
             if let Some(who) = self.tell.get().and_then(Weak::upgrade) {
-                r.slots.retain(|&s, &mut (turn, _)| who.there(s, turn));
+                live.prune(r, who.as_ref());
             }
             r.look_at = (2 * r.slots.len()).max(64);
         }
-        r.slots.insert(slot, (turn, words.copied()));
+        if r.slots.insert(slot, (turn, words.copied())).is_none() {
+            live.slots += 1;
+        }
         if stream_opt() {
             return Self::snapshot(books, handle, words);
         }
@@ -1490,19 +1577,20 @@ impl Files {
         Seen::Here { what: shown(&tex, words), coming }
     }
 
-    /// What the books say of the textures a slot shows, for the log.
-    pub(crate) fn said_of(&self, slot: u32) -> String {
-        let books = self.books();
-        let of = books.all.iter().filter_map(|(_, r)| r.as_deref()).filter_map(|r| r.slots.get(&slot).map(|s| (r, s.0)));
-        let all: Vec<String> = of
-            .map(|(r, turn)| {
-                let own = r.own.as_ref().map(|p| format!(", the title's own at {:#x} (again: {}, left: {})", p.address, p.again, p.left));
-                let shown = r.shown.as_ref().map(|t| t.held);
-                let (what, open) = (&r.key[2..10], r.changes.iter().map(|c| (c.first, c.open, c.issued)).collect::<Vec<_>>());
-                format!("turn {turn}, {what:?} shown from {shown:?}, {} on their way, {} came, changes {open:?}{}", r.flying, r.came, own.unwrap_or_default())
-            })
-            .collect();
-        if all.is_empty() { "of nobody's".into() } else { all.join("; ") }
+    /// A timed-out draw must not wait again for the log. Inspect only the
+    /// handle it requested and leave formatting outside the handle lock.
+    pub(crate) fn said_of(&self, handle: u64, slot: u32, turn: u32) -> String {
+        let Ok(mut books) = self.books.try_lock() else { return "texture table busy".into() };
+        let Some(r) = books.get(handle).filter(|r| r.slots.get(&slot).is_some_and(|s| s.0 == turn)) else {
+            return "slot reassigned".into();
+        };
+        let own = r.own.as_ref().map(|p| (p.address, p.again, p.left));
+        let shown = r.shown.as_ref().map(|t| t.held);
+        let (key, flying, came) = (r.key, r.flying, r.came);
+        let open = r.changes.iter().map(|c| (c.first, c.open, c.issued)).collect::<Vec<_>>();
+        drop(books);
+        let own = own.map(|(at, again, left)| format!(", the title's own at {at:#x} (again: {again}, left: {left})"));
+        format!("turn {turn}, {:?} shown from {shown:?}, {flying} on their way, {came} came, changes {open:?}{}", &key[2..10], own.unwrap_or_default())
     }
 
     /// What a handle shows with these words right now, for work that is about to read it: one that is on its way is waited for.
@@ -1517,7 +1605,7 @@ impl Files {
             enough || r.flying == 0 || r.shown.as_ref().is_some_and(|t| !r.coming(words, t))
         };
         if !ready() {
-            let _now = self.card.hurry(handle);
+            let _now = self.hurry(handle);
             self.wait(limit, ready);
         }
         let tex = self.books().get(handle)?.shown.clone()?;
@@ -1526,7 +1614,21 @@ impl Files {
 
     /// While somebody keeps this, nothing of the handle's is held for a later frame ([`Card::hurry`]).
     pub(super) fn hurry(&self, handle: u64) -> super::files_card::Hurry<'_> {
-        self.card.hurry(handle)
+        let guard = self.card.hurry(handle);
+        // A draw can be waiting before any copy job exists. Promote the
+        // oldest CPU load for this handle once per wait. Never repeatedly
+        // search the backlog for a job which is already on the card.
+        if stream_opt()
+            && let Ok(mut all) = self.loads.0.try_lock()
+            && all.len() > 1
+            && let Some(at) = all.iter().position(|l| l.handle == handle).filter(|&at| at != 0)
+            && let Some(load) = all.remove(at)
+        {
+            all.push_front(load);
+            drop(all);
+            self.loads.1.notify_one();
+        }
+        guard
     }
 
     /// Waits until something is so that textures which arrive make so. Whether it is.
@@ -1582,9 +1684,7 @@ impl Files {
         let n = |v: &AtomicU64| v.load(Relaxed);
         let (there, slots, flying, open, kept, kept_bytes, plain) = {
             let b = self.books();
-            let all = b.all.iter().filter_map(|(_, r)| r.as_ref());
-            let (there, slots, flying, open) = all.fold((0, 0, 0, 0), |(t, s, f, o), r| (t + 1, s + r.slots.len(), f + r.flying, o + r.changes.len()));
-            (there, slots, flying, open, b.store.kept.len(), b.store.kept_bytes, b.plain.len())
+            (b.all.len() - b.free.len(), b.live.slots, b.live.flying, b.live.open, b.store.kept.len(), b.store.kept_bytes, b.plain.len())
         };
         let odd: Vec<String> = lock(&self.odd).iter().map(|(k, n)| format!("{k} ({n})")).collect();
         let shown = n(&c.shown).max(1);
@@ -1670,7 +1770,7 @@ impl Files {
 
     pub(super) fn set_levels(&self, handle: u64, first: u32) {
         let mut books = self.books();
-        let Books { all, store, .. } = &mut *books;
+        let Books { all, store, live, .. } = &mut *books;
         let Some(r) = record(all, handle).filter(|r| r.loaded.is_none()) else {
             drop(books);
             return self.stale("levels", handle);
@@ -1678,6 +1778,7 @@ impl Files {
         if first < r.target { &self.counts.grown } else { &self.counts.shrunk }.fetch_add(1, Relaxed);
         let new = r.brings(first);
         self.open(store, r, first, new);
+        live.open += 1;
     }
 
     pub(super) fn wants_reads(&self, handle: u64) -> bool {
@@ -1793,7 +1894,7 @@ impl Files {
     pub(super) fn level_image(&self, handle: u64, level: u32) -> Option<CpuImage> {
         self.counts.images.fetch_add(1, Relaxed);
         {
-            let _now = self.card.hurry(handle);
+            let _now = self.hurry(handle);
             self.wait(LOOK, || self.books().get(handle).is_none_or(|r| r.flying == 0));
         }
         let (tex, layout) = {
@@ -1855,11 +1956,11 @@ impl Files {
             let mut books = self.books();
             let all: Vec<u64> = books.plain.range((address, [0; 14])..=(address, [u32::MAX; 14])).map(|(_, &h)| h).collect();
             for handle in all {
-                let Some(r) = books.get(handle) else { continue };
+                let Some((r, live)) = books.counted(handle) else { continue };
                 let Some(p) = r.own.as_mut() else { continue };
                 self.counts.written.fetch_add(1, Relaxed);
                 p.left = false;
-                self.read_again(handle, r);
+                self.read_again(handle, r, live);
                 told.extend(r.slots.iter().map(|(&slot, &(turn, _))| (handle, slot, turn)));
             }
         }
@@ -1955,7 +2056,15 @@ mod pressure_tests {
         };
         assert_eq!(cap(8, 3 << 30, None, true), if limit::trims().tune_8gb { KEPT_CAP_SMALL } else { KEPT_CAP_GUARDED });
         for gib in [10, 11, 12] {
-            assert_eq!(cap(gib, 3 << 30, None, true), 320 * MIB);
+            // (2 GiB of what is in use are the cache's own here.)
+            let of = |free: u64| if gib == 10 { KEPT_CAP_TRIM } else { (KEPT_CAP_TRIM + (free + 2048 * MIB - TURN_HEADROOM) / 4 * 3).min(KEPT_CAP_LARGE) };
+            for free in [2 << 30, 3 << 30, 4 << 30, 5 << 30] {
+                assert_eq!(cap(gib, free, None, true), of(free), "{gib} GiB, {free} free");
+            }
+            let plentiful = Some((gib << 30, 4 << 30));
+            let guarded = Recycle { pressure: Pressure::Normal, short: false, trim: true };
+            assert_eq!(guarded.limit(plentiful, 0, 0, MIB, None), KEPT_CAP_TRIM);
+            assert_eq!(Recycle { short: true, ..guarded }.limit(plentiful, 0, 0, 0, None), KEPT_CAP_TRIM);
             assert_eq!(cap(gib, 3 << 30, None, false), KEPT_CAP_MIDDLE);
             assert_eq!(cap(gib, 3 << 30, Some("512"), true), 512 * MIB);
         }

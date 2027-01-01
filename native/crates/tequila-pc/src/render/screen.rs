@@ -64,7 +64,7 @@ fn buffers_asked(said: Option<&str>) -> u32 {
 /// Presents the card may not be through with. The next one waits.
 const IN_THE_AIR: usize = 8;
 const CORNER: &[u8] = include_bytes!("../../shaders/screen_corner.dxil");
-const TEXEL_WORDS: usize = 38;
+const TEXEL_WORDS: usize = 40;
 const TEXEL: &[u8] = include_bytes!("../../shaders/screen_texel.dxil");
 const PANE: &[u8] = include_bytes!("../../shaders/screen_pane.dxil");
 
@@ -269,6 +269,29 @@ fn present_canvas(picture: [u32; 2], meant: [u32; 2], inside: Option<[u32; 2]>, 
     if generated_borderless { Canvas::of(picture, None) } else { Canvas::of(meant, inside) }
 }
 
+/// A window with more pixels than the picture: the picture is made larger here ([`Canvas::in_its_pixels`]).
+mod larger {
+    use std::sync::OnceLock;
+
+    /// `LARP_PC_WINDOW_PIXELS=0`: Windows does it, as before 2.3.4.
+    pub(super) fn wanted() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| super::super::dlss_inputs::says("LARP_PC_WINDOW_PIXELS"))
+    }
+
+    /// How much contrast between neighbours comes back: goes with the sharpening the player chose. `LARP_PC_WINDOW_CRISP`: this much, 0 to 1.
+    pub(super) fn crisp() -> f32 {
+        static SAID: OnceLock<Option<f32>> = OnceLock::new();
+        let said = *SAID.get_or_init(|| std::env::var("LARP_PC_WINDOW_CRISP").ok()?.trim().parse::<f32>().ok().filter(|n| n.is_finite()));
+        said.unwrap_or_else(|| of(super::super::sharpen::strength())).clamp(0.0, 1.0)
+    }
+
+    /// (None for whoever wants none; as usual, 0.2 to 0.3, half of what there is.)
+    pub(super) fn of(strength: f32) -> f32 {
+        (strength * 1.75).min(1.0)
+    }
+}
+
 fn borderless() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongPtrW, WS_POPUP};
     static ON: OnceLock<bool> = OnceLock::new();
@@ -421,6 +444,10 @@ impl State {
         // A cutscene pause (Ok(0)) keeps the same chain. An unavailable generator leaves the ordinary canvas alone.
         let fit = request.0 != 0 && borderless() && (intel || dlss && proxied || generate::wanted_by(request).is_ok());
         let canvas = present_canvas(picture_is, meant, self.inside, fit);
+        // (Generated pictures and their movements are as large as the engine's.)
+        let own_pixels = request.0 == 0 && !intel && !proxied && larger::wanted();
+        let canvas = if own_pixels { canvas.in_its_pixels(self.inside) } else { canvas };
+        super::upscaler::is_shown(picture_is[0], canvas.picture[0]);
         let size = canvas.size;
         let hands = match (intel, proxied) {
             (true, _) => Hands::Intels(request.0),
@@ -1802,7 +1829,8 @@ impl Pass {
             let [left, top] = canvas.at.map(|n| (n as f32).to_bits());
             // (Only beside an interface there is something to make black.)
             let beside = if places[0] < 1.0 && laid.over.is_some() { canvas::beside() } else { 0.0 };
-            let by = picture[0] as f32 / size[0] as f32;
+            let [by, down] = [0, 1].map(|i| picture[i] as f32 / size[i] as f32);
+            let crisp = if by < 1.0 { larger::crisp() } else { 0.0 };
             let [width, height] = size.map(|n| (n as f32).to_bits());
             let times = wanted.times() * if bright { hdr::brightness() } else { 1.0 };
             let [red, green, blue] = wanted.tint(bright).map(f32::to_bits);
@@ -1816,7 +1844,7 @@ impl Pass {
                 g.shadows.to_bits(), g.highlights.to_bits(), g.black_level.to_bits(),
                 g.saturation.to_bits(), g.vibrance.to_bits(), g.tint.to_bits(),
                 g.red_gain.to_bits(), g.green_gain.to_bits(), g.blue_gain.to_bits(),
-                g.clarity.to_bits(), g.hdr_knee.to_bits(),
+                g.clarity.to_bits(), g.hdr_knee.to_bits(), crisp.to_bits(), down.to_bits(),
             ];
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.signature);

@@ -23,7 +23,8 @@ const MOST: u64 = 1 << 20;
 /// How many bytes of a file one view shows, from a multiple of that on.
 const SPAN: u64 = 64 << 20;
 /// How many of them a file keeps, and how many there are at the most.
-const OF_A_FILE: usize = 4;
+/// (The one the world comes from has 76 GB, and what waits at one time lies all over it.)
+const OF_A_FILE: usize = 32;
 const OF_ALL: usize = 256;
 /// Where they lie: above what the engine may ask for, and below where Windows ends.
 const LOWEST: usize = 1 << 46;
