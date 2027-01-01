@@ -205,6 +205,127 @@ fn the_model_s_change_is_laid_on_the_picture() {
     assert!(apart(&read(&gpu, &out, SIZE), &want, 8) <= 1);
 }
 
+/// What the model makes lighter is held back, the more the lighter it is, and its colour with it; what it makes darker and what it leaves are not.
+/// Changes of a hundredth or two fade. (Needs `neural.dxil` of this `neural.hlsl`.)
+#[test]
+fn shadows_keep_their_depth() {
+    let Some(gpu) = Gpu::get() else { return };
+    let bridge = Bridge::new(&gpu.device).expect("our passes");
+    let light = |t: u32| [0, 8, 16].map(|at| ((t >> at & 255) as f32 / 255.0).powf(2.2)).iter().zip([0.2126, 0.7152, 0.0722]).map(|(c, w)| c * w).sum::<f32>();
+    let laid = |was: u32, model: u32, [keep, calm]: [f32; 2]| {
+        let [picture, given] = [was, model].map(|t| filled(&gpu, SIZE, PROXY, |_, _| t));
+        let [shown, out] = [(); 2].map(|()| written(&gpu.device, SIZE, PROXY).unwrap());
+        // SAFETY: as above.
+        gpu.run(|l| unsafe {
+            encode(&bridge, l, (&picture, PROXY), &shown, key(SIZE, 28, false), None);
+            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, Constants { keep, calm, ..constants(key(SIZE, 28, false), None, true, 1.0) });
+        });
+        read(&gpu, &out, SIZE)[0]
+    };
+    let (shade, lighter, little, darker) = (0xff60_6060, 0xff90_9090, 0xff66_6666, 0xff40_4040);
+    let (off, on) = ([0.0; 2], [1.25, 0.04]);
+    assert!(apart(&[laid(shade, lighter, off)], &[lighter], 8) <= 1, "switched off it is as the model has it");
+    let kept = laid(shade, lighter, on);
+    let gain = light(kept) / light(shade);
+    assert!(gain > 1.15 && gain < 1.3, "{gain} of {}", light(lighter) / light(shade));
+    // A little light goes through nearly whole, and none is added where there was no change.
+    let gain = [light(laid(shade, little, on)) / light(shade), light(little) / light(shade)];
+    assert!(gain[0] > 1.0 + 0.55 * (gain[1] - 1.0) && gain[0] <= gain[1] + 0.01, "{gain:?}");
+    for (was, model) in [(shade, shade), (shade, darker), (0xff00_0000, 0xff00_0000), (0xffff_ffff, 0xffff_ffff)] {
+        assert!(apart(&[laid(was, model, on)], &[model], 8) <= 1, "{was:x} to {model:x}");
+    }
+    // A cloudy patch on white cloth nearly goes, darker or lighter.
+    for (was, model) in [(0xffe0_e0e0, 0xffe2_e2e2), (0xffe0_e0e0, 0xffde_dede)] {
+        assert!(apart(&[laid(was, model, off)], &[model], 8) <= 1 && apart(&[laid(was, model, on)], &[was], 8) <= 1, "{was:x} to {model:x}");
+    }
+    // The colour comes along, by as much as the light does.
+    let [all, some] = [off, on].map(|how| [0, 8, 16].map(|at| (laid(shade, 0xff70_90b0, how) >> at & 255) as i32));
+    assert!(some[0] > some[1] && some[1] > some[2] && some[0] - some[2] < all[0] - all[2], "{some:?} of {all:?}");
+}
+
+/// At half the size: what was done to the dark side of an edge does not lie on the bright side. (Needs `neural.dxil` of this `neural.hlsl`.)
+#[test]
+fn a_change_stays_on_its_side_of_an_edge() {
+    let Some(gpu) = Gpu::get() else { return };
+    let bridge = Bridge::new(&gpu.device).expect("our passes");
+    let key = key([32, 16], 28, false);
+    let (dark, bright, darker) = (0xff30_3030, 0xffd0_d0d0, 0xff18_1818);
+    let picture = filled(&gpu, SIZE, PROXY, |x, _| if x < 32 { dark } else { bright });
+    let given = filled(&gpu, key.work, PROXY, |x, _| if x < 16 { darker } else { bright });
+    let [shown, out] = [key.work, SIZE].map(|size| written(&gpu.device, size, PROXY).unwrap());
+    let [strict, even] = [EDGES, 0.0].map(|edges| {
+        // SAFETY: as above.
+        gpu.run(|l| unsafe {
+            encode(&bridge, l, (&picture, PROXY), &shown, key, None);
+            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, Constants { edges, ..constants(key, None, true, 1.0) });
+        });
+        let row = read(&gpu, &out, SIZE);
+        [row[31], row[32]]
+    });
+    assert!(apart(&strict, &[darker, bright], 8) <= 2, "{strict:x?}");
+    assert!(apart(&[even[1]], &[bright], 8) > 3, "drawn evenly it does lie there: {even:x?}");
+}
+
+/// At a quarter of the size the model is shown all of the picture's pixels, not four of sixteen. (Needs `neural.dxil` of this `neural.hlsl`.)
+#[test]
+fn thin_things_are_shown_to_the_model_at_any_size() {
+    let Some(gpu) = Gpu::get() else { return };
+    let bridge = Bridge::new(&gpu.device).expect("our passes");
+    let key = key([16, 8], 28, false);
+    let shown = written(&gpu.device, key.work, PROXY).unwrap();
+    for at in 0..4 {
+        let picture = filled(&gpu, SIZE, PROXY, |x, _| if x % 4 == at { 0xffff_ffff } else { 0xff00_0000 });
+        // SAFETY: as above.
+        gpu.run(|l| unsafe { encode(&bridge, l, (&picture, PROXY), &shown, key, None) });
+        // (A quarter of the light, as it is shown.)
+        assert!(apart(&read(&gpu, &shown, key.work), &[0xff89_8989; 16 * 8], 8) <= 1, "a line at {at} of 4");
+    }
+}
+
+#[test]
+fn how_strictly_edges_are_kept_is_read_from_the_switch() {
+    assert_eq!([None, Some("1"), Some("on"), Some("")].map(strictly), [EDGES; 4]);
+    assert_eq!([Some("0"), Some("off"), Some("16"), Some("-5")].map(strictly), [0.0, 0.0, 16.0, 0.0]);
+}
+
+#[test]
+fn how_much_lighter_it_may_get_is_read_from_the_switch() {
+    assert_eq!([None, Some("1"), Some("on"), Some(""), Some("nan")].map(kept), [KEEPS; 5]);
+    assert_eq!([Some("0"), Some(" off "), Some("1.5"), Some("100")].map(kept), [0.0, 0.0, 1.5, 16.0]);
+    assert_eq!([None, Some("on"), Some("0"), Some("OFF"), Some("0.1"), Some("-3")].map(calm), [CALM, CALM, 0.0, 0.0, 0.1, 0.0]);
+}
+
+#[test]
+fn each_time_it_goes_again_it_waits_longer() {
+    let room = 12u64 << 30;
+    let (good, full) = (Some([room / 2, room]), Some([room + FAR_OVER + 1, room]));
+    let mut r = Room::NEW;
+    let waited: Vec<_> = (0..7)
+        .map(|_| {
+            assert!(r.lacks(true, full, 0, false));
+            (1..).find(|_| !r.lacks(false, good, 0, true)).unwrap()
+        })
+        .collect();
+    assert_eq!(waited, [1, 1, 2, 4, 8, 8, 8].map(|n| n * SLOW_FRAMES));
+    // It held for long enough: from the start again.
+    assert!((0..=JUST).all(|_| !r.lacks(true, good, 0, true)) && r.lacks(true, full, 0, false));
+    assert_eq!((1..).find(|_| !r.lacks(false, good, 0, true)), Some(SLOW_FRAMES));
+}
+
+#[test]
+fn what_the_model_took_counts_for_the_same_size_alone() {
+    let (made, other) = (key([32, 16], 28, false), key(SIZE, 28, false));
+    let mut took = Took { at: None, bytes: 0 };
+    assert_eq!(took.of(&made), 0);
+    took.seen(&made, Some([1 << 30, 12 << 30]), Some([(1 << 30) + needs(&made) + (230 << 20), 12 << 30]));
+    assert_eq!((took.of(&made), took.of(&other)), (230 << 20, 0));
+    // Without figures it stays; what somebody else took at the same time does not count without end.
+    took.seen(&other, None, Some([0, 1]));
+    assert_eq!(took.of(&made), 230 << 20);
+    took.seen(&made, Some([0, 12 << 30]), Some([5 << 30, 12 << 30]));
+    assert_eq!(took.of(&made), Took::MOST);
+}
+
 /// Of an answer that is brighter and of another colour, only the light is taken where the colours are to stay.
 #[test]
 fn the_picture_keeps_its_colours_if_they_are_to_stay() {
@@ -219,7 +340,8 @@ fn the_picture_keeps_its_colours_if_they_are_to_stay() {
         // SAFETY: as above.
         gpu.run(|l| unsafe {
             encode(&bridge, l, (&picture, PROXY), &shown, key(SIZE, 28, false), None);
-            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, constants(key(SIZE, 28, false), None, true, colour));
+            // (As bright as the model has it: how much of that is held back is another matter.)
+            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, Constants { keep: 0.0, calm: 0.0, ..constants(key(SIZE, 28, false), None, true, colour) });
         });
         read(&gpu, &out, SIZE)[0]
     };

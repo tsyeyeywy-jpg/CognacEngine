@@ -13,6 +13,10 @@
 // with `shown` what the model was shown and `given` what it gave (both enlarged where it worked smaller). Where the picture is what the model was
 // shown, that is the model's own answer; where the picture is finer or brighter, the model's change is carried over as a ratio, which an 8-bit
 // step of the proxy cannot blow up. Near black it is the change itself. From Darner's `neural.hlsl` (GPL-3.0-or-later).
+//
+// Where the model worked smaller, the change of a pixel is the mean of those of the four answers around it, each counted by how near it lies and
+// by how much what the model was shown there is like the pixel itself (`g_edges`). Drawn evenly over a silhouette, what was done to a face or a
+// roof lay on the sky beside it too, as a seam. Four equal answers, or none like the pixel, come to the even mean.
 
 cbuffer Params : register(b0) {
     uint g_mode;       // 0 encode, 1 resolve
@@ -26,6 +30,9 @@ cbuffer Params : register(b0) {
     float g_white;     // HDR10: the nits that are 1.0 (paper white)
     float g_max_ratio; // HDR10: the most a pixel's light is raised
     float g_colour;    // resolve: how much of the model's change in colour counts, 0 to 1
+    float g_edges;     // resolve at a part of the size: how strictly another surface's answer is left out; 0: evenly
+    float g_keep;      // resolve: the most the model makes a pixel lighter, 1 and up; 0: as it likes
+    float g_calm;      // resolve: changes smaller than this part of a pixel's light fade; 0: all stay
 };
 
 static Texture2D<float4> g_src = ResourceDescriptorHeap[g_first];         // the engine's picture
@@ -128,17 +135,22 @@ void encode_pass(uint2 tid) {
         g_dst[tid] = float4(linear_to_srgb(to_proxy(decode(load_src(int2(tid)).rgb))), 1.0);
         return;
     }
-    // Four taps across the pixel's footprint in the picture, averaged in
-    // the proxy's linear light.
+    // Taps across the pixel's footprint in the picture, averaged in the
+    // proxy's linear light: two each way down to half the size, and as many
+    // as it is pixels wide below that. (Four of the sixteen at a quarter of
+    // the size left thin things out of one frame and into the next, and the
+    // model made them flicker.)
     float2 span = float2((float)g_src_w / (float)g_work_w, (float)g_src_h / (float)g_work_h);
     float2 centre = (float2(tid) + 0.5) * span;
+    int2 taps = clamp(int2(ceil(span - 0.01)), 2, 4);
     float3 sum = float3(0.0, 0.0, 0.0);
-    [unroll] for (int i = 0; i < 4; ++i) {
-        float2 offset = float2((i & 1) != 0 ? 0.25 : -0.25, (i & 2) != 0 ? 0.25 : -0.25) * span;
-        int2 at = int2(floor(centre + offset));
-        sum += to_proxy(decode(load_src(at).rgb));
+    [loop] for (int y = 0; y < taps.y; ++y) {
+        [loop] for (int x = 0; x < taps.x; ++x) {
+            float2 offset = ((float2(x, y) + 0.5) / float2(taps) - 0.5) * span;
+            sum += to_proxy(decode(load_src(int2(floor(centre + offset))).rgb));
+        }
     }
-    g_dst[tid] = float4(linear_to_srgb(sum * 0.25), 1.0);
+    g_dst[tid] = float4(linear_to_srgb(sum / (float)(taps.x * taps.y)), 1.0);
 }
 
 // Darner 91a50d0 (GPL-3.0-or-later).
@@ -156,26 +168,75 @@ float3 in_old_colours(float3 was, float3 now) {
     return c;
 }
 
+// What the model changed in what it was shown, as a part of it: nought where it changed nothing, to the bit.
+float3 change_of(float3 shown, float3 given) {
+    float3 was = srgb_to_linear(shown);
+    return (srgb_to_linear(given) - was) / (was + K);
+}
+
+// The change for a pixel of the picture between four of the model's. `before`: its light.
+float3 change_around(uint2 tid, float3 before) {
+    int2 last = int2((int)g_work_w - 1, (int)g_work_h - 1);
+    float2 at = (float2(tid) + 0.5) * float2((float)g_work_w / (float)g_src_w, (float)g_work_h / (float)g_src_h) - 0.5;
+    int2 first = int2(floor(at));
+    float2 part = at - float2(first);
+    // What the model would have been shown of this pixel alone.
+    float3 own = linear_to_srgb(to_proxy(before));
+    float3 sum = float3(0.0, 0.0, 0.0);
+    float all = 0.0;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        int2 corner = int2(i & 1, i >> 1);
+        int3 q = int3(clamp(first + corner, int2(0, 0), last), 0);
+        float2 share = lerp(1.0 - part, part, float2(corner));
+        float3 shown = g_proxy.Load(q).rgb;
+        float3 apart = shown - own;
+        // (Never nought together: one of the four has a quarter of the whole at least, and how unlike it is only comes near nought.)
+        float counts = share.x * share.y / (1.0 + g_edges * dot(apart, apart));
+        sum += counts * change_of(shown, g_model.Load(q).rgb);
+        all += counts;
+    }
+    return sum / max(all, 1e-6);
+}
+
+// Small changes, of a few hundredths, are mostly not meant: on cloth and sand in the sun they came out as cloudy patches, and as a light rim beside an
+// arm. They fade with their square below `g_calm`, and what is well above it stays as it is. (None stays none.)
+float3 calmed(float3 change) {
+    float most = max(max(abs(change.x), abs(change.y)), abs(change.z));
+    return g_calm > 0.0 ? change * (most * most / (most * most + g_calm * g_calm)) : change;
+}
+
+// The model lights a picture anew, and what it takes for a dull place it makes lighter: shadows on sand in the sun came out up to twice as light as the
+// engine draws them, greenish, and without their depth. So the gain in light bends towards `g_keep`: a small one stays nearly as it is, a large one
+// comes close to that and never over it, and of the change in colour that comes with it as much is held back. What the model makes darker stays. (With
+// a floor: near black a ratio says little.)
+float3 keep_shadows(float3 was, float3 now) {
+    static const float FLOOR = 0.02;
+    float gain = (dot(now, LUMA) + FLOOR) / (dot(was, LUMA) + FLOOR);
+    if (g_keep < 1.0 || gain <= 1.0) {
+        return now;
+    }
+    float room = max(g_keep - 1.0, 1e-4);
+    return was + (now - was) * (room * (1.0 - exp((1.0 - gain) / room)) / (gain - 1.0));
+}
+
 void resolve_pass(uint2 tid) {
     if (tid.x >= g_src_w || tid.y >= g_src_h) {
         return;
     }
     float4 source = g_src.Load(int3(tid, 0));
     float3 original = decode(source.rgb);
-    float3 shown;
-    float3 given;
+    float3 before = max(original, 0.0);
+    float3 change;
     if (g_same_size != 0) {
-        shown = g_proxy.Load(int3(tid, 0)).rgb;
-        given = g_model.Load(int3(tid, 0)).rgb;
+        change = change_of(g_proxy.Load(int3(tid, 0)).rgb, g_model.Load(int3(tid, 0)).rgb);
+    } else if (g_edges > 0.0) {
+        change = change_around(tid, before);
     } else {
         float2 uv = (float2(tid) + 0.5) / float2(g_src_w, g_src_h);
-        shown = g_proxy.SampleLevel(g_linear, uv, 0).rgb;
-        given = g_model.SampleLevel(g_linear, uv, 0).rgb;
+        change = change_of(g_proxy.SampleLevel(g_linear, uv, 0).rgb, g_model.SampleLevel(g_linear, uv, 0).rgb);
     }
-    float3 before = max(original, 0.0);
     // (Written so that no change leaves the picture exactly, near black too.)
-    float3 was_shown = srgb_to_linear(shown);
-    float3 result = before + (before + K) * (srgb_to_linear(given) - was_shown) / (was_shown + K);
+    float3 result = keep_shadows(before, before + (before + K) * calmed(change));
     if (g_hdr != 0) {
         // Brightening is held to `g_max_ratio` of the pixel's light (plus
         // a floor): a highlight in a part the model brightened as a whole.

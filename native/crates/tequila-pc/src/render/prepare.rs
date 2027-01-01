@@ -57,6 +57,11 @@ const LOOKS: &str = "LARP_PC_RENDER_PREPARE";
 const RESTS: &str = "LARP_PC_RENDER_REST";
 /// For the process that compiles: handles of the sheet and of the game's process.
 const SHARED: &str = "TEQUILA_SHARED";
+/// Nobody's game waits for it, somebody started the step by itself (the launcher's pre-build): `0`: such a process compiles alone, with nobody who
+/// starts another one when the driver crashes or stands still ([`compile_watched`]).
+const WATCHED: &str = "LARP_PC_PREPARE_WATCHED";
+/// For the process such a one has compile: what says that nothing is missing is its to write, for no game does.
+const NO_GAME: &str = "TEQUILA_NO_GAME";
 
 /// Only the standalone compiler owns the extra tables and write buffers. In
 /// particular, the game can be compiling beside play with the same environment.
@@ -107,6 +112,8 @@ const SILENT: Duration = Duration::from_secs(120);
 /// And later, while it has something to compile: so long without one more, and the driver does not come back from one. The game begins then, and what is
 /// missing is compiled when it is wanted. (Tequila's number, and its switch: `LARP_STARTUP_STALL_S`, in seconds; 0: it waits for ever.)
 const STANDS: Duration = Duration::from_secs(240);
+/// The same for a pipeline that is made alone, because it may be the one the driver does not come back from: it has the whole processor.
+const STANDS_ALONE: Duration = Duration::from_secs(120);
 /// What a pipeline costs whose programs the driver has just had, as [`Pipelines::work`] counts.
 const AGAIN: u32 = 3;
 /// And one of which the first half is kept: so many times less than the whole.
@@ -749,6 +756,17 @@ fn stands() -> Option<Duration> {
     seconds.map_or(Some(STANDS), |s| (s != 0).then_some(Duration::from_secs(s)))
 }
 
+/// Where the other process stands still it is ended and another one goes on, as behind a crash, so that the pipeline the driver does not come back from
+/// is found and left out. `LARP_STARTUP_STALL_AGAIN=0`: what is left then is left (and the next start stands still at the same place).
+fn goes_on_behind_it() -> bool {
+    super::dlss_inputs::says("LARP_STARTUP_STALL_AGAIN")
+}
+
+/// Where the other process writes its log: into the one of this process it would write over what stands there.
+fn log_beside(log: &Path) -> Option<PathBuf> {
+    (!log.as_os_str().is_empty()).then(|| log.with_extension("compiler.log"))
+}
+
 /// The processes that compile, one after another: when one crashes, the next goes on, and how far they are counts for all of them together.
 #[derive(Default)]
 struct Runs {
@@ -809,8 +827,16 @@ fn crashed(ended: ExitStatus) -> bool {
 
 /// Has another process compile ([`compile_everything`]), and one more when that crashes ([`Runs`]). `look` gets how far it is, again and again, and says
 /// whether to go on. Then whether everything is finished that can be, and where Windows keeps its part, even if the player went on early.
-fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(bool, Option<Place>), String> {
+fn by_another(other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(bool, Option<Place>), String> {
+    by_another_within(other, look, stands(), goes_on_behind_it())
+}
+
+/// `stands`: so long without one more pipeline, and the driver does not come back from one. `again`: [`goes_on_behind_it`].
+fn by_another_within(mut other: Command, look: &mut dyn FnMut(Far) -> bool, stands: Option<Duration>, again: bool) -> Result<(bool, Option<Place>), String> {
     let sheet = Shared::new()?;
+    if let Some(log) = std::env::var_os("LARP_LOG_FILE").and_then(|log| log_beside(Path::new(&log))) {
+        other.env("LARP_LOG_FILE", log);
+    }
     // SAFETY: a handle of this process that says no more than whether it still runs; one started from here on can have it.
     let own = Owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, true, std::process::id()) }.map_err(|e| format!("a handle of this process: {e}"))?);
     let priority = if super::dlss_inputs::says(FAST) { NORMAL_PRIORITY_CLASS } else { BELOW_NORMAL_PRIORITY_CLASS };
@@ -818,18 +844,20 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
     let mut start = move || other.spawn().map_err(|e| format!("another process: {e}"));
     let mut other = start()?;
     let ((mut still, mut last), mut stopped, mut runs, mut hung, mut gave_up) = ((Duration::ZERO, Far::default()), None::<Instant>, Runs::default(), false, false);
-    let (mut looked, stands) = (Instant::now(), stands());
+    // (It stood still at a pipeline, and was ended for that.)
+    let (mut looked, mut stood) = (Instant::now(), false);
     let ended = loop {
         match other.try_wait() {
             Ok(None) => {}
-            Ok(Some(ended)) if stopped.is_none() && !hung && crashed(ended) => {
+            Ok(Some(ended)) if stopped.is_none() && !hung && (crashed(ended) || stood && !ended.success()) => {
                 let far = sheet.far();
                 if !runs.again(far, sheet.listed.load(Acquire)) {
                     gave_up = true;
                     tracing::warn!("PC renderer: the process that compiles crashed {} times, now with {ended}; it is not started again", runs.crashes);
                     break ended;
                 }
-                tracing::warn!("PC renderer: the process that compiles crashed ({ended}) when it had made {} of {}; another one goes on", far.made, far.missing);
+                let how = if std::mem::take(&mut stood) { "stood still" } else { "crashed" };
+                tracing::warn!("PC renderer: the process that compiles {how} ({ended}) when it had made {} of {}; another one goes on", far.made, far.missing);
                 sheet.is(Far::default());
                 (still, last, looked) = (Duration::ZERO, Far::default(), Instant::now());
                 other = start()?;
@@ -853,10 +881,18 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
         still += (now - std::mem::replace(&mut looked, now)).min(Duration::from_secs(1));
         // (Later on one pipeline alone may take a slow processor longer than that, and there is a window to say so.)
         hung |= far.missing == 0 && still > SILENT;
-        if far.missing > 0 && stands.is_some_and(|most| still > most) && stopped.is_none() {
-            tracing::warn!("PC renderer: no pipeline was finished for {} s ({} of {}): the game begins without the rest", still.as_secs(), far.made, far.missing);
-            sheet.stop.store(1, Release);
-            stopped = Some(now);
+        let most = stands.map(|most| if again && sheet.hand.has_one_alone() { most.min(STANDS_ALONE) } else { most });
+        if far.missing > 0 && most.is_some_and(|most| still > most) && stopped.is_none() && !stood {
+            if again {
+                // What its threads have in hand stays in the sheet: the next one makes that alone first, and what stands still then, too, is left out.
+                tracing::warn!("PC renderer: no pipeline was finished for {} s ({} of {}): the driver does not come back from one of those in hand", still.as_secs(), far.made, far.missing);
+                stood = true;
+                let _ = other.kill();
+            } else {
+                tracing::warn!("PC renderer: no pipeline was finished for {} s ({} of {}): the game begins without the rest", still.as_secs(), far.made, far.missing);
+                sheet.stop.store(1, Release);
+                stopped = Some(now);
+            }
         }
         if hung || stopped.is_some_and(|since| since.elapsed() > PATIENCE) {
             let _ = other.kill();
@@ -984,8 +1020,8 @@ pub fn compile_everything(places: &Places, threads: usize) -> Result<(), String>
     // (As if they were drawn with already: the first world the player sees wants them.)
     let secs = std::env::var(SECONDS).ok().filter(|s| !s.is_empty()).unwrap_or_else(seconds);
     drawn.extend(named_in(&secs));
-    let standalone_ready = ByGame::handed();
-    let ready_ctx = if standalone_ready.is_none() {
+    let by_game = ByGame::handed();
+    let ready_ctx = if by_game.is_none() || std::env::var_os(NO_GAME).is_some() {
         compiled::card(device)
             .ok()
             .zip(std::env::current_exe().ok())
@@ -993,7 +1029,36 @@ pub fn compile_everything(places: &Places, threads: usize) -> Result<(), String>
     } else {
         None
     };
-    work(pipelines, &pack, &known(places), drawn, threads, standalone_ready, ready_ctx.as_ref())
+    work(pipelines, &pack, &known(places), drawn, threads, by_game, ready_ctx.as_ref())
+}
+
+/// The same where nobody's game waits for it (the launcher's pre-build): this process has another one compile, as the game does, and looks after that one
+/// ([`by_another`]). So neither a pipeline the driver crashes on nor one it does not come back from keeps all the others from being finished, and the
+/// launcher hears how far it is from a process that has nothing to do with the driver. Nothing: this process is to do it itself.
+///
+/// Before this process has a device ([`before_the_device`] says why).
+pub fn compile_watched(threads: usize) -> Option<Result<(), String>> {
+    if std::env::var_os(SHARED).is_some() || trial::is_asked() || !super::dlss_inputs::says(WATCHED) {
+        return None;
+    }
+    let mut other = Command::new(std::env::current_exe().ok()?);
+    // (`1` is what the other process calls all but two. How far it is the launcher hears from here.)
+    other.env(COMPILES, if threads == 1 { "one".to_owned() } else { threads.to_string() }).env(NO_GAME, "1").env_remove(PROGRESS);
+    let mut told = Told::new(threads);
+    let mut look = |far: Far| {
+        if let Some(told) = &mut told {
+            told.far(far);
+        }
+        true
+    };
+    tracing::info!("preparation: another process compiles on {threads} threads, and this one looks after it ({WATCHED})");
+    let came = by_another(other, &mut look);
+    Some(came.map(|(whole, _)| {
+        if let Some(told) = &mut told {
+            told.ends();
+        }
+        tracing::info!("PC renderer: {}", if whole { "every pipeline is compiled and there is nothing else to do" } else { "not every pipeline is compiled" });
+    }))
 }
 
 /// What Windows has finished of what is kept in `folder`, for this program.
@@ -1026,7 +1091,64 @@ fn quick_subset_enabled() -> bool {
     std::env::var(QUICK_SUBSET).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
 }
 
-fn emit_pso(stage: &str, done: u64, total: u64, work_done: u64, work_total: u64, cached: u64, failed: u64, skipped: u64, threads: usize, began: Instant) {
+/// What the launcher is told.
+struct Told {
+    threads: usize,
+    began: Instant,
+    /// When it was told something last, how far it was then, and since when it is no further.
+    last: Option<Instant>,
+    far: Far,
+    moved: Instant,
+}
+
+impl Told {
+    const EVERY: Duration = Duration::from_millis(200);
+
+    /// Nothing where nobody wants to hear it ([`PROGRESS`]).
+    fn new(threads: usize) -> Option<Told> {
+        json_progress_enabled().then(|| {
+            let now = Instant::now();
+            let told = Told { threads, began: now, last: None, far: Far::default(), moved: now };
+            told.says("load", [0; 4]);
+            told
+        })
+    }
+
+    /// The stage, and of how many pipelines so many are done, and the same of the work.
+    fn stage(far: &Far) -> (&'static str, [u64; 4]) {
+        match *far {
+            Far { looked: 0, missing: 0, .. } => ("load", [0; 4]),
+            Far { looked, missing: 0, .. } => ("scan", [looked.into(), looked.into(), 0, 0]),
+            // (The driver betters what it has made, and the rest is written down.)
+            Far { missing, made, .. } if made >= missing => ("settle", [1; 4]),
+            Far { missing, made, work, done, .. } => ("compile", [made.into(), missing.into(), done.into(), work.into()]),
+        }
+    }
+
+    fn far(&mut self, far: Far) {
+        if far != self.far {
+            (self.far, self.moved) = (far, Instant::now());
+        }
+        if self.last.is_none_or(|last| last.elapsed() >= Self::EVERY) {
+            self.last = Some(Instant::now());
+            let (stage, counts) = Self::stage(&far);
+            self.says(stage, counts);
+        }
+    }
+
+    fn ends(&mut self) {
+        self.moved = Instant::now();
+        self.says("done", [1; 4]);
+    }
+
+    fn says(&self, stage: &str, [done, total, work_done, work_total]: [u64; 4]) {
+        emit_pso(stage, done, total, work_done, work_total, self.moved.elapsed().as_secs(), self.threads, self.began);
+    }
+}
+
+/// `still_s`: for so long nothing was finished.
+#[allow(clippy::too_many_arguments)]
+fn emit_pso(stage: &str, done: u64, total: u64, work_done: u64, work_total: u64, still_s: u64, threads: usize, began: Instant) {
     let elapsed_s = began.elapsed().as_secs_f64();
     let rate = if elapsed_s > 0.25 { done as f64 / elapsed_s } else { 0.0 };
     let eta_s: i64 = if stage == "compile" && work_total > 0 && work_done > 0 && work_done < work_total && elapsed_s > 1.0 {
@@ -1037,7 +1159,7 @@ fn emit_pso(stage: &str, done: u64, total: u64, work_done: u64, work_total: u64,
         -1
     };
     println!(
-        "@@PSO {{\"stage\":\"{stage}\",\"done\":{done},\"total\":{total},\"work_done\":{work_done},\"work_total\":{work_total},\"cached\":{cached},\"failed\":{failed},\"skipped\":{skipped},\"threads\":{threads},\"rate\":{rate:.1},\"eta_s\":{eta_s},\"elapsed_s\":{elapsed_s:.1}}}"
+        "@@PSO {{\"stage\":\"{stage}\",\"done\":{done},\"total\":{total},\"work_done\":{work_done},\"work_total\":{work_total},\"still_s\":{still_s},\"threads\":{threads},\"rate\":{rate:.1},\"eta_s\":{eta_s},\"elapsed_s\":{elapsed_s:.1}}}"
     );
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
@@ -1052,38 +1174,21 @@ fn work(
     standalone_ready: Option<&Ready>,
 ) -> Result<(), String> {
     let guarded = guard_enabled(std::env::var("LARP_PC_PREPARE_MEM_GUARD").ok().as_deref());
-    let emit_json = json_progress_enabled();
-    let started = Instant::now();
-    let last_emit = Mutex::new(Instant::now() - Duration::from_secs(1));
-    if emit_json {
-        emit_pso("load", 0, 0, 0, 0, 0, 0, 0, threads, started);
-    }
+    let told = Told::new(threads).map(Mutex::new);
     tracing::info!("preparation: {threads} workers requested, LARP_PC_PREPARE_MEM_GUARD={guarded}, {FAST}={}", fast());
     let hand = game.as_ref().map(|g| &g.sheet.hand);
     let suspects = game.as_ref().map_or_else(HashMap::new, |g| after_a_crash(&pipelines, &g.sheet));
     let look = |far: Far| {
-        if emit_json {
-            let mut t = lock(&last_emit);
-            if t.elapsed() >= Duration::from_millis(200) || (far.missing > 0 && far.made >= far.missing) {
-                *t = Instant::now();
-                let (stage, done, total) = if far.missing == 0 && far.work == 0 {
-                    ("scan", u64::from(far.looked), u64::from(far.looked))
-                } else {
-                    ("compile", u64::from(far.made), u64::from(far.missing))
-                };
-                emit_pso(stage, done, total, u64::from(far.done), u64::from(far.work), 0, 0, 0, threads, started);
-            }
+        if let Some(told) = &told {
+            lock(told).far(far);
         }
         game.as_ref().is_none_or(|g| g.goes_on(far))
     };
     let result = all(&pipelines, pack, lists, drawn, threads, When::Before, hand, &suspects, &look);
-    if emit_json {
-        emit_pso("settle", 1, 1, 1, 1, 0, 0, 0, threads, started);
-    }
     report_peak();
     let (said, whole) = result?;
-    if emit_json {
-        emit_pso("done", 1, 1, 1, 1, 0, 0, 0, threads, started);
+    if let Some(told) = &told {
+        lock(told).ends();
     }
     // (While they are open.)
     let files = driver::files();
@@ -1105,11 +1210,13 @@ fn work(
     if let Some(game) = &game {
         game.sheet.write(&files);
         game.sheet.whole.store(whole.into(), Release);
-    } else if whole && !quick_subset_enabled() {
+    }
+    if whole && !quick_subset_enabled() && (game.is_none() || standalone_ready.is_some()) {
         // Standalone full pre-build: record the ready marker so the next launch starts immediately
         // without re-opening the "Preparing graphics programs" window.
         let place = Place::among(&files).filter(Place::keeps_code);
-        if driver::should_forget(driver::cache_policy(), place.is_some()) {
+        // (Who looks after this process deletes them when it is gone: [`by_another`].)
+        if game.is_none() && driver::should_forget(driver::cache_policy(), place.is_some()) {
             let freed = driver::forget(&files);
             if freed > 0 {
                 tracing::info!("PC renderer: {} MiB that the driver had kept of the same are deleted", freed >> 20);
@@ -1146,14 +1253,14 @@ fn report_peak() {
 /// What the process before this one left when it crashed: the pipeline it crashed on alone goes on the list, those it had in hand are to be made alone.
 fn after_a_crash(pipelines: &Pipelines, sheet: &Sheet) -> HashMap<Name, usize> {
     let suspects = sheet.hand.left(&mut |name, of| {
-        tracing::warn!("PC renderer: the driver's compiler crashed on this pipeline again, or took too much memory, when it was made alone, so it is left out from now on: {name:032x} {of}");
+        tracing::warn!("PC renderer: the driver's compiler crashed on this pipeline again, took too much memory or did not come back from it when it was made alone, so it is left out from now on: {name:032x} {of}");
         if let Some(broken) = pipelines.broken() {
             broken.add(name, of);
         }
         sheet.listed.fetch_add(1, Release);
     });
     if !suspects.is_empty() {
-        tracing::warn!("PC renderer: the process that compiled before crashed; {} pipelines that were in hand then are made first, one at a time:", suspects.len());
+        tracing::warn!("PC renderer: the process that compiled before crashed or stood still; {} pipelines that were in hand then are made first, one at a time:", suspects.len());
         suspects.iter().for_each(|(name, &at)| tracing::warn!("PC renderer: was in hand: {name:032x} {}", sheet.hand.called(at)));
     }
     suspects

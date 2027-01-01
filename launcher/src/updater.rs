@@ -13,6 +13,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const GITHUB_PROJECT: &str = "tsyeyeywy-jpg/CognacEngine";
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/tsyeyeywy-jpg/CognacEngine/releases";
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/tsyeyeywy-jpg/CognacEngine/releases?per_page=20";
+const GITHUB_RELEASES_FEED: &str = "https://github.com/tsyeyeywy-jpg/CognacEngine/releases.atom";
+const AGENT: &str = "CONGAC-Launcher/1.0";
 
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LAUNCHER_REV: &str = "Native";
@@ -76,6 +78,8 @@ pub struct UpdaterState {
     pub binary_info: BinaryVersionInfo,
     pub status_text: String,
     pub last_error: Option<String>,
+    /// What the helper that replaces the files said when the launcher was closed for it, and whether it went wrong.
+    pub last_install: Option<(String, bool)>,
     pub check_rx: Option<Receiver<Result<Vec<ReleaseInfo>, String>>>,
     pub binary_rx: Option<Receiver<BinaryVersionInfo>>,
     pub install_rx: Option<Receiver<InstallOutcome>>,
@@ -92,6 +96,7 @@ impl Default for UpdaterState {
             binary_info: BinaryVersionInfo::default(),
             status_text: "Not checked yet".to_string(),
             last_error: None,
+            last_install: None,
             check_rx: None,
             binary_rx: None,
             install_rx: None,
@@ -109,6 +114,14 @@ impl UpdaterState {
         self.binary_rx = Some(rx);
     }
 
+    /// Reads, once, how the last update ended: the helper that did it had no window to say so.
+    pub fn look_back(&mut self) {
+        let log = exe_dir().join("tmp").join("update.log");
+        let Ok(text) = std::fs::read_to_string(&log) else { return };
+        let _ = std::fs::rename(&log, log.with_file_name("update-last.log"));
+        self.last_install = ended(&text);
+    }
+
     pub fn trigger_check(&mut self) {
         if self.checking {
             return;
@@ -123,10 +136,18 @@ impl UpdaterState {
         self.check_rx = Some(rx);
     }
 
+    fn install_or_say(&mut self, rel: &ReleaseInfo, cfg: &LauncherConfig, compiles: bool) {
+        match may_install(cfg, compiles) {
+            Ok(()) => self.trigger_install(rel.clone()),
+            Err(why) => self.last_error = Some(why),
+        }
+    }
+
     pub fn trigger_install(&mut self, rel: ReleaseInfo) {
         if self.installing {
             return;
         }
+        self.last_install = None;
         self.installing = true;
         self.last_error = None;
         self.status_text = format!("Downloading {}...", rel.tag);
@@ -165,10 +186,13 @@ impl UpdaterState {
                             self.status_text = "No newer Congac build".to_string();
                         }
                     }
+                    // (What an earlier check found is still there to be had.)
                     Err(e) => {
-                        self.update_available = false;
-                        self.last_error = Some(e.clone());
-                        self.status_text = "Update check failed".to_string();
+                        self.last_error = Some(e);
+                        self.status_text = match self.releases.first() {
+                            Some(known) if self.update_available => format!("Update available: {}", known.tag),
+                            _ => "Update check failed".to_string(),
+                        };
                     }
                 }
             }
@@ -181,8 +205,10 @@ impl UpdaterState {
                     InstallOutcome::ReadyToRestart { script, tag } => {
                         self.status_text = format!("Applying {tag} and restarting...");
                         ui.toast(format!("Applying Congac {tag} - restarting launcher..."));
-                        let mut cmd = Command::new("powershell.exe");
-                        cmd.args(["-NoProfile", "-NonInteractive", "-File"]).arg(&script)
+                        let mut cmd = Command::new(powershell());
+                        // (Windows runs no script files at all unless it is told to. This one was written here a moment ago. What an
+                        // administrator has laid down for the PC still comes first.)
+                        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"]).arg(&script)
                             .arg(std::process::id().to_string());
                         #[cfg(windows)]
                         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -267,34 +293,113 @@ pub fn is_schannel_revocation_error(code: Option<i32>, stderr: &str) -> bool {
         || lower.contains("0x80092013")
 }
 
+fn powershell() -> PathBuf {
+    Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32/WindowsPowerShell/v1.0/powershell.exe")
+}
+
+/// The helper's own line about an update, and whether it went wrong.
+fn ended(log: &str) -> Option<(String, bool)> {
+    let said = log.trim_start_matches('\u{feff}').lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some((said.chars().take(400).collect(), !said.starts_with("Updated ")))
+}
+
+/// Whether files of this program can be replaced now. Shader preparations nobody waits for any more are ended for it.
+fn may_install(cfg: &LauncherConfig, compiles: bool) -> Result<(), String> {
+    if compiles {
+        return Err("Shaders are being prepared. Cancel that or wait for its end, then update.".into());
+    }
+    let data = resolve_path(&cfg.data_dir);
+    if crate::runner::game_holds_data(&data) {
+        return Err("Close the game before installing an update.".into());
+    }
+    crate::procs::end_leftovers(&resolve_path(r".\native").join("congac-native.exe"), &data).map(|_| ())
+}
+
 fn curl() -> Command {
     let mut cmd = Command::new(Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32/curl.exe"));
     cmd.creation_flags(CREATE_NO_WINDOW).arg("-q");
     cmd
 }
 
+/// Why a file did not come: one of the words the components know, and what curl said of it.
+struct Failed {
+    word: &'static str,
+    code: Option<i32>,
+    said: String,
+}
+
+impl Failed {
+    fn of(word: &'static str) -> Self {
+        Self { word, code: None, said: String::new() }
+    }
+}
+
 /// Shared package transport. Components require strict TLS even on redirects.
 /// A loopback HTTP endpoint is accepted only in the unit test binary.
-pub(crate) fn download(url: &str, path: &Path, limit: u64, mut progress: impl FnMut(u64) -> bool) -> Result<(), String> {
+pub(crate) fn download(url: &str, path: &Path, limit: u64, progress: impl FnMut(u64) -> bool) -> Result<(), String> {
+    transfer(url, path, limit, &[], progress).map_err(|e| e.word.into())
+}
+
+/// (A slow line may take its time. Less than 1000 bytes a second for 45 seconds are no line any more.)
+fn transfer(url: &str, path: &Path, limit: u64, more: &[&str], mut progress: impl FnMut(u64) -> bool) -> Result<(), Failed> {
+    use std::io::Read;
     use std::process::Stdio;
     let local = cfg!(test) && url.starts_with("http://127.0.0.1:");
-    if !local && !url.starts_with("https://") { return Err("HTTPS".into()); }
+    if !local && !url.starts_with("https://") { return Err(Failed::of("HTTPS")); }
     let protocols = if local { "=http" } else { "=https" };
     let mut child = curl().args(["-fsSL", "--proto", protocols, "--proto-redir", protocols, "--connect-timeout", "12",
-        "--max-time", "300", "--max-filesize", &limit.to_string(), "-A", "Congac-Launcher/1.0", "-o"]).arg(path)
-        .arg(url).stderr(Stdio::null()).spawn().map_err(|_| "curl")?;
+        "--max-time", "7200", "--speed-limit", "1000", "--speed-time", "45",
+        "--max-filesize", &limit.to_string(), "-A", "Congac-Launcher/1.0"]).args(more).arg("-o").arg(path)
+        .arg(url).stderr(Stdio::piped()).spawn().map_err(|_| Failed::of("curl"))?;
     loop {
         if !progress(path.metadata().map_or(0, |m| m.len())) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("cancel".into());
+            return Err(Failed::of("cancel"));
         }
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err("network".into()),
+            Ok(Some(status)) => {
+                // (A line or two: the pipe never was full.)
+                let mut said = Vec::new();
+                let _ = child.stderr.take().map(|pipe| pipe.take(4096).read_to_end(&mut said));
+                return Err(Failed { word: "network", code: status.code(), said: String::from_utf8_lossy(&said).trim().to_owned() });
+            }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(90)),
-            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Err("network".into()); }
+            Err(_) => { let _ = child.kill(); let _ = child.wait(); return Err(Failed::of("network")); }
         }
+    }
+}
+
+/// The package of an update, which its checksum is compared with afterwards: three tries, and where Windows cannot ask whether a certificate was
+/// called back, without an answer to that, as with everything else that is asked of GitHub here.
+fn download_package(url: &str, path: &Path) -> Result<(), String> {
+    let (mut more, mut tries): (&[&str], u64) = (&[], 0);
+    loop {
+        let Err(e) = transfer(url, path, 8 << 30, more, |_| true) else { return Ok(()) };
+        if more.is_empty() && is_schannel_revocation_error(e.code, &e.said) {
+            more = &["--ssl-revoke-best-effort"];
+            continue;
+        }
+        tries += 1;
+        // (22: GitHub has answered, and it was no.)
+        if tries == 3 || e.word != "network" || e.code == Some(22) {
+            return Err(in_plain_words(if e.said.is_empty() { e.word } else { &e.said }));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3 * tries));
+    }
+}
+
+/// What a question to GitHub that failed means, by what curl says of it.
+fn in_plain_words(said: &str) -> String {
+    let brief = said.lines().last().unwrap_or("no answer").trim();
+    let has = |some: &[&str]| some.iter().any(|one| brief.contains(one));
+    if has(&["error: 403", "error: 429"]) {
+        "GitHub takes no more questions from this network address for now. Everybody behind the same VPN or provider shares its limit. Try again in an hour, or get the new version with the GitHub button.".into()
+    } else if has(&["(5)", "(6)", "(7)", "(28)", "(35)", "(52)", "(56)", "(60)"]) {
+        format!("GitHub cannot be reached. Check the connection, the VPN and the firewall, then press Check now. {brief}")
+    } else {
+        format!("Could not reach GitHub releases: {brief}")
     }
 }
 
@@ -326,24 +431,123 @@ fn fetch_github_releases() -> Result<Vec<ReleaseInfo>, String> {
     fetch_feed(LAUNCHER_VERSION)
 }
 
+/// The programs' way of asking GitHub has 60 answers an hour for a network address, all its users together (error 403 after that). Its pages have no such
+/// limit, and say the same.
 fn fetch_feed(installed: &str) -> Result<Vec<ReleaseInfo>, String> {
-    let out = curl_with_revocation_fallback(&[
-        "-fsSL",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "15",
-        "-A",
-        "CONGAC-Launcher/1.0",
-        "-H", "Accept: application/vnd.github+json",
-        GITHUB_RELEASES_API,
-    ])?;
+    let asked = ask(&["-H", "Accept: application/vnd.github+json", GITHUB_RELEASES_API]).and_then(|json| parse_feed(json.as_bytes(), installed));
+    asked.or_else(|_| fetch_pages(installed).map_err(|why| in_plain_words(&why)))
+}
+
+/// What is at an address. An error: what curl says.
+fn ask(args: &[&str]) -> Result<String, String> {
+    let mut all = vec!["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "20", "-A", AGENT];
+    all.extend(args);
+    let out = curl_with_revocation_fallback(&all)?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+}
+
+/// The tag of a project's newest release: where its page "latest" leads. Drafts and previews are never that.
+pub(crate) fn latest_tag(repo: &str) -> Result<String, String> {
+    let page = format!("https://github.com/{repo}/releases/latest");
+    let out = curl_with_revocation_fallback(&["-sS", "--proto", "=https", "--connect-timeout", "10", "--max-time", "15", "-A", AGENT, "-o", "NUL", "-w", "%{redirect_url}", &page])?;
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let brief = stderr.lines().last().unwrap_or("HTTP error").trim();
-        return Err(format!("Could not reach GitHub releases: {brief}"));
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
-    parse_feed(&out.stdout, installed)
+    tag_of(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "GitHub names no newest release".into())
+}
+
+fn tag_of(page: &str) -> Option<String> {
+    let (_, tag) = page.trim().strip_prefix("https://github.com/")?.split_once("/releases/tag/")?;
+    sound_tag(tag).then(|| tag.to_owned())
+}
+
+fn sound_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 64 && !tag.contains("..") && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+}
+
+/// One of ours has a number. (Other projects have words in front of theirs.)
+fn numbered_tag(tag: &str) -> bool {
+    sound_tag(tag) && tag.starts_with(|c: char| c == 'v' || c == 'V' || c.is_ascii_digit())
+}
+
+/// The newest release by GitHub's pages. It goes through the same sieve as the others.
+fn fetch_pages(installed: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let tag = latest_tag(GITHUB_PROJECT)?;
+    // The list of sums names the package, so both are there. (Without one there is nothing to install.)
+    let sums = match ask(&[&format!("{GITHUB_RELEASES_URL}/download/{tag}/{SUMS}")]) {
+        Err(why) if why.contains("error: 404") => String::new(),
+        sums => sums?,
+    };
+    // (Nobody has to know what is new to install it.)
+    let feed = ask(&[GITHUB_RELEASES_FEED]).unwrap_or_default();
+    parse_feed(&by_pages(&tag, &sums, &feed), installed)
+}
+
+const SUMS: &str = "SHA256SUMS.txt";
+
+fn package_name(tag: &str) -> String {
+    format!("Congac-{}-win64-portable.zip", tag.trim_start_matches(['v', 'V']))
+}
+
+/// What the pages say, in the form of the other answer ([`parse_feed`]).
+fn by_pages(tag: &str, sums: &str, feed: &str) -> Vec<u8> {
+    let package = package_name(tag);
+    let asset = |name: &str| serde_json::json!({"name": name, "browser_download_url": format!("{GITHUB_RELEASES_URL}/download/{tag}/{name}")});
+    let assets = if parse_expected_sha256(sums, &package).is_some() { vec![asset(&package), asset(SUMS)] } else { vec![] };
+    let mut release = serde_json::json!({"tag_name": tag, "assets": assets});
+    if let Some([name, date, notes]) = noted(feed, tag) {
+        release["name"] = name.into();
+        release["published_at"] = date.into();
+        release["body"] = notes.into();
+    }
+    serde_json::Value::from(vec![release]).to_string().into_bytes()
+}
+
+/// The name, the time and the notes of a release in GitHub's feed (Atom).
+fn noted(feed: &str, tag: &str) -> Option<[String; 3]> {
+    let link = format!("/releases/tag/{tag}\"");
+    let entry = feed.split("<entry>").skip(1).find(|entry| entry.contains(&link))?;
+    let part = |name: &str| {
+        let (_, rest) = entry.split_once(&format!("<{name}"))?.1.split_once('>')?;
+        rest.split_once(&format!("</{name}>")).map(|(text, _)| unescaped(text))
+    };
+    Some([part("title")?.trim().to_owned(), part("updated")?.trim().to_owned(), plain_notes(&part("content")?)])
+}
+
+fn unescaped(text: &str) -> String {
+    [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"), ("&nbsp;", " "), ("&amp;", "&")]
+        .iter().fold(text.to_owned(), |text, (from, to)| text.replace(from, to))
+}
+
+/// Notes as HTML, in the plain lines this page shows: headings and points as they are written in a release.
+fn plain_notes(html: &str) -> String {
+    let mut out = String::new();
+    let say = |out: &mut String, text: &str| {
+        let text = text.replace(['\r', '\n'], " ");
+        if !text.trim().is_empty() {
+            out.push_str(&text);
+        } else if !text.is_empty() && !out.ends_with([' ', '\n']) {
+            out.push(' ');
+        }
+    };
+    let mut rest = html;
+    while let Some((text, after)) = rest.split_once('<') {
+        say(&mut out, text);
+        let Some((tag, after)) = after.split_once('>') else { rest = ""; break };
+        let ends = tag.starts_with('/');
+        let name = tag.trim_start_matches('/').split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default().to_ascii_lowercase();
+        match name.as_str() {
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !ends => out.push_str("\n# "),
+            "li" if !ends => out.push_str("\n- "),
+            // (A paragraph in a point begins on its line.)
+            "p" if !ends && out.ends_with("- ") => {}
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "p" | "br" | "ul" | "ol" | "div" | "pre" | "tr" | "table" => out.push('\n'),
+            _ => {}
+        }
+        rest = after;
+    }
+    say(&mut out, rest);
+    unescaped(&out).lines().map(str::trim).filter(|line| !matches!(*line, "" | "-" | "#")).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -363,10 +567,7 @@ fn parse_feed(json: &[u8], installed: &str) -> Result<Vec<ReleaseInfo>, String> 
             .unwrap_or("")
             .trim()
             .to_string();
-        if item["draft"].as_bool().unwrap_or(false) || item["prerelease"].as_bool().unwrap_or(false)
-            || tag.is_empty() || tag.len() > 64 || !tag.starts_with(|c: char| c == 'v' || c == 'V' || c.is_ascii_digit())
-            || tag.contains("..") || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
-        {
+        if item["draft"].as_bool().unwrap_or(false) || item["prerelease"].as_bool().unwrap_or(false) || !numbered_tag(&tag) {
             continue;
         }
         let name = item
@@ -422,8 +623,7 @@ fn parse_feed(json: &[u8], installed: &str) -> Result<Vec<ReleaseInfo>, String> 
 }
 
 fn pick_release_zip(rel: &ReleaseInfo) -> Option<&ReleaseAsset> {
-    let version = rel.tag.trim_start_matches(['v', 'V']);
-    let name = format!("Congac-{version}-win64-portable.zip");
+    let name = package_name(&rel.tag);
     rel.assets.iter().find(|a| a.name.eq_ignore_ascii_case(&name))
 }
 
@@ -622,7 +822,7 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
         "--max-time",
         "30",
         "-A",
-        "CONGAC-Launcher/1.0",
+        AGENT,
         &checksum_asset.url,
     ]) {
         Ok(o) => o,
@@ -632,10 +832,9 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
         }
     };
     if !sum_out.status.success() {
-        let stderr = String::from_utf8_lossy(&sum_out.stderr).trim().to_string();
-        let brief = stderr.lines().last().unwrap_or("HTTP error").trim();
+        let why = in_plain_words(&String::from_utf8_lossy(&sum_out.stderr));
         let _ = std::fs::remove_dir_all(&stage_root);
-        return InstallOutcome::Failed(format!("Checksum download failed ({brief})"));
+        return InstallOutcome::Failed(format!("The checksum did not come. {why}"));
     }
     let sum_text = String::from_utf8_lossy(&sum_out.stdout);
     let Some(expected_sha256) = parse_expected_sha256(&sum_text, &asset.name) else {
@@ -651,9 +850,9 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
         format!("congac-{}.zip", rel.tag)
     };
     let dl_path = stage_root.join(&dl_name);
-    if let Err(e) = download(&asset.url, &dl_path, 8 << 30, |_| true) {
+    if let Err(e) = download_package(&asset.url, &dl_path) {
         let _ = std::fs::remove_dir_all(&stage_root);
-        return InstallOutcome::Failed(format!("Download failed: {e}"));
+        return InstallOutcome::Failed(format!("The package did not come. {e}"));
     }
 
     // 3. Verify SHA-256 hash before extracting or executing anything
@@ -675,22 +874,9 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
 
     let payload_dir = stage_root.join("payload");
     if dl_name.to_ascii_lowercase().ends_with(".zip") {
-        let mut ps = Command::new("powershell.exe");
-        ps.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                dl_path.display().to_string().replace('\'', "''"),
-                payload_dir.display().to_string().replace('\'', "''"),
-            ),
-        ]);
-        #[cfg(windows)]
-        ps.creation_flags(CREATE_NO_WINDOW);
-        if !ps.status().is_ok_and(|s| s.success()) {
+        if let Err(e) = unpack(&dl_path, &payload_dir) {
             let _ = std::fs::remove_dir_all(&stage_root);
-            return InstallOutcome::Failed("Failed to extract update archive".to_string());
+            return InstallOutcome::Failed(format!("Failed to extract update archive: {e}"));
         }
     } else {
         let _ = std::fs::create_dir_all(&payload_dir);
@@ -715,6 +901,31 @@ fn download_and_stage_release(rel: &ReleaseInfo, install_dir: &Path) -> InstallO
         script: script_path,
         tag: rel.tag.clone(),
     }
+}
+
+/// Unpacks a package whose sum was right. (`Expand-Archive` is a script of PowerShell's, and Windows runs none unless it is told to.)
+pub(crate) fn unpack(package: &Path, to: &Path) -> Result<(), String> {
+    const MOST: u64 = 8 << 30;
+    let of = |e: std::io::Error| e.to_string();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(package).map_err(of)?).map_err(|e| e.to_string())?;
+    let mut all = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let path = entry.enclosed_name().filter(|_| !entry.is_symlink()).ok_or_else(|| format!("{}: no place for it", entry.name()))?;
+        let path = to.join(path);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&path).map_err(of)?;
+            continue;
+        }
+        all += entry.size();
+        if all > MOST {
+            return Err("it is too large".into());
+        }
+        path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(of)?;
+        // (As it is read its own sum is compared.)
+        std::io::copy(&mut entry, &mut std::fs::File::create(&path).map_err(of)?).map_err(of)?;
+    }
+    Ok(())
 }
 
 fn compatible(dir: &Path) -> bool {
@@ -776,6 +987,7 @@ pub fn render_updates_tab(
     state: &mut UpdaterState,
     cfg: &mut LauncherConfig,
     dirty: &mut bool,
+    compiles: bool,
 ) {
     if !state.checked_once && !state.checking && cfg.check_updates_on_startup {
         state.trigger_check();
@@ -862,7 +1074,12 @@ pub fn render_updates_tab(
                                 format!("{} ({})", r.tag, r.released_at)
                             }
                         })
-                        .unwrap_or_else(|| "No matching build".to_string());
+                        .unwrap_or_else(|| match (state.checking, &state.last_error, state.checked_once) {
+                            (true, ..) => "Checking...",
+                            (_, Some(_), _) => "Not known",
+                            (_, _, false) => "Not checked yet",
+                            _ => "No matching build",
+                        }.to_string());
 
                     for (k, v, val_color) in [
                         (
@@ -951,7 +1168,7 @@ pub fn render_updates_tab(
                                     );
                                 });
                                 if resp.clicked() && !installing {
-                                    state.trigger_install(rel.clone());
+                                    state.install_or_say(rel, cfg, compiles);
                                 }
                             } else {
                                 let label = if installing {
@@ -974,7 +1191,7 @@ pub fn render_updates_tab(
                                         ui.text(&label).font_bold().text_size(12.0).text_color(TEXT_PRI);
                                     });
                                 if btn.clicked() && !installing {
-                                    state.trigger_install(rel.clone());
+                                    state.install_or_say(rel, cfg, compiles);
                                 }
                             }
                         } else {
@@ -988,7 +1205,13 @@ pub fn render_updates_tab(
                                 .items_center()
                                 .justify_center()
                                 .children(|ui| {
-                                    ui.text(if state.checking { "Checking GitHub..." } else { "No compatible update" })
+                                    ui.text(if state.checking {
+                                        "Checking GitHub..."
+                                    } else if state.last_error.is_some() {
+                                        "Press Check now to try again"
+                                    } else {
+                                        "No compatible update"
+                                    })
                                         .text_size(12.0)
                                         .text_color(TEXT_MUTED);
                                 });
@@ -1015,7 +1238,10 @@ pub fn render_updates_tab(
                     });
 
                     if let Some(ref err) = state.last_error {
-                        ui.text(err).text_size(11.0).text_color(DANGER);
+                        ui.text(err).text_size(11.0).text_color(DANGER).w_fill();
+                    }
+                    if let Some((said, failed)) = &state.last_install {
+                        ui.text(said).text_size(11.0).text_color(if *failed { DANGER } else { TEXT_MUTED }).w_fill();
                     }
                 });
         });
@@ -1170,6 +1396,70 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_of_github_say_what_its_other_answer_says() {
+        assert_eq!(tag_of("https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.1").as_deref(), Some("v2.4.1"));
+        assert_eq!(tag_of("https://github.com/libsdl-org/SDL/releases/tag/release-3.4.0").as_deref(), Some("release-3.4.0"));
+        assert!(!numbered_tag("release-3.4.0") && numbered_tag("v2.4.1") && numbered_tag("2.4.1"));
+        for no in ["", "https://github.com/login", "https://github.com/a/b/releases/tag/..%2fx", "https://example.com/a/b/releases/tag/v1.0.0"] {
+            assert_eq!(tag_of(no), None, "{no}");
+        }
+        let feed = r#"<feed><title>Release notes</title>
+          <entry><id>tag:github.com,2008:Repository/1/v99.0.1</id><updated>2026-12-30T10:11:12Z</updated>
+            <link rel="alternate" type="text/html" href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v99.0.1"/>
+            <title>Congac 99.0.1</title>
+            <content type="html">&lt;h2&gt;News&lt;/h2&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;p&gt;AMD &amp;amp; Intel, &lt;code&gt;a &amp;lt; b&lt;/code&gt;&lt;/p&gt;&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;F10&lt;/strong&gt; &lt;em&gt;live&lt;/em&gt;&lt;/li&gt;
+&lt;/ul&gt;</content></entry>
+          <entry><link href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v99.0.0"/><title>Older</title></entry></feed>"#;
+        let package = package_name("v99.0.1");
+        let sums = format!("{}  {package}\n{}  other.zip\n", "a".repeat(64), "b".repeat(64));
+        let found = parse_github_releases(&by_pages("v99.0.1", &sums, feed)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(available(&found[0]));
+        assert_eq!((found[0].name.as_str(), found[0].released_at.as_str()), ("Congac 99.0.1", "2026-12-30"));
+        assert_eq!(found[0].description, "# News\n- AMD & Intel, a < b\n- F10 live");
+        assert_eq!(pick_release_zip(&found[0]).unwrap().url, format!("{GITHUB_RELEASES_URL}/download/v99.0.1/{package}"));
+        // Without notes it can be installed all the same; without a sum of the package it is no update.
+        assert!(available(&parse_github_releases(&by_pages("v99.0.1", &sums, "")).unwrap()[0]));
+        assert!(parse_github_releases(&by_pages("v99.0.1", &format!("{}  other.zip\nx\n", "b".repeat(64)), feed)).unwrap().is_empty());
+        assert!(parse_github_releases(&by_pages("v99.0.1", "", feed)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn errors_say_what_to_do() {
+        assert!(in_plain_words("curl: (22) The requested URL returned error: 403").contains("Try again in an hour"));
+        assert!(in_plain_words("curl: (6) Could not resolve host: github.com").contains("Check the connection"));
+        assert!(in_plain_words("").ends_with("no answer"));
+        assert_eq!(ended("\u{feff}Updated 7 program files. Rollback files at D:\\x\r\n"), Some(("Updated 7 program files. Rollback files at D:\\x".into(), false)));
+        assert!(ended("Update not installed. Close the game before installing an update.").unwrap().1);
+        assert_eq!(ended("\r\n"), None);
+    }
+
+    #[test]
+    fn a_package_is_unpacked_without_a_script() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("congac-unpack-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let pack = |names: &[&str]| {
+            let path = root.join("package.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            for name in names {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(name.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            path
+        };
+        unpack(&pack(&["Congac/congac.exe", "Congac/native/congac_native.dll"]), &root.join("good")).unwrap();
+        assert_eq!(std::fs::read(root.join("good/Congac/native/congac_native.dll")).unwrap(), b"Congac/native/congac_native.dll");
+        assert!(unpack(&pack(&["../outside.exe"]), &root.join("bad")).is_err());
+        assert!(!root.join("outside.exe").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn updates_expose_only_the_newest_compatible_notes() {
         fn release(version: &str, app: &str) -> serde_json::Value {
             let tag = format!("v{version}");
@@ -1195,6 +1485,14 @@ mod tests {
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].description, "41.1.1");
         assert!(available(&latest[0]));
+    }
+
+    #[test]
+    #[ignore = "uses the public production GitHub feed"]
+    fn check_live_github_release_pages() {
+        let (pages, feed) = (fetch_pages("0.0.0").unwrap(), fetch_feed("0.0.0").unwrap());
+        assert_eq!(pages[0].tag, feed[0].tag);
+        assert_eq!(pick_release_zip(&pages[0]).unwrap().url, pick_release_zip(&feed[0]).unwrap().url);
     }
 
     #[test]

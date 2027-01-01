@@ -80,7 +80,9 @@ pub(super) fn held(key: &'static str, chosen: Option<f64>, own: Option<f64>) -> 
     if key == "async_compute_enabled" {
         let on = preferred();
         TOLD.store(on.into(), Relaxed);
-        return async_compute(chosen, crate::engine::threads::expanded(), has_queues(), automatic(on, checked_policy()));
+        let given = async_compute(chosen, crate::engine::threads::expanded(), has_queues(), automatic(on, checked_policy()));
+        GIVEN_UP.store(given == Some(0.0), Relaxed);
+        return given;
     }
     if key == "manual_mip_bias" && chosen.is_none() && own.is_some_and(|v| v < 0.0) && leaves_bias_out() {
         // (Made for the console's own upscaler, it draws fine patterns too sharp for ours.)
@@ -136,6 +138,17 @@ fn ours(by_itself: bool, ends_beside: bool) -> bool {
 
 /// What [`ours`] was when the engine last heard of it, or was to (2: never).
 static TOLD: AtomicU8 = AtomicU8::new(2);
+
+/// The engine was last told to compute nothing beside the graphics queue.
+///
+/// Its own switch only counts while it starts: from then on it went on sending six lists a frame to its compute queues, and with Ray Reconstruction on
+/// one of ours each of them waited there for the card's units, the first dispatch of each for up to 3 ms, and the drawing waited for them in turn. What
+/// does count with every frame is which kinds of work may go there, so [`crate::engine::beside`] asks this.
+static GIVEN_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn gives_queues_up() -> bool {
+    GIVEN_UP.load(Relaxed)
+}
 
 /// Asked once a frame: whether the engine has to hear anew whether it computes beside the graphics queue, as the player's other settings changed what
 /// is best, and he says nothing about this one. (Nobody holds the settings.)

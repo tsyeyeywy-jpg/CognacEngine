@@ -5,12 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 const PORTWATCH_CATALOG_URL: &str = "https://portwatch-vi.xyz/data/mods.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -888,24 +882,11 @@ fn install_from_github(id: &str, name: &str, repo: &str, version: &str) -> Resul
         installed_files.push(format!("{safe_id}/{asset_name}"));
     } else if low_asset.ends_with(".zip") {
         let extract_dir = stage.join("unzipped");
-        let mut ps = Command::new("powershell.exe");
-        ps.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                dl_path.display().to_string().replace('\'', "''"),
-                extract_dir.display().to_string().replace('\'', "''"),
-            ),
-        ]);
-        #[cfg(windows)]
-        ps.creation_flags(CREATE_NO_WINDOW);
-        let ok = ps.status().is_ok_and(|s| s.success());
-        if !ok {
+        // (Without PowerShell: its `Expand-Archive` does not run where Windows allows no scripts.)
+        if let Err(why) = crate::updater::unpack(&dl_path, &extract_dir) {
             let _ = std::fs::remove_dir_all(&stage);
             let _ = std::fs::remove_dir_all(&mod_folder);
-            return Err("Failed to extract .zip archive".to_string());
+            return Err(format!("Failed to extract .zip archive: {why}"));
         }
         // Unwrap a single redundant top-level folder inside the zip if present.
         let content_root = unwrap_single_subdir(&extract_dir);

@@ -90,6 +90,11 @@ pub(super) struct Beside {
     /// The kinds of work that may; with several of these each has its stretch of frames ([`Self::stretch_ends`]).
     may: Vec<u32>,
     turn: AtomicUsize,
+    /// Whether the title is to leave the compute queues alone now ([`crate::settings::gives_queues_up`]), and the kinds that may go there all the same.
+    given_up: fn() -> bool,
+    even_then: u32,
+    /// What the engine was last handed.
+    handed: AtomicU32,
 }
 
 static BESIDE: OnceLock<Beside> = OnceLock::new();
@@ -123,6 +128,12 @@ pub(super) fn asked(said: &str, all: u32) -> Option<Vec<u32>> {
         "0" | "off" | "" => None,
         some => some.split('+').map(of).collect(),
     }
+}
+
+/// `LARP_PC_BESIDE_RAYS`: what may still go beside the drawing while the title gives its compute queues up for Ray Reconstruction at the end of a frame
+/// (or as the player has asynchronous compute off). Nothing by itself; `on`, or kinds as for `LARP_PC_BESIDE`: `on` is as before 2.4.2.
+fn even_then(said: Option<&str>, all: u32) -> u32 {
+    said.and_then(|said| asked(said, all)).map_or(0, |kinds| kinds[0])
 }
 
 /// How many second contexts there can be beside the render thread's and one for each of `threads` recording threads.
@@ -163,7 +174,8 @@ impl Beside {
 
     /// The kinds of work that may go beside the drawing now.
     pub(super) fn may(&self) -> u32 {
-        self.may[self.turn.load(Relaxed) % self.may.len()]
+        let own = self.may[self.turn.load(Relaxed) % self.may.len()];
+        if (self.given_up)() { own & self.even_then } else { own }
     }
 
     /// The next of several choices has its turn, from the next frame on that is handed over.
@@ -435,8 +447,12 @@ extern "system" fn frame_begins(_sender: usize) {
 /// Behind the engine's call that takes over for the threads that record a frame what those that prepared it were told: what the next one's are.
 fn handed_over(_: usize, _: usize) {
     if let Some(b) = BESIDE.get() {
+        let may = b.may();
         // SAFETY: the engine's word, which others only read.
-        unsafe { put_at(b.kinds_at, b.may()) };
+        unsafe { put_at(b.kinds_at, may) };
+        if b.handed.swap(may, Relaxed) != may {
+            tracing::info!("the engine: kinds of work beside the drawing from here on: {may:#x}{}", if (b.given_up)() { " (its compute queues are given up)" } else { "" });
+        }
     }
 }
 
@@ -582,8 +598,11 @@ pub(super) unsafe fn install(
         contexts,
         asked: AtomicU32::new(0),
         free: Mutex::default(),
+        handed: AtomicU32::new(may[0]),
         may,
         turn: AtomicUsize::new(0),
+        given_up: crate::settings::gives_queues_up,
+        even_then: even_then(std::env::var("LARP_PC_BESIDE_RAYS").ok().as_deref(), table.all_kinds),
     })
 }
 
@@ -622,12 +641,16 @@ pub(super) mod tests {
 
     /// `contexts` to lend, for a program that is mapped at `base`.
     pub(in super::super) fn fake(base: usize, contexts: Vec<usize>) -> &'static Beside {
+        Box::leak(Box::new(whole(base, contexts)))
+    }
+
+    fn whole(base: usize, contexts: Vec<usize>) -> Beside {
         let table = &larp_game::hooks::hooks(crate::title::BUILD).unwrap().subrender.unwrap().beside;
         fn stays<T>(what: T) -> usize {
             std::ptr::from_ref(Box::leak(Box::new(what))) as usize
         }
         let sender = stays(Fields { used: 0, first: 6, queues: 4, marks: Box::leak(Box::new([0u32; 4])).as_mut_ptr() });
-        Box::leak(Box::new(Beside {
+        Beside {
             table,
             base,
             switch: stays(1u8),
@@ -640,7 +663,33 @@ pub(super) mod tests {
             free: Mutex::new(contexts),
             may: vec![table.all_kinds, 0x40],
             turn: AtomicUsize::new(0),
-        }))
+            given_up: || false,
+            even_then: 0,
+            handed: AtomicU32::new(0),
+        }
+    }
+
+    #[test]
+    fn nothing_goes_beside_the_drawing_while_the_queues_are_given_up() {
+        let table = &larp_game::hooks::hooks(crate::title::BUILD).unwrap().subrender.unwrap().beside;
+        assert_eq!([None, Some("off"), Some("?"), Some("on"), Some("40")].map(|said| even_then(said, table.all_kinds)), [0, 0, 0, table.all_kinds, 0x40]);
+        let mut b = Beside { may: vec![table.good_kinds], ..whole(0, vec![]) };
+        assert_eq!(b.may(), table.good_kinds);
+        b.given_up = || true;
+        assert_eq!(b.may(), 0);
+        b.even_then = 0x40;
+        assert_eq!(b.may(), table.good_kinds & 0x40);
+        // (A job that only takes its second context for such work needs none then, in either of the two frames on their way.)
+        let (one, kinds) = *table.uses.iter().find(|u| u.1 != 0).unwrap();
+        let record = vec![one; table.record / 8 + 1];
+        let needs = |now: [u32; 2]| {
+            // SAFETY: two words and a record of the test's.
+            unsafe {
+                put_at(b.kinds_at, now);
+                b.needs(record.as_ptr() as usize)
+            }
+        };
+        assert_eq!([[kinds, 0], [0, kinds], [0, 0]].map(needs), [true, true, false]);
     }
 
     #[test]

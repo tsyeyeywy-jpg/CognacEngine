@@ -105,6 +105,24 @@ pub(super) fn trims() -> &'static Trims {
     })
 }
 
+/// So much of the card's memory the game gets along with where that costs nothing anybody sees: textures that are not shown are kept only as far as
+/// they fit below it ([`super::files`]), and holes between the files' textures are closed sooner ([`super::files_card`]). What is shown may take more:
+/// this is no limit, no picture becomes coarser for it. `LARP_PC_VRAM_AIM_MB=<MiB>`; without it, or with 0, there is none.
+pub(super) fn aim() -> Option<u64> {
+    static AIM: OnceLock<Option<u64>> = OnceLock::new();
+    *AIM.get_or_init(|| {
+        let aim = aim_of(std::env::var("LARP_PC_VRAM_AIM_MB").ok().as_deref());
+        if let Some(bytes) = aim {
+            tracing::info!("PC renderer: the card's memory: textures nobody shows are kept as far as they fit under {} MiB", bytes >> 20);
+        }
+        aim
+    })
+}
+
+fn aim_of(asked: Option<&str>) -> Option<u64> {
+    asked.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mib| mib > 0).and_then(|mib| mib.checked_mul(1 << 20))
+}
+
 /// The game is to stay under so many MiB of the card's memory; none: under what Windows gives it. Counts at once.
 pub(crate) fn set_most(mib: Option<u64>) {
     let bytes = mib.unwrap_or(0) << 20;
@@ -249,6 +267,12 @@ fn fits_beside([budget, used]: [u64; 2], bytes: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_a_number_there_is_no_aim() {
+        assert_eq!([None, Some(""), Some("0"), Some("six"), Some("-1")].map(aim_of), [None; 5]);
+        assert_eq!(aim_of(Some(" 6144 ")), Some(6 << 30));
+    }
 
     #[test]
     fn mapped_tiles_leave_room_in_the_non_local_budget_too() {

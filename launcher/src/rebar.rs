@@ -331,7 +331,8 @@ unsafe fn com_release(obj: *mut c_void) {
 #[cfg(windows)]
 fn is_integrated_adapter(desc: &DxgiAdapterDesc1, name: &str) -> bool {
     let vram = desc.dedicated_video_memory as u64;
-    let lower = name.to_ascii_lowercase();
+    // (As the renderer tells them apart, `card_probe.rs`: both have to come to the same card.)
+    let lower = name.to_ascii_lowercase().replace("(tm)", "").replace('™', "");
     match desc.vendor_id {
         0x8086 => {
             lower.contains("uhd")
@@ -343,6 +344,10 @@ fn is_integrated_adapter(desc: &DxgiAdapterDesc1, name: &str) -> bool {
         0x1002 => {
             lower.contains("radeon graphics")
                 || (lower.contains("radeon vega") && lower.ends_with(" graphics"))
+                // (Radeon 680M, 780M and the like.)
+                || lower.split_once("radeon ").is_some_and(|(_, model)| {
+                    matches!(model.as_bytes(), [b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'm', ..])
+                })
         }
         _ => false,
     }

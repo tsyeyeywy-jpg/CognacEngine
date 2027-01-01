@@ -750,6 +750,21 @@ fn the_compute_programs_are_compiled_side_by_side_while_the_game_starts() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+#[test]
+fn the_launcher_is_told_the_stage_it_is_at() {
+    let stage = |looked, missing, made| Told::stage(&Far { looked, missing, made, work: 50, done: 20, ..Far::default() });
+    assert_eq!(stage(0, 0, 0).0, "load");
+    assert_eq!(stage(7, 0, 0), ("scan", [7, 7, 0, 0]));
+    assert_eq!(stage(7, 5, 4), ("compile", [4, 5, 20, 50]));
+    assert_eq!(stage(7, 5, 5), ("settle", [1; 4]));
+}
+
+#[test]
+fn the_process_that_compiles_has_a_log_of_its_own() {
+    assert_eq!(log_beside(Path::new(r"C:\x\congac-prebuild.log")), Some(PathBuf::from(r"C:\x\congac-prebuild.compiler.log")));
+    assert_eq!(log_beside(Path::new("")), None);
+}
+
 /// Some pipelines of the engine's own list, as a list of its own.
 fn some_of(list: &Path, every: usize, most: usize, to: &Path) -> usize {
     let have = std::fs::read(list).unwrap();
@@ -892,15 +907,16 @@ fn a_pipeline_the_driver_crashes_on_does_not_stop_the_others() {
     // (From a place of its own, always the same: Windows' file of finished code belongs to the path, and the tests beside this one use it, too.)
     let program = folder.with_file_name("crashing.exe");
     std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-    let start = |crashes: &str| {
+    let start_within = |crashes: &str, stands: Duration| {
         let mut other = Command::new(&program);
         other.args(["--exact", "render::prepare::tests::a_pipeline_the_driver_crashes_on_does_not_stop_the_others", "--test-threads=1"]);
         other.env(OF, &folder).env(CRASHES, crashes).env(ONCE, folder.join("crashed")).stdout(std::process::Stdio::null());
         let _ = std::fs::remove_file(&starts);
         let mut all = Vec::new();
-        let came = by_another(other, &mut |far| (all.push(far), true).1).map(|(whole, _)| whole);
+        let came = by_another_within(other, &mut |far| (all.push(far), true).1, Some(stands), true).map(|(whole, _)| whole);
         (came, *all.last().unwrap(), std::fs::read(&starts).unwrap().len(), all.is_sorted_by_key(|far| far.done))
     };
+    let start = |crashes: &str| start_within(crashes, STANDS);
     let named = || {
         let text = std::fs::read_to_string(kept.join(broken::FILE)).unwrap_or_default();
         let mut all: Vec<String> = text.lines().skip(1).map(|line| line.split_once(' ').unwrap().1.to_owned()).collect();
@@ -936,6 +952,13 @@ fn a_pipeline_the_driver_crashes_on_does_not_stop_the_others() {
     let (came, _, count, _) = start("the start");
     assert!(came.is_err_and(|why| why.contains("ended with")) && count == Runs::IDLE as usize, "{count} starts");
     assert_eq!(named().len(), 2);
+    // One the driver does not come back from: the first process is ended for it, the second when it stands still at that one alone, and the third leaves it
+    // out. (Longer than a suspect is waited for when it is made: [`CALM`].)
+    gone_from(&kept, true).unwrap();
+    let (came, far, count, _) = start_within("0000000000000007~", CALM + Duration::from_secs(5));
+    assert_eq!((came, count), (Ok(true), 3), "{far:?}");
+    assert_eq!(named(), ["compute 0000000000000007"]);
+    assert_eq!(open(&kept).len() as u64, ALL - 1);
     let _ = std::fs::remove_file(&program);
     let _ = std::fs::remove_dir_all(&folder);
 }

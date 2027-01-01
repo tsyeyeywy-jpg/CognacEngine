@@ -8,8 +8,8 @@
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
 
 <p align="center">
-  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.1/Congac-2.4.1-win64-portable.zip"><strong>Download 2.4.1 for Windows x64</strong></a>
-  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.1/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.2/Congac-2.4.2-win64-portable.zip"><strong>Download 2.4.2 for Windows x64</strong></a>
+  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.2/SHA256SUMS.txt">SHA-256</a>
   &nbsp; · &nbsp; <a href="docs/Quickstart.md#быстрый-старт">Инструкция на русском</a>
   &nbsp; · &nbsp; <a href="docs/Build.md">Build from source</a>
 </p>
@@ -22,7 +22,7 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 ## First launch
 
-1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.1) to a writable folder. Open **congac-launcher.exe**.
+1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.2) to a writable folder. Open **congac-launcher.exe**.
 2. Choose **Play → + Add title** and select the executable from your local game installation.
 3. Open **Components → Libraries**. Check the detected GPU, then use **Install for my GPU** to add the missing recommended libraries. You can also import verified files from a local folder.
 4. Pick **Native** on supported hardware. Choose **Launch title** and let shader preparation finish. **Quick** covers gameplay, while **Full** prepares the complete set. Subsequent launches reuse the local cache.
@@ -30,7 +30,15 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
 
-## AMD FSR in 2.4.1
+## New in 2.4.2
+
+- **Ray Reconstruction overlap.** The title now leaves its compute queues while Ray Reconstruction runs beside the next frame, and a buffer wait is skipped when the program that needs it has no work.
+- **Sharper textures with DLSS.** A negative texture bias no longer reads cloth and walls coarser than the upscaling ratio requires.
+- **openNR picture.** Shadows keep more of their depth, and faint patches and light rims are reduced. openNR stays experimental, unsigned and off by default.
+- **RTX 3060 · 900p · 25 FPS** profile. 25 FPS is a cap and a target. One beach test with RT, Ray Reconstruction and openNR averaged 23.2 FPS on an RTX 3060, with a 1% low of 19.5.
+- **Updater and GPU detection.** Changes for GitHub 403 responses, AMD shader preparation and adapter detection. These have not been verified on Radeon or Arc hardware.
+
+## AMD FSR
 
 **Components → Your GPU** separates [FSR Upscaling 4.1.2](https://gpuopen.com/amd-fsr-upscaling/) from [FSR Frame Generation 4.0.2](https://gpuopen.com/amd-fsr-framegeneration/). Install AMD SDK 2.4.0 from Libraries. Auto lets AMD select compatible providers. After playing, use **Check again** to read the versions created in the latest Native log. A package version alone cannot confirm hardware support.
 

@@ -134,6 +134,11 @@ impl InHand {
         Some(at)
     }
 
+    /// Whether a suspect is being made, and nothing beside it.
+    pub(super) fn has_one_alone(&self) -> bool {
+        self.0.iter().any(|slot| slot.state.load(Acquire) == ALONE)
+    }
+
     /// A suspect is made now, alone.
     pub(super) fn alone(&self, at: usize) {
         self.0[at].state.store(ALONE, Release);
@@ -177,7 +182,8 @@ pub(super) mod tests {
     use crate::render::compiled::tests::folder;
 
     /// Programs' hashes with a comma between them: a process with this crashes when it makes a pipeline of one. Behind one with `?` it does so only as
-    /// long as the file [`ONCE`] names is not there, which it makes. Of one with `!` it takes memory instead, until somebody ends it.
+    /// long as the file [`ONCE`] names is not there, which it makes. Of one with `!` it takes memory instead, until somebody ends it, and from one with
+    /// `~` it does not come back.
     pub(in crate::render) const CRASHES: &str = "TEQUILA_TEST_CRASHES";
     pub(in crate::render) const ONCE: &str = "TEQUILA_TEST_CRASHED";
     /// So many bytes it takes at a time, ten times a second for four seconds.
@@ -195,6 +201,10 @@ pub(super) mod tests {
                 taken.push(std::hint::black_box(Vec::<u8>::with_capacity(TAKEN)));
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
+            return;
+        }
+        if all.split(',').any(|hash| hash.strip_suffix('~').is_some_and(|hash| of.contains(hash))) {
+            std::thread::sleep(std::time::Duration::from_secs(600));
             return;
         }
         let first = || std::fs::File::create_new(std::env::var(ONCE).expect("a file")).is_ok();
@@ -246,8 +256,11 @@ pub(super) mod tests {
         let suspects = left(&mut found);
         assert_eq!((suspects.len(), suspects[&big], suspects[&3], hand.called(places[1])), (2, places[1], places[2], "two".into()));
         // The first goes well, the other crashes again.
+        assert!(!hand.has_one_alone());
         hand.alone(places[1]);
+        assert!(hand.has_one_alone());
         hand.ends(places[1]);
+        assert!(!hand.has_one_alone());
         hand.alone(places[2]);
         assert!(found.is_empty() && left(&mut found).is_empty());
         assert_eq!(found, [(3, "three".to_owned())]);

@@ -122,6 +122,7 @@ pub(crate) mod rays;
 pub(crate) mod read_back;
 pub(crate) mod recorder;
 mod rectangles;
+mod quiet;
 mod rings;
 pub(crate) mod reflex;
 pub(crate) mod records;
@@ -170,7 +171,7 @@ mod indirect_cost;
 mod space_cost;
 
 pub(crate) use files::Landing;
-pub use prepare::{compile_everything, only_compiles};
+pub use prepare::{compile_everything, compile_watched, only_compiles};
 pub use start::{Places, install};
 
 /// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device. `plays`: this

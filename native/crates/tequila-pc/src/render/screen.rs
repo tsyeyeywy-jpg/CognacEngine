@@ -470,6 +470,7 @@ impl State {
             self.catch_up()?;
             let _its = lock(&turn);
             self.settle()?;
+            self.generated.all_is_read();
             if let Some(chain) = self.chain.take() {
                 let leaving = chain.intel.is_some() && !intel || chain.streamline.is_some() && !proxied;
                 chain.retire();

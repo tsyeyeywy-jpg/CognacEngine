@@ -10,6 +10,7 @@ mod card_probe;
 mod config;
 mod controls_ui;
 mod mods_ui;
+mod procs;
 mod rebar;
 mod runner;
 mod updater;
@@ -162,7 +163,13 @@ impl PrebuildUiState {
                         }
                         self.logs.push_back(line);
                     }
-                    runner::ShaderPrebuildEvent::Finished { ok, summary } => {
+                    runner::ShaderPrebuildEvent::Finished { ok, mut summary } => {
+                        if !ok
+                            && summary == runner::PREBUILD_FAILED
+                            && let Some(why) = runner::why_prebuild_failed(self.logs.iter().map(String::as_str))
+                        {
+                            summary = why.into();
+                        }
                         self.running = false;
                         self.ok = ok;
                         self.summary = summary.clone();
@@ -218,6 +225,8 @@ impl CongacApp {
     fn new(icon: Option<Bitmap>) -> Self {
         let mut cfg = LauncherConfig::load();
         let detected_gpu = runner::detect_primary_gpu();
+        // (Not written down for that alone: the card may be another one tomorrow.)
+        runner::fit_frame_generation(&mut cfg, &detected_gpu);
         let sys_cpu_ram = runner::detect_system_cpu_ram();
         let mut initial_dirty = false;
         let nv_profile_verified = if detected_gpu.is_nvidia() {
@@ -276,6 +285,7 @@ impl CongacApp {
         };
         app.reload_thumbs();
         app.updater.probe_binary(&app.cfg.larp_exe);
+        app.updater.look_back();
         if app.cfg.check_updates_on_startup {
             app.updater.trigger_check();
         }
@@ -335,6 +345,8 @@ impl CongacApp {
     fn launch_now(&mut self, ui: &mut Ui<'_>) {
         // Pull any last-second in-game F10 edits from disk before saving & launching
         self.force_sync_settings_ini(ui, false);
+        // (What was just read from the game's file may name a generator of another card.)
+        runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
         if !self.component_preflight(ui) { return; }
         if let Some(warn) = runner::missing_fg_runtime_warning(&self.cfg, &self.detected_gpu) {
             ui.toast(warn);
@@ -474,12 +486,19 @@ impl CongacApp {
             if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
                 ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
                     ui.text("Native DLAA").text_size(11.0).text_color(TEXT_MUTED);
-                    for &(name, _) in config::NATIVE_PROFILES {
+                    for &(name, _) in config::NATIVE_PROFILES.iter().filter(|p| p.0 != config::STEADY_3060) {
                         if pill_chip(ui, name, active == name) {
                             pick = Some(name.to_owned());
                         }
                     }
                     ui.text("Full textures · No frame generation").text_size(11.0).text_color(TEXT_MUTED);
+                });
+                ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
+                    ui.text("Native DLSS Quality").text_size(11.0).text_color(TEXT_MUTED);
+                    if pill_chip(ui, config::STEADY_3060, active == config::STEADY_3060) {
+                        pick = Some(config::STEADY_3060.to_owned());
+                    }
+                    ui.text("RT + RR · Fixed quality · 25 FPS cap").text_size(11.0).text_color(TEXT_MUTED);
                 });
             }
             if !self.cfg.custom_profiles.is_empty() {
@@ -1525,7 +1544,7 @@ impl CongacApp {
                                     .text_color(TEXT_MUTED);
                             });
                             ui.row().w_fill().p(3).gap(3).bg(BG_INPUT).border(1, BORDER_SUB).rounded(8).children(|ui| {
-                                for &(lbl, val) in &[("Off", "off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")] {
+                                for &(val, lbl) in self.detected_gpu.frame_generation_opts(&self.cfg.frame_generator) {
                                     if seg_item(ui, lbl, self.cfg.frame_generation == val) {
                                         self.cfg.frame_generation = val.into();
                                         self.dirty = true;
@@ -2162,16 +2181,19 @@ impl CongacApp {
                 ui,
                 "Frame Gen",
                 &mut self.cfg.frame_generation,
-                &[("off", "Off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")],
+                self.detected_gpu.frame_generation_opts(&self.cfg.frame_generator),
                 &mut self.dirty,
             );
             if !self.detected_gpu.is_rtx() {
                 setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, &[("fsr","FSR FG 4.0.2 Auto"),("xess","Intel XeSS")], &mut self.dirty);
+                self.dirty |= runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
+                ui.text("FSR FG makes 2x at most; XeSS makes 3x and 4x on Intel Arc only.").text_size(11.).text_color(TEXT_MUTED);
                 ui.text("DLSS, RR, Reflex, INT8 and MFG require NVIDIA RTX.").text_size(11.).text_color(TEXT_MUTED);
                 return;
             }
             let fg_before = self.cfg.frame_generator.clone();
             setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, FRAME_GENERATOR_OPTS, &mut self.dirty);
+            self.dirty |= runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
             if self.cfg.frame_generator == "xefg_sm86" && fg_before != "xefg_sm86" {
                 ui.toast("XeFG SM86: Streamline DLSS-G is routed to XeSS-FG (needs bin\\sm86 and sdk\\xess)");
             }
@@ -3825,7 +3847,7 @@ impl App for CongacApp {
                 Tab::Mods => mods_ui::draw_mods_tab(ui, &mut self.mods_ui),
                 Tab::Components => self.draw_components(ui),
                 Tab::System => self.draw_system(ui),
-                Tab::Updates => updater::render_updates_tab(ui, &mut self.updater, &mut self.cfg, &mut self.dirty),
+                Tab::Updates => updater::render_updates_tab(ui, &mut self.updater, &mut self.cfg, &mut self.dirty, self.prebuild.running),
             });
         });
 

@@ -39,6 +39,8 @@ const HEAP: [u64; 2] = [4 << 20, 32 << 20];
 /// A heap with nothing in it stays so long.
 const KEPT: Duration = Duration::from_secs(5);
 const KEPT_PLENTY: Duration = Duration::from_secs(20);
+/// ... and while the game has more of the card than it is to get along with ([`limit::aim`]), no longer than this.
+const KEPT_OVER: Duration = Duration::from_secs(1);
 const BURST_QUIET: Duration = Duration::from_millis(500);
 /// Textures that move at a time, and their bytes; the same when the card is short of memory.
 const MOVES: [(usize, u64); 2] = [(48, 8 << 20), (256, 48 << 20)];
@@ -130,6 +132,9 @@ struct Options {
     casts: bool,
     allocation_size: bool,
     trim: bool,
+    /// An empty heap is used only when no other has room, and is no reason to move anything: it goes back to the card by itself. Rollback
+    /// `LARP_PC_FILES_CARD_FILL=0`.
+    fill: bool,
 }
 
 impl Options {
@@ -145,6 +150,7 @@ impl Options {
             casts: on("LARP_PC_FILES_CARD_CASTS"),
             allocation_size: on("LARP_PC_FILES_CARD_ALLOCATION_SIZE"),
             trim: on("LARP_PC_FILES_CARD_TRIM"),
+            fill: on("LARP_PC_FILES_CARD_FILL"),
         }
     }
 }
@@ -789,10 +795,15 @@ impl Card {
             let first = if self.options.heap_search && since.is_none() { heaps.start(kind, bytes) } else { 0 };
             // (What is free on the card costs nothing more. What is beside it is for when no more is to be had there.)
             let full = !only_free && limit::beside() && self.left.load(Relaxed) < size as i64;
-            for beside in [false, true].into_iter().take(1 + usize::from(full)) {
+            // (And one with nothing in it is for when none of the others has room: it would be let go in a moment.)
+            for (beside, empty) in [(false, false), (false, true), (true, false), (true, true)].into_iter().take(2 + 2 * usize::from(full)) {
+                if empty && !self.options.fill {
+                    continue;
+                }
                 for (n, h) in heaps.all[kind].iter_mut().enumerate().skip(first) {
                     if let Some(h) = h
                         && h.beside == beside
+                        && (!self.options.fill || h.empty.is_some() == empty)
                         && h.closing.is_none()
                         && since.is_none_or(|s| h.born >= s)
                         && let Some(at) = h.stretches.take(bytes)
@@ -899,6 +910,8 @@ impl Card {
     /// its textures are to move.
     fn choose(&self, compact: bool, defer: bool) {
         let short = self.short.load(Relaxed);
+        // (Over the aim smaller holes count, as on a card that is nearly full; not more moves at a time.)
+        let early = short || self.over_aim();
         let since = self.moving();
         let (mut moves, mut priority, mut busy) = (Vec::new(), Vec::new(), false);
         for (kind, heaps) in lock(&self.heaps).all.iter_mut().enumerate() {
@@ -909,7 +922,7 @@ impl Card {
                     self.counts.stubborn.fetch_add(1, Relaxed);
                 }
                 closing += usize::from(h.closing.is_some());
-                if !h.beside {
+                if !h.beside && !(self.options.fill && h.empty.is_some()) {
                     all += h.bytes;
                     if !compact || h.closing.is_none() {
                         free += h.bytes - h.used;
@@ -938,7 +951,7 @@ impl Card {
                 queue.extend(h.of.values().map(|t| (t.clone(), Move::Turn)));
                 continue;
             }
-            if defer || closing >= if short { 3 } else { 1 } || !fragmented(all, free, HEAP[kind], short, compact) {
+            if defer || closing >= if short { 3 } else { 1 } || !fragmented(all, free, HEAP[kind], early, compact) {
                 continue;
             }
             // (Some is lost where the others have it in short stretches.)
@@ -961,6 +974,12 @@ impl Card {
                 back.0 = Back::Over(Instant::now(), outside);
             }
         }
+    }
+
+    /// More of the card's memory is in use than the game is to get along with ([`limit::aim`]).
+    fn over_aim(&self) -> bool {
+        let room = self.budget_bytes.load(Relaxed);
+        limit::aim().is_some_and(|aim| room != 0 && room.saturating_sub(self.headroom.load(Relaxed)) > aim)
     }
 
     /// Since when the textures move out of all heaps there were, if they do.
@@ -1982,6 +2001,7 @@ impl Worker {
         let short = card.short.load(Relaxed);
         let headroom = if super::dlss_inputs::vram_trim() { card.headroom.load(Relaxed) } else { 0 };
         let keep = heap_retention(limit::pressure(), headroom, limit::trims().heaps);
+        let keep = if card.over_aim() { keep.min(KEPT_OVER) } else { keep };
         for h in lock(&card.heaps).all.iter_mut().flatten() {
             if h.as_ref().is_some_and(|h| h.empty.is_some_and(|e| short || h.closing.is_some() || e.elapsed() >= keep)) {
                 card.counts.emptied.fetch_add(u64::from(h.as_ref().is_some_and(|h| h.closing.is_some())), Relaxed);
@@ -2133,6 +2153,30 @@ mod tests {
         card.empties();
         assert_eq!(take(HEAP[0] / 2).heap, 0);
         assert_eq!(take(HEAP[0] / 2).heap, 0);
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_empty_heap_is_left_to_go_while_others_have_room() {
+        let Some(gpu) = Gpu::get() else { return };
+        let card = Card::new(&gpu.device).unwrap();
+        if !card.options.fill {
+            return;
+        }
+        let take = |size| card.take(1, size, &Weak::new(), false, None).unwrap().unwrap().1;
+        let first = take(HEAP[1]);
+        let second = [(); 4].map(|_| take(HEAP[1] / 4));
+        assert_eq!((first.heap, second.map(|p| p.heap)), (0, [1; 4]));
+        // The first one is empty, the other has a hole: that is where the next one goes, and nothing has to move.
+        card.give(first);
+        card.give(second[1]);
+        card.choose(false, false);
+        card.choose(true, false);
+        assert!(lock(&card.moves).is_empty());
+        assert_eq!(take(HEAP[1] / 8).heap, 1);
+        // What has no room there takes the empty one rather than a new one.
+        assert_eq!(take(HEAP[1] / 2).heap, 0);
+        assert_eq!(card.memory().0, 2 * HEAP[1]);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 

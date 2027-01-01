@@ -474,12 +474,25 @@ pub const PRESET_ORDER: &[(&str, &str)] = &[
 const NATIVE_EDITION: u32 = 4;
 
 /// Resolution-specific profiles are offered separately on supported native GPUs.
-pub const NATIVE_PROFILES: &[(&str, &str)] = &[("900p 1:1", "1600x900"), ("1080p 1:1", "1920x1080"), (ENHANCED, "1600x900")];
+pub const NATIVE_PROFILES: &[(&str, &str)] =
+    &[("900p 1:1", "1600x900"), ("1080p 1:1", "1920x1080"), (ENHANCED, "1600x900"), (STEADY_3060, "1600x900")];
 
 /// The 1:1 profile whose light DLSS Ray Reconstruction makes.
 pub const ENHANCED: &str = "Cognac RTX 3060 — Enhanced 900p RT + RR";
 /// The settings there were when it was chosen for the first time are saved under this name.
 pub const BEFORE_ENHANCED: &str = "Before Enhanced RT + RR";
+
+/// 1600x900 made of 1072x608 by DLSS, with rays and Ray Reconstruction, and 40 ms for each frame. Its quality is fixed: nothing is made coarser
+/// when a frame takes longer.
+pub const STEADY_3060: &str = "RTX 3060 · 900p · 25 FPS";
+pub const BEFORE_STEADY_3060: &str = "Before RTX 3060 · 25 FPS";
+/// Its frame cap, as the title's own setting has it.
+const STEADY_RATE: &str = "25";
+/// DLSS Quality, as [`LauncherConfig::upscaler_mode_to_scale`] has it.
+const STEADY_SCALE: f32 = 0.67;
+/// With it textures nobody shows are kept only as far as the game stays under so many MiB of the card's memory (`LARP_PC_VRAM_AIM_MB`).
+/// No picture becomes coarser for it.
+pub const STEADY_VRAM_AIM_MB: u32 = 6144;
 
 pub fn native_profile_size(name: &str) -> Option<&'static str> {
     NATIVE_PROFILES.iter().find_map(|&(key, size)| (key == name).then_some(size))
@@ -489,6 +502,9 @@ pub fn native_profile_size(name: &str) -> Option<&'static str> {
 pub fn preset_description(name: &str) -> &'static str {
     if name == ENHANCED {
         return "1600x900 with hardware RT and DLSS Ray Reconstruction, stretched to the screen, full textures. Costs about a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
+    }
+    if name == STEADY_3060 {
+        return "1600x900 from DLSS Quality (preset E) with hardware RT, Ray Reconstruction and full textures, capped at 25 FPS. Fixed quality, no frame generation. openNR stays off unless you already use it, then 50% and one pass. Not yet proven in long play. Your settings before it are kept under Saved.";
     }
     if native_profile_size(name).is_some() {
         return "Full resolution with DLAA, full textures, the engine's own ray-traced light and high quality water. Frame generation is off.";
@@ -995,6 +1011,9 @@ pub struct LauncherConfig {
     pub selected_rtx: Option<crate::runner::RtxGen>,
     #[serde(skip)]
     pub selected_vendor: Option<u32>,
+    /// For which kind of card the shader pack is to be ([`crate::gpu::Card::pack`]).
+    #[serde(skip)]
+    pub selected_pack: Option<String>,
     /// Last native NGX result, keyed by GPU model, driver and exact signed model digest.
     pub last_ngx: Option<[String; 4]>,
     /// Opt-in only. A new card, driver or component requires a new choice.
@@ -1016,6 +1035,9 @@ pub struct LauncherConfig {
     /// Auto-saved `Custom` graphics preset (updated on every manual or in-game F10 graphics edit)
     #[serde(default)]
     pub custom_preset: Option<SettingsProfile>,
+    /// The frame cap there was before [`STEADY_3060`] brought its own. It comes back with the next preset.
+    #[serde(default)]
+    pub rate_before: Option<String>,
 
     // Display & Upscaling (CONGAC_* / settings.ini)
     pub resolution: String,        // "default", "1280x720", "1920x1080", "2560x1440", "3840x2160", 16:10 sizes
@@ -1192,7 +1214,7 @@ impl Default for LauncherConfig {
         ini_values.insert("rt_dynamic_shadows".into(), "off".into());
 
         Self {
-            adapter_luid: None, selected_rtx: None, selected_vendor: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
+            adapter_luid: None, selected_rtx: None, selected_vendor: None, selected_pack: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
             open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false,
             games,
             selected_game: 0,
@@ -1200,6 +1222,7 @@ impl Default for LauncherConfig {
             active_profile: "Custom".into(),
             custom_profiles: BTreeMap::new(),
             custom_preset: None,
+            rate_before: None,
 
             resolution: "1280x720".into(),
             display_mode: "default".into(),
@@ -2504,6 +2527,35 @@ impl LauncherConfig {
         }
     }
 
+    /// One of [`NATIVE_PROFILES`], and how large its picture is.
+    fn set_native(&mut self, name: &str, size: &str) {
+        if name == STEADY_3060 { self.set_steady_3060(size) } else { self.set_native_quality(size, name == ENHANCED) }
+    }
+
+    /// [`STEADY_3060`]: the same surfaces, light and textures as the 1:1 profiles, drawn smaller and made large by DLSS, at an even 25 frames a second.
+    fn set_steady_3060(&mut self, size: &str) {
+        // The experimental model is no profile's choice. Whoever allowed it for this card, driver and file and has it on keeps it, in its cheaper form.
+        let allowed = self.open_nr_binding.is_some();
+        let neural = allowed && self.ini_values.get("neural_rendering").is_some_and(|v| v == "on");
+        self.set_native_quality(size, true);
+        self.upscaler_scale = STEADY_SCALE;
+        // (Textures are read as fine as the larger picture needs them, and no finer: -0.25 is for a picture drawn at its full size.)
+        self.mip_bias = "stable".into();
+        self.frame_rate = STEADY_RATE.into();
+        if allowed {
+            for (key, val) in [("neural_rendering", if neural { "on" } else { "off" }), ("neural_rendering_scale", "50%"), ("nr_passes", "1")] {
+                self.ini_values.insert(key.into(), val.into());
+            }
+        }
+    }
+
+    /// [`STEADY_3060`] is left for another preset: the cap there was before it comes back, unless the player has chosen another one since.
+    fn rate_back(&mut self) {
+        if let Some(rate) = self.rate_before.take() && self.frame_rate == STEADY_RATE {
+            self.frame_rate = rate;
+        }
+    }
+
     /// An output change on the Play page must not leave a misleading 1:1 badge.
     pub fn check_native_profile(&mut self) {
         if self.departs_from_native(self.ray_tracing) {
@@ -2513,10 +2565,12 @@ impl LauncherConfig {
 
     /// Whether a 1:1 profile is chosen and the settings are no longer that profile's. (`rays`: ray tracing is on.)
     fn departs_from_native(&self, rays: bool) -> bool {
-        let rebuilt = self.active_profile == ENHANCED;
+        let steady = self.active_profile == STEADY_3060;
+        let rebuilt = steady || self.active_profile == ENHANCED;
+        let scale = if steady { STEADY_SCALE } else { 1.0 };
         native_profile_size(&self.active_profile).is_some_and(|size| {
             !self.native_renderer || self.resolution != size || self.upscaler != "dlss"
-                || self.upscaler_scale != 1.0 || self.frame_generation != "off" || self.frame_warp
+                || self.upscaler_scale != scale || steady && self.frame_rate != STEADY_RATE || self.frame_generation != "off" || self.frame_warp
                 || rebuilt != (self.ray_reconstruction != "off") || rebuilt && !rays || self.supersampling != "off"
         })
     }
@@ -2530,6 +2584,7 @@ impl LauncherConfig {
                 Some(saved) => self.apply_graphics_fields(saved),
                 None => self.custom_preset = Some(self.capture_profile()),
             }
+            self.rate_back();
             self.active_profile = "Custom".into();
             return true;
         }
@@ -2541,7 +2596,15 @@ impl LauncherConfig {
             if name == ENHANCED && self.active_profile != name && !self.custom_profiles.contains_key(BEFORE_ENHANCED) {
                 self.custom_profiles.insert(BEFORE_ENHANCED.into(), self.capture_profile());
             }
-            self.set_native_quality(size, name == ENHANCED);
+            if name != STEADY_3060 {
+                self.rate_back();
+            } else if self.active_profile != name {
+                if !self.custom_profiles.contains_key(BEFORE_STEADY_3060) {
+                    self.custom_profiles.insert(BEFORE_STEADY_3060.into(), self.capture_profile());
+                }
+                self.rate_before = Some(self.frame_rate.clone());
+            }
+            self.set_native(name, size);
             self.active_profile = name.to_string();
             return true;
         }
@@ -2551,6 +2614,7 @@ impl LauncherConfig {
         if self.active_profile == "Custom" {
             self.custom_preset = Some(self.capture_profile());
         }
+        self.rate_back();
         self.apply_graphics_fields(p);
         self.active_profile = name.to_string();
         true
@@ -2558,6 +2622,8 @@ impl LauncherConfig {
 
     /// Marks a manual (launcher or in-game F10) graphics edit: switches to `Custom` and auto-saves it.
     pub fn mark_custom_graphics_edit(&mut self) {
+        // (What was there is the player's own from here on, its cap too.)
+        self.rate_before = None;
         self.active_profile = "Custom".into();
         self.custom_preset = Some(self.capture_profile());
     }
@@ -2575,7 +2641,7 @@ impl LauncherConfig {
                 self.mark_custom_graphics_edit();
             }
             if self.native_renderer && let Some(size) = native_profile_size(&self.active_profile) {
-                self.set_native_quality(size, self.active_profile == ENHANCED);
+                self.set_native(&self.active_profile.clone(), size);
             }
             // (Off was what there was before there was an Auto, not a choice. Whoever turns it off from here on keeps that.)
             if self.native_edition < 4 && self.dlss_int8_mode == "off" {
@@ -2594,6 +2660,7 @@ impl LauncherConfig {
 
     pub fn apply_profile(&mut self, name: &str, p: SettingsProfile) {
         self.active_profile = name.to_string();
+        self.rate_before = None;
         self.resolution = p.resolution;
         self.display_mode = p.display_mode;
         self.hdr = p.hdr;
@@ -3065,7 +3132,7 @@ mod preset_tests {
         cfg.texture_detail = "1 level down".into();
         cfg.ini_values.insert("draw_scale".into(), "125%".into());
         cfg.ini_values.insert("lighting_quality".into(), "ultra".into());
-        for &(name, size) in super::NATIVE_PROFILES {
+        for &(name, size) in super::NATIVE_PROFILES.iter().filter(|p| p.0 != super::STEADY_3060) {
             assert!(cfg.apply_graphics_preset(name));
             cfg.write_settings_ini().unwrap();
             let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
@@ -3118,6 +3185,53 @@ mod preset_tests {
         cfg.check_native_profile();
         assert_eq!(cfg.active_profile, "Custom");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_steady_profile_has_its_own_cap_and_gives_the_old_one_back() {
+        let (mut cfg, dir) = temp_cfg("steady");
+        (cfg.native_renderer, cfg.frame_rate, cfg.frame_warp) = (true, "60".into(), true);
+        cfg.resolution = "1920x1080".into();
+        let custom = cfg.graphics_snapshot();
+        assert!(cfg.apply_graphics_preset(super::STEADY_3060));
+        cfg.write_settings_ini().unwrap();
+        let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+        for line in ["frame_rate = 25", "upscaler = dlss", "upscaler_mode = quality", "ray_tracing = hardware", "ray_reconstruction = on", "texture_detail = full",
+                     "sharper_textures = on", "mip_bias = stable", "frame_generation = off", "frame_warp = off", "neural_rendering = off"] {
+            assert_eq!(ini.lines().filter(|s| s.trim() == line).count(), 1, "{line}");
+        }
+        cfg.load_settings_ini();
+        cfg.migrate_active_profile();
+        assert_eq!((cfg.active_profile.as_str(), cfg.resolution.as_str(), cfg.dlss_preset.as_str()), (super::STEADY_3060, "1600x900", "E"));
+        assert!(!cfg.frame_warp && cfg.frame_generation == "off");
+        // Chosen twice it does not take its own cap for the one of before.
+        assert!(cfg.apply_graphics_preset(super::STEADY_3060));
+        assert!(cfg.apply_graphics_preset("Custom"));
+        assert_eq!((cfg.frame_rate.as_str(), cfg.rate_before.as_deref()), ("60", None));
+        assert_eq!(cfg.graphics_snapshot(), custom);
+        assert_eq!(cfg.custom_profiles[super::BEFORE_STEADY_3060].frame_rate, "60");
+        // Another cap is the player's, and another profile.
+        assert!(cfg.apply_graphics_preset(super::STEADY_3060));
+        cfg.frame_rate = "30".into();
+        cfg.check_native_profile();
+        assert_eq!(cfg.active_profile, "Custom");
+        assert!(cfg.apply_graphics_preset("900p 1:1"));
+        assert_eq!((cfg.frame_rate.as_str(), cfg.upscaler_scale, cfg.mip_bias.as_str()), ("30", 1.0, "-0.25"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_steady_profile_never_turns_the_experimental_model_on() {
+        let nr = |cfg: &LauncherConfig| ["neural_rendering", "neural_rendering_scale", "nr_passes"].map(|k| cfg.ini_values.get(k).cloned().unwrap_or_default());
+        for (bound, on, is) in [(false, "off", ["off", "", ""]), (false, "on", ["off", "", ""]), (true, "off", ["off", "50%", "1"]), (true, "on", ["on", "50%", "1"])] {
+            let mut cfg = LauncherConfig { native_renderer: true, ..LauncherConfig::default() };
+            cfg.open_nr_binding = bound.then(|| ["RTX 3060", "610.88", "hash"].map(String::from));
+            cfg.ini_values.insert("neural_rendering".into(), on.into());
+            assert!(cfg.apply_graphics_preset(super::STEADY_3060));
+            assert_eq!(nr(&cfg), is.map(String::from), "{bound} {on}");
+            assert_eq!(cfg.open_nr_binding.is_some(), bound);
+        }
+        assert!(LauncherConfig::default().active_profile == "Custom" && LauncherConfig::default().rate_before.is_none());
     }
 
     #[test]

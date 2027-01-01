@@ -63,6 +63,8 @@ const TURN_HEADROOM: u64 = 3 << 30;
 /// Let view lookups through during a burst of evictions.
 const RETIRE_BATCH: usize = 64;
 const KEPT_CAP_LARGE: u64 = 1536 << 20;
+/// Under an aim for all of the card's memory so much is kept at the least ([`under_aim`]).
+const KEPT_AIMED: u64 = 512 << 20;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
 
@@ -147,6 +149,15 @@ fn under_pressure(most: u64, budget: Option<(u64, u64)>, pressure: Pressure, ena
     } else {
         most
     }
+}
+
+/// What the cache may have where the whole game is to fit under [`limit::aim`]: what the others leave of that, less the holes that stay between textures
+/// ([`reclaimable`]), and [`KEPT_AIMED`] in any case: whoever turns around finds what was behind him. Holes do not count as the others', or each
+/// texture that goes would take the next one with it until the worker has closed its hole.
+fn under_aim(most: u64, aim: Option<u64>, used: u64, [all, spare]: [u64; 2], kept: u64) -> u64 {
+    let Some(aim) = aim else { return most };
+    let others = used.saturating_sub(spare.saturating_add(kept));
+    most.min(aim.saturating_sub(others).saturating_sub(all / 16).max(KEPT_AIMED))
 }
 
 /// `LARP_PC_KEPT_WIDE=0`: a card of 12 GiB keeps as little as one of 8 while others have room for the most of it.
@@ -1503,9 +1514,11 @@ impl Files {
             crate::system::pool_size::card(used.saturating_sub(spare.saturating_add(kept)), budget.saturating_sub(RESERVE));
         }
         // The reserve applies to unused textures only. Leave the engine's live streaming pool unchanged.
+        let holes = [all, spare];
         let spare = reclaimable(all, spare, super::card::adaptive_trim());
         let recycle = Recycle { pressure, short: super::card::short(), trim: super::dlss_inputs::vram_trim() };
         let most = recycle.limit(budget, spare, kept, beside, kept_asked());
+        let most = budget.map_or(most, |(_, used)| under_aim(most, limit::aim(), used, holes, kept));
         let target = under_pressure(most, budget, pressure, limit::trims().cache);
         let through = books.store.times;
         // During a turn, do not keep the one copy worker retiring thousands
@@ -2073,6 +2086,26 @@ mod pressure_tests {
             assert_eq!(cap(gib, 2560 * MIB, None, true), kept_ceiling(Some(gib << 30), None));
         }
         assert_eq!(Recycle { pressure: Pressure::Normal, short: false, trim: true }.limit(None, 0, 0, 0, None), UNTOLD);
+    }
+
+    #[test]
+    fn an_aim_takes_from_the_cache_alone_and_settles() {
+        const MIB: u64 = 1 << 20;
+        let aim = Some(6144 * MIB);
+        // As measured at the end of a drive: 6870 MiB in use, 1531 of them kept, and 339 of 2660 in heaps in holes.
+        let (all, spare, kept) = (2660 * MIB, 339 * MIB, 1531 * MIB);
+        let others = 6870 * MIB - spare - kept;
+        let target = under_aim(KEPT_CAP_LARGE, aim, 6870 * MIB, [all, spare], kept);
+        assert_eq!(target, 6144 * MIB - others - all / 16);
+        // What went leaves holes first: that takes nothing more. Nor does it when they are closed.
+        let gone = kept - target;
+        assert_eq!(under_aim(KEPT_CAP_LARGE, aim, 6870 * MIB, [all, spare + gone], target), target);
+        let closed = under_aim(KEPT_CAP_LARGE, aim, 6870 * MIB - gone, [all - gone, spare], target);
+        assert!((target..target + gone).contains(&closed));
+        // Some of it is always kept, a smaller limit counts as before, and without an aim nothing changes.
+        assert_eq!(under_aim(KEPT_CAP_LARGE, aim, 9000 * MIB, [all, spare], kept), KEPT_AIMED);
+        assert_eq!(under_aim(KEPT_CAP_TRIM, aim, 9000 * MIB, [all, spare], kept), KEPT_CAP_TRIM);
+        assert_eq!(under_aim(KEPT_CAP_LARGE, None, 9000 * MIB, [all, spare], kept), KEPT_CAP_LARGE);
     }
 
     #[test]

@@ -57,6 +57,12 @@ fn beside_queue(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     queue.ok()
 }
 
+/// `LARP_PC_NR_SHOWN_COPY=1`: what neural rendering made is copied into our picture before it is shown, as before 2.4.2.
+fn shown_copy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_PC_NR_SHOWN_COPY").is_ok_and(|v| !matches!(v.trim(), "" | "0" | "off" | "false" | "no")))
+}
+
 /// Ours for a frame, at home between lists.
 struct Pictures {
     real: ID3D12Resource,
@@ -68,6 +74,9 @@ struct Pictures {
 /// The frame whose pictures are shown now.
 struct Frame {
     pictures: Arc<Pictures>,
+    /// Neural rendering's own texture, shown for the engine's picture as it is, without a copy of the whole screen into [`Pictures::real`]. There is but
+    /// one of it: the next frame's model waits until the window has read it ([`Generated::plain`]).
+    instead: Option<(ID3D12Resource, DXGI_FORMAT)>,
     /// Which of [`Generated::pictures`] they are.
     set: usize,
     canvas: Canvas,
@@ -160,6 +169,13 @@ pub(super) struct Generated {
 impl Generated {
     pub(super) fn on(&self) -> bool {
         self.each > 0
+    }
+
+    /// The card is through with all there was, and the window may get another queue. The numbers of its last lists are of the queue it had: nobody is to
+    /// wait for them on the new one's fence. (Neural rendering switched on where the window had been the engine's queue's: its first list waited there
+    /// for a number that only the window's next list brings, and that waited for it.)
+    pub(super) fn all_is_read(&mut self) {
+        (self.read, self.plain) = ([0; 2], 0);
     }
 
     #[cfg(test)]
@@ -453,7 +469,7 @@ impl State {
             Ok(maker) => g.maker = Some(maker),
             Err(_) => g.refused = Some(made_for),
         }
-        g.frame = Some(Frame { pictures, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });
+        g.frame = Some(Frame { pictures, instead: None, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });
         if let Err(why) = done {
             if field.is_some() {
                 // (It may be what DLSS does not take: the next goes without.)
@@ -511,12 +527,24 @@ impl State {
         let (n, list) = self.opens(true)?;
         let mut keeps = warp::Keeps::new();
         // SAFETY: an open list of ours; our pictures are at home, and all are kept with it.
-        unsafe { self.neural(&list, of, &pictures, Some(&copies), &mut keeps) };
+        let instead = unsafe {
+            if shown_copy() {
+                self.neural(&list, of, &pictures, Some(&copies), &mut keeps);
+                None
+            } else {
+                super::super::neural::over(&self.device, &list, &pictures.real, of.bright.then(hdr::first_white), Some(&copies), &mut keeps)
+            }
+        };
         keeps.push(Box::new((pictures.clone(), copies)));
         self.goes_beside(n, keeps)?;
-        let set = self.generated.set;
-        self.generated.frame = Some(Frame { pictures, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });
-        self.put(One::Real).map(|()| true)
+        let (set, whose, reads) = (self.generated.set, self.windows(), instead.is_some());
+        self.generated.frame = Some(Frame { pictures, instead, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });
+        let shown = self.put(One::Real);
+        if reads {
+            // (The window's list that reads what the model made, or one behind it: the model's next goes behind that, [`Self::goes_beside`].)
+            self.generated.plain = self.air.last[whose as usize];
+        }
+        shown.map(|()| true)
     }
 
     /// An open list, and its place: one that only computes, if `beside`.
@@ -669,9 +697,10 @@ impl State {
         let Some(frame) = &self.generated.frame else { return Ok(None) };
         let chain = self.chain.as_ref().ok_or("there is no window")?;
         let pictures = &frame.pictures;
-        let texture = match one {
-            One::Generated(i) => &pictures.generated[i],
-            One::Real => &pictures.real,
+        let (texture, format) = match (one, &frame.instead) {
+            (One::Generated(i), _) => (&pictures.generated[i], pictures.of.1),
+            (One::Real, Some((texture, format))) => (texture, *format),
+            (One::Real, None) => (&pictures.real, pictures.of.1),
         };
         let (whose, set) = (self.windows(), frame.set);
         let n = self.air.open(&self.device)?;
@@ -679,7 +708,7 @@ impl State {
         // SAFETY: a plain query.
         let (buffer, view) = &chain.targets[unsafe { chain.swap.GetCurrentBackBufferIndex() } as usize];
         let over = pictures.over.as_ref().zip(pictures.of.3).map(|(t, (_, format))| Part { texture: t, format, bright: frame.over_bright });
-        let laid = Laid { under: Part { texture, format: pictures.of.1, bright: frame.bright }, over, white: chain.white(), shines: hdr::laid_as_light(chain.bright, pictures.of.0) };
+        let laid = Laid { under: Part { texture, format, bright: frame.bright }, over, white: chain.white(), shines: hdr::laid_as_light(chain.bright, pictures.of.0) };
         // SAFETY: an open list of ours; the buffer, our pictures (kept with the list) and the panels' sheets live until it has run.
         unsafe {
             barrier(&list, buffer, Use::Shown, Use::Target);
@@ -692,7 +721,7 @@ impl State {
             }
             barrier(&list, buffer, Use::Target, Use::Shown);
         }
-        self.air.all[n].keeps.push(Box::new(pictures.clone()));
+        self.air.all[n].keeps.push(Box::new((pictures.clone(), frame.instead.clone())));
         self.air.fly(n, self.presents.as_ref().unwrap_or(&self.queue), whose)?;
         self.generated.read[set] = self.air.last[whose as usize];
         self.sheets.sent(self.air.n);

@@ -10,6 +10,8 @@ use crate::system::pieces;
 /// Room for builds to work in, at first. A build that needs more gets it.
 const BENCH: u64 = 32 << 20;
 const IDLE_BENCHES: usize = 2;
+/// One that nobody took for so long gives its memory back: rays were turned off, or it was for what a loading screen builds.
+const IDLE_FOR: std::time::Duration = std::time::Duration::from_secs(20);
 /// Threads of a group of our programs, and what one thread of the unpacking of triangles does.
 const THREADS: u32 = 64;
 const TRIANGLES_A_THREAD: u32 = 2;
@@ -189,6 +191,11 @@ fn put_bench(pool: &mut Vec<IdleBuildBuffer>, bench: Bench, queue: BenchQueue) -
         std::mem::swap(smallest, &mut spare);
     }
     Some(spare.buffer)
+}
+
+/// Those nobody took for so long, out of the pool. (With rays on the one that fits is taken many times a second.)
+fn idle_benches(pool: &mut Vec<IdleBuildBuffer>, now: Instant, kept: std::time::Duration) -> Vec<ID3D12Resource> {
+    pool.extract_if(.., |b| now.saturating_duration_since(b.returned) >= kept).map(|b| b.buffer).collect()
 }
 
 /// A structure the engine wants built.
@@ -479,6 +486,14 @@ fn split(va: u64) -> (u64, u32) {
 }
 
 impl Renderer {
+    /// A frame ended: scratch that lies idle goes, as a bench that was too small does.
+    pub(super) fn benches_frame(&self) {
+        if vram_trim() {
+            let idle = idle_benches(&mut self.space.benches.lock().unwrap_or_else(|e| e.into_inner()), Instant::now(), IDLE_FOR);
+            idle.into_iter().for_each(|buffer| self.rays.no_longer(buffer));
+        }
+    }
+
     fn build_bench(&self, bytes: u64, queue: BenchQueue) -> Result<Bench, String> {
         if vram_trim() {
             let mut pool = self.space.benches.lock().unwrap_or_else(|e| e.into_inner());
@@ -1321,6 +1336,26 @@ mod tests {
         assert_eq!((reused.va, reused.used), (va, 0));
         assert_eq!(gpu.read_buffer(&reused.buffer, 0, 256), bytes);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn scratch_nobody_takes_gives_its_memory_back() {
+        let Some(gpu) = gpu() else { return };
+        let mut pool = Vec::new();
+        for bytes in [256, 4096] {
+            assert!(put_bench(&mut pool, scratch(&gpu, bytes), BenchQueue::Graphics).is_none());
+        }
+        let now = Instant::now();
+        assert!(idle_benches(&mut pool, now, IDLE_FOR).is_empty() && pool.len() == 2);
+        // One of them is in use again and again.
+        let b = take_bench(&mut pool, 256, BenchQueue::Graphics, |_| true).unwrap();
+        let later = now + IDLE_FOR;
+        assert!(put_bench(&mut pool, b, BenchQueue::Graphics).is_none());
+        pool.iter_mut().filter(|b| b.bytes == 256).for_each(|b| b.returned = later);
+        assert_eq!(idle_benches(&mut pool, later, IDLE_FOR).len(), 1);
+        assert_eq!(pool.iter().map(|b| b.bytes).collect::<Vec<_>>(), [256]);
+        assert_eq!(idle_benches(&mut pool, later + IDLE_FOR, IDLE_FOR).len(), 1);
+        assert!(pool.is_empty());
     }
 
     #[test]

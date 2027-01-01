@@ -1,6 +1,6 @@
 [package]
 name = "congac-launcher"
-version = "2.4.1"
+version = "2.4.2"
 edition = "2024"
 build = "build.rs"
 description = "Congac - compact portable native Rust launcher for Xbox Series translation"
@@ -11,7 +11,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version="4.6.1", default-features=false, features=["deflate"] }
 windows = { version="0.62.2", features=["Win32_Graphics_Direct3D12","Win32_Graphics_Direct3D","Win32_Graphics_Dxgi_Common","Win32_System_Diagnostics_ToolHelp"] }
-windows-sys = { version="0.61", features=["Win32_System_LibraryLoader","Win32_System_SystemInformation"] }
+windows-sys = { version="0.61", features=["Win32_Security","Win32_System_JobObjects","Win32_System_LibraryLoader","Win32_System_SystemInformation","Win32_System_Threading","Win32_UI_WindowsAndMessaging"] }
 tracing = {version="0.1", default-features=false, features=["std"]}
 
 [profile.release]

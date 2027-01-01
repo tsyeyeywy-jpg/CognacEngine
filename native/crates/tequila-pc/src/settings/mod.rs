@@ -16,7 +16,7 @@ pub(crate) mod sound;
 
 pub use controller::{bind_pad, keep_macro};
 #[allow(unused_imports)]
-pub(crate) use held::{begins_async, trees_mended};
+pub(crate) use held::{begins_async, gives_queues_up, trees_mended};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};

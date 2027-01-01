@@ -13,7 +13,8 @@
 //! remembered (the texture, and the program at the end that reads it), and from then on such a texture is copied just before the end begins, and that
 //! program reads the copy. Of a texture with a single number, the exposure, it is the other way round: the end writes it, and the next frame's early
 //! programs read the copy, the exposure of one frame before. (The eye takes some hundred frames to get used to other light.) Whether the copy is what
-//! the program is to read is known when its list goes to the card. If not, the view is written anew then and shows the texture itself.
+//! the program is to read is known when its list goes to the card. If not, the view is written anew then and shows the texture itself. One program of
+//! the next frame reads a copy of a whole picture, but only while it has no work at all ([`super::quiet`]).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
@@ -108,7 +109,7 @@ pub(super) fn says() -> bool {
 }
 
 /// Whether the player's settings are such that it is worth it: Ray Reconstruction or plain DLSS, and beside the next frame no more than pictures DLSS
-/// generates. (They are made on a queue of their own, behind the end.)
+/// generates and neural rendering. (Both are made on a queue of their own, behind the end.)
 pub(super) fn wanted() -> bool {
     (rays() || plain()) && !super::sides::before("overlap")
 }
@@ -122,12 +123,15 @@ pub(super) fn rays() -> bool {
 /// With DLSS alone. It takes 1 to 3 ms, and what comes behind it (light that spreads, the colours, the interface, the window's own size) about as long
 /// again: all of that only stood in the engine's queue, while the next frame's surfaces were ready to be drawn. It leaves room beside it, so the title
 /// keeps its compute queues. `LARP_PC_RENDER_OVERLAP_PLAIN=0`: the engine's queue does it, as before 2.3.5; `alone`: the title gives its queues up.
+///
+/// Neural rendering goes behind the end the same way as with Ray Reconstruction ([`has_room_for_neural`]). Until 2.4.2 the end went back into the
+/// engine's queue as soon as it was asked for without rays: the 1.3 to 1.7 ms of it stood in front of the next frame again, besides the model.
 pub(super) fn plain() -> bool {
     !super::rr::on()
         && allowed()
         && with_plain() != Plain::Not
         && super::generate::asked().0 == 0
-        && !super::neural::asked()
+        && has_room_for_neural()
         && super::dlss::there()
         && super::upscaler::is_to_be_dlss()
 }
@@ -158,7 +162,12 @@ fn with_plain() -> Plain {
 fn configured() -> bool {
     let (each, who) = super::generate::asked();
     let generates = each == 0 || who == super::generate::Generator::Dlss && with_generated() && super::screen::makes_beside();
-    allowed() && super::rr::asked() && !super::rr::out_of_reach() && generates && (!super::neural::asked() || with_neural() && super::screen::makes_beside())
+    allowed() && super::rr::asked() && !super::rr::out_of_reach() && generates && has_room_for_neural()
+}
+
+/// Nobody asked for neural rendering, or it has a queue of its own behind the end, which the window then waits for: the engine's goes on.
+fn has_room_for_neural() -> bool {
+    !super::neural::asked() || with_neural() && super::screen::makes_beside()
 }
 
 /// Should the title give up its compute queue? Recording threads are fixed before NGX even probes the driver.
@@ -179,6 +188,15 @@ pub(super) fn takes_the_queues() -> bool {
 
 fn is_on(name: &str, by_itself: bool) -> bool {
     std::env::var(name).ok().map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()).map_or(by_itself, |v| !matches!(v.as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// What a list is at is noted once in it, as far as [`Seen`] remembers, and not again for each draw that goes round the same few buffers. The tests
+/// and waits are the same: they ask whether something is among what was noted, never how often. `LARP_PC_OVERLAP_ONCE=0`: as before 2.4.2. (Where
+/// the log is to name every program that is at something, each is noted.)
+#[inline]
+pub(super) fn once() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| is_on("LARP_PC_OVERLAP_ONCE", true) && !says())
 }
 
 /// Keep all dependency tests and queue waits. Avoid locking for lists that cannot run ahead, republishing unchanged copies, making copies
@@ -315,6 +333,35 @@ impl Instead {
 /// Bytes on the card, from and to, and the program that is at them.
 pub(super) type Bytes = [u64; 3];
 
+/// The bytes and textures a list was last seen to read, each in a place that its address or number gives: a place holds the latest one alone. A draw
+/// has its indices, several streams and a table or two, and the next one the same: compared with the last note only, all of them were new each time.
+#[derive(Default)]
+pub(super) struct Seen {
+    bytes: [Bytes; 32],
+    textures: [Option<(u32, By)>; 16],
+}
+
+impl Seen {
+    /// Whether these were noted before; they are from now on.
+    #[inline]
+    fn has_bytes(&mut self, bytes: Bytes) -> bool {
+        // (Most buffers begin on 16 bytes or more, and several of them in one granule.)
+        let at = (bytes[0] >> 4 ^ bytes[0] >> 11 ^ bytes[0] >> 18 ^ bytes[2]) as usize % self.bytes.len();
+        std::mem::replace(&mut self.bytes[at], bytes) == bytes
+    }
+
+    #[inline]
+    fn has_texture(&mut self, texture: u32, by: By) -> bool {
+        // (Two programs that take turns with one texture have a place each.)
+        let program = match by {
+            By::View(p) | By::Word(p) | By::Half(p) => p,
+            By::Test | By::Copy | By::Ours => 0,
+        };
+        let at = (u64::from(texture) ^ program ^ program >> 7) as usize % self.textures.len();
+        self.textures[at].replace((texture, by)) == Some((texture, by))
+    }
+}
+
 /// What a list reads and writes, as far as another queue has to know. (Not the constants: each frame has its own. Nor textures of the files.)
 #[derive(Default)]
 pub(crate) struct Touch {
@@ -347,6 +394,7 @@ pub(crate) struct Touch {
     /// It is at the engine's frame heaps, which have fewer turns than there are frames on their way ([`End::is_apart`]).
     pub(super) heaps: bool,
     pub(super) heaps_by: (u64, u64, u64),
+    pub(super) seen: Seen,
 }
 
 /// Where the engine's block for its frames' data lies on the card, and how long it is. What a frame has there is its own: the engine gives a place to
@@ -410,6 +458,9 @@ impl Touch {
         self.wrote_own |= own && written;
         self.copied_own |= own && !written && self.program == 0;
         if va != 0 && len != 0 && !own {
+            if !written && once() && self.seen.has_bytes([va, va + len, self.program]) {
+                return;
+            }
             let all = if written { &mut self.bytes_written } else { &mut self.bytes_read };
             // (Draws in a row use the same ones.)
             if all.last() != Some(&[va, va + len, self.program]) {
@@ -443,6 +494,9 @@ impl Touch {
     }
 
     pub(super) fn reads(&mut self, texture: u32, by: By) {
+        if once() && self.seen.has_texture(texture, by) {
+            return;
+        }
         if !self.reads.ends_with(&[(texture, by)]) {
             self.reads.push((texture, by));
         }
@@ -566,7 +620,7 @@ impl End {
                 && !touch.writes.contains(&id)
                 && match side {
                     Side::End => !i.twin.late && !self.writes.contains(&id) && !self.before.contains(&id),
-                    Side::After => i.twin.late && !self.since.contains(&id),
+                    Side::After => i.twin.late && !self.since.contains(&id) && super::quiet::may_be_late(i.program),
                     Side::Neither => false,
                 };
             if !of_now {
@@ -1135,7 +1189,7 @@ fn with_met(device: &ID3D12Device, textures: &Textures, old: &Known, met: Vec<(u
     // (They make room here. The old generation still has them.)
     drop(now.discard_orphans());
     for (texture, program, late) in met {
-        match one(device, textures, &now, texture, late) {
+        match one(device, textures, &now, (texture, program), late) {
             Ok(published) => {
                 now.twins.entry(texture).or_insert_with(|| {
                     let twin = &published.copy;
@@ -1158,18 +1212,19 @@ fn with_met(device: &ID3D12Device, textures: &Textures, old: &Known, met: Vec<(u
     Some(now)
 }
 
-fn one(device: &ID3D12Device, textures: &Textures, now: &Known, texture: u32, late: bool) -> Result<Arc<Published>, String> {
-    if let Some(there) = now.twins.get(&texture) {
-        return if there.copy.late == late { Ok(there.clone()) } else { Err("both ends read it".into()) };
-    }
+fn one(device: &ID3D12Device, textures: &Textures, now: &Known, (texture, program): (u32, u64), late: bool) -> Result<Arc<Published>, String> {
     let tex = textures.numbered(texture).ok_or("it is gone")?;
     // SAFETY: plain queries.
     let (desc, info) = unsafe {
         let desc = tex.resource.GetDesc();
         (desc, device.GetResourceAllocationInfo(0, &[desc]))
     };
-    if late && (desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels) != (1, 1, 1, 1) {
+    // (One with a single number, or for a program that has no work: [`super::quiet`]. Who else reads the picture needs the one of now.)
+    if late && (desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels) != (1, 1, 1, 1) && !super::quiet::watches(program) {
         return Err("a frame later it is another picture".into());
+    }
+    if let Some(there) = now.twins.get(&texture) {
+        return if there.copy.late == late { Ok(there.clone()) } else { Err("both ends read it".into()) };
     }
     if desc.SampleDesc.Count != 1 || desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
         return Err("of its kind there are no copies".into());
@@ -1289,12 +1344,13 @@ impl Counts {
         whys.truncate(6);
         Some(format!(
             "; the end of {} frames ran beside the next one: a list waited for it {} times (most often {whys:?}), {} times it was over by then; {} ends that did not say what they \
-             touch, {} views of copies that showed the texture after all",
+             touch, {} views of copies that showed the texture after all{}",
             n(&self.ends),
             n(&self.waited),
             n(&self.free),
             n(&self.unsaid),
             n(&self.shown_anew),
+            super::quiet::line(),
         ))
     }
 }
@@ -1409,6 +1465,27 @@ mod tests {
         assert!(!end.leaves_alone(&program));
         end.add(None);
         assert!(!end.leaves_alone(&copy(0x8000, 0x9000, 0x800)));
+    }
+
+    #[test]
+    fn draws_that_go_round_the_same_buffers_are_noted_once() {
+        let mut t = Touch::default();
+        for draw in 0..100 {
+            t.program = 5 + draw % 2;
+            for stream in 1..=4 {
+                t.bytes(stream << 20, 0x1000, false);
+            }
+            [7, 8].into_iter().for_each(|texture| t.reads(texture, View(t.program)));
+        }
+        let noted: Set<Bytes> = t.bytes_read.iter().copied().collect();
+        assert_eq!((noted.len(), t.reads.iter().collect::<HashSet<_>>().len()), (8, 4), "each is there, with both programs");
+        if once() {
+            assert!(t.bytes_read.len() < 400 && t.reads.len() < 200, "{} and {}", t.bytes_read.len(), t.reads.len());
+        }
+        // What is written is noted as ever, and so is the same place at another length.
+        t.bytes(1 << 20, 0x1000, true);
+        t.bytes(1 << 20, 0x2000, false);
+        assert_eq!((t.bytes_written.len(), t.bytes_read.last()), (1, Some(&[1 << 20, (1 << 20) + 0x2000, t.program])));
     }
 
     #[test]

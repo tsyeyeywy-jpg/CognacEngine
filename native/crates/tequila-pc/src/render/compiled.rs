@@ -379,6 +379,12 @@ impl Files<'_> {
     }
 }
 
+/// Who has a file that cannot be written: one is for one process at a time.
+fn whose(e: &std::io::Error) -> &'static str {
+    const SHARING_VIOLATION: i32 = 32;
+    if e.raw_os_error() == Some(SHARING_VIOLATION) { " (another congac-native.exe is still at it: the game, or a preparation that did not end)" } else { "" }
+}
+
 impl Compiled {
     /// The files of a folder, for the card and driver `head` names ([`card`]). An error: somebody else writes them, or they cannot be.
     pub(crate) fn open(folder: &Path, head: [u8; HEAD]) -> Result<Compiled, String> {
@@ -387,11 +393,12 @@ impl Compiled {
 
     fn open_with(folder: &Path, head: [u8; HEAD], fast: bool) -> Result<Compiled, String> {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let patience = Patience::of(Duration::from_secs(2));
+        // (A process that is there for these files alone has time: a virus scanner may be at gigabytes of them, or the one before it is not quite gone.)
+        let patience = Patience::of(Duration::from_secs(if super::prepare::only_compiles().is_some() { 20 } else { 2 }));
         let file = |name: &str| {
             let path = folder.join(name);
             let open = || OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(SHARE_READ).open(&path);
-            patience.with(open).map_err(|e| format!("{}: {e}", path.display()))
+            patience.with(open).map_err(|e| format!("{}: {e}{}", path.display(), whose(&e)))
         };
         let (code, list) = (file(CODE)?, file(LIST)?);
         let of = |e: std::io::Error| format!("the kept pipelines in {}: {e}", folder.display());

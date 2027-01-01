@@ -35,9 +35,11 @@ pub fn begin(large: Option<usize>) -> usize {
         Err(_) => "something of ours failed while starting".into(),
     };
     let why = mods::blamed(why);
-    tracing::error!("the game cannot start: {why}");
     // (Without what was to be compiled before play it starts all the same, and is waiting.)
-    if render::only_compiles().is_none() {
+    if render::only_compiles().is_some() {
+        tracing::error!("the graphics programs cannot be prepared: {why}");
+    } else {
+        tracing::error!("the game cannot start: {why}");
         tell(&why);
     }
     system::gone(1)
@@ -205,6 +207,10 @@ fn set_up() -> Result<Option<usize>, String> {
         pipelines: at.made("pipelines")?,
     };
     if let Some(threads) = render::only_compiles() {
+        // (Before this process has a device.)
+        if let Some(done) = render::compile_watched(threads) {
+            return done.map(|()| None);
+        }
         let options = card_options(&at);
         render::cvv::ask(options.cvv);
         render::choose_card(options.adapter);

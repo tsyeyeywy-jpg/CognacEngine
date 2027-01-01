@@ -41,6 +41,15 @@ const MOST: f32 = 2.0;
 const IDLE: Duration = Duration::from_secs(60);
 /// After such a gap the model's own past is of no use.
 const GAP: Duration = Duration::from_millis(250);
+/// How much less an answer beside a silhouette counts where it was given for another surface ([`edges`]): with 64 one whose three colours are a twentieth
+/// away counts two thirds, one a third away a twentieth.
+const EDGES: f32 = 64.0;
+/// How much lighter than the engine drew it the model makes a pixel at most ([`keeps`]). Measured on the beach at noon: it made the shadow of the player
+/// 1.5 to 2 times as light, and everything in the sun less than 1.1 times.
+const KEEPS: f32 = 1.25;
+/// Below this part of a pixel's light the model's changes fade ([`calms`]). Measured in the same place: cloudy patches of 1 to 2 hundredths, and up to 4,
+/// on white cloth, and a rim of 3 beside an arm; what it does to skin is 25 and more.
+const CALM: f32 = 0.04;
 /// How long a state in which it only waits must last before the log hears of it.
 const TOLD_AFTER: Duration = Duration::from_secs(2);
 
@@ -60,6 +69,14 @@ static PART: AtomicU32 = AtomicU32::new(1f32.to_bits());
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 /// It takes no frame as things are (refused, or no NGX): nothing is copied for it.
 static NO_USE: AtomicBool = AtomicBool::new(false);
+/// Its strength is nought: the picture would stay as it is, so nothing is copied, made or asked of the model ([`idles`]).
+static NO_STRENGTH: AtomicBool = AtomicBool::new(false);
+
+/// The player has it on, with no strength at all. `LARP_NR_ZERO_IDLE=0`: the model works all the same, for nothing.
+fn idles() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    NO_STRENGTH.load(Relaxed) && *ON.get_or_init(|| says("LARP_NR_ZERO_IDLE"))
+}
 
 /// The player switches it on or off; it counts from the next frame on.
 pub(crate) fn ask(on: bool) {
@@ -158,6 +175,7 @@ pub(crate) fn ask_level(of: NrLevel, value: Option<f32>) {
         NrLevel::Skin => (&mut options.skin, DEFAULTS.skin, DEFAULTS.skin),
     };
     *level = value.filter(|v| v.is_finite()).map_or(usual, |v| v.clamp(least, 1.0));
+    NO_STRENGTH.store(options.intensity <= 0.0, Relaxed);
 }
 
 /// The others, which are F1's alone. They count from the next frame on. (With another preset the model is made anew.)
@@ -250,7 +268,7 @@ impl Way {
 /// An upscaler's work is in `list`, which is open: the frame's depth and movements are copied behind it. Nothing, if nobody wants them.
 /// `there`: the generator of pictures between the frames had them copied already. [`recorded`] has to follow. (Whoever makes the engine's picture as large as the screen calls both.)
 pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, said: Said, there: Option<&Arc<Copies>>) -> Option<Inputs> {
-    if !ASKED.load(Relaxed) || NO_USE.load(Relaxed) {
+    if !ASKED.load(Relaxed) || NO_USE.load(Relaxed) || idles() {
         return None;
     }
     let copies = match there.map_or_else(|| generate::copy(list, depth, vectors, true), |there| Ok(there.clone())) {
@@ -276,7 +294,7 @@ pub(super) fn recorded(list: u64, inputs: Inputs) {
 
 /// The depth and movements of the frame that is shown next, if the model is to work on it.
 pub(super) fn next() -> Option<Arc<Copies>> {
-    if !ASKED.load(Relaxed) || NO_USE.load(Relaxed) {
+    if !ASKED.load(Relaxed) || NO_USE.load(Relaxed) || idles() {
         return None;
     }
     held(&WAY).ran.as_ref().map(|i| i.copies.clone())
@@ -311,6 +329,9 @@ struct Constants {
     white: f32,
     most: f32,
     colour: f32,
+    edges: f32,
+    keep: f32,
+    calm: f32,
 }
 const WORDS: u32 = (size_of::<Constants>() / 4) as u32;
 
@@ -707,6 +728,9 @@ const ROOMY_FRAMES: u32 = 75;
 const FRAMES: u32 = 120;
 const SLOW_FRAMES: u32 = 300;
 const JUST: u64 = 1800;
+/// Each further time it goes so soon after it came back it waits twice as long, up to so many times doubled: to be made and let go of again and again
+/// costs more than the model gives.
+const MOST_DOUBLED: u32 = 3;
 
 struct Pause {
     good: u32,
@@ -719,10 +743,24 @@ struct Room {
     strained: u32,
     pause: Option<Pause>,
     back: Option<u64>,
+    /// How often in a row it had to go just after it had come back.
+    again: u32,
 }
 
 impl Room {
-    const NEW: Room = Room { frame: 0, strained: 0, pause: None, back: None };
+    const NEW: Room = Room { frame: 0, strained: 0, pause: None, back: None, again: 0 };
+
+    /// A pause begins: whether it had just come back from another.
+    fn repeats(&mut self) -> bool {
+        let again = self.back.is_some_and(|at| self.frame - at <= JUST);
+        self.again = if again { self.again + 1 } else { 0 };
+        again
+    }
+
+    /// So many good frames in a row a slow pause takes.
+    fn slowly(&self) -> u32 {
+        SLOW_FRAMES << self.again.saturating_sub(1).min(MOST_DOUBLED)
+    }
 
     /// On budgets up to 12 GiB leave 384 MiB for the engine, elsewhere 128 MiB.
     /// With the existing thresholds this pauses a small card below 320 MiB for
@@ -735,9 +773,10 @@ impl Room {
             [used, room.saturating_sub(reserve).max(1)]
         });
         if !there && (!roomy || budget.is_some_and(|[used, room]| room.saturating_sub(used) < need.saturating_add(SPARE))) {
-            let slow = self.back.is_some_and(|at| self.frame - at <= JUST) || memory.is_some_and(|[used, room]| room != 0 && used.saturating_sub(room) > FAR_OVER);
-            let pause = self.pause.get_or_insert(Pause { good: 0, roomy: 0, slow });
-            pause.slow |= slow;
+            let far = memory.is_some_and(|[used, room]| room != 0 && used.saturating_sub(room) > FAR_OVER);
+            let again = self.pause.is_none() && self.repeats();
+            let pause = self.pause.get_or_insert(Pause { good: 0, roomy: 0, slow: again });
+            pause.slow |= far;
             // No good sample during a refusal, even if the budget just rose.
             return self.lacks(false, None, need, false);
         }
@@ -749,19 +788,20 @@ impl Room {
         self.frame += 1;
         let over = |by: u64| memory.is_some_and(|[used, room]| room != 0 && used.saturating_sub(room) > by);
         self.strained = if over(SLACK) { self.strained.saturating_add(1) } else { 0 };
+        let slowly = self.slowly();
         let Some(pause) = &mut self.pause else {
             // (Never for its own memory; one that is not made yet begins only where there is room.)
             if !(if there { over(FAR_OVER) || self.strained >= STRAINED } else { over(0) }) {
                 return false;
             }
-            let again = self.back.is_some_and(|at| self.frame - at <= JUST);
+            let again = self.repeats();
             self.pause = Some(Pause { good: 0, roomy: 0, slow: over(FAR_OVER) || again });
             return true;
         };
         let good = !there && memory.is_some_and(|[used, room]| room.saturating_sub(used) >= need.saturating_add(SPARE));
         pause.good = if good { pause.good + 1 } else { 0 };
         pause.roomy = if good && roomy { pause.roomy + 1 } else { 0 };
-        if if pause.slow { pause.good >= SLOW_FRAMES } else { pause.roomy >= ROOMY_FRAMES || pause.good >= FRAMES } {
+        if if pause.slow { pause.good >= slowly } else { pause.roomy >= ROOMY_FRAMES || pause.good >= FRAMES } {
             (self.pause, self.back) = (None, Some(self.frame));
             return false;
         }
@@ -774,6 +814,31 @@ fn needs(key: &Key) -> u64 {
     let of = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     // Extra passes alternate with one additional texture, independent of the pass count.
     4 * of(key.size) + (8 + 4 * u64::from(key.passes > 1)) * of(key.work)
+}
+
+/// What the model's own memory came to when it was last made, and for what size and how many passes. It is several times what our textures take, and
+/// without it the model came back where there was room for those alone, and had to go again.
+struct Took {
+    at: Option<([u32; 2], u32)>,
+    bytes: u64,
+}
+
+static TOOK: Mutex<Took> = Mutex::new(Took { at: None, bytes: 0 });
+
+impl Took {
+    /// More than this was somebody else's at the same time.
+    const MOST: u64 = 1 << 30;
+
+    fn seen(&mut self, key: &Key, before: Option<[u64; 2]>, after: Option<[u64; 2]>) {
+        if let (Some([before, _]), Some([after, _])) = (before, after) {
+            (self.at, self.bytes) = (Some((key.work, key.passes)), after.saturating_sub(before).saturating_sub(needs(key)).min(Self::MOST));
+        }
+    }
+
+    /// For such a one; not known: nought.
+    fn of(&self, key: &Key) -> u64 {
+        if self.at == Some((key.work, key.passes)) { self.bytes } else { 0 }
+    }
 }
 
 /// What it is made for. Anything else, and it is made anew.
@@ -849,6 +914,15 @@ impl Ahead {
     }
 }
 
+/// The same in the world: where the model is not there (switched on, another size, back after the card was full), a thread makes it, and the frames are
+/// shown as they are until then. The first time in a run its file is read, checked and loaded too, 276 MB of it: together 1.0 to 1.4 s, for which the
+/// window stood still. (While the library makes it, nobody else may call NGX ([`ONE`]): a third of a second of that can still be met by DLSS.)
+/// `LARP_NR_MAKE_ASIDE=0`: the frame that wants it first waits for it. (Our tests count the frames it works on, and wait.)
+fn aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    !cfg!(test) && *ON.get_or_init(|| says("LARP_NR_MAKE_ASIDE"))
+}
+
 /// On a thread of its own.
 fn make_ahead(device: &ID3D12Device, key: Key, seen: DXGI_FORMAT) {
     let began = Instant::now();
@@ -861,7 +935,8 @@ fn make_ahead(device: &ID3D12Device, key: Key, seen: DXGI_FORMAT) {
     }
     match made {
         Ok(made) => {
-            s.made = Some(Arc::new(made));
+            // (What it remembers of earlier pictures begins with the next.)
+            (s.made, s.last) = (Some(Arc::new(made)), None);
             tracing::info!("neural rendering: made ahead in {:?}", began.elapsed());
         }
         Err(why) => s.refuse(key, &why),
@@ -921,11 +996,26 @@ impl Session {
         (self.refused, self.last) = (None, None);
         Ok(made)
     }
+
+    /// A thread makes it, and frames are shown without it until then ([`aside`]). `false`: nobody does.
+    fn makes_aside(&mut self, device: &ID3D12Device, key: Key, seen: DXGI_FORMAT) -> bool {
+        if !aside() {
+            return false;
+        }
+        let device = device.clone();
+        self.ahead.busy = std::thread::Builder::new().name("neural aside".into()).spawn(move || make_ahead(&device, key, seen)).is_ok();
+        if self.ahead.busy {
+            self.last = None;
+            self.say("is being made; the picture is shown without it until then", true);
+        }
+        self.ahead.busy
+    }
 }
 
 /// All it takes for such a picture; `list` is open.
 fn make(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, key: Key, seen: DXGI_FORMAT) -> Result<Made, String> {
     let &(ngx, able) = CORE.get().ok_or("there is no NGX")?;
+    let before = super::card::memory_used();
     // (NGX has no views in a typeless texture's own format.)
     let between = if key.hdr || key.laid || key.work != key.size || typeless(key.format) {
         Some([written(device, key.work, PROXY)?, written(device, key.work, PROXY)?])
@@ -961,6 +1051,7 @@ fn make(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, key: Key, seen
         }
     }
     WORKED.store(true, Relaxed);
+    held(&TOOK).seen(&key, before, super::card::memory_used());
     tracing::info!("neural rendering: made for a picture of {:?} (format {}{}), the model works at {:?}, {} pass(es)", key.size, key.format, if key.hdr { ", HDR10" } else { "" }, key.work, features.len());
     let passes = features.len();
     let status = if passes < key.passes as usize {
@@ -1017,6 +1108,14 @@ pub(super) unsafe fn over(
         s.say("not used, the picture stays as it is: the driver's part of DLSS is not there or was not asked for", true);
         return None;
     }
+    if idles() {
+        // (Soon wanted again, perhaps; but not for ever.)
+        let old = if s.last.is_none_or(|last| last.elapsed() > IDLE) { s.made.take() } else { None };
+        s.say("stands by: its strength is 0, the picture stays as it is", true);
+        drop(s);
+        drop(old);
+        return None;
+    }
     // SAFETY: a plain question about a live texture.
     let desc = unsafe { picture.GetDesc() };
     let size = [desc.Width as u32, desc.Height];
@@ -1045,7 +1144,7 @@ pub(super) unsafe fn over(
         let roomy = !super::card::short();
         let lacks = if pressure_guard() {
             let there = s.ahead.busy || s.made.as_ref().is_some_and(|made| made.key == key);
-            s.room.pressure(there, memory, needs(&key), roomy)
+            s.room.pressure(there, memory, needs(&key) + held(&TOOK).of(&key), roomy)
         } else {
             let there = s.made.is_some();
             s.room.lacks(there, memory, needs(&key), roomy)
@@ -1089,6 +1188,9 @@ pub(super) unsafe fn over(
         None => {
             // (Lists on their way keep the old one.)
             s.made = None;
+            if s.makes_aside(device, key, seen) {
+                return None;
+            }
             s.make(device, list, key, seen)
         }
     };
@@ -1196,6 +1298,50 @@ unsafe fn passes(features: &[Feature], list: &ID3D12GraphicsCommandList7, pictur
     Ok(())
 }
 
+/// Where the model works at a part of the size, a pixel of the picture takes the change from the answers around it that were given for its own surface:
+/// drawn evenly over a silhouette, what was done to a face also lay on the sky beside it. `LARP_NR_RESOLVE_EDGES=0`: evenly, as before; another number:
+/// how strictly ([`EDGES`]).
+fn edges() -> f32 {
+    static HOW: OnceLock<f32> = OnceLock::new();
+    *HOW.get_or_init(|| strictly(std::env::var("LARP_NR_RESOLVE_EDGES").ok().as_deref()))
+}
+
+fn strictly(said: Option<&str>) -> f32 {
+    match said.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("off" | "false" | "no") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite() && *v != 1.0).map_or(EDGES, |v| v.clamp(0.0, 1024.0)),
+        None => EDGES,
+    }
+}
+
+/// The most the model makes a pixel lighter ([`KEEPS`]). `LARP_NR_KEEP_SHADOWS=0`: as it likes, as before 2.4.2; another number from 1 on: that one.
+fn keeps() -> f32 {
+    static HOW: OnceLock<f32> = OnceLock::new();
+    *HOW.get_or_init(|| kept(std::env::var("LARP_NR_KEEP_SHADOWS").ok().as_deref()))
+}
+
+/// Changes of the model smaller than this part of a pixel's light fade ([`CALM`]). `LARP_NR_CALM=0`: none do, as before 2.4.2; another number: that one.
+fn calms() -> f32 {
+    static HOW: OnceLock<f32> = OnceLock::new();
+    *HOW.get_or_init(|| calm(std::env::var("LARP_NR_CALM").ok().as_deref()))
+}
+
+fn calm(said: Option<&str>) -> f32 {
+    match said.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("off" | "false" | "no") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite()).map_or(CALM, |v| v.clamp(0.0, 1.0)),
+        None => CALM,
+    }
+}
+
+fn kept(said: Option<&str>) -> f32 {
+    match said.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => 0.0,
+        Some(v) => v.parse::<f32>().ok().filter(|v| v.is_finite() && *v > 1.0).map_or(KEEPS, |v| v.min(16.0)),
+        None => KEEPS,
+    }
+}
+
 /// At the picture's own size each pixel the model sees is one of the picture's. `LARP_NR_ENCODE_ONE_TAP=0`: it is the mean of four times that one.
 fn one_tap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1213,6 +1359,9 @@ fn constants(key: Key, white: Option<f32>, resolve: bool, colour: f32) -> Consta
         white: white.unwrap_or(1.0).max(80.0),
         most: MOST,
         colour,
+        edges: edges(),
+        keep: keeps(),
+        calm: calms(),
     }
 }
 

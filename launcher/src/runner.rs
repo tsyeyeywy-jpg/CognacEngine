@@ -53,10 +53,43 @@ impl DetectedGpu {
         true
     }
 
+    fn is_intel(&self) -> bool {
+        self.name.to_ascii_lowercase().contains("intel")
+    }
+
+    /// Which choices of frame generation `generator` has on this card. FSR FG 4.0.2 makes one picture between two frames, on any card, and has no more
+    /// of them to give; XeSS makes up to three, but on Intel's own cards alone. (The renderer asks the libraries again and goes by what they say.)
+    pub fn frame_generation_opts(&self, generator: &str) -> &'static [(&'static str, &'static str)] {
+        const ALL: &[(&str, &str)] = &[("off", "Off"), ("2x", "2x"), ("3x", "3x"), ("4x", "4x")];
+        match generator {
+            "fsr" => &ALL[..2],
+            "xess" if !self.is_intel() => &ALL[..2],
+            _ => ALL,
+        }
+    }
+
     /// RTX 20 and 30 series need MFGUnlocker for NVIDIA Streamline DLSS Frame Generation.
     pub fn needs_mfg_unlocker(&self) -> bool {
         matches!(self.rtx_gen, RtxGen::Rtx20 | RtxGen::Rtx30)
     }
+}
+
+/// What is asked of frame generation that this card never gives becomes what it does give: a Radeon, an Arc and a GTX start with the settings' own
+/// "dlss", for which there is neither library nor card, and the page showed FSR all the same. True: something changed.
+pub fn fit_frame_generation(cfg: &mut LauncherConfig, gpu: &DetectedGpu) -> bool {
+    if gpu.name.is_empty() || gpu.name == "Unknown GPU" {
+        return false;
+    }
+    let before = (cfg.frame_generator.clone(), cfg.frame_generation.clone());
+    if !gpu.is_rtx() && !matches!(cfg.frame_generator.as_str(), "fsr" | "xess") {
+        cfg.frame_generator = if gpu.is_intel() { "xess" } else { "fsr" }.into();
+    }
+    if matches!(cfg.frame_generation.as_str(), "3x" | "4x")
+        && !gpu.frame_generation_opts(&cfg.frame_generator).iter().any(|(id, _)| *id == cfg.frame_generation)
+    {
+        cfg.frame_generation = "2x".into();
+    }
+    before != (cfg.frame_generator.clone(), cfg.frame_generation.clone())
 }
 
 pub fn classify_gpu_name(name: &str) -> RtxGen {
@@ -99,8 +132,19 @@ pub fn classify_gpu_name(name: &str) -> RtxGen {
     }
 }
 
+/// The card the renderer would take of all this PC has. (The first display of Windows may hang on the processor's own graphics, or belong to a
+/// program for remote control.)
 #[cfg(windows)]
 pub fn detect_primary_gpu() -> DetectedGpu {
+    match crate::gpu::first_name() {
+        Some(name) => DetectedGpu { rtx_gen: classify_gpu_name(&name), name },
+        None => detect_display_gpu(),
+    }
+}
+
+/// The same by the displays of Windows, where DXGI says nothing.
+#[cfg(windows)]
+fn detect_display_gpu() -> DetectedGpu {
     #[repr(C)]
     struct DisplayDeviceW {
         cb: u32,
@@ -451,9 +495,18 @@ fn apply_shared_env(cmd: &mut Command, cfg: &LauncherConfig, prefix: &str) {
 
 /// Whether a game (Classic or Native) holds `playing` in `data_dir`: the lock both take for as long as they run.
 /// The launcher's own child may be gone while one runs: a title that restarted itself is a new process.
+/// (Native has it in the title's own folder there, `data\7952987A`.)
 pub fn game_holds_data(data_dir: &Path) -> bool {
+    let titles = fs::read_dir(data_dir).into_iter().flatten().flatten().filter(|e| {
+        let name = e.file_name();
+        name.len() == 8 && name.to_string_lossy().bytes().all(|c| c.is_ascii_hexdigit())
+    });
+    holds_lock(data_dir) || titles.into_iter().any(|title| holds_lock(&title.path()))
+}
+
+fn holds_lock(folder: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
-    let lock = data_dir.join("playing");
+    let lock = folder.join("playing");
     if !lock.is_file() {
         return false;
     }
@@ -1280,15 +1333,43 @@ impl ShaderPrebuildJob {
     }
 }
 
+/// With no shader finished for so long the progress says what it waits for.
+const WAITS_FOR_DRIVER: u64 = 30;
+
+/// Said where nothing better is known ([`why_prebuild_failed`]).
+pub const PREBUILD_FAILED: &str = "Shader compiler exited with an error (open Console for details).";
+
+/// Why a preparation failed, as far as its output says, and what to do about it.
+pub fn why_prebuild_failed<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Option<&'static str> {
+    lines.rev().find_map(|line| {
+        let has = |some: &[&str]| some.iter().any(|one| line.contains(one));
+        if has(&["(os error 32)", "ERROR_SHARING_VIOLATION"]) {
+            Some("The shader cache is in use by another congac-native.exe. Close the game (or end congac-native.exe in Task Manager) and try again.")
+        } else if has(&["(os error 112)", "is the disk full?", "too little room"]) {
+            Some("There is not enough free disk space for the shader cache.")
+        } else if has(&["(os error 5)"]) {
+            Some("Windows refused access to the shader cache. Move Congac out of a protected folder, or allow it in your antivirus.")
+        } else if has(&["GPU upload heaps", "Resizable BAR"]) && has(&["lacks", "needs it"]) {
+            Some("This PC has no Resizable BAR active, which Native needs. Turn it on in the BIOS (Above 4G Decoding and Resizable BAR), or play in Classic.")
+        } else if has(&["lacks programs of shader model", "lacks mesh shaders", "no Direct3D 12 device"]) {
+            Some("This graphics card or its driver cannot run Native. Update the driver, or play in Classic.")
+        } else {
+            None
+        }
+    })
+}
+
 fn parse_pso_progress(line: &str) -> Option<ShaderPrebuildProgress> {
     let json_str = line.strip_prefix("@@PSO ")?;
     let v: serde_json::Value = serde_json::from_str(json_str).ok()?;
     let stage = v.get("stage")?.as_str()?.to_string();
+    let still_s = v.get("still_s").and_then(|x| x.as_u64()).unwrap_or(0);
     let label = match stage.as_str() {
         "load" => "Loading pipeline list",
         "scan" => "Scanning existing shader cache",
+        "compile" if still_s >= WAITS_FOR_DRIVER => "The graphics driver is busy with one shader (it is restarted if it hangs)",
         "compile" => "Compiling shaders & D3D12 pipelines",
-        "settle" => "Finalizing NVIDIA driver cache",
+        "settle" => "Finalizing the graphics driver's cache",
         "done" => "Pre-build complete",
         _ => "Preparing shaders",
     }
@@ -1376,6 +1457,8 @@ fn run_piped_step(
         .spawn()
         .map_err(|e| format!("Failed to spawn process: {e}"))?;
     active_pid.store(child.id(), Ordering::SeqCst);
+    // (It ends with this launcher, however that ends, and so does all it has started.)
+    let job = crate::procs::Job::with(&child);
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1386,6 +1469,8 @@ fn run_piped_step(
 
     let status = child.wait().map_err(|e| format!("Wait failed: {e}"));
     active_pid.store(0, Ordering::SeqCst);
+    // (One it has started would keep the pipes open that are read to their end below.)
+    drop(job);
     if let Some(h) = h_out {
         let _ = h.join();
     }
@@ -1462,6 +1547,34 @@ fn sync_classic_pipeline_list_to_native(cache_dir: &Path) -> bool {
     dst.is_file()
 }
 
+/// Beside the shader pack: for which kind of card it was made.
+fn pack_kind_path(native_dir: &Path) -> std::path::PathBuf {
+    native_dir.join("render.pack.card")
+}
+
+/// For which kind of card the shader pack is that is there. (Without a word of it: made by a launcher that made all of them for NVIDIA's.)
+fn pack_kind(native_dir: &Path) -> String {
+    let said = fs::read_to_string(pack_kind_path(native_dir)).unwrap_or_default();
+    Some(said.trim()).filter(|said| !said.is_empty()).unwrap_or(crate::gpu::PACK_NVIDIA).to_owned()
+}
+
+/// For which kind of card it is to be: the one that is chosen, or what `CONGAC_PACK_CARD` says (`nvidia-32+half`: as it was for every card before).
+/// Nothing: the card is not known yet.
+fn wanted_pack(cfg: &LauncherConfig) -> Option<String> {
+    asked_pack(std::env::var("CONGAC_PACK_CARD").ok().as_deref()).or_else(|| cfg.selected_pack.clone())
+}
+
+fn asked_pack(said: Option<&str>) -> Option<String> {
+    let said = said?.trim();
+    ["nvidia-", "amd-", "other-"].iter().any(|maker| said.starts_with(maker)).then(|| said.to_owned())
+}
+
+/// The pack was made for another kind of card: what it has for this one its driver may crash on or stand still at.
+fn pack_is_for_another(cfg: &LauncherConfig, native_dir: &Path) -> Option<(String, String)> {
+    let (is, wanted) = (pack_kind(native_dir), wanted_pack(cfg)?);
+    (is != wanted).then_some((is, wanted))
+}
+
 fn prebuilt_marker_path(cache_dir: &Path) -> std::path::PathBuf {
     cache_dir.join("native").join("prebuilt.json")
 }
@@ -1490,7 +1603,7 @@ pub fn native_prebuild_status(cfg: &LauncherConfig) -> NativePrebuildStatus {
     if !dll.is_file() || !maker.is_file() {
         return NativePrebuildStatus::MissingFiles;
     }
-    if !pack.is_file() {
+    if !pack.is_file() || pack_is_for_another(cfg, &native_dir).is_some() {
         return NativePrebuildStatus::NotCompiled;
     }
     let cache_dir = resolve_path(&cfg.cache_dir);
@@ -1560,6 +1673,10 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
     if !native_mode && !larp_exe.exists() {
         return Err(format!("Translator binary not found: {}", larp_exe.display()));
     }
+    // One that an earlier launcher left behind holds the files this one is to write.
+    let ended = if native_mode { crate::procs::end_leftovers(&native_dir.join("congac-native.exe"), &data_dir)? } else { 0 };
+    let wanted_pack = wanted_pack(cfg);
+    let amd_compat = cfg.selected_vendor == Some(0x1002) && cfg.rdna_compat;
 
     let (tx, rx) = std::sync::mpsc::channel::<ShaderPrebuildEvent>();
     let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1596,6 +1713,9 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
             let native_cache_dir = cache_dir.join("native");
             let _ = fs::create_dir_all(&native_cache_dir);
             sync_native_d3d12(&native_dir);
+            if ended > 0 {
+                send_log(format!("Ended {ended} shader preparation(s) that an earlier launcher had left running."));
+            }
 
             let native_exe = native_dir.join("congac-native.exe");
             let render_pack = native_dir.join("render.pack");
@@ -1603,22 +1723,34 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
             let native_list = native_cache_dir.join("pipelines").join("pc").join("created.bin");
             let log_file = temp_dir.join("congac-prebuild.log");
 
-            // Rebuild when missing or when congac-pack.exe is newer (updated shader overrides must be packed)
-            if !render_pack.is_file() || file_mtime_secs(&pack_maker) > file_mtime_secs(&render_pack) {
+            // (The card is asked here if the launcher has not got round to it yet.)
+            let is = pack_kind(&native_dir);
+            let kind = wanted_pack.or_else(|| crate::gpu::detect().first().and_then(crate::gpu::Card::pack)).unwrap_or_else(|| is.clone());
+            // Rebuild when missing, when it is for another kind of card, or when congac-pack.exe is newer (updated shader overrides must be packed)
+            if !render_pack.is_file() || is != kind || file_mtime_secs(&pack_maker) > file_mtime_secs(&render_pack) {
                 send_stage("pack", "Building shader pack (render.pack)...");
-                send_log(format!("[1/4] Building render.pack ({threads} threads)..."));
+                if render_pack.is_file() && is != kind {
+                    send_log(format!("The shader pack was made for {is}, this graphics card needs {kind}: it is made again."));
+                }
+                send_log(format!("[1/4] Building render.pack for {kind} ({threads} threads)..."));
+                // (Said again once it is whole.)
+                let _ = fs::remove_file(pack_kind_path(&native_dir));
                 let mut cmd = Command::new(&pack_maker);
                 cmd.args([
                     work_dir.to_string_lossy().as_ref(),
                     render_pack.to_string_lossy().as_ref(),
                     "--card",
-                    "nvidia-32+half",
+                    &kind,
                     "--threads",
                     &threads.to_string(),
                 ])
                 .current_dir(&native_dir);
                 match run_piped_step(cmd, &tx, &cancel_bg, &pid_bg, false) {
-                    Ok(true) => {}
+                    Ok(true) => {
+                        if let Err(e) = fs::write(pack_kind_path(&native_dir), &kind) {
+                            send_log(format!("render.pack.card: {e}"));
+                        }
+                    }
                     Ok(false) if cancel_bg.load(Ordering::SeqCst) => {
                         let _ = tx.send(ShaderPrebuildEvent::Finished {
                             ok: false,
@@ -1639,7 +1771,7 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
                     }
                 }
             } else {
-                send_log("[1/4] render.pack already present and up to date.".into());
+                send_log(format!("[1/4] render.pack for {kind} already present and up to date."));
             }
 
             send_stage("setup", "Verifying congac-native.exe...");
@@ -1721,6 +1853,10 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
             if native_shared_fallback {
                 comp.env("LARP_PC_RENDER_SHARED", "1");
             }
+            // (What the game leaves out with this is not to be compiled for it: AMD's compiler may stand still over it.)
+            if amd_compat {
+                comp.env("LARP_AMD_GLASS_PREPASS", "0");
+            }
             match run_piped_step(comp, &tx, &cancel_bg, &pid_bg, true) {
                 Ok(true) => {
                     let mode = if !had_list {
@@ -1749,10 +1885,7 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
                     });
                 }
                 Ok(false) => {
-                    let _ = tx.send(ShaderPrebuildEvent::Finished {
-                        ok: false,
-                        summary: "Shader compiler exited with an error (open Console for details).".into(),
-                    });
+                    let _ = tx.send(ShaderPrebuildEvent::Finished { ok: false, summary: PREBUILD_FAILED.into() });
                 }
                 Err(e) => {
                     let _ = tx.send(ShaderPrebuildEvent::Finished { ok: false, summary: e });
@@ -1839,10 +1972,13 @@ fn launch_native_game(
     let _ = fs::create_dir_all(&native_cache_dir);
     let _ = fs::create_dir_all(&data_dir);
 
+    let native_exe = native_dir.join("congac-native.exe");
+    // (A preparation that hangs in the background would keep the game from its own shader cache. If the game itself runs, it comes to the front.)
+    let _ = crate::procs::end_leftovers(&native_exe, &data_dir);
+
     // Ensure D3D12 Agility SDK beside the native executable is present and up to date.
     sync_native_d3d12(&native_dir);
 
-    let native_exe = native_dir.join("congac-native.exe");
     let render_pack = native_dir.join("render.pack");
     let render_pipelines = native_dir.join("render.pipelines");
     let classic_list = cache_dir.join("pipelines").join("created-pipelines.bin");
@@ -1867,6 +2003,9 @@ fn launch_native_game(
     }
     if !render_pack.is_file() {
         return Err("Native shader pack (render.pack) is not built yet. Run Quick or Full Pre-build first.".into());
+    }
+    if let Some((is, wanted)) = pack_is_for_another(cfg, &native_dir) {
+        return Err(format!("The shader pack was made for another kind of graphics card ({is}), yours needs {wanted}. Run Quick or Full Pre-build once: it makes the right one."));
     }
 
     // If Classic's pipeline list exists on disk, mirror it into Native's cache so Native can
@@ -1897,8 +2036,10 @@ fn launch_native_game(
     cmd.env("LARP_PC_DRIVER_PROFILE", "0");
     // Streamline probes DLSS-G on startup even on cards where the driver rejects it.
     // Keep DLSS SR, RR, Reflex and Frame Warp on their normal NGX/NVAPI paths.
+    // (The 25 FPS profile goes without the unlocker whether or not it is chosen for the others, see `one_to_one` below.)
+    let steady = cfg.active_profile == crate::config::STEADY_3060;
     if matches!(cfg.selected_rtx, Some(RtxGen::None | RtxGen::Rtx20 | RtxGen::Rtx30))
-        && !cfg.mfg_unlocker && cfg.frame_generator != "xefg_sm86" && cfg.frame_generation == "off"
+        && (!cfg.mfg_unlocker || steady) && cfg.frame_generator != "xefg_sm86" && cfg.frame_generation == "off"
     {
         cmd.env("LARP_NATIVE_STREAMLINE", "0");
     }
@@ -1991,7 +2132,9 @@ fn launch_native_game(
     } else {
         cmd.env_remove("LARP_PC_RENDER_SHARED");
     }
-    cmd.env("LARP_PC_OUTPUT_FOR_SCREEN", if cfg.native_output_for_screen { "1" } else { "0" });
+    // (The 25 FPS profile is made for 1600x900. A picture for a 1440p screen would take DLSS and the model two and a half times as many pixels.)
+    let for_screen = cfg.native_output_for_screen && !steady;
+    cmd.env("LARP_PC_OUTPUT_FOR_SCREEN", if for_screen { "1" } else { "0" });
     cmd.env("LARP_FRAME_WARP_WITH_FG", if cfg.frame_warp_with_fg { "1" } else { "0" });
     cmd.env("LARP_FRAME_WARP_LOOKAHEAD", format!("{:.2}", cfg.frame_warp_lookahead.clamp(0.0, 1.0)));
     cmd.env("LARP_FRAME_WARP_MAX_DEG", format!("{:.1}", cfg.frame_warp_max_deg.clamp(0.5, 8.0)));
@@ -2048,6 +2191,7 @@ fn launch_native_game(
         .spawn()
         .map_err(|e| format!("Failed to launch Native PC Renderer: {e}"))?;
     let pid = child.id();
+    crate::procs::game_began(pid);
 
     Ok(RunningGame {
         child,
@@ -2069,6 +2213,10 @@ fn native_profile_environment(cmd: &mut Command, cfg: &LauncherConfig) {
         "LARP_SHARPENER", "LARP_SHARPENING",
     ] {
         cmd.env_remove(key);
+    }
+    // What the cache of textures nobody shows may take. A number given by hand counts (0: no aim, as with every other profile).
+    if cfg.active_profile == crate::config::STEADY_3060 && std::env::var_os("LARP_PC_VRAM_AIM_MB").is_none() {
+        cmd.env("LARP_PC_VRAM_AIM_MB", crate::config::STEADY_VRAM_AIM_MB.to_string());
     }
 }
 
@@ -2094,6 +2242,13 @@ mod gpu_detect_tests {
         assert!(cfg.apply_graphics_preset("900p 1:1"));
         super::native_profile_environment(&mut cmd, &cfg);
         assert!(cmd.get_envs().all(|(_, value)| value.is_none()));
+        // Only the profile for 25 frames a second has an aim for the card's memory.
+        if std::env::var_os("LARP_PC_VRAM_AIM_MB").is_none() {
+            assert!(cfg.apply_graphics_preset(crate::config::STEADY_3060));
+            super::native_profile_environment(&mut cmd, &cfg);
+            let given: Vec<_> = cmd.get_envs().filter_map(|(key, value)| Some((key.to_str()?, value?.to_str()?))).collect();
+            assert_eq!(given, [("LARP_PC_VRAM_AIM_MB", "6144")]);
+        }
     }
 
     #[test]
@@ -2128,6 +2283,26 @@ mod gpu_detect_tests {
         assert_eq!(mode(&cfg, RtxGen::Rtx40, false), "m-perf");
         (cfg.dlss_int8_mode, cfg.ray_reconstruction) = ("off".into(), "on".into());
         assert_eq!(mode(&cfg, RtxGen::Rtx30, true), "off");
+    }
+
+    #[test]
+    fn a_card_is_only_asked_for_the_frames_it_can_make() {
+        let card = |name: &str| super::DetectedGpu { name: name.into(), rtx_gen: classify_gpu_name(name) };
+        let fits = |name: &str, generator: &str, frames: &str| {
+            let mut cfg = super::LauncherConfig { frame_generator: generator.into(), frame_generation: frames.into(), ..Default::default() };
+            let changed = super::fit_frame_generation(&mut cfg, &card(name));
+            (changed, cfg.frame_generator, cfg.frame_generation)
+        };
+        let is = |changed, generator: &str, frames: &str| (changed, generator.to_owned(), frames.to_owned());
+        assert_eq!(fits("AMD Radeon RX 9060 XT", "dlss", "off"), is(true, "fsr", "off"));
+        assert_eq!(fits("AMD Radeon RX 9060 XT", "fsr", "4x"), is(true, "fsr", "2x"));
+        assert_eq!(fits("AMD Radeon RX 9060 XT", "xess", "3x"), is(true, "xess", "2x"));
+        assert_eq!(fits("Intel(R) Arc(TM) B580 Graphics", "default", "4x"), is(true, "xess", "4x"));
+        assert_eq!(fits("Intel(R) Arc(TM) B580 Graphics", "fsr", "3x"), is(true, "fsr", "2x"));
+        assert_eq!(fits("NVIDIA GeForce GTX 1660", "xefg_sm86", "2x"), is(true, "fsr", "2x"));
+        assert_eq!(fits("NVIDIA GeForce RTX 5080", "dlss", "4x"), is(false, "dlss", "4x"));
+        assert_eq!(fits("NVIDIA GeForce RTX 3060", "fsr", "2x"), is(false, "fsr", "2x"));
+        assert_eq!(fits("Unknown GPU", "dlss", "4x"), is(false, "dlss", "4x"));
     }
 
     #[test]

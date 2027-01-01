@@ -462,6 +462,12 @@ fn check_updates(c: &Component) -> Result<bool> {
     if c.packages.is_empty() {
         return Ok(false);
     }
+    let clean = |s: &str| s.trim_start_matches("release-").trim_start_matches("build-").to_owned();
+    let newer = |tag: &str| updater::is_newer_version(&clean(tag), &clean(&c.version));
+    // (The page is asked first: the other way has 60 answers an hour for everybody behind one address.)
+    if let Ok(tag) = updater::latest_tag(repo) {
+        return Ok(newer(&tag));
+    }
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let o = crate::updater::curl_with_revocation_fallback(&[
         "-fsSL",
@@ -475,8 +481,7 @@ fn check_updates(c: &Component) -> Result<bool> {
     ])
     .map_err(|_| "network")?;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| "network")?;
-    let clean = |s: &str| s.trim_start_matches("release-").trim_start_matches("build-").to_owned();
-    Ok(updater::is_newer_version(&clean(v["tag_name"].as_str().ok_or("network")?), &clean(&c.version)))
+    Ok(newer(v["tag_name"].as_str().ok_or("network")?))
 }
 impl Job {
     fn stopped(&self) -> Result<()> {

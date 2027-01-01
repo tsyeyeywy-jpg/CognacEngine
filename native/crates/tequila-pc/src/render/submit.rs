@@ -1214,6 +1214,7 @@ impl Submission {
                     }
                     super::work::landed(card.kind, *pair);
                     super::rings::landed(*pair);
+                    super::quiet::over(*pair, true);
                     super::trail::landed(*pair);
                     if !self.options.retire {
                         self.give_back(*pair);
@@ -1564,6 +1565,7 @@ impl Lists for Submission {
 
     fn waste(&self, open: Open) {
         super::rings::wasted(open.number);
+        super::quiet::over(open.number, false);
         self.give_back(open.number);
     }
 

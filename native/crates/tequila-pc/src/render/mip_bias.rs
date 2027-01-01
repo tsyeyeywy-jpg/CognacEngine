@@ -14,7 +14,7 @@ fn nvidia() -> bool {
 }
 
 /// `wanted`: the player's levels or mode, nought for the engine's own; `part`: how much of the output's width is drawn for an upscaler of ours; `own` and
-/// `second`: the sampler's two numbers. `screen`: more is made of the picture than the player's size has ([`crate::settings::is_for_screen`]). A number
+/// `second`: the sampler's two numbers. `screen`: a number counts from the part that is drawn ([`super::samplers`]). One
 /// that was chosen for a picture as large as it is drawn is too little then: the textures go as fine as the part asks for, or as the player, whichever
 /// is finer. Both together are too much: of cloth drawn in 1600x900 and made 2560x1440, -0.68 comes to 36.6 dB of what is right, -0.93 to 35.6 and
 /// -0.25 to 35.3 (`picture_bench.rs`).

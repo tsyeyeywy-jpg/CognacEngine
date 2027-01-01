@@ -39,6 +39,7 @@ use super::pipelines::{Made, Rectangles};
 use super::parts::{self, PART, Parts};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
 use super::programs::{Program, Programs};
+use super::quiet;
 use super::rays::Rays;
 use super::raw;
 use super::raw_shadows::{self, Does};
@@ -606,6 +607,7 @@ impl Renderer {
         self.space.frame();
         self.textures.frame();
         self.views.frame();
+        self.benches_frame();
         self.rays.frame();
     }
 
@@ -2157,6 +2159,12 @@ impl Recorder {
             if without::programs(self.hashes()) || without::dispatches(self.hashes()) {
                 return;
             }
+            if let Some(address) = indirect
+                && self.hashes()[0].is_some_and(quiet::watches)
+                && overlap::live()
+            {
+                self.counts_groups(address);
+            }
             self.first_word = None;
             if (raw::armed() || raw_shadows::asked())
                 && let Some(hash) = self.hashes()[0]
@@ -2388,6 +2396,30 @@ impl Recorder {
         self.state = 0;
         self.sets[1].anew(0);
         Some(cut)
+    }
+
+    /// How many groups the card made of the dispatch that comes, whose numbers lie at a title address: for [`quiet`], some frames from now.
+    ///
+    /// # Safety
+    /// As [`Self::dispatch`], in front of it.
+    unsafe fn counts_groups(&mut self, address: u64) {
+        let r = self.shared();
+        let Some((from, at)) = r.space.place(r.space.title_address(address)) else { return };
+        let Some(open) = &self.open else { return };
+        let Some((to, place)) = quiet::place(&r.device, open.number) else { return };
+        let list = open.list.clone();
+        // (Programs or a copy wrote them, and what the engine says waits for those who read them as numbers alone.)
+        const WROTE: [u32; 2] = [
+            (D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0) as u32,
+            (D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_COPY_DEST.0) as u32,
+        ];
+        const READS: [u32; 2] = [D3D12_BARRIER_SYNC_COPY.0 as u32, D3D12_BARRIER_ACCESS_COPY_SOURCE.0 as u32];
+        self.tracker.wait(Wait::of([WROTE[0], READS[0]], [WROTE[1], READS[1]]).unwrap_or(Wait::FULL));
+        self.tracker.emit_said(&list);
+        // SAFETY: twelve bytes of a live buffer that hold the dispatch's numbers, and a place that is ours until the list is through.
+        unsafe { list.CopyBufferRegion(to, place, from, at, 12) };
+        self.worked = true;
+        self.tracker.wait(Wait::COPIED);
     }
 
     unsafe fn indirect<'a>(&mut self, list: impl Into<Commands<'a>>, kind: usize, address: u64) -> bool {
@@ -3606,8 +3638,9 @@ impl Recorder {
                     self.set(list, n, v.param, Kind::Shader, nothing);
                     continue;
                 };
-                // The overlap tracker must still see the read on every watched list.
-                let stamp = self.tables[n][i].source(r.source_cache && !has_touch);
+                // The overlap tracker must still see the read on every watched list: once in it is enough, and that is where
+                // the source was remembered (a list, and another signature, begin without any: Set::anew).
+                let stamp = self.tables[n][i].source(r.source_cache && (!has_touch || overlap::once()));
                 if let Some(shift) = self.sets[n].source(v.param, stamp, v.entry, 0) {
                     shifts |= u32::from(shift) << (2 * v.shift_index);
                     continue;

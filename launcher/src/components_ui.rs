@@ -410,7 +410,9 @@ impl CongacApp {
                 self.cfg.adapter_luid = Some(g.luid);
                 self.cfg.selected_rtx = Some(g.generation());
                 self.cfg.selected_vendor = Some(g.vendor);
-                self.detected_gpu = runner::DetectedGpu { name: g.name.clone(), rtx_gen: g.generation() }
+                self.cfg.selected_pack = g.pack();
+                self.detected_gpu = runner::DetectedGpu { name: g.name.clone(), rtx_gen: g.generation() };
+                runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
             }
             st.restore_ngx(&self.cfg);
             st.restore_runs(&self.cfg);
@@ -789,6 +791,8 @@ impl CongacApp {
                             self.cfg.adapter_luid = Some(g.luid);
                             self.cfg.selected_rtx = Some(g.generation());
                             self.cfg.selected_vendor = Some(g.vendor);
+                            self.cfg.selected_pack = g.pack();
+                            runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
                             st.ngx.clear();
                             st.bench = None;
                             st.undo = None;
@@ -1420,6 +1424,16 @@ fn gpu_panel(
             ),
             TEXT_SEC,
         );
+        // (AMD's documents know of one picture between two; its drivers' entries for more do nothing yet, by what was seen of them in July 2026.)
+        label(
+            ui,
+            tr(
+                en,
+                "FSR FG даёт 2x: AMD пока не выпустила режимы 3x–6x. XeSS даёт 3x и 4x только на Intel Arc.",
+                "FSR FG makes 2x: AMD has not released 3x to 6x. XeSS makes 3x and 4x on Intel Arc only.",
+            ),
+            TEXT_MUTED,
+        );
         if let Some(v) = &st.fg_version {
             label(ui, format!("{}  FSR FG {v}", tr(en, "Последний запуск Native ·", "Last Native run ·")), ACCENT_SOFT);
         }
@@ -1555,8 +1569,52 @@ fn gpu_panel(
         }
     }
 }
+/// The ready profile for this one card. Nothing is chosen until it is clicked.
+fn steady_profile(ui: &mut Ui<'_>, st: &mut State, cfg: &mut LauncherConfig, dirty: &mut bool, busy: bool) {
+    let en = cfg.components_english;
+    let active = cfg.active_profile == config::STEADY_3060;
+    ui.column().w_fill().p(13).gap(7).bg(BG_CARD).rounded(12).children(|ui| {
+        ui.row().w_fill().gap(9).items_center().justify_between().children(|ui| {
+            ui.text(tr(en, "Готовый профиль", "Ready profile")).font_bold().text_color(TEXT_PRI).text_size(14.);
+            if !busy && pill_chip(ui, config::STEADY_3060, active) && !active && cfg.apply_graphics_preset(config::STEADY_3060) {
+                st.undo = None;
+                *dirty = true
+            }
+        });
+        label(
+            ui,
+            tr(
+                en,
+                "1600×900, DLSS Quality E, текстуры Full, лучи и RR, предел 25 FPS. Качество фиксировано, MFG и Frame Warp выключены.",
+                "1600×900, DLSS Quality E, full textures, RT and RR, 25 FPS cap. Fixed quality. MFG and Frame Warp off.",
+            ),
+            TEXT_SEC,
+        );
+        label(
+            ui,
+            tr(
+                en,
+                "openNR включён, только если вы уже разрешили его и он работал: 50% и один проход. Прежние настройки лежат в Saved.",
+                "openNR stays on only if you already allowed it and use it: 50%, one pass. Your previous settings are kept under Saved.",
+            ),
+            TEXT_SEC,
+        );
+        label(
+            ui,
+            tr(
+                en,
+                "Не проверено в долгой игре. С openNR на открытых местах кадр раньше занимал больше 40 мс.",
+                "Not proven in long play. With openNR open areas used to take more than 40 ms a frame.",
+            ),
+            WARN,
+        );
+    });
+}
 fn settings(ui: &mut Ui<'_>, st: &mut State, g: &Card, cfg: &mut LauncherConfig, dirty: &mut bool, busy: bool) {
     let en = cfg.components_english;
+    if g.steady_3060() && cfg.native_renderer {
+        steady_profile(ui, st, cfg, dirty, busy);
+    }
     ui.row().gap(6).children(|ui| {
         for (i, k) in (if en { ["Quality", "Balance", "Smooth"] } else { ["Картинка", "Баланс", "Плавность"] }).iter().enumerate()
         {

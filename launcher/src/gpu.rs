@@ -10,16 +10,24 @@ use windows::{
 #[path = "../../native/crates/tequila-overlay/src/common/estimate.rs"]
 mod estimate;
 
+/// The kind of every pack before the launcher asked what card there is.
+pub const PACK_NVIDIA: &str = "nvidia-32+half";
+
 #[derive(Debug, Default, Clone)]
 pub struct Card {
     pub name: String,
     pub vendor: u32,
+    /// The maker's own number of it (PCI's).
+    pub device: u32,
     pub driver: String,
     pub mb: u64,
     pub luid: u64,
     pub uma: bool,
     pub dxr: bool,
     pub upload: bool,
+    /// The most lanes of a wave (nought: not known), and whether it works with 16-bit floats by itself.
+    pub lanes: u32,
+    pub half: bool,
     pub details: String,
     pub missing: Vec<&'static str>,
 }
@@ -37,6 +45,35 @@ impl Card {
             "RTX 20/30/40" => matches!(self.generation(), RtxGen::Rtx20 | RtxGen::Rtx30 | RtxGen::Rtx40),
             _ => true,
         }
+    }
+    /// The kind of card the shader pack is made for, in the word `congac-pack --card` takes. Nothing: it is not known what the card is.
+    ///
+    /// The translator has other forms for AMD's cards and for Intel's than for NVIDIA's: for AMD's those its compiler neither crashes nor stands still
+    /// on, checks of a view's kind before it is read, and lane numbers that are right in waves of 64. A pack made for NVIDIA's has none of it.
+    pub fn pack(&self) -> Option<String> {
+        // (By what has to be there for the renderer at all: a card that failed the probe says nothing of itself.)
+        if self.details.is_empty() {
+            return None;
+        }
+        let rest = |half: bool| if half { "+half" } else { "" };
+        let word = match self.vendor {
+            // All that the renderer takes have waves of 32 and 16-bit floats, and packs made so far are of this kind.
+            0x10de => PACK_NVIDIA.to_owned(),
+            0x1002 => {
+                // (As `larp-shader` tells them apart: `rdna2_device`, `rx_9000_device`.)
+                let rdna2 = self.device != 0x73f0 && matches!(self.device, 0x73a0..=0x73ff | 0x7420..=0x743f);
+                let rx_9000 = matches!(self.device, 0x7550 | 0x7590);
+                let wine = if probe::on_wine() { "+wine" } else { "" };
+                let kind = if rdna2 { "+rdna2" } else if rx_9000 { "+rx9000" } else { "" };
+                format!("amd-{}{}{kind}{wine}", if self.lanes == 0 { 64 } else { self.lanes }, rest(self.half))
+            }
+            _ => format!("other-{}{}", if self.lanes == 0 { 32 } else { self.lanes }, rest(self.half)),
+        };
+        Some(if self.dxr { word } else { word + "+without-rays" })
+    }
+    /// The card [`crate::config::STEADY_3060`] is made for: the desktop RTX 3060 with 12 GB. (The Ti and the laptop's have 8 and 6.)
+    pub fn steady_3060(&self) -> bool {
+        self.vendor == 0x10de && self.name.contains("RTX 3060") && self.mb > 9216 && self.dxr
     }
     pub fn recommended(&self, cfg: &LauncherConfig, launch: bool) -> Vec<String> {
         let mut ids = vec!["d3d", "sdl"];
@@ -243,6 +280,12 @@ impl Change {
         }
     }
 }
+/// What the card is called that comes first in [`detect`]. Only names are asked for: no device is made for it.
+pub fn first_name() -> Option<String> {
+    let all = probe::cards().ok()?;
+    let first = *probe::order(&all, None, None).ok()?.first()?;
+    Some(probe::name_of(&all[first].1)).filter(|name| !name.is_empty())
+}
 pub fn detect() -> Vec<Card> {
     let Ok(all) = probe::cards() else { return vec![] };
     let order = probe::order(&all, None, None).unwrap_or_default();
@@ -256,6 +299,7 @@ pub fn detect() -> Vec<Card> {
                 let mut c = Card {
                     name: probe::name_of(desc),
                     vendor: desc.VendorId,
+                    device: desc.DeviceId,
                     luid: probe::luid(desc.AdapterLuid),
                     mb: (desc.DedicatedVideoMemory >> 20) as u64,
                     driver: (0..4).rev().map(|i| ((ver >> (16 * i)) & 65535).to_string()).collect::<Vec<_>>().join("."),
@@ -283,6 +327,7 @@ pub fn detect() -> Vec<Card> {
                 let waves = ask!(D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS1::default()).unwrap_or_default();
                 let half = ask!(D3D12_FEATURE_D3D12_OPTIONS4, D3D12_FEATURE_DATA_D3D12_OPTIONS4::default())
                     .is_some_and(|v| v.Native16BitShaderOpsSupported.as_bool());
+                (c.lanes, c.half) = (waves.WaveLaneCountMax, half);
                 let sm = (0x60..=0x69)
                     .rev()
                     .find_map(|v| {
@@ -473,6 +518,32 @@ mod tests {
             }
             assert_eq!(cfg.upscaler, next.upscaler);
             assert_eq!(cfg.frame_rate, next.frame_rate);
+        }
+    }
+    #[test]
+    fn the_shader_pack_is_made_for_the_card_that_is_there() {
+        let card = |vendor, device, lanes, half, dxr| Card { vendor, device, lanes, half, dxr, details: "probed".into(), ..Default::default() };
+        let word = |c: Card| c.pack().unwrap();
+        // What every pack was until now stays as it is.
+        assert_eq!(word(card(0x10de, 0x2504, 32, true, true)), PACK_NVIDIA);
+        // RX 9060 XT, 9070, 7900, 6800, 7600M XT (among the numbers of the RX 6000).
+        assert_eq!(word(card(0x1002, 0x7590, 64, true, true)), "amd-64+half+rx9000");
+        assert_eq!(word(card(0x1002, 0x7550, 64, true, true)), "amd-64+half+rx9000");
+        assert_eq!(word(card(0x1002, 0x744c, 64, true, true)), "amd-64+half");
+        assert_eq!(word(card(0x1002, 0x73bf, 64, true, true)), "amd-64+half+rdna2");
+        assert_eq!(word(card(0x1002, 0x73f0, 64, true, true)), "amd-64+half");
+        // Arc; one whose lanes could not be asked for; a GTX 16.
+        assert_eq!(word(card(0x8086, 0xe20b, 32, true, true)), "other-32+half");
+        assert_eq!(word(card(0x1002, 0x744c, 0, true, true)), "amd-64+half");
+        assert_eq!(word(card(0x10de, 0x2184, 32, true, false)), "nvidia-32+half+without-rays");
+        assert_eq!(Card { vendor: 0x1002, ..Default::default() }.pack(), None, "nobody could ask it");
+    }
+    #[test]
+    fn the_steady_profile_is_offered_for_its_card_alone() {
+        let card = |name: &str, vendor, gb: u64| Card { name: name.into(), vendor, mb: gb * 1024 - 100, dxr: true, ..Default::default() };
+        assert!(card("NVIDIA GeForce RTX 3060", 0x10de, 12).steady_3060());
+        for (name, vendor, gb) in [("NVIDIA GeForce RTX 3060 Ti", 0x10de, 8), ("NVIDIA GeForce RTX 3060 Laptop GPU", 0x10de, 6), ("NVIDIA GeForce RTX 3080", 0x10de, 12), ("AMD Radeon RX 6700 XT", 0x1002, 12)] {
+            assert!(!card(name, vendor, gb).steady_3060(), "{name}");
         }
     }
     #[test]

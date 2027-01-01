@@ -94,8 +94,17 @@ fn in_turns((texels, all): (u32, bool)) -> (u32, bool) {
 
 /// How many levels finer the player has them read, beyond what goes by the part that is drawn (none of the modes: those are that part).
 pub(crate) fn finer_by() -> f32 {
-    let part = if crate::settings::is_for_screen() { super::upscaler::drawn_part() } else { None };
+    let part = if from_the_part() { super::upscaler::drawn_part() } else { None };
     beyond(f32::from_bits(BIAS.load(Relaxed)), part)
+}
+
+/// A number below nought is for a picture drawn as large as it is made: cloth and walls are never read coarser for it than the part that is drawn asks
+/// for. Until 2.4.2 that only held where more is made of the picture than the player's size ([`crate::settings::is_for_screen`]). With -0.25, which the
+/// 1:1 profiles set, and DLSS at 0.67 of the width, every texture was read a third of a level too coarse (-0.25 in place of -0.58).
+/// `LARP_MIP_NUMBER=exact`: the number as it is, as before.
+fn from_the_part() -> bool {
+    static EXACT: OnceLock<bool> = OnceLock::new();
+    crate::settings::is_for_screen() || !*EXACT.get_or_init(|| std::env::var("LARP_MIP_NUMBER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("exact")))
 }
 
 /// `part`: the one that is drawn, where the player's number counts from it ([`super::mip_bias::added`]).
@@ -109,7 +118,7 @@ fn bias(own: f32, second: f32) -> f32 {
     let (wanted, part) = (f32::from_bits(BIAS.load(Relaxed)), super::upscaler::drawn_part());
     static SAID: AtomicU32 = AtomicU32::new(u32::MAX);
     static OPT: OnceLock<bool> = OnceLock::new();
-    let screen = crate::settings::is_for_screen();
+    let screen = from_the_part();
     let most = added(wanted, part, 0.0, 0.0, screen);
     let bits = most.to_bits();
     if (!*OPT.get_or_init(|| super::dlss_inputs::says("LARP_PC_SAMPLERS_OPT")) || SAID.load(Relaxed) != bits) && SAID.swap(bits, Relaxed) != bits {

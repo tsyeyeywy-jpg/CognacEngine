@@ -1436,6 +1436,14 @@ impl Space {
         if let Some(s) = self.shown(address) {
             return address + len <= s.to;
         }
+        // (Every draw asks this of its indices and of each of its streams, and those of a large mesh are many granules. Nearly always they lie between
+        // the beginnings of two windows: then it is a look at some numbers in a row.)
+        let (first, last) = (address / GRANULE, (address + len.max(1) - 1) / GRANULE);
+        if first / PER == last / PER {
+            return self.part(first / PER).is_some_and(|p| {
+                p.granules[(first % PER) as usize..=(last % PER) as usize].iter().all(|g| Tile(g.load(Acquire)).cpu() != 0)
+            });
+        }
         Self::touched(address, len)
             .all(|(g, over)| self.granule(g) != 0 && (!over || self.also_before(g)))
     }
