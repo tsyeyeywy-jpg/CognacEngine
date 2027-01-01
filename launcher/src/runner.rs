@@ -1391,6 +1391,11 @@ fn parse_pso_progress(line: &str) -> Option<ShaderPrebuildProgress> {
     })
 }
 
+/// What the maker of the shader pack notes of each program that traces rays. People took the long list of them for errors: it is only counted.
+fn is_a_note(line: &str) -> bool {
+    line.starts_with("RT-HOST ")
+}
+
 fn read_pipe_lines<R: std::io::Read>(
     mut reader: R,
     tx: &std::sync::mpsc::Sender<ShaderPrebuildEvent>,
@@ -1398,6 +1403,7 @@ fn read_pipe_lines<R: std::io::Read>(
 ) {
     let mut buf = [0u8; 4096];
     let mut pending = Vec::<u8>::new();
+    let mut noted = 0;
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
@@ -1407,7 +1413,9 @@ fn read_pipe_lines<R: std::io::Read>(
                         if !pending.is_empty() {
                             let line = String::from_utf8_lossy(&pending).trim_end().to_string();
                             pending.clear();
-                            if !line.is_empty() {
+                            if is_a_note(&line) {
+                                noted += 1;
+                            } else if !line.is_empty() {
                                 if parse_pso {
                                     if let Some(p) = parse_pso_progress(&line) {
                                         let _ = tx.send(ShaderPrebuildEvent::Progress(p));
@@ -1427,7 +1435,9 @@ fn read_pipe_lines<R: std::io::Read>(
     }
     if !pending.is_empty() {
         let line = String::from_utf8_lossy(&pending).trim_end().to_string();
-        if !line.is_empty() {
+        if is_a_note(&line) {
+            noted += 1;
+        } else if !line.is_empty() {
             if parse_pso {
                 if let Some(p) = parse_pso_progress(&line) {
                     let _ = tx.send(ShaderPrebuildEvent::Progress(p));
@@ -1436,6 +1446,9 @@ fn read_pipe_lines<R: std::io::Read>(
             }
             let _ = tx.send(ShaderPrebuildEvent::Log(line));
         }
+    }
+    if noted > 0 {
+        let _ = tx.send(ShaderPrebuildEvent::Log(format!("{noted} notes on ray tracing programs left out here: they are no errors.")));
     }
 }
 
@@ -1571,8 +1584,19 @@ fn asked_pack(said: Option<&str>) -> Option<String> {
 
 /// The pack was made for another kind of card: what it has for this one its driver may crash on or stand still at.
 fn pack_is_for_another(cfg: &LauncherConfig, native_dir: &Path) -> Option<(String, String)> {
-    let (is, wanted) = (pack_kind(native_dir), wanted_pack(cfg)?);
+    another_pack(pack_kind(native_dir), wanted_pack(cfg))
+}
+
+fn another_pack(is: String, wanted: Option<String>) -> Option<(String, String)> {
+    let wanted = wanted?;
     (is != wanted).then_some((is, wanted))
+}
+
+/// The same before the game starts: the card is asked here if the launcher has not got round to it yet. (Started too early, a Radeon got the programs
+/// for NVIDIA's: some of them its compiler falls over, and shadows and light they make are missing.)
+fn pack_is_for_another_now(cfg: &LauncherConfig, native_dir: &Path) -> Option<(String, String)> {
+    let wanted = wanted_pack(cfg).or_else(|| crate::gpu::detect().first().and_then(crate::gpu::Card::pack));
+    another_pack(pack_kind(native_dir), wanted)
 }
 
 fn prebuilt_marker_path(cache_dir: &Path) -> std::path::PathBuf {
@@ -2004,7 +2028,7 @@ fn launch_native_game(
     if !render_pack.is_file() {
         return Err("Native shader pack (render.pack) is not built yet. Run Quick or Full Pre-build first.".into());
     }
-    if let Some((is, wanted)) = pack_is_for_another(cfg, &native_dir) {
+    if let Some((is, wanted)) = pack_is_for_another_now(cfg, &native_dir) {
         return Err(format!("The shader pack was made for another kind of graphics card ({is}), yours needs {wanted}. Run Quick or Full Pre-build once: it makes the right one."));
     }
 
@@ -2226,6 +2250,31 @@ fn apply_shadow_settings(cmd: &mut Command, enabled: bool) {
         cmd.env("LARP_CSM_LAMBDA", "0.78")
             .env("LARP_LOCAL_TIER_BOOST", "1.25")
             .env("LARP_LOCAL_BUBBLE_SCALE", "1.25");
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::{ShaderPrebuildEvent, another_pack, read_pipe_lines};
+
+    #[test]
+    fn a_radeon_is_not_given_the_programs_for_nvidia() {
+        let (nvidia, amd) = ("nvidia-32+half".to_owned(), "amd-64+half+rx9000".to_owned());
+        assert_eq!(another_pack(nvidia.clone(), Some(amd.clone())), Some((nvidia.clone(), amd.clone())));
+        assert_eq!(another_pack(amd.clone(), Some(amd)), None);
+        assert_eq!(another_pack(nvidia, None), None);
+    }
+
+    #[test]
+    fn notes_of_ray_programs_are_only_counted() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let said = "RT-HOST 22f3f0f74693bff9: 6 sites as host ray queries, in place of the walks\n2 of 15, 1 s\nRT-HOST 1: no room\nRT-HOST 2: 1 sites as host ray queries, x";
+        read_pipe_lines(said.as_bytes(), &tx, false);
+        drop(tx);
+        let lines: Vec<String> = rx.iter().filter_map(|e| if let ShaderPrebuildEvent::Log(line) = e { Some(line) } else { None }).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "2 of 15, 1 s");
+        assert!(lines[1].starts_with("3 notes on ray tracing programs"));
     }
 }
 

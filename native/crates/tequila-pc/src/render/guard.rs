@@ -75,6 +75,23 @@ pub(super) fn for_card(vendor: u32, card: u32) {
     ON.store(on, Relaxed);
 }
 
+/// Whether a pack for cards of the kind `is` (`nvidia-32+half`) has programs AMD's compiler falls over, or makes wrong.
+fn is_not_for_amd(is: &str) -> bool {
+    !is.trim().starts_with("amd-")
+}
+
+/// Says in the log for which kind of card the pack of programs was made, as the launcher noted it beside it. On an AMD card one that was made for
+/// another's has black shadows and ground, and some fifteen programs of light that are not there at all (`getDimensions` on a uniform handle).
+pub(super) fn says_pack(pack: &std::path::Path) {
+    let said = std::fs::read_to_string(pack.with_extension("pack.card")).unwrap_or_default();
+    let is = if said.trim().is_empty() { "nobody noted which (older launchers made all for NVIDIA's)" } else { said.trim() };
+    if CARD.load(Relaxed) != 0 && is_not_for_amd(&said) {
+        tracing::error!("PC renderer: the shader pack is for another kind of card: {is}. On this Radeon shadows and ground may be black and effects missing; Full Pre-build in the launcher makes the right one");
+    } else {
+        tracing::info!("PC renderer: the shader pack is for: {is}");
+    }
+}
+
 /// The pipeline of a description. `of`: what it is made of, for the log.
 ///
 /// # Safety
@@ -128,6 +145,12 @@ mod tests {
         assert_eq!([0, rx_7900, rx_6800].map(|card| left_out(card, Some("0"))), [false, true, true]);
         assert_eq!([0, rx_7900, rx_6800].map(|card| left_out(card, Some("1"))), [false; 3]);
         assert!(leaves_out([1, 2].into_iter()).is_none());
+    }
+
+    #[test]
+    fn a_pack_for_other_cards_is_told_from_one_for_amd() {
+        assert!(["", "nvidia-32+half", "other-32+half\n"].into_iter().all(is_not_for_amd));
+        assert!(!["amd-64+half+rx9000", " amd-64+half\n", "amd-64"].into_iter().any(is_not_for_amd));
     }
 
     #[test]

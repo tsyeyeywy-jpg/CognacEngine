@@ -180,7 +180,9 @@ pub fn card(places: &Places, plays: bool) -> Result<(), String> {
     if let Some(folder) = start::folder(places) {
         driver::lives_at(&folder);
     }
-    card::make(plays.then_some(places)).map_err(|e| format!("PC renderer: {e}"))
+    card::make(plays.then_some(places)).map_err(|e| format!("PC renderer: {e}"))?;
+    guard::says_pack(&places.programs);
+    Ok(())
 }
 
 /// The player's card: so many-th of [`cards`], from 1 (none: Windows' choice). Before [`card`].

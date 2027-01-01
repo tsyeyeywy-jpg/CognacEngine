@@ -8,8 +8,8 @@
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
 
 <p align="center">
-  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.2/Congac-2.4.2-win64-portable.zip"><strong>Download 2.4.2 for Windows x64</strong></a>
-  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.2/SHA256SUMS.txt">SHA-256</a>
+  <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.3/Congac-2.4.3-win64-portable.zip"><strong>Download 2.4.3 for Windows x64</strong></a>
+  &nbsp; · &nbsp; <a href="https://github.com/tsyeyeywy-jpg/CognacEngine/releases/download/v2.4.3/SHA256SUMS.txt">SHA-256</a>
   &nbsp; · &nbsp; <a href="docs/Quickstart.md#быстрый-старт">Инструкция на русском</a>
   &nbsp; · &nbsp; <a href="docs/Build.md">Build from source</a>
 </p>
@@ -22,13 +22,20 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 ## First launch
 
-1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.2) to a writable folder. Open **congac-launcher.exe**.
+1. Extract the [portable ZIP](https://github.com/tsyeyeywy-jpg/CognacEngine/releases/tag/v2.4.3) to a writable folder. Open **congac-launcher.exe**.
 2. Choose **Play → + Add title** and select the executable from your local game installation.
 3. Open **Components → Libraries**. Check the detected GPU, then use **Install for my GPU** to add the missing recommended libraries. You can also import verified files from a local folder.
 4. Pick **Native** on supported hardware. Choose **Launch title** and let shader preparation finish. **Quick** covers gameplay, while **Full** prepares the complete set. Subsequent launches reuse the local cache.
 5. Press **F9** to see frame times. Open **F10** to adjust graphics without leaving the game.
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
+
+## New in 2.4.3
+
+- **Radeon shader pack.** Versions before 2.4.2 built the NVIDIA shader variant for every card. On a Radeon RX 9060 XT log, AMD's compiler crashed on 15 of those shaders, which matches reports of black shadows and artifacts. The launcher now also checks the card right before **Native** starts and asks for a **Pre-build** if the pack was made for another kind of GPU.
+- **Clearer logs.** The Native log names the card type the shader pack was built for. The Pre-build console counts routine ray tracing notes instead of listing them.
+
+Radeon users coming from 2.4.1 or older need one **Full** Pre-build. The fix was checked against the complete RX 9000 shader pack, but it has not been run on Radeon hardware yet.
 
 ## New in 2.4.2
 

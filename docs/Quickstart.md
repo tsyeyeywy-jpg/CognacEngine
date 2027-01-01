@@ -1,4 +1,4 @@
-# Congac 2.4.2 · Quick start
+# Congac 2.4.3 · Quick start
 
 [Русский](#быстрый-старт) · [Source and documentation](https://github.com/tsyeyeywy-jpg/CognacEngine) · [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases)
 
