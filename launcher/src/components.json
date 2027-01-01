@@ -278,7 +278,7 @@
   },
   {
     "id": "fsr",
-    "name": "AMD FidelityFX",
+    "name": "AMD FSR 4.1.2 + FG 4.0.2 · SDK",
     "version": "2.4.0",
     "source": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0",
     "license": "AMD FidelityFX SDK",

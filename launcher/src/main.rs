@@ -1503,7 +1503,7 @@ impl CongacApp {
                                     .text_color(TEXT_MUTED);
                             });
                             ui.row().w_fill().p(3).gap(3).bg(BG_INPUT).border(1, BORDER_SUB).rounded(8).children(|ui| {
-                                for &(lbl, val) in &[("Off", "off"), ("DLSS", "dlss"), ("FSR 3", "fsr"), ("XeSS", "xess")] {
+                                for &(lbl, val) in &[("Off", "off"), ("DLSS", "dlss"), ("FSR Auto", "fsr"), ("XeSS", "xess")] {
                                     if seg_item(ui, lbl, self.cfg.upscaler == val) {
                                         self.cfg.upscaler = val.into();
                                         self.dirty = true;
@@ -2142,10 +2142,13 @@ impl CongacApp {
                 "Upscaler",
                 &mut self.cfg.upscaler,
                 if self.detected_gpu.is_rtx() {
-                    &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "AMD FSR"), ("xess", "Intel XeSS")]
-                } else { &[("off", "Off (Native)"), ("fsr", "AMD FSR"), ("xess", "Intel XeSS")] },
+                    &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS")]
+                } else { &[("off", "Off (Native)"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS")] },
                 &mut self.dirty,
             );
+            if self.cfg.upscaler == "fsr" {
+                ui.text("FSR 4.1.2 on supported Radeon GPUs. AMD selects FSR 3.1.6 on other GPUs.").text_color(TEXT_SEC).text_size(12.);
+            }
             setting_slider_f32(ui, "Render Scale", &mut self.cfg.upscaler_scale, 0.33..=1.0, 0.01, &mut self.dirty);
             setting_slider_f32(ui, "Sharpness", &mut self.cfg.sharpening, 0.0..=1.0, 0.05, &mut self.dirty);
             setting_select(
@@ -2163,7 +2166,7 @@ impl CongacApp {
                 &mut self.dirty,
             );
             if !self.detected_gpu.is_rtx() {
-                setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, &[("fsr","AMD FSR"),("xess","Intel XeSS")], &mut self.dirty);
+                setting_select(ui, "Frame Generator", &mut self.cfg.frame_generator, &[("fsr","FSR FG 4.0.2 Auto"),("xess","Intel XeSS")], &mut self.dirty);
                 ui.text("DLSS, RR, Reflex, INT8 and MFG require NVIDIA RTX.").text_size(11.).text_color(TEXT_MUTED);
                 return;
             }
@@ -3874,7 +3877,7 @@ const FRAME_RATE_OPTS: &[(&str, &str)] = &[
 
 const FRAME_GENERATOR_OPTS: &[(&str, &str)] = &[
     ("dlss", "DLSS-G"),
-    ("fsr", "FSR-G"),
+    ("fsr", "FSR FG Auto"),
     ("xess", "XeSS-FG (Native)"),
     ("xefg_sm86", "XeFG SM86 (Open-Source)"),
 ];

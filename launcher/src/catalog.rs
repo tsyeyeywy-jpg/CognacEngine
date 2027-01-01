@@ -113,7 +113,7 @@ pub fn perf_tooltip(key: &str) -> &'static str {
         "frame_rate" => "GPU: Pacing only · CPU: Low\nEst. Gain: Caps frame pacing, smooths 1% lows & lowers GPU heat/power.",
         "reflex" => "GPU: Low · CPU: Low\nEst. Gain: Off gives +1–2 FPS max throughput; On / Boost lowers input latency.",
         "simulation_fix" => "GPU: None · CPU: Negligible\nEst. Gain: 0 FPS cost · Prevents slow-motion physics whenever FPS dips under 15.",
-        "upscaler" => "GPU: Very High · CPU: Low\nEst. Gain: DLSS / FSR 3 gains +8–18 FPS (~4–9 ms GPU) vs Native.",
+        "upscaler" => "FSR 4.1.2 Auto uses AMD SDK 2.4.0. Unsupported devices use FSR 3.1.6.",
         "upscaler_scale" => "GPU: Very High · CPU: None\nEst. Gain: 50% (Perf) gains +10–18 FPS (~5–9 ms); 67% (Quality) gains +5–10 FPS.",
         "sharpening" | "upscaler_sharpener" => "GPU: Negligible (~0.1 ms) · CPU: None\nEst. Gain: ~0 FPS · Post-upscale sharpening (CAS/NIS).",
         "frame_generator" => "GPU: Low · CPU: Low\nEst. Gain: DLSS-G has the lowest overhead (~1.5 ms base) on NVIDIA RTX GPUs.",

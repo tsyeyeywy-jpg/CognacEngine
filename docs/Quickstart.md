@@ -1,4 +1,4 @@
-# Congac 2.4.0 · Quick start
+# Congac 2.4.1 · Quick start
 
 [Русский](#быстрый-старт) · [Source and documentation](https://github.com/tsyeyeywy-jpg/CognacEngine) · [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases)
 
@@ -10,6 +10,8 @@
 **LIVE** takes effect immediately. **RESET** refreshes rendering in the same session and may briefly pause the picture. **Next start** applies when you relaunch the title. The 48 FPS cap is a target, and frame rate varies with hardware, scene and cache state.
 
 ### Components
+
+AMD SDK 2.4.0 offers FSR 4.1.2 Auto and FSR FG 4.0.2 Auto separately. Use **Your GPU → Check again** after a Native run to see the providers recorded in the log. Hardware support varies.
 
 Open **Components → Your GPU** to check the adapter, driver and Native requirements. Select **Libraries → Install for my GPU** for recommended downloads. **Import folder** checks files available offline. Close the game before replacing or rolling back a library.
 
@@ -35,6 +37,8 @@ The launcher checks GitHub for newer stable packages. Review them under **Update
 **LIVE** применяется сразу. **RESET** обновляет графику в текущей сессии с возможной короткой паузой. **Next start** вступает в силу после перезапуска игры. Лимит в 48 FPS не гарантирует такую частоту во всех сценах.
 
 ### Компоненты
+
+В AMD SDK 2.4.0 отдельно выбираются масштабирование FSR 4.1.2 Auto и генерация кадров FSR FG 4.0.2 Auto. После игры откройте **Ваша карта → Проверить снова**. В журнале отображаются только реально созданные режимы. На RTX 3060 AMD выбирает масштабирование 3.1.6.
 
 В разделе **Components → Your GPU** проверьте видеокарту, драйвер и требования Native. Вкладка переключается на русский язык. Нажмите **Библиотеки → Установить для моей карты** или выберите **Импорт набора**, если файлы уже есть на диске. Перед заменой и откатом закройте игру.
 

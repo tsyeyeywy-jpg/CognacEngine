@@ -13,6 +13,18 @@ use std::{
 fn tr(english: bool, ru: &'static str, en: &'static str) -> &'static str {
     if english { en } else { ru }
 }
+fn last_fsr(log: &str) -> Option<String> {
+    fsr_provider(log, "FSR: made for at most ")
+}
+const FG_CREATED: &str = "frame generation: FSR's is made for ";
+fn fsr_provider(log: &str, marker: &str) -> Option<String> {
+    let line = log.lines().rev().find(|l| l.contains(marker))?;
+    let v = line.rsplit_once(": ")?.1.trim();
+    let nums = v.split('.').collect::<Vec<_>>();
+    (nums.len() == 3 && nums.iter().all(|x| !x.is_empty() && x.len() <= 4 && x.bytes().all(|b| b.is_ascii_digit())))
+        .then(|| v.to_owned())
+}
+
 pub(super) struct State {
     cards: Vec<Card>,
     probe: Option<Receiver<Vec<Card>>>,
@@ -42,6 +54,9 @@ pub(super) struct State {
     advanced: bool,
     library_filter: usize,
     query: String,
+    fsr_log: Option<Receiver<[Option<String>; 2]>>,
+    fg_version: Option<String>,
+    fsr_version: Option<String>,
     checked: Instant,
     ngx: String,
     history: Vec<String>,
@@ -93,6 +108,9 @@ impl State {
             advanced: false,
             library_filter: 0,
             query: String::new(),
+            fsr_log: None,
+            fg_version: None,
+            fsr_version: None,
             checked: Instant::now(),
             ngx: String::new(),
             history: vec![],
@@ -135,6 +153,22 @@ impl State {
             .collect()
     }
     fn start(&mut self, cfg: &LauncherConfig, task: Action, mut ids: Vec<String>) {
+        let path = resolve_path(&cfg.temp_dir).join("congac-native-last.log");
+        let (tx, rx) = mpsc::channel();
+        self.fsr_log = Some(rx);
+        std::thread::spawn(move || {
+            use std::io::{Read, Seek, SeekFrom};
+            let value = (|| {
+                let mut file = fs::File::open(path).ok()?;
+                let n = file.metadata().ok()?.len();
+                file.seek(SeekFrom::Start(n.saturating_sub(4 << 20))).ok()?;
+                let mut data = Vec::new();
+                file.take(4 << 20).read_to_end(&mut data).ok()?;
+                let log = String::from_utf8_lossy(&data);
+                Some([last_fsr(&log), fsr_provider(&log, FG_CREATED)])
+            })();
+            let _ = tx.send(value.unwrap_or_default());
+        });
         if self.channel.is_some() {
             return;
         }
@@ -335,7 +369,10 @@ fn purpose(id: &str, en: bool) -> &'static str {
         "warp" => ("Коррекция камеры перед показом кадра", "Late camera correction"),
         "int8" => ("Стороннее ускорение для RTX 20/30", "Third-party RTX 20/30 acceleration"),
         "xess" => ("Масштабирование, кадры и снижение задержки XeLL", "Upscaling, extra frames and XeLL latency reduction"),
-        "fsr" => ("Масштабирование и дополнительные кадры на разных GPU", "Cross-vendor upscaling and frame generation"),
+        "fsr" => (
+            "FSR 4.1.2 на совместимых Radeon · на других GPU автоматически 3.1.6",
+            "FSR 4.1.2 on supported Radeon GPUs · automatic 3.1.6 fallback",
+        ),
         "sl" => ("Связь DLSS Frame Generation и Reflex", "Connect DLSS frame generation and Reflex"),
         "mfg" => ("Сторонняя генерация кадров для RTX 20/30/40", "Third-party frame generation for RTX 20/30/40"),
         "layers" => ("Диагностика Direct3D для разработчиков", "Direct3D diagnostics for developers"),
@@ -353,6 +390,16 @@ impl CongacApp {
     pub(super) fn poll_components(&mut self, ui: &mut Ui<'_>) {
         let en = self.cfg.components_english;
         let st = &mut self.components;
+        if let Some(rx) = &st.fsr_log {
+            match rx.try_recv() {
+                Ok(v) => {
+                    [st.fsr_version, st.fg_version] = v;
+                    st.fsr_log = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => st.fsr_log = None,
+                Err(_) => ui.request_repaint_after(Duration::from_millis(180)),
+            }
+        }
         if let Some(rx) = &st.probe
             && let Ok(cards) = rx.try_recv()
         {
@@ -542,6 +589,8 @@ impl CongacApp {
             st.start(&self.cfg, Action::Scan, vec![]);
             return false;
         }
+        st.fsr_version = None;
+        st.fg_version = None;
         self.cfg.direct_nr = st.direct_active(&self.cfg);
         // Never silently substitute the signed NGX route after a GPU, driver or file change.
         if !self.cfg.direct_nr
@@ -1345,14 +1394,51 @@ fn gpu_panel(
                 TEXT_SEC,
             )
         }
+        label(
+            ui,
+            if g.vendor == 0x1002 {
+                tr(
+                    en,
+                    "FSR 4.1.2 Auto · совместимость определяет AMD. Резервный режим 3.1.6.",
+                    "FSR 4.1.2 Auto · AMD checks support and can fall back to 3.1.6.",
+                )
+            } else {
+                tr(
+                    en,
+                    "На этой карте AMD SDK использует FSR 3.1.6. Для 4.1.2 нужна совместимая Radeon.",
+                    "AMD SDK uses FSR 3.1.6 on this GPU. 4.1.2 requires a supported Radeon.",
+                )
+            },
+            TEXT_SEC,
+        );
+        label(
+            ui,
+            tr(
+                en,
+                "FSR FG 4.0.2 · ML на RX 9000, на других GPU — совместимый режим.",
+                "FSR FG 4.0.2 · ML on RX 9000, compatibility mode on other GPUs.",
+            ),
+            TEXT_SEC,
+        );
+        if let Some(v) = &st.fg_version {
+            label(ui, format!("{}  FSR FG {v}", tr(en, "Последний запуск Native ·", "Last Native run ·")), ACCENT_SOFT);
+        }
+        if let Some(v) = &st.fsr_version {
+            label(ui, format!("{}  FSR {v}", tr(en, "Последний запуск Native ·", "Last Native run ·")), ACCENT_SOFT);
+        } else {
+            label(ui, tr(en, "Версия FSR пока не подтверждена журналом.", "FSR version not confirmed in the latest log."), TEXT_MUTED);
+        }
         if !busy {
             ui.row().gap(7).children(|ui| {
-                for (id, title) in [("fsr", "FSR"), ("xess", "XeSS"), ("dlss", "DLSS")] {
+                for (id, title) in [("fsr", "FSR 4.1.2 Auto"), ("xess", "XeSS"), ("dlss", "DLSS")] {
                     if (id != "dlss" || g.rtx()) && pill_chip(ui, title, cfg.upscaler == id) {
                         if st.row(id).is_some_and(Row::ok) {
                             if id != "dlss" && cfg.beer_rr {
                                 st.status = tr(en, "Сначала отключите Beer RR.", "Turn off Beer RR first.").into()
                             } else {
+                                if id == "fsr" {
+                                    cfg.ini_values.insert("fsr4_int8".into(), "off".into());
+                                }
                                 cfg.upscaler = id.into();
                                 cfg.mark_custom_graphics_edit();
                                 *dirty = true
@@ -1373,7 +1459,7 @@ fn gpu_panel(
                 }
             });
             ui.row().gap(7).children(|ui| {
-                for (id, title) in [("fsr", "FSR FG"), ("xess", "XeSS FG + XeLL")] {
+                for (id, title) in [("fsr", "FSR FG 4.0.2 Auto"), ("xess", "XeSS FG + XeLL")] {
                     if pill_chip(ui, title, cfg.frame_generator == id && cfg.frame_generation == "2x") {
                         if st.row(id).is_some_and(Row::ok) {
                             cfg.frame_generator = id.into();
@@ -1978,6 +2064,21 @@ mod tests {
         assert!(!st.direct_active(&cfg));
         choose_neural(&mut cfg, false, None);
         assert!(cfg.open_nr_binding.is_none() && cfg.ini_values["neural_rendering"] == "off");
+    }
+    #[test]
+    fn fsr_reports_only_created_contexts() {
+        assert!(last_fsr("FSR: ready (versions: 4.1.2, 3.1.6)").is_none());
+        let a = "FSR: made for at most [1072, 608] to [1600, 900], marks 0x29: 3.1.6";
+        assert_eq!(last_fsr(a).as_deref(), Some("3.1.6"));
+        let both = format!("{a}\n{FG_CREATED}display: 4.0.2");
+        assert_eq!(last_fsr(&both).as_deref(), Some("3.1.6"));
+        assert_eq!(fsr_provider(&both, FG_CREATED).as_deref(), Some("4.0.2"));
+        assert!(fsr_provider(a, FG_CREATED).is_none());
+        assert_eq!(
+            last_fsr(&format!("{a}\nFSR: made for at most [1080, 720] to [1920, 1080], marks 1: 4.1.2")).as_deref(),
+            Some("4.1.2")
+        );
+        assert!(last_fsr("FSR: made for at most x: invalid").is_none());
     }
     #[test]
     fn comparison_survives_restart_on_the_same_driver() {
