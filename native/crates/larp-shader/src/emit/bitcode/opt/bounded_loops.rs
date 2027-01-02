@@ -6,7 +6,7 @@
 use super::pressure::dominates;
 use super::*;
 
-fn invert_int_pred(p: u8) -> Option<u8> {
+pub(super) fn invert_int_pred(p: u8) -> Option<u8> {
     Some(match p {
         pred::EQ => pred::NE,
         pred::NE => pred::EQ,
@@ -22,7 +22,7 @@ fn invert_int_pred(p: u8) -> Option<u8> {
     })
 }
 
-fn swap_int_pred(p: u8) -> Option<u8> {
+pub(super) fn swap_int_pred(p: u8) -> Option<u8> {
     Some(match p {
         pred::EQ => pred::EQ,
         pred::NE => pred::NE,
@@ -72,18 +72,18 @@ fn eval_f32_cmp_finite(p: u8, lhs: f32, rhs: f32) -> bool {
     }
 }
 
-struct LoopProof<'a> {
-    m: &'a Module,
-    tree: &'a Tree,
-    header: usize,
-    latch: usize,
-    body: Vec<bool>,
+pub(super) struct LoopProof<'a> {
+    pub(super) m: &'a Module,
+    pub(super) tree: &'a Tree,
+    pub(super) header: usize,
+    pub(super) latch: usize,
+    pub(super) body: Vec<bool>,
 }
 
 impl LoopProof<'_> {
     // Require one incoming value per reachable predecessor, including a
     // nonempty set of initial values and exactly one unconditional update.
-    fn recurrence(&self, phi: V) -> Option<(Vec<V>, V)> {
+    pub(super) fn recurrence(&self, phi: V) -> Option<(Vec<V>, V)> {
         let Op::Phi(incoming) = self.m.op_of(phi)? else {
             return None;
         };
@@ -117,7 +117,7 @@ impl LoopProof<'_> {
         Some(x as u32)
     }
 
-    fn step(&self, phi: V, next: V) -> Option<u32> {
+    pub(super) fn step(&self, phi: V, next: V) -> Option<u32> {
         match *self.m.op_of(next)? {
             Op::Bin(Bin::Add, a, b) if a == phi => self.k(b),
             Op::Bin(Bin::Add, a, b) if b == phi => self.k(a),
@@ -126,13 +126,22 @@ impl LoopProof<'_> {
         }
     }
 
+    /// The limit a guard compares with, or the lower one of a loop that was asked how far it runs
+    /// (`told_loops`): a loop that ends before that one never meets the other.
+    fn limit(&self, v: V) -> Option<u32> {
+        self.k(v).or_else(|| match *self.m.op_of(v)? {
+            Op::Select(_, a, b) => Some(self.k(a)?.min(self.k(b)?)),
+            _ => None,
+        })
+    }
+
     fn guard_limit(&self, guard: V, stay: bool) -> Option<u32> {
         let Op::Cmp(p, a, b) = *self.m.op_of(guard)? else {
             return None;
         };
         let (next, limit) = match (stay, p) {
-            (true, pred::IULT) | (false, pred::IUGE) => (a, self.k(b)?),
-            (true, pred::IUGT) | (false, pred::IULE) => (b, self.k(a)?),
+            (true, pred::IULT) | (false, pred::IUGE) => (a, self.limit(b)?),
+            (true, pred::IUGT) | (false, pred::IULE) => (b, self.limit(a)?),
             _ => return None,
         };
         let Op::Bin(Bin::Add, x, y) = *self.m.op_of(next)? else {
@@ -405,7 +414,7 @@ impl LoopProof<'_> {
 impl Module {
     /// Returns true iff removing all dominator back edges `(u -> v)` (`dominates(idom, v, u)`)
     /// leaves an acyclic graph (Hecht–Ullman reducibility criterion).
-    fn is_reducible_cfg(&self, tree: &Tree) -> bool {
+    pub(super) fn is_reducible_cfg(&self, tree: &Tree) -> bool {
         let n = self.blocks.len();
         let mut color = vec![0u8; n]; // 0 = unvisited, 1 = on stack, 2 = done
         let mut stack: Vec<(usize, usize)> = Vec::new();

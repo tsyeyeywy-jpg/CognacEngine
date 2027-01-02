@@ -12,6 +12,14 @@ fn steady(every: u64) -> (Pace, Instant) {
     (pace, start + ms(20 * every))
 }
 
+/// Nobody has asked for any: no frames are made. (No test asks with [`ask`]: what it writes is the whole program's.)
+#[test]
+fn no_frames_are_made_until_somebody_asks_for_them() {
+    assert_eq!(ASKED.load(Relaxed), 0);
+    assert_eq!(xess_start("off", 1), None);
+    assert!(!intel_chain((0, Generator::Xess), || true));
+}
+
 #[test]
 fn the_launchers_xess_multiplier_overrides_only_the_initial_request() {
     assert_eq!(["", " 2 ", "3X", "4x", "0", "5"].map(|v| xess_start(v, 3)), [None, Some(1), Some(2), Some(3), Some(0), Some(0)]);

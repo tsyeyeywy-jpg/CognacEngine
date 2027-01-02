@@ -555,12 +555,23 @@ uint hold_beside(Texture2D<float4> mvTex, Texture2D<float4> zTex, Texture2D<floa
         float2 motion[8];
         float  depth[8];
         uint k;
+        // Where the view rests, a tap only counts if its own step says so, whatever its depth. Around most pixels none does: then the
+        // eight depths are not read. (Tequila's; what is written is the same to the bit.)
+        bool may = !rests;
         [unroll]
         for (k = 0u; k < 8u; k++)
         {
             int2 p = clamp(pix + int2(round(AT[k] * reach)), 0, last);
             motion[k] = mvTex.SampleLevel(s, (float2(p) + 0.5f) * screenParams.zw, 0.0f).xy;
-            depth[k] = zTex.Load(int3(p, 0)).x;
+            float2 own = motion[k] * mvScale * screenParams.xy - viewStep;
+            may = may | (dot(own, own) > HOLD_MOVES * HOLD_MOVES) | any(abs(own - centreOwn) > halfPixel);
+        }
+        [branch]
+        if (!may) continue;
+        [unroll]
+        for (k = 0u; k < 8u; k++)
+        {
+            depth[k] = zTex.Load(int3(clamp(pix + int2(round(AT[k] * reach)), 0, last), 0)).x;
         }
         uint over = 0u, faster = 0u, moves = 0u;
         [unroll]

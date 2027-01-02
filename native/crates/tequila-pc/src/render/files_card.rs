@@ -1541,7 +1541,8 @@ impl Card {
                 }
                 list.Close().map_err(err("a list that reads"))?;
                 let value = self.execute(&list)?;
-                self.fence.SetEventOnCompletion(value, HANDLE::default()).map_err(err("the wait for a read"))?;
+                // (What a lost card was to write is not there.)
+                super::until::until(&self.fence, value, "the wait for a read")?;
                 let mut p = std::ptr::null_mut();
                 to.Map(0, None, Some(&mut p)).map_err(err("the mapping of a read"))?;
                 let mut all = Vec::with_capacity((u64::from(r.row) * u64::from(r.rows * r.depth * slices)) as usize);

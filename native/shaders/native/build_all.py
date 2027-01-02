@@ -45,7 +45,7 @@ STAGES = {"Compute": "compute", "Pixel": "pixel", "Quad": "quad-mask-pixel", "Me
 PROFILES = {"compute": "cs_6_6", "pixel": "ps_6_6", "quad-mask-pixel": "ps_6_6", "mesh": "ms_6_6"}
 
 # Programs changed since BASE outside native_overrides and pt (all of those are new).
-CHANGED = {"clean_pair", "neural_tile", "fog_even", "guides", "programs/0e90505eff274aa4", "programs/34fb51b8a0312e82",
+CHANGED = {"clean_pair", "neural_tile", "neural_fine", "fog_even", "guides", "programs/0e90505eff274aa4", "programs/34fb51b8a0312e82",
            "programs/rays_corners4",
            "rays_corners_vector", "rays_instances_vector", "rays_positions_vector", "rays_triangles_vector",
            "screen_corner", "screen_pane", "screen_texel",
@@ -152,6 +152,7 @@ def others():
     add("wake", "-T cs_6_0 -E main -Qstrip_reflect")  # Its source leaves -Qstrip_reflect out.
     add("neural", "-T cs_6_6 -E main")
     add("neural_tile", "-T cs_6_6 -E main -D NR_TILE=1", "neural")
+    add("neural_fine", "-T cs_6_6 -E main -D NR_FINE=1", "neural")
     add("parts", "-T cs_6_6 -E main -Qstrip_reflect")
     add("quad_mask", "-T ps_6_0 -E main")
     add("nis", "-HV 2018 -T cs_6_0 -E main -D NIS_HDR_MODE=0 -D NIS_CLAMP_OUTPUT=1")

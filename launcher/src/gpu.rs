@@ -75,6 +75,48 @@ impl Card {
     pub fn steady_3060(&self) -> bool {
         self.vendor == 0x10de && self.name.contains("RTX 3060") && self.mb > 9216 && self.dxr
     }
+    /// What this card is short of for [`crate::config::ENHANCED`]. Nothing: it can have it.
+    pub fn lacks_for_enhanced(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        if self.details.is_empty() {
+            all.push("a card Direct3D 12 can be asked about".into());
+        }
+        all.extend(self.missing.iter().map(|s| (*s).to_owned()));
+        if !self.rtx() {
+            all.push("an NVIDIA RTX card (Ray Reconstruction)".into());
+        }
+        if !self.dxr && !self.details.is_empty() {
+            all.push("DXR 1.1 (ray tracing)".into());
+        }
+        if self.mb <= 9216 {
+            all.push(format!("10 GB of its own memory (this one has {})", self.mb.div_ceil(1024)));
+        } else if ["2060", "3050"].iter().any(|n| self.name.contains(n)) {
+            all.push("the speed of an RTX 3060".into());
+        }
+        all
+    }
+    /// The preset and the size a new player starts with on this card. (Rays only where [`Self::advice`] has them too.)
+    pub fn start(&self) -> (&'static str, &'static str) {
+        let known = !self.details.is_empty() && self.missing.is_empty() && !self.uma;
+        if self.lacks_for_enhanced().is_empty() && !self.uma {
+            (crate::config::ENHANCED, "1600x900")
+        } else if known && self.dxr && self.mb > 9216 {
+            ("Medium", "1600x900")
+        } else if known && self.mb > 5120 {
+            ("Balanced", "1600x900")
+        } else {
+            ("Low", "1280x720")
+        }
+    }
+    pub fn own_upscaler(&self) -> &'static str {
+        if self.rtx() {
+            "dlss"
+        } else if self.vendor == 0x8086 {
+            "xess"
+        } else {
+            "fsr"
+        }
+    }
     pub fn recommended(&self, cfg: &LauncherConfig, launch: bool) -> Vec<String> {
         let mut ids = vec!["d3d", "sdl"];
         if !launch && self.missing.is_empty() {
@@ -158,13 +200,7 @@ impl Card {
         } else {
             "1920x1080"
         };
-        let up = if self.rtx() {
-            "dlss"
-        } else if self.vendor == 0x8086 {
-            "xess"
-        } else {
-            "fsr"
-        };
+        let up = self.own_upscaler();
         let tier = if slow || class < 2 {
             "low"
         } else if small || fast {

@@ -138,6 +138,10 @@ pub(crate) fn forget_buttons() {
 // The native attack trigger is sampled once per input update, independently of the pad poll.
 // Accept only a complete down/up between two eligible, released samples. A physical hold,
 // an already delivered tap or a change of context needs a fresh neutral sample first.
+// Two updates lie a frame apart, so a click in a frame longer than this is lost. It was 100 ms,
+// and with rays, Ray Reconstruction and openNR on an RTX 3060 single frames do take longer.
+const TAP_FRESH_MS: u32 = 250;
+
 #[derive(Default)]
 struct FootTap {
     since: Option<u32>,
@@ -149,10 +153,10 @@ impl FootTap {
     fn edge(&mut self, down: bool, at: u32) {
         if let Some(since) = self.since {
             if down {
-                self.down = (at.wrapping_sub(since) <= 100).then_some(at);
+                self.down = (at.wrapping_sub(since) <= TAP_FRESH_MS).then_some(at);
                 self.complete = false;
             } else if let Some(pressed) = self.down {
-                self.complete = at.wrapping_sub(pressed) <= 100;
+                self.complete = at.wrapping_sub(pressed) <= TAP_FRESH_MS;
             }
         }
     }
@@ -160,8 +164,8 @@ impl FootTap {
     fn sample(&mut self, eligible_and_up: bool, now: u32) -> bool {
         // Use the time of the original window message, even if dispatch stalled.
         let tap = eligible_and_up && self.complete
-            && self.since.is_some_and(|at| now.wrapping_sub(at) <= 100)
-            && self.down.is_some_and(|at| now.wrapping_sub(at) <= 100);
+            && self.since.is_some_and(|at| now.wrapping_sub(at) <= TAP_FRESH_MS)
+            && self.down.is_some_and(|at| now.wrapping_sub(at) <= TAP_FRESH_MS);
         *self = Self { since: (eligible_and_up && !tap).then_some(now), ..Self::default() };
         tap
     }
@@ -3429,15 +3433,27 @@ mod tests {
         assert!(!tap.sample(true, 130));
         tap.edge(true, 136);
         tap.edge(false, 160);
-        assert!(!tap.sample(true, 270));
-        tap.edge(true, 280);
-        tap.edge(false, 290);
-        assert!(!tap.sample(false, 320)); // No longer playing on foot.
-        tap.edge(true, 330);
-        tap.edge(false, 340);
-        assert!(!tap.sample(true, 370));
-        tap.edge(true, 375); // No release.
-        assert!(!tap.sample(true, 420));
+        assert!(!tap.sample(true, 131 + TAP_FRESH_MS)); // The game stood still.
+        tap.edge(true, 390);
+        tap.edge(false, 400);
+        assert!(!tap.sample(false, 430)); // No longer playing on foot.
+        tap.edge(true, 440);
+        tap.edge(false, 450);
+        assert!(!tap.sample(true, 480));
+        tap.edge(true, 485); // No release.
+        assert!(!tap.sample(true, 530));
+    }
+
+    #[test]
+    fn a_click_in_a_long_frame_is_one_tap() {
+        for frame in [57, 130, 225] {
+            let mut tap = FootTap::default();
+            assert!(!tap.sample(true, 0));
+            tap.edge(true, frame / 4);
+            tap.edge(false, frame / 4 + frame / 2);
+            assert!(tap.sample(true, frame), "{frame} ms");
+            assert!(!tap.sample(true, frame * 2));
+        }
     }
 
     #[test]

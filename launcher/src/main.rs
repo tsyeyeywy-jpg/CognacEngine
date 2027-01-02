@@ -224,11 +224,16 @@ fn read_file_stamp(path: &Path) -> Option<(PathBuf, SystemTime, u64)> {
 impl CongacApp {
     fn new(icon: Option<Bitmap>) -> Self {
         let mut cfg = LauncherConfig::load();
+        let sys_cpu_ram = runner::detect_system_cpu_ram();
+        // A new player's first start, by what this card can do. (Only here is the card asked before the window is up.)
+        let first = cfg.fresh;
+        if first {
+            cfg.start_on(gpu::detect().first(), sys_cpu_ram.total_ram_gib as u32);
+        }
         let detected_gpu = runner::detect_primary_gpu();
         // (Not written down for that alone: the card may be another one tomorrow.)
         runner::fit_frame_generation(&mut cfg, &detected_gpu);
-        let sys_cpu_ram = runner::detect_system_cpu_ram();
-        let mut initial_dirty = false;
+        let mut initial_dirty = first;
         let nv_profile_verified = if detected_gpu.is_nvidia() {
             runner::is_nv_profile_applied(&cfg)
         } else {
@@ -461,15 +466,23 @@ impl CongacApp {
         let mut pick: Option<String> = None;
         let mut pick_named: Option<String> = None;
         let active = self.cfg.active_profile.clone();
+        let old_start = self.cfg.is_old_start();
         let desc = match preset_description(&active) {
+            _ if old_start => "What the launcher itself started with up to 2.4.4, not settings you have chosen. Nothing of it changes by itself.".to_string(),
             "" => format!("Saved profile '{active}'"),
             d => d.to_string(),
         };
+        let now = self.cfg.what_is_on();
+        // (Nothing is said of a card before it has been asked.)
+        let card = self.components.card().cloned();
+        let short = card.as_ref().map(|c| c.lacks_for_enhanced()).filter(|all| !all.is_empty());
+        let mut new_start = false;
         ui.column().w_fill().p(14).gap(10).bg(BG_CARD).border(1, BORDER).rounded(12).children(|ui| {
             ui.row().w_fill().justify_between().items_center().gap(10).children(|ui| {
                 ui.column().fill().gap(2).children(|ui| {
                     ui.text("Graphics Preset").font_bold().text_size(13.5).text_color(TEXT_PRI);
                     ui.text(desc).text_size(11.5).text_color(TEXT_SEC);
+                    ui.text(format!("Now: {now}")).text_size(11.5).text_color(TEXT_PRI);
                 });
                 if util_chip(ui, "+ Save named") {
                     self.profile_draft.clear();
@@ -483,13 +496,26 @@ impl CongacApp {
                     }
                 }
             });
+            if old_start && let Some(card) = &card {
+                ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
+                    ui.text("For this card").text_size(11.0).text_color(TEXT_MUTED);
+                    new_start = pill_chip(ui, card.start().0, false);
+                    ui.text("What you have now is kept under Saved").text_size(11.0).text_color(TEXT_MUTED);
+                });
+            }
+            if let Some(short) = &short {
+                ui.text(format!("Enhanced RT + RR is not for this card. It needs {}.", short.join(", "))).text_size(11.0).text_color(TEXT_MUTED);
+            }
             if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
                 ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
                     ui.text("Native DLAA").text_size(11.0).text_color(TEXT_MUTED);
-                    for &(name, _) in config::NATIVE_PROFILES.iter().filter(|p| p.0 != config::STEADY_3060) {
+                    for &(name, _) in config::NATIVE_PROFILES.iter().filter(|p| !config::is_steady(p.0)) {
                         if pill_chip(ui, name, active == name) {
                             pick = Some(name.to_owned());
                         }
+                    }
+                    if self.detected_gpu.name.contains("RTX 3060") && pill_chip(ui, config::STEADY_NATIVE, active == config::STEADY_NATIVE) {
+                        pick = Some(config::STEADY_NATIVE.to_owned());
                     }
                     ui.text("Full textures · No frame generation").text_size(11.0).text_color(TEXT_MUTED);
                 });
@@ -498,7 +524,7 @@ impl CongacApp {
                     if pill_chip(ui, config::STEADY_3060, active == config::STEADY_3060) {
                         pick = Some(config::STEADY_3060.to_owned());
                     }
-                    ui.text("RT + RR · Fixed quality · 25 FPS cap").text_size(11.0).text_color(TEXT_MUTED);
+                    ui.text("Draws 1072×608, not 1:1 · RT + RR · Fixed quality · 25 FPS cap").text_size(11.0).text_color(TEXT_MUTED);
                 });
             }
             if !self.cfg.custom_profiles.is_empty() {
@@ -512,6 +538,13 @@ impl CongacApp {
                 });
             }
         });
+        if new_start {
+            self.cfg.take_new_start(card.as_ref(), self.sys_cpu_ram.total_ram_gib as u32);
+            runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
+            self.dirty = true;
+            ui.toast(format!("Applied {}", self.cfg.active_profile));
+            return true;
+        }
         if let Some(n) = pick {
             self.apply_graphics_preset_ui(ui, &n);
             return true;
@@ -3881,7 +3914,10 @@ const RESOLUTION_OPTS: &[(&str, &str)] = &[
 const FRAME_RATE_OPTS: &[(&str, &str)] = &[
     ("default", "Default"),
     ("20", "20 FPS"),
+    ("22", "22 FPS"),
+    ("23", "23 FPS"),
     ("25", "25 FPS"),
+    ("27", "27 FPS"),
     ("30", "30 FPS"),
     ("40", "40 FPS"),
     ("45", "45 FPS"),

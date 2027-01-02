@@ -82,7 +82,7 @@ static LAST: Calm = Calm { empty: AtomicU32::new(0), frames: AtomicU64::new(0), 
 
 /// Whether the program may have a copy of one frame before in the place of what the end of the last frame writes now.
 pub(super) fn may_be_late(program: u64) -> bool {
-    !watches(program) || how() == How::Always || LAST.is()
+    !watches(program) || how() == How::Always || LAST.is() || super::without::quiet()
 }
 
 /// What the lists on their way bring back.

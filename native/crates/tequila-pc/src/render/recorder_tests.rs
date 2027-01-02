@@ -596,6 +596,98 @@ fn a_long_dispatch_runs_in_parts() {
     d.quiet();
 }
 
+/// What the engine has no pipeline for is left out on a console, too. What the driver refuses is missing in the picture, and is said to be.
+#[test]
+fn work_that_is_lost_is_not_counted_as_left_out() {
+    use Left::*;
+    assert!([Chosen, Unmade, Masked, Replaced].iter().all(|l| !l.lost()));
+    assert!([Unknown, Refused, Late, Targets, State, Arguments].iter().all(|l| l.lost()));
+    assert_eq!([No::Chosen, No::Refused, No::Late].map(Left::from), [Chosen, Refused, Late]);
+
+    // (Nobody has this program.)
+    let object = Object { programs: vec![(5, 0xdead)], parts: vec![] };
+    let Some(mut d) = Desk::new("lost", &[], &[object]) else { return };
+    let program = d.m.take(0x130);
+    put(program + 0x108, [0xffu8; 4]);
+    d.set(at::PROGRAM, program);
+    // SAFETY: the context is as the engine leaves it before each dispatch, and this is its thread.
+    unsafe { d.rec.dispatch([1, 1, 1], None) };
+    assert_eq!([d.count(|c| &c.not_made), d.count(|c| &c.left_out), d.r.lost()], [1, 0, 0]);
+    put(program + 0x120, 1usize);
+    d.raise(engine::DISPATCH_MASK);
+    // SAFETY: as above.
+    unsafe { d.rec.dispatch([1, 1, 1], None) };
+    assert_eq!([d.count(|c| &c.not_made), d.count(|c| &c.left_out), d.r.lost()], [1, 1, 1], "{}", d.r.line());
+    assert!(d.r.whys.lock().unwrap().keys().any(|w| w.starts_with("LOST")));
+    d.r.whys.lock().unwrap().clear();
+}
+
+/// A mesh draw with more groups than the card takes in a row: every group is drawn once if the program is told where a part begins. If it is not, the
+/// first part is drawn once, and what is missing is counted.
+#[test]
+fn a_long_mesh_draw_runs_in_parts() {
+    const COUNTS: &str = "
+        cbuffer W : register(b0) { uint first; };
+        RWByteAddressBuffer o : register(u4, space1);
+        struct V { float4 at : SV_Position; };
+        [outputtopology(\"triangle\")] [numthreads(1, 1, 1)] void main(uint3 g : SV_GroupID, out vertices V v[3], out indices uint3 t[1]) {
+            SetMeshOutputCounts(3, 1); t[0] = uint3(0, 1, 2);
+            v[0].at = v[1].at = v[2].at = float4(2, 2, 0.5, 1);
+            uint n = g.x + first;
+            o.InterlockedAdd(0, 1);
+            o.InterlockedAdd(4, n);
+            o.InterlockedMax(8, n);
+        }";
+    const PLAIN: &str = "float4 main(float4 at : SV_Position) : SV_Target { return float4(0, 1, 0, 1); }";
+    for (name, from, told) in [("mesh-told", 6 + 0x104, true), ("mesh-untold", 6 + 0x10a, false)] {
+        let (Some(mesh), Some(plain)) = (compiled("ms_6_5", COUNTS), compiled("ps_6_0", PLAIN)) else { return };
+        let data = Data { words: vec![[0, 0, from, 0]], roots: [vec![], vec![], vec![ROOT_UAV]], ..Data::of(crate::render::bindings::tests::MESH) };
+        let programs = [(0x61, 4, 0, data.written(), mesh), (0x62, 2, 0, Data::of(PIXEL).written(), plain)];
+        let mut object = drawing(3, 0x62, true);
+        object.programs[0] = (7, 0x61);
+        object.parts.retain(|p| p.0 != 12);
+        let Some(mut d) = Desk::new(name, &programs, &[object]) else { return };
+        let pipeline = d.m.take(0x40);
+        put(pipeline + 0x1d, 0x80u8);
+        put(pipeline + 0x38, 1usize);
+        let layout = d.m.take(0x90);
+        put(layout + 0x50, [0xffu8; 4]);
+        put(layout + 0x5a, [ROOT_UAV, 1]);
+        put(layout + 0x80, pipeline);
+        d.set(at::LAYOUT, layout);
+        d.set(at::PIPELINE, pipeline);
+        d.set(at::TOPOLOGY, 4u32);
+        let shape = |format, flags| [3, 0, 0, 0, 8, 0, 8, 1 | 1 << 16, format, 1, 0, 0, flags, 0u32];
+        let [colour, depth] = [(28, TARGET), (40, DEPTH)].map(|(format, flags)| api::plain(shape(format, flags), 0));
+        let (onto, deep) = (d.onto(0, colour, false, None), d.onto(0, depth, true, None));
+        d.set(at::TARGETS, onto);
+        d.set(at::TARGET_COUNT, 1u32);
+        d.set(at::DEPTH, deep);
+        d.set(at::VIEWPORT, [0f32, 0.0, 8.0, 8.0, 0.0, 1.0]);
+        d.set(at::SCISSOR, [0i32, 0, 8, 8]);
+        d.set(Pipe::Graphics.values().3, RESULTS);
+        let sum = |n: u32| (0..n).fold(0u32, u32::wrapping_add);
+        let mut off = 0;
+        for n in [1u32, PART - 1, PART, PART + 1, 2 * PART, 2 * PART + 7] {
+            d.write(RESULTS, &[0; 3]);
+            // SAFETY: the context is as the engine leaves it before each draw, and this is its thread.
+            unsafe { d.rec.draw(Work::Groups { count: n }) };
+            let drawn = if told { n } else { n.min(PART) };
+            assert_eq!(d.results(3), [drawn, sum(drawn), drawn - 1], "{name}: {n} groups");
+            off += u64::from(n - drawn);
+        }
+        // None: nothing, and nothing amiss.
+        d.write(RESULTS, &[0; 3]);
+        unsafe { d.rec.draw(Work::Groups { count: 0 }) };
+        assert_eq!(d.results(1), [0]);
+        d.rec.tell();
+        assert_eq!((d.count(|c| &c.left_out), d.count(|c| &c.cut_off)), (0, off), "{}", d.r.line());
+        assert_eq!(d.count(|c| &c.in_parts), if told { 3 } else { 0 });
+        assert_eq!(d.r.whys.lock().unwrap().remove("a mesh draw of more groups than the card runs in a row").is_some(), !told);
+        d.quiet();
+    }
+}
+
 fn reads(name: &str, flags: u32, code: Vec<u8>) -> bool {
     let data = Data {
         stage: COMPUTE,
@@ -1274,7 +1366,8 @@ fn draws_of_every_kind_make_the_picture_they_should() {
         d.rec.draw(Work::Vertices { count: 3, instances: 1, first: 7 });
     }
     d.rec.tell();
-    assert_eq!((d.count(|c| &c.draws), d.count(|c| &c.left_out)), (8, 1), "{}", d.r.line());
+    // (The one without a pixel is none the picture lacks.)
+    assert_eq!((d.count(|c| &c.draws), d.count(|c| &c.left_out), d.count(|c| &c.masked)), (8, 0, 1), "{}", d.r.line());
     let mut want = [[0u32; 8]; 8];
     for (y, row) in want.iter_mut().enumerate() {
         for (x, p) in row.iter_mut().enumerate() {

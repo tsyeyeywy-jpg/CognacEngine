@@ -120,7 +120,7 @@ impl State {
     fn row(&self, id: &str) -> Option<&Row> {
         manifest().iter().position(|c| c.id == id).and_then(|i| self.rows.get(i))
     }
-    fn card(&self) -> Option<&Card> {
+    pub(super) fn card(&self) -> Option<&Card> {
         self.cards.get(self.selected)
     }
     fn missing(&self, cfg: &LauncherConfig, launch: bool) -> Vec<String> {
@@ -1569,42 +1569,42 @@ fn gpu_panel(
         }
     }
 }
-/// The ready profile for this one card. Nothing is chosen until it is clicked.
+/// The ready profiles for this one card, the one drawn at its full size first. Nothing is chosen until it is clicked.
 fn steady_profile(ui: &mut Ui<'_>, st: &mut State, cfg: &mut LauncherConfig, dirty: &mut bool, busy: bool) {
     let en = cfg.components_english;
-    let active = cfg.active_profile == config::STEADY_3060;
     ui.column().w_fill().p(13).gap(7).bg(BG_CARD).rounded(12).children(|ui| {
-        ui.row().w_fill().gap(9).items_center().justify_between().children(|ui| {
-            ui.text(tr(en, "Готовый профиль", "Ready profile")).font_bold().text_color(TEXT_PRI).text_size(14.);
-            if !busy && pill_chip(ui, config::STEADY_3060, active) && !active && cfg.apply_graphics_preset(config::STEADY_3060) {
+        ui.text(tr(en, "Готовые профили", "Ready profiles")).font_bold().text_color(TEXT_PRI).text_size(14.);
+        for (name, says) in [
+            (
+                config::STEADY_NATIVE,
+                tr(
+                    en,
+                    "Чистые 1600×900 без уменьшения кадра, настройки не ниже Series X, лучи и RR. openNR на 75% (1200×676) включается, только если вы уже разрешили его здесь. Предел 22 FPS, но с обеими моделями в городе заметно меньше 20.",
+                    "A clean 1600×900, never drawn smaller, Series X settings or better, RT and RR. openNR at 75% (1200×676) comes on only if you have allowed it here. 22 FPS cap, but well below 20 in the city with both models on.",
+                ),
+            ),
+            (
+                config::STEADY_3060,
+                tr(
+                    en,
+                    "Рисует меньше: 1072×608, до 1600×900 достраивает DLSS Quality. Лучи и RR, предел 25 FPS. openNR остаётся, только если уже был включён: 50% и один проход.",
+                    "Draws less: 1072×608, and DLSS Quality makes 1600×900 of it. RT and RR, 25 FPS cap. openNR stays only if it was on already: 50%, one pass.",
+                ),
+            ),
+        ] {
+            let active = cfg.active_profile == name;
+            if !busy && pill_chip(ui, name, active) && !active && cfg.apply_graphics_preset(name) {
                 st.undo = None;
                 *dirty = true
             }
-        });
+            label(ui, says, TEXT_SEC);
+        }
         label(
             ui,
             tr(
                 en,
-                "1600×900, DLSS Quality E, текстуры Full, лучи и RR, предел 25 FPS. Качество фиксировано, MFG и Frame Warp выключены.",
-                "1600×900, DLSS Quality E, full textures, RT and RR, 25 FPS cap. Fixed quality. MFG and Frame Warp off.",
-            ),
-            TEXT_SEC,
-        );
-        label(
-            ui,
-            tr(
-                en,
-                "openNR включён, только если вы уже разрешили его и он работал: 50% и один проход. Прежние настройки лежат в Saved.",
-                "openNR stays on only if you already allowed it and use it: 50%, one pass. Your previous settings are kept under Saved.",
-            ),
-            TEXT_SEC,
-        );
-        label(
-            ui,
-            tr(
-                en,
-                "Не проверено в долгой игре. С openNR на открытых местах кадр раньше занимал больше 40 мс.",
-                "Not proven in long play. With openNR open areas used to take more than 40 ms a frame.",
+                "Качество фиксировано, MFG и Frame Warp выключены. Прежние настройки лежат в Saved. В долгой игре не проверено.",
+                "Fixed quality, MFG and Frame Warp off. Your previous settings are kept under Saved. Not proven in long play.",
             ),
             WARN,
         );

@@ -1,6 +1,6 @@
 [package]
 name = "congac-launcher"
-version = "2.4.4"
+version = "2.4.5"
 edition = "2024"
 build = "build.rs"
 description = "Congac - compact portable native Rust launcher for Xbox Series translation"

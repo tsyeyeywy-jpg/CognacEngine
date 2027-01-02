@@ -276,6 +276,15 @@ fn what_comes_to_the_screen() {
             Way { places: 64, ..e("27-own-64-places", RENDER, -0.25, 65504.0, 0.3) },
             e("28-own-bias-1", RENDER, -1.0, 65504.0, 0.3),
             e("29-own-bias-0", RENDER, 0.0, 65504.0, 0.3),
+            // (The other model, as large as it is drawn.)
+            Way { model: 6, ..e("30-own-f", RENDER, -0.25, 65504.0, 0.3) },
+            Way { model: 6, ..e("31-own-f-bias-0.5", RENDER, -0.5, 65504.0, 0.3) },
+            Way { model: 6, ..e("32-own-f-bias-0.75", RENDER, -0.75, 65504.0, 0.3) },
+            Way { model: 6, ..e("33-own-f-bias-0.5-sharpened-0.1", RENDER, -0.5, 65504.0, 0.1) },
+            Way { model: 6, ..e("34-own-f-bias-0.5-not-sharpened", RENDER, -0.5, 65504.0, 0.0) },
+            Way { model: 6, ..e("35-own-f-not-sharpened", RENDER, -0.25, 65504.0, 0.0) },
+            Way { model: 6, ..e("36-own-f-bias-0.5-sharpened-0.2", RENDER, -0.5, 65504.0, 0.2) },
+            e("37-own-not-sharpened", RENDER, -0.5, 65504.0, 0.0),
         ];
         // (`TEQUILA_TEST_WAYS=1,7`: only those.)
         let only = std::env::var("TEQUILA_TEST_WAYS").ok();

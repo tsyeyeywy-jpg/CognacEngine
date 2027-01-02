@@ -97,6 +97,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt/mesh_fold_v2.rs"),
         include_str!("emit/bitcode/opt/pressure.rs"),
         include_str!("emit/bitcode/opt/promoted_rows.rs"),
+        include_str!("emit/bitcode/opt/told_loops.rs"),
         include_str!("emit/bitcode/opt/trial.rs"),
         include_str!("emit/bitcode/opt/widen.rs"),
         // A single-wave compute group with a divergent loop barrier can need
@@ -243,6 +244,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_WIDEN_32_GROUPS",
     // Native 4K FPS Wave 1 compiler passes (ports from larp-more-better v0.6.1, GPL-3.0-or-later)
     "LARP_BOUNDED_LOOPS",
+    "LARP_MESH_GROUP_BASE", "LARP_TOLD_LOOPS",
     "LARP_D2_OPT",
     "LARP_FLM3",
     "LARP_GFX_FLOW",

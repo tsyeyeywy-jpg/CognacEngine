@@ -177,8 +177,8 @@ fn only_the_half_size_sdr_edge_resolve_uses_a_tile() {
 #[test]
 fn tiled_resolve_matches_the_original_at_silhouettes_and_partial_groups() {
     let Some(gpu) = Gpu::get() else { return };
-    let plain = Bridge::with_tile(&gpu.device, false).unwrap();
-    let tile = Bridge::with_tile(&gpu.device, true).unwrap();
+    let plain = Bridge::with(&gpu.device, false, false).unwrap();
+    let tile = Bridge::with(&gpu.device, true, false).unwrap();
     assert!(tile.tile.is_some());
     for size in [[70, 34], [1600, 900]] {
         let key = Key { size, ..key(size.map(|v| v / 2), 28, false) };
@@ -215,8 +215,8 @@ fn bench_neural_resolve_abba() {
     const BATCH: u32 = 32; // each Bridge owns PASSES descriptors sets, all live until the test list completes
     const PERIOD: Duration = Duration::from_nanos(33_333_334);
     let gpu = Gpu::get().expect("a D3D12 device");
-    let a = Bridge::with_tile(&gpu.device, false).unwrap();
-    let b = Bridge::with_tile(&gpu.device, true).unwrap();
+    let a = Bridge::with(&gpu.device, false, false).unwrap();
+    let b = Bridge::with(&gpu.device, true, false).unwrap();
     assert!(b.tile.is_some());
     let key = Key { size: [1600, 900], ..key([800, 450], 28, false) };
     let params = Constants { edges: EDGES, calm: CALM, keep: KEEPS, ..constants(key, None, true, 1.0) };
@@ -381,6 +381,77 @@ fn a_change_stays_on_its_side_of_an_edge() {
     });
     assert!(apart(&strict, &[darker, bright], 8) <= 2, "{strict:x?}");
     assert!(apart(&[even[1]], &[bright], 8) > 3, "drawn evenly it does lie there: {even:x?}");
+}
+
+/// At three quarters: lines two pixels apart look alike in every column the model sees, and its own fine lines come back nearer to what it gave.
+#[test]
+fn three_quarters_of_the_size_has_no_pattern_of_its_own() {
+    let Some(gpu) = Gpu::get() else { return };
+    let [usual, fine] = [false, true].map(|fine| Bridge::with(&gpu.device, false, fine).expect("our passes"));
+    assert!(fine.fine.is_some());
+    let key = key([48, 24], 28, false);
+    let green = |t: u32| (t >> 8 & 255) as f32;
+    // How unlike each other the three columns are that lie differently over the picture, in how sharp they are.
+    let grain = filled(&gpu, SIZE, PROXY, |x, y| 0xff00_0000 | (96 + ((x * 7919 + y * 3571).wrapping_mul(0x7345_892f) >> 24) % 64) * 0x0001_0101);
+    let uneven = |bridge: &Bridge| {
+        let shown = written(&gpu.device, key.work, PROXY).unwrap();
+        // SAFETY: as above.
+        gpu.run(|l| unsafe { encode(bridge, l, (&grain, PROXY), &shown, key, None) });
+        let t = read(&gpu, &shown, key.work);
+        let mut sharp = [0.0f32; 3];
+        for y in 1..23usize {
+            for x in 3..45usize {
+                sharp[x % 3] += (2.0 * green(t[y * 48 + x]) - green(t[y * 48 + x - 1]) - green(t[y * 48 + x + 1])).abs();
+            }
+        }
+        (sharp.iter().copied().fold(0.0, f32::max) - sharp.iter().copied().fold(f32::MAX, f32::min)) / sharp.iter().sum::<f32>() * 3.0
+    };
+    let [was, now] = [&usual, &fine].map(uneven);
+    eprintln!("columns apart: {was:.3} before, {now:.3} now");
+    assert!(now < 0.6 * was, "{now} of {was}");
+    // A wave the model laid on an even picture, and what of it is in the picture.
+    let even = filled(&gpu, SIZE, PROXY, |_, _| 0xff80_8080);
+    let wave = |at: f32| 128.0 - 40.0 - 40.0 * (at * std::f32::consts::TAU / 3.2).cos();
+    let given = filled(&gpu, key.work, PROXY, |x, _| 0xff00_0000 | wave(x as f32 + 0.5).round() as u32 * 0x0001_0101);
+    let off = |bridge: &Bridge| {
+        let [shown, out] = [key.work, SIZE].map(|size| written(&gpu.device, size, PROXY).unwrap());
+        // SAFETY: as above.
+        gpu.run(|l| unsafe {
+            encode(bridge, l, (&even, PROXY), &shown, key, None);
+            resolve(bridge, l, (&even, PROXY), [&shown, &given], &out, Constants { edges: EDGES, ..constants(key, None, true, 1.0) });
+        });
+        let t = read(&gpu, &out, SIZE);
+        (4..60usize).map(|x| (green(t[10 * 64 + x]) - wave((x as f32 + 0.5) * 0.75)).abs()).sum::<f32>() / 56.0
+    };
+    let [was, now] = [&usual, &fine].map(off);
+    eprintln!("off the model's own: {was:.2} before, {now:.2} now");
+    assert!(now < 0.85 * was, "{now} of {was}");
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
+}
+
+/// The same at three quarters as [`a_change_stays_on_its_side_of_an_edge`] at half, for every place an edge can have between the model's pixels.
+#[test]
+fn a_change_stays_on_its_side_at_three_quarters() {
+    let Some(gpu) = Gpu::get() else { return };
+    let bridge = Bridge::with(&gpu.device, false, true).expect("our passes");
+    let key = key([48, 24], 28, false);
+    let (dark, bright, darker) = (0xff30_3030, 0xffd0_d0d0, 0xff18_1818);
+    for edge in 28..36u32 {
+        let picture = filled(&gpu, SIZE, PROXY, |x, _| if x < edge { dark } else { bright });
+        let given = filled(&gpu, key.work, PROXY, |x, _| if (x as f32 + 0.5) / 0.75 < edge as f32 { darker } else { bright });
+        let [shown, out] = [key.work, SIZE].map(|size| written(&gpu.device, size, PROXY).unwrap());
+        // SAFETY: as above.
+        gpu.run(|l| unsafe {
+            encode(&bridge, l, (&picture, PROXY), &shown, key, None);
+            resolve(&bridge, l, (&picture, PROXY), [&shown, &given], &out, Constants { edges: EDGES, ..constants(key, None, true, 1.0) });
+        });
+        let row = &read(&gpu, &out, SIZE)[10 * 64..11 * 64];
+        for (x, &t) in row.iter().enumerate() {
+            let want = if (x as u32) < edge { darker } else { bright };
+            let near = (x as u32).abs_diff(edge) < 2;
+            assert!(apart(&[t], &[want], 8) <= if near { 24 } else { 3 }, "edge {edge}, column {x}: {t:x}");
+        }
+    }
 }
 
 /// At a quarter of the size the model is shown all of the picture's pixels, not four of sixteen. (Needs `neural.dxil` of this `neural.hlsl`.)

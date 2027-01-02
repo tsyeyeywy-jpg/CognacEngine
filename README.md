@@ -2,7 +2,7 @@
   <img src="launcher/assets/congac-icon-lowres.png" width="108" height="108" alt="Congac">
 </p>
 
-<h1 align="center">Congac 2.4.4</h1>
+<h1 align="center">Congac 2.4.5</h1>
 
 <p align="center"><strong>Windows launcher and native D3D12 runtime</strong><br>
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
@@ -30,9 +30,29 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
 
-## New in 2.4.4
+## New in 2.4.5
 
-This section describes the source on `main`. The Windows download above follows the latest published release.
+This section describes the source on `main`. The Windows download above follows the latest published release. Where a time is given, it was measured on an RTX 3060 outside the game. The effect on FPS in play has not been measured yet.
+
+### Improved
+
+- **Ray Reconstruction at 1:1.** Auto now takes model F at every size when the driver has it (580.00 or newer). At 1600x900 it takes 13.3 ms instead of 14.9 and uses 83 MiB less video memory. Moving cloth and wet roads come out closer to the reference. Distant house fronts by day are slightly behind model E.
+- **Sharper picture.** The Enhanced profile uses sharpening 0.1 and texture bias -0.5 to match model F. openNR at 75% has a cleaner way in and out of the model, which keeps more fine detail.
+- **Faster lighting pass.** One heavy compute program takes 1.35 ms less while the camera is still, with a bit-identical result.
+- **Frame pacing.** Finished frames are shown at more even intervals, and the next frame waits only for the parts of the previous one it needs.
+- **First start.** New installs pick a profile by what the card can do. The preset card says what is really drawn and why Enhanced is not offered. Saved settings are kept on update.
+
+### Fixed
+
+- **Ray tracing structures.** A structure that could not be prepared is tried again. If that fails, it is counted under DROPPED in the F9 overlay and written to the log instead of passing as a good frame.
+- **Shader loops.** Loops that state their own bound run to it instead of stopping at a fixed cap. The guard against GPU hangs stays.
+- **Large mesh draws.** Draws of more than 65,535 groups are split into parts that keep their group numbers.
+- **Lost device.** Waits for the GPU end with an error when the device is removed. A working device is never given up on by a timeout.
+- **Unreadable settings.** A launcher config that cannot be read is copied aside instead of being overwritten.
+
+The launcher rebuilds the shader pack once after this update, and changed shaders are compiled again on the first start. See the [gate report](docs/GATE_REPORT.md) for causes, tests, known limits and the evidence still missing.
+
+## Previous release (2.4.4)
 
 - **F9 overlay.** Check GPU temperature, clock speed, utilization and power draw during play when sensor readings are available.
   Set `LARP_PANEL_GPU_SENSORS=0` before launch to disable sensor polling.
@@ -40,7 +60,7 @@ This section describes the source on `main`. The Windows download above follows 
 - **Frame diagnostics.** The frame table records camera displacement and speed alongside buffer creation, texture reads and mip updates.
 - **Native rendering.** This version changes frame pacing and openNR processing. The effect on RTX 3060 frame times has yet to be measured.
 
-## Previous release (2.4.3)
+## New in 2.4.3
 
 - **Radeon shader pack.** Versions before 2.4.2 built the NVIDIA shader variant for every card. On a Radeon RX 9060 XT log, AMD's compiler crashed on 15 of those shaders, which matches reports of black shadows and artifacts. The launcher now also checks the card right before **Native** starts and asks for a **Pre-build** if the pack was made for another kind of GPU.
 - **Clearer logs.** The Native log names the card type the shader pack was built for. The Pre-build console counts routine ray tracing notes instead of listing them.

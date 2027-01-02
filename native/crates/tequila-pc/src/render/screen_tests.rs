@@ -104,6 +104,51 @@ fn an_unsubmitted_present_list_can_be_recorded_again_without_a_new_fence() {
     assert!(gpu.complaints().is_empty());
 }
 
+/// The window's lists wait for the card when [`IN_THE_AIR`] of them are on their way, and for none the card was not told to answer for.
+#[test]
+fn presents_do_not_pile_up_and_nobody_waits_for_a_signal_that_never_went() {
+    let Some(gpu) = presentation_test_gpu() else {
+        eprintln!("skipped: no D3D12 WARP device for the test of presents");
+        return;
+    };
+    let mut air = Air::new(&gpu.device).unwrap();
+    // SAFETY: a plain creation.
+    let gate: ID3D12Fence = unsafe { gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    // The card stands still.
+    // SAFETY: a fence and a queue of the test's.
+    unsafe { gpu.queue.Wait(&gate, 1) }.unwrap();
+    for _ in 0..IN_THE_AIR {
+        let i = air.open(&gpu.device).unwrap();
+        air.fly(i, &gpu.queue, By::Engine).unwrap();
+    }
+    assert_eq!((air.all.len(), air.done(By::Engine)), (IN_THE_AIR, 0));
+    // One more waits for the first of them, and no longer.
+    struct Sent(ID3D12Fence);
+    // SAFETY: fences are free-threaded.
+    unsafe impl Send for Sent {}
+    let opens = Sent(gate);
+    let began = Instant::now();
+    let other = std::thread::spawn(move || {
+        let opens = opens;
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        // SAFETY: as above.
+        unsafe { opens.0.Signal(1) }.unwrap();
+    });
+    let i = air.open(&gpu.device).unwrap();
+    assert!(began.elapsed() >= std::time::Duration::from_millis(110), "{:?}", began.elapsed());
+    other.join().unwrap();
+    assert_eq!(air.all.len(), IN_THE_AIR);
+    air.fly(i, &gpu.queue, By::Engine).unwrap();
+    let last = air.last[By::Engine as usize];
+    air.wait(last, By::Engine).unwrap();
+    // Nobody was told of these.
+    let began = Instant::now();
+    assert!(air.wait(last + 1, By::Engine).unwrap_err().contains("never told"));
+    assert!(air.wait(last, By::Window).unwrap_err().contains("never told"));
+    assert!(began.elapsed() < std::time::Duration::from_millis(100));
+    assert!(gpu.complaints().is_empty());
+}
+
 #[test]
 fn an_unsubmitted_present_close_failure_does_not_publish_a_fence() {
     let Some(gpu) = presentation_test_gpu() else {

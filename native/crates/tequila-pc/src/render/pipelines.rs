@@ -64,6 +64,7 @@ static QUAD_MASK_BINDINGS: LazyLock<Bindings> = LazyLock::new(|| Bindings {
     root_srvs: Vec::new(),
     root_uavs: Vec::new(),
     system: false,
+    tables: false,
     cbvs: Vec::new(),
     raw_srvs: Vec::new(),
     structures: Vec::new(),

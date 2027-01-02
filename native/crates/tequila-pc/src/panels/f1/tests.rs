@@ -187,7 +187,7 @@ fn every_shared_setting_offers_the_same_choices() {
         assert_eq!(ours.and_then(|s| s.target.layer_default()), usual, "{key}");
     }
     let rate = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
-    assert!(rate.choices.windows(2).any(|pair| [pair[0].text, pair[1].text] == ["25", "30"]));
+    assert!(rate.choices.windows(3).any(|of| [of[0].text, of[1].text, of[2].text] == ["25", "27", "30"]));
 }
 
 /// Darner's own table as v0.7.2 has it, with what only Darner's program can do.

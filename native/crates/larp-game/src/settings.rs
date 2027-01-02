@@ -1001,7 +1001,10 @@ pub const SETTINGS: &[Setting] = &[
         target: field(0x660, Kind::U32),
         choices: &[
             c("20", 20.0),
+            c("22", 22.0),
+            c("23", 23.0),
             c("25", 25.0),
+            c("27", 27.0),
             c("30", 30.0),
             c("40", 40.0),
             c("45", 45.0),
@@ -1591,7 +1594,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "rr_preset",
         page: Page::Picture,
         label: "Ray Reconstruction preset",
-        about: "The model Ray Reconstruction works with. Auto: F where the picture is made larger than it is drawn and the driver has it, E in full size.",
+        about: "The model Ray Reconstruction works with. Auto: F where the driver has it (580.00 or newer), else E. F is sharper and wants less sharpening: 0.1 in full size.",
         target: Target::RrPreset,
         choices: &[c("auto", 0.0), c("d", 4.0), c("e", 5.0), c("f", 6.0)],
         when: When::Now,
@@ -2418,7 +2421,7 @@ mod tests {
     fn the_frame_rate_cap_offers_the_rates_the_launcher_does() {
         let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
         let rates: Vec<f64> = def.choices.iter().map(|c| c.value).collect();
-        assert_eq!(rates, [20.0, 25.0, 30.0, 40.0, 45.0, 48.0, 50.0, 52.0, 60.0, 80.0, 100.0, 120.0, 144.0, 240.0]);
+        assert_eq!(rates, [20.0, 22.0, 23.0, 25.0, 27.0, 30.0, 40.0, 45.0, 48.0, 50.0, 52.0, 60.0, 80.0, 100.0, 120.0, 144.0, 240.0]);
         for c in def.choices {
             assert_eq!(c.text.parse::<f64>().unwrap(), c.value);
         }

@@ -21,7 +21,7 @@ use std::time::Duration;
 use super::super::dlssg::{self, Feature, Work};
 use super::super::fsrfg::{self, Context};
 use super::super::generate::{self, Copies, Generator, Lie, One, View};
-use super::super::warp;
+use super::super::{even, shares, warp};
 use super::*;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 
@@ -42,10 +42,13 @@ fn unlocked() -> bool {
     *ON.get_or_init(|| !std::env::var("LARP_PRESENT_UNLOCKED").is_ok_and(|v| v.trim() == "0"))
 }
 
+/// Before the engine's: what the player sees next waits for it. (`LARP_PC_RENDER_BESIDE=normal`: among the others, also where nothing is measured.)
+fn goes_first() -> bool {
+    !std::env::var("LARP_PC_RENDER_BESIDE").is_ok_and(|v| v.trim() == "normal")
+}
+
 /// A queue for that.
-fn beside_queue(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
-    // (Before the engine's: what the player sees next waits for it.)
-    let first = !std::env::var("LARP_PC_RENDER_BESIDE").is_ok_and(|v| v.trim() == "normal");
+fn beside_queue(device: &ID3D12Device, first: bool) -> Option<ID3D12CommandQueue> {
     let priority = if first { D3D12_COMMAND_QUEUE_PRIORITY_HIGH } else { D3D12_COMMAND_QUEUE_PRIORITY_NORMAL };
     let desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COMPUTE, Priority: priority.0, ..Default::default() };
     // SAFETY: a plain creation.
@@ -152,6 +155,13 @@ pub(super) struct Generated {
     pub(super) plain: u64,
     /// There is no such queue.
     no_queue: bool,
+    /// The queue there is goes before the engine's, and one that does not if it does, or the reverse ([`shares`]).
+    first: bool,
+    other: Option<ID3D12CommandQueue>,
+    /// What keeps a picture that was made early ([`even`]), and the number the window's queue waits for before its next list.
+    gate: Option<even::Gate>,
+    no_gate: bool,
+    until: Option<(ID3D12Fence, u64)>,
     maker: Option<Maker>,
     refused: Option<For>,
     failures: u32,
@@ -414,10 +424,28 @@ impl State {
             return false;
         }
         if self.beside.is_none() {
-            self.beside = beside_queue(&self.device);
+            self.generated.first = goes_first();
+            self.beside = beside_queue(&self.device, self.generated.first);
             self.generated.no_queue = self.beside.is_none();
         }
         self.beside.is_some()
+    }
+
+    /// The queue beside the engine's is one that goes before it, or not. What lies on the one there was runs first: [`Self::beside`] is always that of the last
+    /// list, and whoever waits for it has waited for all.
+    fn shares(&mut self, first: bool) -> Result<(), String> {
+        if self.beside.is_none() || self.generated.first == first {
+            return Ok(());
+        }
+        let Some(other) = self.generated.other.take().or_else(|| beside_queue(&self.device, first)) else {
+            // (Then the one there is does it, and is not asked about again.)
+            self.generated.first = first;
+            return Ok(());
+        };
+        self.air.after(&other, By::Beside)?;
+        self.generated.other = self.beside.replace(other);
+        self.generated.first = first;
+        Ok(())
     }
 
     /// Makes the pictures between the last frame and this one, and begins to show them. `false`: the frame is shown as it is. `plain`: it has to be.
@@ -563,6 +591,10 @@ impl State {
             return Ok(false);
         }
         let now = Instant::now();
+        // SAFETY: a plain question about a live texture.
+        let drawn = unsafe { frames.depth.GetDesc() };
+        let way = shares::frame((of.size, super::super::neural::works_at(of.size), [drawn.Width as u32, drawn.Height], super::super::rr::on()));
+        self.shares(way == shares::Way::First && goes_first())?;
         let pictures = self.pictures(of, 0, true)?;
         let copies = self.kept(&frames)?;
         let number = self.gathers(of, &pictures, Some((&frames, &copies)), now, ended.take())?;
@@ -579,6 +611,8 @@ impl State {
         };
         keeps.push(Box::new((pictures.clone(), copies)));
         self.goes_beside(n, keeps)?;
+        shares::is_ahead((way == shares::Way::Behind).then(|| (&self.air.fences[By::Beside as usize], self.air.last[By::Beside as usize])));
+        self.evenly();
         let (set, whose, reads) = (self.generated.set, self.windows(), instead.is_some());
         self.generated.frame = Some(Frame { pictures, instead, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });
         let shown = self.put(One::Real);
@@ -673,12 +707,34 @@ impl State {
         Ok(())
     }
 
+    /// What the last list beside the engine's makes is shown at an even distance from the picture before it.
+    fn evenly(&mut self) {
+        if !even::wanted() || self.generated.no_gate {
+            return;
+        }
+        if self.generated.gate.is_none() {
+            match even::Gate::new(&self.device) {
+                Ok(gate) => self.generated.gate = Some(gate),
+                Err(why) => {
+                    tracing::warn!("PC renderer: pictures are shown as they come: {why}");
+                    self.generated.no_gate = true;
+                }
+            }
+        }
+        let by = By::Beside as usize;
+        self.generated.until = self.generated.gate.as_mut().and_then(|g| g.before(&self.air.fences[by], self.air.last[by]));
+    }
+
     /// The window's queue goes on when what it shows next is made. The window's turn is the caller's.
     pub(super) fn waits_for_what_it_shows(&mut self) -> Result<(), String> {
         for (by, n) in std::mem::take(&mut self.generated.behind) {
             if let Some(presents) = &self.presents {
                 self.air.behind(presents, by, n)?;
             }
+        }
+        if let (Some((gate, n)), Some(presents)) = (self.generated.until.take(), &self.presents) {
+            // SAFETY: a fence its thread opens in any case.
+            unsafe { presents.Wait(&gate, n) }.map_err(err("the window behind its gate"))?;
         }
         Ok(())
     }

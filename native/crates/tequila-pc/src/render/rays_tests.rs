@@ -20,14 +20,14 @@ fn structures_compaction_and_retired_scratch_stay_bounded_for_a_long_session() {
     let frames = super::super::field::FRAMES;
     let (structures, pool) = (r.structures.bytes(), r.pool.bytes());
     let scratch = own_buffer(&gpu.device, 4096).unwrap();
-    let built = Built { flags: ALLOW_COMPACTION, sum: 1, small: false };
+    let built = Built { flags: ALLOW_COMPACTION, sum: 1, ..Default::default() };
     // Model counted ends, including stretches with no allocations. The GPU build and
     // queue ordering themselves are exercised by the recorder and submission suites.
     for frame in 0..100_000 {
         if frame % 10 == 0 {
             let (a, b) = (r.take(4096).unwrap(), r.take(2048).unwrap());
             assert_ne!(r.built(a, built, 256, false), NOWHERE);
-            r.made_small(a, b);
+            r.made_small(a, b, true);
             assert!(r.given_back(a, "source") && r.given_back(b, "compacted"));
         }
         r.no_longer(scratch.clone());
@@ -247,7 +247,7 @@ fn with_ray_tracing_off_only_who_can_go_on_without_memory_gets_none() {
 fn places_beside_a_structure_are_not_lost_between_threads() {
     let Some((gpu, r)) = rays() else { return };
     let quiet = r.pool.bytes().0;
-    let is = Built { flags: ALLOW_UPDATE, sum: 7, small: false };
+    let is = Built { flags: ALLOW_UPDATE, sum: 7, ..Default::default() };
     let shared = r.take(4096).unwrap();
     std::thread::scope(|scope| {
         for n in 0..4u64 {
@@ -293,7 +293,7 @@ pub(super) fn triangles(formats: [u32; 2], counts: [u32; 2], numbers_at: u64, co
 #[test]
 fn what_is_kept_beside_a_structure_follows_it() {
     let Some((_gpu, r)) = rays() else { return };
-    let is = Built { flags: ALLOW_COMPACTION, sum: 7, small: false };
+    let is = Built { flags: ALLOW_COMPACTION, sum: 7, ..Default::default() };
     let (a, b) = (r.take(4096).unwrap(), r.take(4096).unwrap());
     // SAFETY: the mapping of the test's own.
     let place = |at: u64| unsafe { ((r.places.cpu + ((at - r.structures.va) / ALIGN * 4) as usize) as *const u32).read() };
@@ -304,7 +304,7 @@ fn what_is_kept_beside_a_structure_follows_it() {
     assert_eq!(r.built(a, is, 4900, false), first, "the same place as long as it serves");
     let more = r.built(a, is, 6000, false);
     assert_ne!(more, first);
-    r.made_small(a, b);
+    r.made_small(a, b, true);
     assert_eq!((place(b), r.beside(b), r.beside(a), r.at(b)), (more, Some(more.into()), None, Some((4096, Some(Built { small: true, ..is })))));
     // Built, with nothing kept: the list says so, for those who only ask whether there is a structure. Given back, it says there is none.
     assert_eq!((r.built(b, is, 0, false), place(b)), (NOWHERE, UNKEPT));

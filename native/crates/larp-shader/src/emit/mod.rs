@@ -86,7 +86,8 @@
 //!   console's in lanes (`[numthreads]` in the DXIL), the vertex and
 //!   primitive maxima its own, triangles only, no wave size required. The
 //!   console numbers groups in x only: the draw path passes the title's
-//!   count as `DispatchMesh(x, 1, 1)`. Per-primitive outputs (`PSG1`) are
+//!   count as `DispatchMesh(x, 1, 1)`, and a count above the host's 65,535
+//!   in parts, each told its first group (`USER_GROUP_BASE`). Per-primitive outputs (`PSG1`) are
 //!   the console's, without `SV_PrimitiveID` and `SV_CullPrimitive` (the
 //!   console never exports them).
 //! * **Rectangle lists** ([`rect_list_gs`], `gs_6_6`): the console draws a
@@ -1141,6 +1142,15 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute or mesh program",
         })
+}
+
+pub use counted::Loop;
+
+/// The loops of a container's program, and how each ends, as its code says it: for people who look which of them the
+/// iteration limit ([`loop_limit`]) can cut short (`make-pack --loops`).
+pub fn loops(container: &[u8]) -> Result<(HwStage, Vec<Loop>), ShaderError> {
+    let native = translated_program(&Container::parse(container)?)?;
+    Ok((native.stage, counted::loops(&crate::spill::build(&native)?)))
 }
 
 /// Whether [`translate`] of `container` can differ between builds with and without the

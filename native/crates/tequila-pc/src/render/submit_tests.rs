@@ -610,6 +610,74 @@ fn a_thread_follows_the_queues() {
     b.quiet();
 }
 
+/// A queue's wait, which is over at the latest when the test is, however that ends.
+struct Hold(ID3D12Fence);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // SAFETY: the test is the only writer.
+        let _ = unsafe { self.0.Signal(1) };
+    }
+}
+
+/// The next frame needs what the first batch of an end wrote, and the second batch does not get on.
+#[test]
+fn the_next_frame_waits_for_no_more_of_the_end_than_it_meets() {
+    let Some(b) = Bench::new() else { return };
+    if !overlap::parts() {
+        return;
+    }
+    overlap::is_ready(true);
+    b.put(&[1, 2, 3, 4, 0, 0, 0, 0]);
+    let copy = |compute: bool, [from, to]: [u64; 2], reads: &[u32], writes: &[u32]| {
+        let Order::Run(mut open) = b.copy(compute, from, to) else { unreachable!() };
+        let mut touch = Box::new(overlap::Touch::default());
+        reads.iter().for_each(|&t| touch.reads(t, overlap::By::Copy));
+        writes.iter().for_each(|&t| touch.copies_into(t));
+        open.touch = Some(touch);
+        open
+    };
+    let done = Arc::new(Word::default());
+    // SAFETY: a plain creation, and a fence that lives as long as the test.
+    let hold = Hold(unsafe { b.gpu.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap());
+    b.s.go(0, vec![Order::Alone(copy(true, [0, 4], &[], &[50])), Order::Run(copy(false, [4, 5], &[50], &[51]))]);
+    b.s.signal(0, &done, 1);
+    // SAFETY: as above.
+    unsafe { b.s.cards[LAST].queue.Wait(&hold.0, 1) }.unwrap();
+    b.s.go(0, vec![Order::Run(copy(false, [1, 6], &[50], &[52]))]);
+    b.s.signal(0, &done, 2);
+    assert!(b.s.at_the_end());
+    b.s.is_over(&[52]);
+    // What the first batch wrote is there, and nobody waits for the second.
+    b.s.go(0, vec![Order::Run(copy(false, [5, 7], &[51], &[]))]);
+    b.s.signal(0, &done, 3);
+    b.until("a part of the end", || b.has(8)[7] == 1);
+    let counts = |b: &Bench| [&b.s.overlaps.waited, &b.s.overlaps.in_part, &b.s.overlaps.part_over].map(|n| n.load(Relaxed));
+    let [waited, part, over] = counts(&b);
+    assert_eq!((waited, part + over), (0, 1));
+    assert_eq!(b.has(8)[6], 0, "the second batch is still held");
+    // To write what the second still reads is another matter: it is the last that was at it that counts.
+    // (The numbers are read on that queue, so its own fence has to do while it waits.)
+    // SAFETY: a plain question.
+    let through = || unsafe { b.s.cards[0].done.GetCompletedValue() };
+    let before = through();
+    b.s.go(0, vec![Order::Run(copy(false, [2, 7], &[], &[50]))]);
+    b.s.signal(0, &done, 4);
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(through(), before);
+    // Nobody waits twice for the same, and what is shown last is the whole end.
+    b.s.go(0, vec![Order::Run(copy(false, [3, 7], &[51], &[50])), Order::Run(copy(false, [6, 5], &[52], &[]))]);
+    b.s.signal(0, &done, 5);
+    let [waited, part, over] = counts(&b);
+    assert_eq!((waited, part + over), (0, 2));
+    // SAFETY: as above.
+    unsafe { hold.0.Signal(1) }.unwrap();
+    b.until("the frames", || done.now() == 5);
+    assert_eq!(b.has(8), vec![1, 2, 3, 4, 1, 2, 2, 4]);
+    b.quiet();
+    overlap::is_ready(false);
+}
+
 /// A frame's end that does not get on: Ray Reconstruction copies a number, and a list behind it copies that.
 #[test]
 fn the_next_frame_waits_for_the_end_of_the_last_only_where_they_meet() {

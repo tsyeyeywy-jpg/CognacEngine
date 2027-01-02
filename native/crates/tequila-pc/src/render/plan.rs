@@ -153,6 +153,8 @@ pub struct StagePlan {
     pub samplers: Vec<Samplers>,
     /// Entries (slot, entry) whose 16-bit float or signed buffer views are shown as the unsigned format of the same layout.
     pub halves: Vec<(u8, u32)>,
+    /// It reads the tables' words (t252). If not, nothing it does depends on [`Source::Table`], and it is at no view but those bound for it.
+    pub tables: bool,
 }
 
 /// The plan of a pipeline.

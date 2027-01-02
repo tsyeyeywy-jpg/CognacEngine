@@ -299,13 +299,40 @@ impl Geometry {
 }
 
 /// What a structure was built as.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Built {
     pub(super) flags: u32,
     /// See [`Inputs::sum`].
     pub(super) sum: u64,
     /// Made smaller since.
     pub(super) small: bool,
+    /// What it takes at the most.
+    pub(super) bytes: u64,
+    /// One with nothing in it, which stands where the engine's could not be built: rays go through it until one is.
+    pub(super) hollow: bool,
+}
+
+/// How a structure gets to the memory the engine has for its smaller self.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves {
+    Smaller,
+    /// It was not built to be made smaller, or is as small as it gets: as it is.
+    Whole,
+    /// As it is it has no room there.
+    Not,
+}
+
+impl Built {
+    /// See [`Moves`]. `room`: the memory there.
+    pub(super) fn moves(&self, room: u64) -> Moves {
+        if self.flags & ALLOW_COMPACTION != 0 && !self.small {
+            Moves::Smaller
+        } else if self.bytes != 0 && self.bytes <= room {
+            Moves::Whole
+        } else {
+            Moves::Not
+        }
+    }
 }
 
 /// Memory of one structure.
@@ -392,8 +419,21 @@ pub(crate) struct Counts {
     taken: AtomicU64,
     given_back: AtomicU64,
     refused: AtomicU64,
-    /// Programs that were given one that has memory, but was never built: they get the one with nothing in it.
+    /// Programs that were given one that has memory, but was never built: they get the one with nothing in it. (The engine names some before it builds
+    /// them, when a place is loaded. There is nothing to wait for: the build may come later in the card's order, too, and memory nothing was built in
+    /// is not to be traced.)
     pub(super) early: AtomicU64,
+    /// Builds and copies the engine wanted that failed: rays lack something. Of those: where nothing stands now but one with nothing in it, and where
+    /// what was there before still is.
+    pub(super) lost: AtomicU64,
+    pub(super) hollow: AtomicU64,
+    pub(super) stale: AtomicU64,
+    /// Builds that went the second time, with what scratch there was given free.
+    pub(super) second: AtomicU64,
+    /// Structures copied as they are where the engine asked for a smaller one.
+    pub(super) whole: AtomicU64,
+    /// Those whose triangles had no room in the pool: rays hit them, but programs cannot look the hit up.
+    pub(super) unkept: AtomicU64,
     /// The engine's room for the corners of moving objects.
     pub(super) corners: room::Fill,
 }
@@ -991,14 +1031,17 @@ impl Rays {
         t.built = Some(built);
         t.geometry = !varies;
         let place = t.beside.map(|(place, _)| place as u32);
+        if place.is_none() && beside != 0 {
+            self.counts.unkept.fetch_add(1, Relaxed);
+        }
         // (One of instances may lie where one of geometry was that an old instance still names. To such a list it is no structure: a builder that was
         // given it, or the very one it builds, has every ray miss everything.)
         self.places.put((at / ALIGN) as u32, if varies { NOWHERE } else { place.unwrap_or(UNKEPT) });
         place.unwrap_or(NOWHERE)
     }
 
-    /// A structure was made smaller: what is kept beside it goes along. (The first one's lists still find it where it was.)
-    pub(super) fn made_small(&self, from: u64, to: u64) {
+    /// A structure was made smaller, or copied as it is: what is kept beside it goes along. (The first one's lists still find it where it was.)
+    pub(super) fn made_small(&self, from: u64, to: u64, small: bool) {
         let [from, to] = [from, to].map(|a| a.wrapping_sub(self.structures.va));
         self.notes("made smaller at", from, self.structures.va + to);
         let mut taken = self.taken();
@@ -1014,7 +1057,7 @@ impl Rays {
                 self.pool.leave(place, bytes, self.frame.load(Relaxed));
             }
             t.geometry = source.geometry;
-            (t.built, t.beside) = (source.built.map(|b| Built { small: true, ..b }), source.beside);
+            (t.built, t.beside) = (source.built.map(|b| Built { small: small || b.small, bytes: b.bytes.min(t.len), ..b }), source.beside);
         }
         self.places.put((to / ALIGN) as u32, source.beside.map_or(UNKEPT, |(place, _)| place as u32));
     }
@@ -1073,12 +1116,13 @@ impl Rays {
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;
         let n = |v: &AtomicU64| v.load(Relaxed);
-        let (mut alive, mut pieces, mut built) = (0u64, 0u64, 0u64);
+        let (mut alive, mut pieces, mut built, mut hollow) = (0u64, 0u64, 0u64, 0u64);
         self.inspect(|taken| {
             for t in taken.values() {
                 alive += 1;
                 pieces += if t.dealt { t.len } else { 0 };
                 built += u64::from(t.built.is_some());
+                hollow += u64::from(t.built.is_some_and(|b| b.hollow));
             }
         });
         let stretch: u64 = self.dealt.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|s| s.1).sum();
@@ -1087,6 +1131,8 @@ impl Rays {
             "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked, \
              {} triangles kept; {} lists of builds beside the graphics queue with {} KiB copied for them, {} times in its order; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; \
+             LOST: {} builds and copies ({} times with nothing in their place, {hollow} of those there now; {} times with what was there before), {} without \
+             their triangles; {} went the second time, {} copied as they are; \
              build calls: {} compute context, {} graphics with async off, {} captured, {} without a compute queue, {} eligible for async{}",
             n(&c.built),
             n(&c.of_files),
@@ -1111,6 +1157,12 @@ impl Rays {
             n(&c.given_back),
             n(&c.refused),
             n(&c.early),
+            n(&c.lost),
+            n(&c.hollow),
+            n(&c.stale),
+            n(&c.unkept),
+            n(&c.second),
+            n(&c.whole),
             n(&c.on_compute),
             n(&c.disabled),
             n(&c.listed),
@@ -1133,7 +1185,7 @@ fn recording_workers_share_the_same_built_structure_and_compaction_room() {
     let (a, b) = (r.take(4096).unwrap(), r.take(2048).unwrap());
     assert_eq!(r.known(a + ALIGN), !separate_addresses());
     assert!(r.known(a) && r.compaction(a, b).is_none());
-    let built = Built { flags: ALLOW_COMPACTION, sum: 42, small: false };
+    let built = Built { flags: ALLOW_COMPACTION, sum: 42, bytes: 4000, ..Default::default() };
     let beside = r.built(a, built, 1024, false);
     std::thread::scope(|scope| {
         for _ in 0..8 {
@@ -1154,6 +1206,17 @@ fn recording_workers_share_the_same_built_structure_and_compaction_room() {
     assert!(r.compaction(a, b).is_none());
     assert!(r.given_back(b, "test"));
     assert_eq!(gpu.complaints(), Vec::<String>::new());
+}
+
+#[test]
+fn a_structure_goes_as_it_is_where_it_cannot_be_made_smaller() {
+    let built = Built { flags: ALLOW_COMPACTION, sum: 1, bytes: 4096, ..Default::default() };
+    assert_eq!(built.moves(256), Moves::Smaller, "the engine has asked the card how large it gets");
+    for other in [Built { small: true, ..built }, Built { flags: FAST_TRACE, ..built }] {
+        assert_eq!([4095, 4096, 4097].map(|room| other.moves(room)), [Moves::Not, Moves::Whole, Moves::Whole]);
+        // (Nobody knows how large it is.)
+        assert_eq!(Built { bytes: 0, ..other }.moves(1 << 20), Moves::Not);
+    }
 }
 
 /// Whether the card is one of NVIDIA's. (Its driver may stop for good where a structure that can be made smaller is brought up to date as one.)

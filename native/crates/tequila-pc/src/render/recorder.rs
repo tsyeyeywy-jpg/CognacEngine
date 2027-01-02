@@ -38,7 +38,7 @@ use super::overlap::{self, By, Touch};
 use super::pipelines::{Made, Rectangles};
 use super::parts::{self, PART, Parts};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
-use super::programs::{Program, Programs};
+use super::programs::{No, Program, Programs};
 use super::quiet;
 use super::rays::Rays;
 use super::raw;
@@ -315,6 +315,8 @@ pub(crate) struct Renderer {
     inline_runs: bool,
     batch_copy: bool,
     fast_lookup: bool,
+    /// `LARP_PC_TABLES_READ=0`: a program that does not read the tables' words is given their places all the same, as before 2.4.5.
+    tables_read: bool,
     source_cache: bool,
     ready_runs: bool,
     single_decode: bool,
@@ -381,11 +383,15 @@ counts! {
     copies,
     lists,
     wasted,
-    /// Left out: no target or no program (those the engine has not made a pipeline for yet: it leaves them out too), a quad mask that
-    /// leaves nothing.
+    /// Work the engine wanted and the picture lacks ([`Left::lost`]), and groups beyond what the card takes.
     left_out,
+    cut_off,
+    /// Left out as it should be: what the engine has made no pipeline for yet, quad masks that leave nothing, what the player has switched
+    /// off, and what a pass of ours does instead.
     not_made,
     masked,
+    chosen,
+    replaced,
     /// Tables put together for a draw, their words, and ready ones that needed words of their own.
     tables,
     table_words,
@@ -476,6 +482,7 @@ impl Renderer {
             inline_runs: super::dlss_inputs::unless_off(inline.as_deref().ok()),
             batch_copy: super::dlss_inputs::says("LARP_PC_REC_BATCH_COPY"),
             fast_lookup,
+            tables_read: super::dlss_inputs::says("LARP_PC_TABLES_READ"),
             source_cache: fast_lookup && super::dlss_inputs::says("LARP_PC_REC_SOURCE_CACHE"),
             ready_runs: fast_lookup && super::dlss_inputs::says("LARP_PC_REC_READY_RUNS"),
             single_decode: fast_lookup && super::dlss_inputs::says("LARP_PC_REC_SINGLE_DECODE"),
@@ -618,8 +625,8 @@ impl Renderer {
         whys.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         whys.truncate(16);
         format!(
-            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's; {} dispatches in parts), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} of them because the engine has no pipeline for them yet) and {} by \
-             their quad mask; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
+            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's; {} dispatches in parts), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); LOST {} and {} groups; left out as they should be: {} the engine has no pipeline for yet, {} by their \
+             quad mask, {} by the player's choice, {} that ours do; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
              many; {whys:?}",
             n(&c.draws),
             n(&c.dispatches),
@@ -631,8 +638,11 @@ impl Renderer {
             n(&c.lists),
             n(&c.wasted),
             n(&c.left_out),
+            n(&c.cut_off),
             n(&c.not_made),
             n(&c.masked),
+            n(&c.chosen),
+            n(&c.replaced),
             n(&c.tables),
             n(&c.table_words),
             n(&c.ready),
@@ -665,6 +675,58 @@ pub(crate) enum Work {
     Groups { count: u32 },
     /// Arguments the card reads at a title address: of [`Work::Vertices`], [`Work::Indices`] or [`Work::Groups`] (0, 1, 3).
     Indirect { kind: usize, address: u64 },
+}
+
+/// Why a draw or a dispatch of the engine's is not in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Left {
+    /// The player has switched it off. What it writes stays as it was.
+    Chosen,
+    /// The engine itself has no pipeline for it yet, and leaves it out on a console too.
+    Unmade,
+    /// Its quad mask has no pixel in it.
+    Masked,
+    /// A pass of ours has done what it does.
+    Replaced,
+    /// From here on something the engine wanted is missing in the picture.
+    Unknown,
+    Refused,
+    Late,
+    Targets,
+    State,
+    Arguments,
+}
+
+impl Left {
+    /// Whether the picture lacks something by it.
+    pub(super) fn lost(self) -> bool {
+        !matches!(self, Self::Chosen | Self::Unmade | Self::Masked | Self::Replaced)
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Self::Chosen => "LEFT OUT (the player's choice)",
+            Self::Unmade => "LEFT OUT (the engine has no pipeline yet)",
+            Self::Masked => "LEFT OUT (its quad mask is empty)",
+            Self::Replaced => "LEFT OUT (no rays: ours has written what it writes)",
+            Self::Unknown => "LOST (a pipeline nobody described)",
+            Self::Refused => "LOST (the driver refuses its pipeline)",
+            Self::Late => "LOST (its pipeline did not come in time)",
+            Self::Targets => "LOST (targets)",
+            Self::State => "LOST (state)",
+            Self::Arguments => "LOST (arguments)",
+        }
+    }
+}
+
+impl From<No> for Left {
+    fn from(no: No) -> Self {
+        match no {
+            No::Chosen => Self::Chosen,
+            No::Refused => Self::Refused,
+            No::Late => Self::Late,
+        }
+    }
 }
 
 /// How long a copy of `size` bytes of constants is that a program reads up to byte `end` (0: it needs none).
@@ -1946,16 +2008,13 @@ impl Recorder {
             let r = self.shared();
             let held = if self.opt2 { None } else { self.list() };
             let list = held.as_ref();
-            let Some(made) = self.graphics_program(bits) else {
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(Pipe::Graphics, "LEFT OUT (no pipeline)", None, None, None);
-                return;
+            let made = match self.graphics_program(bits) {
+                Ok(made) => made,
+                Err(left) => return self.leaves(Pipe::Graphics, left),
             };
             if let Err(why) = self.bind_targets(list) {
                 r.why(&why);
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(Pipe::Graphics, "LEFT OUT (targets)", None, None, None);
-                return;
+                return self.leaves(Pipe::Graphics, Left::Targets);
             }
             if without::programs(self.hashes()) || without::draws(|| self.bound.iter().filter(|b| !b.tex.depth()).count()) {
                 return;
@@ -1979,15 +2038,9 @@ impl Recorder {
                 self.active = Some(Pipe::Graphics);
                 fixed = self.bind_targets(list).ok().and_then(|()| self.fixed_state(list, made, work));
             }
-            let Some(work) = fixed else {
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(Pipe::Graphics, "LEFT OUT (state)", None, None, None);
-                return;
-            };
+            let Some(work) = fixed else { return self.leaves(Pipe::Graphics, Left::State) };
             if !self.arguments(list, Pipe::Graphics, made, quad) {
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(Pipe::Graphics, "LEFT OUT (arguments)", None, None, None);
-                return;
+                return self.leaves(Pipe::Graphics, Left::Arguments);
             }
             if matches!(work, Work::Indirect { .. }) && self.hashes()[2] == Some(WINDOWS) {
                 self.wait(Wait::WINDOWS);
@@ -2011,7 +2064,8 @@ impl Recorder {
             match work {
                 Work::Vertices { count, instances, first } => cmd.DrawInstanced(count, instances, first, 0),
                 Work::Indices { count, instances, first, base } => cmd.DrawIndexedInstanced(count, instances, first, base, 0),
-                Work::Groups { count } => cmd.DispatchMesh(count.min(PART), 1, 1),
+                Work::Groups { count } if count <= PART => cmd.DispatchMesh(count, 1, 1),
+                Work::Groups { count } => drawn = self.mesh_row(list, made, quad, count),
                 Work::Indirect { kind, address } => drawn = self.indirect(list, kind, address),
             }
             if let Some(began) = began {
@@ -2024,7 +2078,7 @@ impl Recorder {
                 listing::counted(cmd, n);
             }
             if !drawn {
-                return;
+                return self.leaves(Pipe::Graphics, Left::Arguments);
             }
             if listing::on() || listing::watches() {
                 self.log_draw(work, made, quad, counted);
@@ -2150,11 +2204,9 @@ impl Recorder {
             let program: usize = ctx!(self, at::PROGRAM);
             // (A program whose pipeline the engine has not made yet has another number there.)
             let object = if program == 0 || get::<u64>(program + 0x50) & 0x300_0000_0000_0000 == 0x200_0000_0000_0000 { 0 } else { get::<usize>(program + 0x120) };
-            let made = self.program_of(object).and_then(|p| self.ready_on_list(p, false));
-            let Some(mut made) = made else {
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(pipe, "LEFT OUT (no pipeline)", None, None, None);
-                return;
+            let mut made = match self.program_of(object).and_then(|p| self.ready_on_list(p, false)) {
+                Ok(made) => made,
+                Err(left) => return self.leaves(pipe, left),
             };
             if without::programs(self.hashes()) || without::dispatches(self.hashes()) {
                 return;
@@ -2209,9 +2261,7 @@ impl Recorder {
             }
             self.first_group = pairs;
             if !self.arguments(list, pipe, made, 0) {
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
-                return;
+                return self.leaves(pipe, Left::Arguments);
             }
             self.writes_depth(pipe, groups, indirect.is_none());
             if sums_exposure(self.hashes()[0]) {
@@ -2228,9 +2278,7 @@ impl Recorder {
                 self.fill_misses(&cmd, pipe, &made.plan);
                 self.tracker.memory();
                 self.worked = true;
-                r.counts.left_out.fetch_add(1, Relaxed);
-                self.write_down(pipe, "LEFT OUT (no rays)", None, None, None);
-                return;
+                return self.leaves(pipe, Left::Replaced);
             }
             if role == Some(Role::Resolves)
                 && let Some(cmd) = self.list()
@@ -2254,6 +2302,9 @@ impl Recorder {
             {
                 groups[1] = rows;
                 self.tally.trimmed_34fb += 1;
+            }
+            if indirect.is_none() && let over @ 1.. = parts::beyond(groups, parts) {
+                self.cuts_off(over, "a dispatch of more groups than the card runs in a row", || format!("{groups:?} of {}", made.past()));
             }
             let began = slow::begins();
             match indirect {
@@ -2280,7 +2331,7 @@ impl Recorder {
                 }
                 Some(address) => {
                     if !self.indirect(list, 2, address) {
-                        return;
+                        return self.leaves(pipe, Left::Arguments);
                     }
                 }
             }
@@ -2703,12 +2754,11 @@ impl Recorder {
 
     /// The program of an object of the engine's API. The recorder holds it until the next one is asked for or the segment ends; nobody keeps what
     /// this gives longer than that (another count of it would be another line the threads fight over, see [`Self::shared`]).
-    fn program_of<'a>(&mut self, object: usize) -> Option<&'a Program> {
+    fn program_of<'a>(&mut self, object: usize) -> Result<&'a Program, Left> {
         // SAFETY: as said: `self.program` holds it meanwhile.
         let of = |p: &Arc<Program>| unsafe { &*Arc::as_ptr(p) };
         if object == 0 {
-            self.r.counts.not_made.fetch_add(1, Relaxed);
-            return None;
+            return Err(Left::Unmade);
         }
         let program = if super::hooks::opt2() {
             // Even consecutive requests can name different objects at a reused
@@ -2717,36 +2767,94 @@ impl Recorder {
             if let (Some((o, p)), Some(hit)) = (&self.program, found)
                 && *o == object && Arc::ptr_eq(p, hit)
             {
-                return Some(of(p));
+                return Ok(of(p));
             }
             found.cloned()
         } else {
             if let Some((o, p)) = &self.program && *o == object {
-                return Some(of(p));
+                return Ok(of(p));
             }
             self.r.programs.of(object)
         };
         match program {
             Some(p) => {
                 let (_, p) = self.program.insert((object, p));
-                Some(of(p))
+                Ok(of(p))
             }
             None => {
                 self.r.why("a pipeline object nobody described");
-                None
+                Err(Left::Unknown)
             }
         }
     }
 
-    fn ready_on_list<'a>(&mut self, p: &'a Program, quad: bool) -> Option<&'a Arc<Made>> {
+    fn ready_on_list<'a>(&mut self, p: &'a Program, quad: bool) -> Result<&'a Arc<Made>, Left> {
         let (made, checked) = self.r.programs.on_list(p, quad, self.wanted)?;
         self.wanted = Arc::as_ptr(made) as usize;
         self.checked = checked.map(|state| (self.wanted, state));
-        Some(made)
+        Ok(made)
+    }
+
+    /// A draw or a dispatch ends here without having been recorded. What the picture lacks by that is said, with its programs.
+    ///
+    /// # Safety
+    /// See [`Self::begin`].
+    unsafe fn leaves(&mut self, pipe: Pipe, left: Left) {
+        let c = &self.r.counts;
+        match left {
+            Left::Chosen => &c.chosen,
+            Left::Unmade => &c.not_made,
+            Left::Masked => &c.masked,
+            Left::Replaced => &c.replaced,
+            _ => &c.left_out,
+        }
+        .fetch_add(1, Relaxed);
+        if left.lost() {
+            self.r.why_of(left.says(), || format!("{pipe:?}: {}", self.program.as_ref().map_or_else(|| "?".to_owned(), |(_, p)| p.names())));
+        }
+        // SAFETY: the caller's.
+        unsafe { self.write_down(pipe, left.says(), None, None, None) };
+    }
+
+    /// Groups of a call that do not run.
+    #[cold]
+    fn cuts_off(&self, groups: u64, why: &str, what: impl FnOnce() -> String) {
+        self.r.counts.cut_off.fetch_add(groups, Relaxed);
+        self.r.why_of(why, what);
+    }
+
+    /// Draws a row of `count` mesh groups, in parts where it is longer than the card takes ([`parts::row`]); the draw's arguments are set for the first.
+    /// A program that is not told where its part begins draws the first part alone: again and again the same groups would be no better, and what is
+    /// missing is said.
+    ///
+    /// # Safety
+    /// As [`Self::draw`]; `made` and all it wants are set.
+    unsafe fn mesh_row<'b>(&mut self, list: impl Into<Commands<'b>> + Copy, made: &Made, quad: u32, count: u32) -> bool {
+        let told = parts::told(&made.plan);
+        for (first, groups) in parts::row(count) {
+            if first != 0 {
+                if !told {
+                    self.cuts_off(u64::from(count - first), "a mesh draw of more groups than the card runs in a row", || format!("{count} of {}", made.past()));
+                    break;
+                }
+                self.first_group = first;
+                // SAFETY: the caller's.
+                if !unsafe { self.arguments(list, Pipe::Graphics, made, quad) } {
+                    self.cuts_off(u64::from(count - first), "arguments of a part of a mesh draw", || made.past());
+                    break;
+                }
+            }
+            let Some(cmd) = commands(&self.open, list.into()) else { break };
+            // SAFETY: as above.
+            unsafe { cmd.DispatchMesh(groups, 1, 1) };
+        }
+        self.tally.in_parts += u64::from(count > PART && told);
+        self.first_group = 0;
+        true
     }
 
     /// The pipeline of the next draw, and its quad mask. (For how long: see [`Self::program_of`].)
-    unsafe fn graphics_program<'a>(&mut self, bits: u64) -> Option<(&'a Made, u32)> {
+    unsafe fn graphics_program<'a>(&mut self, bits: u64) -> Result<(&'a Made, u32), Left> {
         // SAFETY: the caller's.
         unsafe {
             let r = self.shared();
@@ -2764,12 +2872,11 @@ impl Recorder {
             let p = self.program_of(get::<usize>(object + 0x38))?;
             let quad = engine::quad_pixels(ctx!(self, at::QUAD_MASK), p.samples, p.sample_mask);
             if quad == Some(0) {
-                r.counts.masked.fetch_add(1, Relaxed);
-                return None;
+                return Err(Left::Masked);
             }
             let p = r.programs.for_targets(p, ctx!(self, at::DEPTH, usize) != 0);
             let made = self.ready_on_list(p, quad.is_some())?;
-            Some((made, quad.unwrap_or(0xf)))
+            Ok((made, quad.unwrap_or(0xf)))
         }
     }
 
@@ -3748,12 +3855,17 @@ impl Recorder {
                 full = [0u32; 64];
                 &mut full[..count]
             };
+            // A program without the tables' words makes nothing of where they lie. It was said to be at every buffer of the table even so, and
+            // the exposure's grid, behind Ray Reconstruction, at those the next frame culls with: that frame waited for all of it.
+            // (Whoever is to be proved is put beside one that may read them.)
+            let blind = r.tables_read && !stage.tables && !prove::on() && !without::tables();
             for &(i, from) in &w.from {
                 let word = match from {
                     // (Of the last dispatch: no draw is told that.)
                     Source::Constant { dword: 0, .. } if let Some(word) = self.first_word.filter(|_| pipe != Pipe::Graphics) => word,
                     Source::Constant { dword, .. } => ctx!(self, constants + 4 * dword as usize),
                     Source::Table { slot, packed } => match slots.table_at(slot) {
+                        Some(_) if blind => 0,
                         Some(i) => (self.words(n, i, slot, packed, plan, &stage.halves) * 8) as u32,
                         None => {
                             r.why("a program wants a table the engine's layout does not have");

@@ -12,7 +12,7 @@ use super::{card, frames, handles, hdr, hooks, reflex, upscaler};
 pub(crate) struct Counted {
     pub(crate) frames: u64,
     pub(crate) draws: u64,
-    /// Draws left out because their pipeline was not made yet.
+    /// What the engine wanted and the picture lacks: draws and dispatches that were not recorded, and structures for rays that were not built.
     pub(crate) late: u64,
     pub(crate) pipelines: u64,
     /// What may have held a frame up ([`slow::On`]), in nanoseconds of all threads.
@@ -97,7 +97,13 @@ pub(crate) fn card_desc() -> Option<DXGI_ADAPTER_DESC1> {
 /// [`hooks::kept`] and [`hooks::drawn`] of a renderer.
 impl super::recorder::Renderer {
     pub(super) fn drawn(&self) -> [u64; 3] {
-        [self.counts.draws.load(Relaxed), self.programs.late(), self.programs.made()]
+        [self.counts.draws.load(Relaxed), self.lost(), self.programs.made()]
+    }
+
+    /// Everything the engine wanted that is not in the pictures so far, whatever the reason: a frame with such a thing in it is none that went well.
+    /// (Not what the player has switched off, or what the engine leaves out itself.)
+    pub(super) fn lost(&self) -> u64 {
+        [&self.counts.left_out, &self.rays.counts.lost].map(|n| n.load(Relaxed)).iter().sum()
     }
 
     pub(super) fn bytes_kept(&self) -> [u64; 3] {

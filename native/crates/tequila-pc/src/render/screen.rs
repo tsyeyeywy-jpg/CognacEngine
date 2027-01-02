@@ -28,6 +28,7 @@ use super::overlap;
 use super::slow::{self, On};
 use super::submit::{Submission, lock};
 use super::textures::{Tex, Textures};
+use super::until::until;
 use super::{frames, generate, hdr, pictures, reflex, refresh, streamline, tickhold, vblanks, warp, xefg};
 use crate::d3d::err;
 use crate::panels::Pane;
@@ -1092,24 +1093,21 @@ impl Air {
         unsafe { next.Wait(&self.fences[by as usize], n) }.map_err(err("one queue behind the other"))
     }
 
+    /// (A signal that did not go is none anybody may wait for, on the card either: that wait has no end.)
     fn signal(&mut self, queue: &ID3D12CommandQueue, by: By) -> Result<u64, String> {
-        self.n += 1;
-        self.last[by as usize] = self.n;
+        let n = self.n + 1;
         // SAFETY: a fence of ours.
-        unsafe { queue.Signal(&self.fences[by as usize], self.n) }.map_err(err("a present"))?;
-        Ok(self.n)
+        unsafe { queue.Signal(&self.fences[by as usize], n) }.map_err(err("a present"))?;
+        (self.n, self.last[by as usize]) = (n, n);
+        Ok(n)
     }
 
-    /// Until the card has come to `n`.
+    /// Until the card has come to `n` ([`until()`]: as long as it takes, unless the device is gone).
     fn wait(&self, n: u64, by: By) -> Result<(), String> {
-        let fence = &self.fences[by as usize];
-        // SAFETY: a fence of ours. (Without an event the call itself waits.)
-        unsafe {
-            if fence.GetCompletedValue() < n {
-                fence.SetEventOnCompletion(n, Default::default()).map_err(err("a present"))?;
-            }
+        if n > self.last[by as usize] {
+            return Err(format!("a present: its queue was never told to say when it is through with {n}"));
         }
-        Ok(())
+        until(&self.fences[by as usize], n, "a present")
     }
 
     /// Until the card is through with all, the last present as well: it comes after its list, and has the window's buffer until it is done.

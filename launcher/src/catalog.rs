@@ -160,7 +160,7 @@ pub fn perf_tooltip(key: &str) -> &'static str {
         "beer_rr" => "GPU: Very High (~3-6 ms) · CPU: Medium · VRAM: High\nMax Ray Tracing (Beer RR): full RT pipeline denoised by DLSS Ray Reconstruction. Needs DLSS and Master RT ON; re-run Pre-build after updating.",
         "path_tracing" => "GPU: Extreme (Lite ~4-8 ms, Full ~10-20 ms) · CPU: Medium · VRAM: High\nEst. Gain: Off is fastest · Lite traces one bounce, Full traces multi-bounce GI. Best with Ray Reconstruction.",
         "standalone_rtao" => "GPU: Medium (~0.8-1.5 ms) · CPU: Low\nEst. Gain: Off gains +1-3 FPS · Ray-traced ambient occlusion without the full RT GI pass.",
-        "rr_preset" => "GPU: Low-Med · CPU: None\nEst. Gain: ~0-0.5 ms between presets · Auto: F where the picture is made larger than it is drawn, E at 1:1. F is sharper in motion and calmer on wet roads and at night when upscaling.",
+        "rr_preset" => "GPU: Low-Med · CPU: None\nEst. Gain: ~0-0.5 ms between presets · Auto: F, or E on drivers before 580. F is sharper in motion, calmer on wet roads and at night, and about 1.5 ms faster at 1600x900 1:1 on an RTX 3060. It wants less sharpening: 0.1 at 1:1.",
         "sharper_textures" => "GPU: Low (~0.1-0.3 ms) · CPU: None · VRAM: Low\nEst. Gain: ~0 FPS · Sharper texture sampling with a negative LOD bias matched to the upscaler.",
         "mip_bias" => "GPU: Low · CPU: None · VRAM: Low-Med\nEst. Gain: ~0-1 FPS · Stable reduces shimmer, Auto matches the upscaler render scale, -1 / -0.5 are sharper but can alias.",
         "hud_placement" => "GPU: None · CPU: None\nEst. Gain: 0 FPS · Centered keeps the HUD in a 16:9 safe zone; Screen Edges spreads it to the display corners.",

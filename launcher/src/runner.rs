@@ -2061,7 +2061,7 @@ fn launch_native_game(
     // Streamline probes DLSS-G on startup even on cards where the driver rejects it.
     // Keep DLSS SR, RR, Reflex and Frame Warp on their normal NGX/NVAPI paths.
     // (The 25 FPS profile goes without the unlocker whether or not it is chosen for the others, see `one_to_one` below.)
-    let steady = cfg.active_profile == crate::config::STEADY_3060;
+    let steady = crate::config::is_steady(&cfg.active_profile);
     if matches!(cfg.selected_rtx, Some(RtxGen::None | RtxGen::Rtx20 | RtxGen::Rtx30))
         && (!cfg.mfg_unlocker || steady) && cfg.frame_generator != "xefg_sm86" && cfg.frame_generation == "off"
     {
@@ -2282,7 +2282,7 @@ mod pack_tests {
 mod gpu_detect_tests {
     #[test]
     fn native_resolution_uses_editable_ini_values() {
-        let mut cfg = super::LauncherConfig::default();
+        let mut cfg = super::LauncherConfig::of_old_files();
         cfg.native_renderer = true;
         let mut cmd = std::process::Command::new("congac-native.exe");
         cmd.env("LARP_UPSCALER_SCALE", "0.58").env("LARP_RR", "1");

@@ -76,10 +76,10 @@ impl Key {
         layout.extend([static_cbv as u32, inputs as u32]);
         for &(stage, b) in stages {
             let Bindings {
-                stage: declared, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, cbvs,
+                stage: declared, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, tables, cbvs,
                 raw_srvs, structures, srvs, bundle, uavs, samplers, halves, slot_entries,
             } = b;
-            layout.extend([stage as u32, *declared as u32, *system as u32, *bundle as u32, words.len() as u32]);
+            layout.extend([stage as u32, *declared as u32, u32::from(*system) | u32::from(*tables) << 1, *bundle as u32, words.len() as u32]);
             self.words.extend_from_slice(words);
             layout.push(static_samplers.len() as u32);
             for s in static_samplers {
@@ -258,6 +258,7 @@ fn empty(stage: Stage, b: &Bindings) -> StagePlan {
         uavs: Vec::new(),
         samplers: Vec::new(),
         halves: b.halves.clone(),
+        tables: b.tables,
     }
 }
 

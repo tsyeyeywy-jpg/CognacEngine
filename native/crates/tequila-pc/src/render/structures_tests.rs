@@ -224,6 +224,76 @@ fn builds_beside_the_graphics_queue_are_of_what_was_there() {
     s.d.quiet();
 }
 
+/// A structure the engine wants made smaller that was not built for it goes as it is where there is room; and where something cannot be built or moved,
+/// rays find nothing there, what stands beside it is hit all the same, and it is counted and said. Once it can be built it is there.
+#[test]
+fn what_cannot_be_built_is_counted_and_costs_nothing_else() {
+    let Some(mut s) = Scene::new("rays-lost") else { return };
+    let floats = |c: [[f32; 3]; 3]| c.iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>();
+    let counts = |s: &Scene| {
+        let c = &s.d.r.rays.counts;
+        [&c.whole, &c.lost, &c.hollow, &c.stale].map(|c| c.load(Relaxed))
+    };
+    let of = |got: Vec<Hit>| [0, 1, 2].map(|i| (got[i].far, got[i].what));
+    let plain = HIGH + 0x100;
+    s.d.write(plain, &floats(corners(0.0, 5.0)));
+    let good = s.geometry([0, 6], [0, 3], 0, 0, plain, 12);
+    let (a, a_at) = s.record(4, &[good], 0);
+    // SAFETY: records of the test's.
+    unsafe { s.d.rec.build(&[a], &[a_at], &[0]) };
+    // SAFETY: the record of the test's.
+    let bytes = unsafe { get::<u64>(a) };
+    let (same, less) = (s.d.r.rays.take(bytes).unwrap(), s.d.r.rays.take(s.d.r.rays.least).unwrap());
+    // SAFETY: as above.
+    unsafe { s.d.rec.make_small(&[a_at], &[same]) };
+    s.top(&[(0.0, 1, same)]);
+    assert_eq!(of(s.hits()), [(15.0, 10000), (0.0, 0), (0.0, 0)]);
+    assert_eq!(counts(&s), [1, 0, 0, 0]);
+    // The same again, from the copy.
+    let third = s.d.r.rays.take(bytes).unwrap();
+    // SAFETY: as above.
+    unsafe { s.d.rec.make_small(&[same], &[third]) };
+    s.top(&[(0.0, 2, third)]);
+    assert_eq!(of(s.hits())[0], (15.0, 20000));
+    assert_eq!(counts(&s), [2, 0, 0, 0]);
+    if bytes > s.d.r.rays.least {
+        // SAFETY: as above.
+        unsafe { s.d.rec.make_small(&[a_at], &[less]) };
+        s.top(&[(0.0, 1, less), (2.0, 2, same)]);
+        assert_eq!(of(s.hits()), [(0.0, 0), (15.0, 20000), (0.0, 0)]);
+        assert_eq!(counts(&s), [2, 1, 1, 0]);
+        assert!(s.d.r.rays.at(less).unwrap().1.unwrap().hollow);
+    }
+    let before = counts(&s);
+
+    // Corners at an address where nothing of the title's is.
+    let bad = s.geometry([0, 6], [0, 3], 0, 0, 0x7000_0000_0000, 12);
+    let (b, b_at) = s.record(4, &[bad], 0);
+    // SAFETY: as above.
+    unsafe { s.d.rec.build(&[b, a], &[b_at, a_at], &[0, 0]) };
+    s.top(&[(0.0, 1, b_at), (2.0, 2, a_at)]);
+    assert_eq!(of(s.hits()), [(0.0, 0), (15.0, 20000), (0.0, 0)], "the one beside it is there");
+    assert_eq!(counts(&s), [before[0], before[1] + 1, before[2] + 1, 0]);
+    assert!(s.d.r.rays.line().contains(&format!("LOST: {} builds and copies", before[1] + 1)), "{}", s.d.r.rays.line());
+    assert_eq!(s.d.r.lost(), before[1] + 1, "the player's panel has it");
+    assert!(s.d.r.whys.lock().unwrap().keys().any(|w| w.contains("triangles are nowhere")), "and the log says why");
+    // Where one was before, that stays, and it is counted as what it is.
+    // SAFETY: as above.
+    unsafe { s.d.rec.build(&[b], &[a_at], &[0]) };
+    s.top(&[(2.0, 3, a_at)]);
+    assert_eq!(of(s.hits())[1], (15.0, 30000));
+    assert_eq!(counts(&s), [before[0], before[1] + 2, before[2] + 1, 1]);
+    // The engine asks for it again, and its corners are there.
+    // SAFETY: as above.
+    unsafe { s.d.rec.build(&[a], &[b_at], &[0]) };
+    s.top(&[(0.0, 1, b_at)]);
+    assert_eq!(of(s.hits())[0], (15.0, 10000));
+    assert!(!s.d.r.rays.at(b_at).unwrap().1.unwrap().hollow);
+    s.d.r.whys.lock().unwrap().clear();
+    s.d.rec.segment();
+    s.d.quiet();
+}
+
 /// What is built twice is built one after the other, whether the first waits for its list's end or stands in the same call; and builds that went
 /// with a list that was never sent are in nobody's way.
 #[test]
@@ -363,6 +433,9 @@ fn rays_hit_what_was_described(pack_name: &str) {
     let unbuilt = s.d.r.rays.take(4096).expect("memory for a structure");
     s.show(unbuilt);
     assert_eq!((s.hits(), s.d.r.rays.counts.early.load(Relaxed)), (vec![MISS; 8], 1));
+    // (It is said, with the program, and it is none that got lost.)
+    assert!(s.d.r.whys.lock().unwrap().remove("a structure for rays that is named before it is built").is_some());
+    assert_eq!(s.d.r.lost(), 0);
     s.d.quiet();
     let floats = |c: &[[f32; 3]]| c.iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>();
 

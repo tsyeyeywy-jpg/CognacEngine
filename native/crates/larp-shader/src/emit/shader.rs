@@ -318,7 +318,8 @@ pub const USER_VIEW_BIAS: u32 = 0x103;
 /// the first thread group in x. The console dispatches any number of groups
 /// in one dimension; the host at most 65,535, so a larger dispatch runs in
 /// parts, each with the groups before it here. Asked for by compute programs
-/// that are told the x number alone (the one-dimensional ones).
+/// that are told the x number alone (the one-dimensional ones), and by mesh
+/// programs.
 pub const USER_GROUP_BASE: u32 = 0x104;
 /// `RootType::Other` code of a user-data dword the host sets: the pixels of
 /// a 2 x 2 quad the draw enables (the title's quad sample mask), bit

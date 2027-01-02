@@ -2,7 +2,8 @@
 //! the game's files or collected containers. `--check` has each program looked at by Microsoft's validator (of the Windows SDK), `--against` says what a
 //! ready pack has and ours has not (it is only looked at for its list). `--before` takes over what did not change from a pack this made before; what
 //! it was made with stands beside each (`<render.pack>.recipe`). `--only`: a pack of these programs alone, to look at them in no time; a mesh program has
-//! its packed form there if its pixel program is with it.
+//! its packed form there if its pixel program is with it. `--loops`: no pack, but how each loop of each program ends, as far as its
+//! code says, written to the second file.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -45,10 +46,33 @@ fn validator() -> Option<PathBuf> {
     })
 }
 
+/// Writes every loop of every program to `to`, a line each: how it ends, as far as its code says.
+fn of_loops(containers: &[(u64, Vec<u8>)], threads: usize, to: &str) -> Result<(), String> {
+    let (next, all) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                while let Some((hash, container)) = containers.get(next.fetch_add(1, Relaxed)) {
+                    let Ok((stage, loops)) = larp_shader::emit::loops(container) else { continue };
+                    let lines: Vec<_> = loops.iter().map(|l| {
+                        let literal = l.literal.map_or("-".to_owned(), |n| n.to_string());
+                        format!("{hash:016x}\t{stage:?}\t{:#x}\t{literal}\t{}\t{}\t{}", l.offset, l.blocks, l.marks.join("+"), l.tests.join(" | "))
+                    }).collect();
+                    all.lock().unwrap_or_else(|e| e.into_inner()).extend(lines);
+                }
+            });
+        }
+    });
+    let mut all = all.into_inner().unwrap_or_else(|e| e.into_inner());
+    all.sort_unstable();
+    println!("{} loops in {} programs", all.len(), containers.len());
+    std::fs::write(to, all.join("\n")).map_err(|e| format!("{to}: {e}"))
+}
+
 fn run() -> Result<(), String> {
     let (mut files, mut check, mut against, mut before, mut only, mut threads) = (Vec::new(), false, None, None, None, std::thread::available_parallelism().map_or(4, |n| n.get()));
     let mut card = Card { nvidia: true, lanes: 32, half: true, ..Card::default() };
-    let mut no_rays = false;
+    let (mut no_rays, mut loops) = (false, false);
     let mut arguments = std::env::args().skip(1);
     while let Some(a) = arguments.next() {
         match a.as_str() {
@@ -65,6 +89,7 @@ fn run() -> Result<(), String> {
             "--amd" => card = Card { amd: true, lanes: 64, half: true, ..Card::default() },
             "--other" => card = Card { lanes: 32, half: true, ..Card::default() },
             "--no-rays" => no_rays = true,
+            "--loops" => loops = true,
             _ => files.push(a),
         }
     }
@@ -78,6 +103,9 @@ fn run() -> Result<(), String> {
     };
     if let Some(only) = only {
         containers.retain(|c| only.contains(&c.0));
+    }
+    if loops {
+        return of_loops(&containers, threads, to);
     }
     // (One each: a validator takes one program at a time.)
     let validators: Vec<Mutex<Validator>> = if check { (0..threads).map(|_| Validator::load(validator().as_deref()).map(Mutex::new)).collect::<Result<_, _>>()? } else { Vec::new() };

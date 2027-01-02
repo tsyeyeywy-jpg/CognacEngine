@@ -23,10 +23,18 @@ struct What {
     mask: bool,
     /// What grows or shrinks is made no crisper than the rest.
     crisper: bool,
+    /// Programs that read none of the tables' words are taken to read all they name again (`LARP_PC_TABLES_READ=0`).
+    tables: bool,
+    /// A list that meets a part of a frame's end waits for the whole of it again (`LARP_PC_OVERLAP_PARTS=0`).
+    parts: bool,
+    /// Nobody waits for the small picture of the frame before: who lights what rays hit gets the one before that (`LARP_PC_OVERLAP_QUIET=all`).
+    quiet: bool,
+    /// Pictures are shown when they are made (`LARP_PC_EVEN_SHOWS=0`).
+    even: bool,
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
-static WHAT: RwLock<What> = RwLock::new(What { programs: Vec::new(), targets: Vec::new(), all: [false; 2], corners: Vec::new(), copies: false, refits: false, mask: false, crisper: false });
+static WHAT: RwLock<What> = RwLock::new(What { programs: Vec::new(), targets: Vec::new(), all: [false; 2], corners: Vec::new(), copies: false, refits: false, mask: false, crisper: false, tables: false, parts: false, quiet: false, even: false });
 
 /// This only fills memory with noughts, lists the card counts up among it: without it they would grow for ever.
 const CLEARS: u64 = 0x91b1_0a73_e48b_2192;
@@ -50,10 +58,18 @@ fn read(words: &[&str]) -> Result<What, String> {
             what.mask = true;
         } else if *word == "crisper" {
             what.crisper = true;
+        } else if *word == "tables" {
+            what.tables = true;
+        } else if *word == "parts" {
+            what.parts = true;
+        } else if *word == "quiet" {
+            what.quiet = true;
+        } else if *word == "even" {
+            what.even = true;
         } else if let Some(hash) = (word.len() == 16).then(|| u64::from_str_radix(word, 16).ok()).flatten() {
             what.programs.push(hash);
         } else if *word != "nothing" {
-            return Err(format!("`{word}` cannot be left out: a program's sixteen digits, draws, draws0 to draws8, corner0 to corner8, dispatches, copies, refits, mask, crisper or nothing"));
+            return Err(format!("`{word}` cannot be left out: a program's sixteen digits, draws, draws0 to draws8, corner0 to corner8, dispatches, copies, refits, mask, crisper, tables, parts, quiet, even or nothing"));
         }
     }
     Ok(what)
@@ -115,12 +131,36 @@ pub(super) fn crisper() -> bool {
     asks(|w| w.crisper)
 }
 
+/// What a program reads of the tables' words is not looked at.
+#[inline]
+pub(super) fn tables() -> bool {
+    asks(|w| w.tables)
+}
+
+/// Waits are for the whole end of a frame.
+#[inline]
+pub(super) fn parts() -> bool {
+    asks(|w| w.parts)
+}
+
+/// Nobody waits for the small picture of the frame before.
+#[inline]
+pub(super) fn quiet() -> bool {
+    asks(|w| w.quiet)
+}
+
+/// Pictures are shown when they are made.
+pub(super) fn even() -> bool {
+    asks(|w| w.even)
+}
+
 #[test]
 fn what_is_left_out_is_read_word_by_word() {
     assert_eq!(read(&["nothing"]), Ok(What::default()));
     let what = read(&["91b10a73e48b2192", "draws0", "draws6", "refits"]).unwrap();
     assert_eq!(what, What { programs: vec![0x91b1_0a73_e48b_2192], targets: vec![0, 6], refits: true, ..What::default() });
     assert_eq!(read(&["draws", "dispatches", "corner6", "copies"]), Ok(What { all: [true; 2], corners: vec![6], copies: true, ..What::default() }));
+    assert_eq!(read(&["tables", "parts", "quiet", "even"]), Ok(What { tables: true, parts: true, quiet: true, even: true, ..What::default() }));
     for wrong in ["91b10a73", "corner", "trees", "zzzzzzzzzzzzzzzz"] {
         assert!(understood(&[wrong]).is_err(), "{wrong}");
     }

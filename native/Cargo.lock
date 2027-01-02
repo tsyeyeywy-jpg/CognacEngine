@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "tequila-overlay"
-version = "2.4.4"
+version = "2.4.5"
 dependencies = [
  "smallvec",
  "tracing",

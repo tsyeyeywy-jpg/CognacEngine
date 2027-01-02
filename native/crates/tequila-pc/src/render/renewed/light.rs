@@ -239,14 +239,31 @@ impl<'a> Wall<'a> {
 
     /// One frame lit by `light`: what is written of the three lights.
     fn draw(&mut self, light: &[Texel]) -> [Vec<f32>; 3] {
+        let turn = self.runs(light);
+        LIGHTS.map(|i| self.seen(&self.written[turn][i]))
+    }
+
+    /// The same: which of the two sets is written.
+    fn runs(&mut self, light: &[Texel]) -> usize {
         for i in [4, 14, 16] {
             fill(self.gpu, self.size, &self.read[i], false, light);
         }
         let turn = (self.frame % 2) as usize;
         self.frame += 1;
-        let user = [0u32; 8];
         // SAFETY: a list that runs to its end before what it uses goes.
         self.gpu.run(|l| unsafe {
+            self.binds(l, turn);
+            l.Dispatch(self.size[0] / 8, self.groups, 1);
+        });
+        turn
+    }
+
+    /// # Safety
+    /// `l` is open, and all this lives until it has run.
+    unsafe fn binds(&self, l: &ID3D12GraphicsCommandList7, turn: usize) {
+        let user = [0u32; 8];
+        // SAFETY: the caller's.
+        unsafe {
             l.SetDescriptorHeaps(&[Some(self.heap.clone())]);
             l.SetComputeRootSignature(&self.signature);
             l.SetPipelineState(&self.pipeline);
@@ -257,9 +274,47 @@ impl<'a> Wall<'a> {
             }
             let table = self.heap.GetGPUDescriptorHandleForHeapStart().ptr + (turn * (READS + WRITES) * self.stride) as u64;
             l.SetComputeRootDescriptorTable(8, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: table });
-            l.Dispatch(self.size[0] / 8, self.groups, 1);
-        });
-        LIGHTS.map(|i| self.seen(&self.written[turn][i]))
+        }
+    }
+
+    /// The milliseconds the next frame takes the card, of so many runs of it one behind the other. (It writes the same every time.)
+    fn costs(&self, times: u32) -> f64 {
+        let turn = (self.frame % 2) as usize;
+        let to = committed(&self.gpu.device, D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_FLAG_NONE);
+        // SAFETY: a list that runs to its end before what it uses goes; the answers are read after that.
+        unsafe {
+            let desc = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 };
+            let mut heap: Option<ID3D12QueryHeap> = None;
+            self.gpu.device.CreateQueryHeap(&desc, &mut heap).unwrap();
+            let heap = heap.unwrap();
+            self.gpu.run(|l| {
+                self.binds(l, turn);
+                let apart = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+                l.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                for _ in 0..times {
+                    l.Dispatch(self.size[0] / 8, self.groups, 1);
+                    l.ResourceBarrier(&[apart.clone()]);
+                }
+                l.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                l.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &to, 0);
+            });
+            let mut at = std::ptr::null_mut();
+            to.Map(0, None, Some(&mut at)).unwrap();
+            let [from, until] = at.cast::<[u64; 2]>().read();
+            to.Unmap(0, None);
+            (until - from) as f64 * 1000.0 / self.gpu.queue.GetTimestampFrequency().unwrap() as f64 / f64::from(times)
+        }
+    }
+
+    /// Every byte of all it wrote in that turn.
+    fn bytes(&self, turn: usize) -> Vec<Vec<u8>> {
+        let bytes = u64::from(self.size[0] * self.size[1]) * 16;
+        let of = |(i, picture): (usize, &ID3D12Resource)| {
+            let to = committed(&self.gpu.device, D3D12_HEAP_TYPE_DEFAULT, bytes, D3D12_RESOURCE_FLAG_NONE);
+            self.gpu.copy_rows(picture, &to, format(WHOLE_WRITES.contains(&i)), self.size, self.size[0] * 16, false);
+            self.gpu.read_buffer(&to, 0, bytes)
+        };
+        self.written[turn].iter().enumerate().map(of).collect()
     }
 
     /// The red of a picture's pixels.
@@ -465,6 +520,56 @@ fn a_vehicle_leaves_no_trail_of_shade_or_light() {
                 assert!(light[1] < 0.07 && light[2] < 0.015 && light[3] < 0.008, "view {step}, light x{times}: {left:?}");
             }
         }
+    }
+}
+
+/// Another build of it (`TEQUILA_LIGHT_PROGRAMS`, the first of them) writes the same as ours, bit for bit, at rest and under a moving view, with a vehicle on
+/// the road and without; and what each costs the card at 1600x896.
+#[test]
+#[ignore = "needs another build of the program"]
+fn another_build_writes_the_same_and_this_is_what_each_costs() {
+    let Some(gpu) = card() else { return };
+    let file = std::env::var("TEQUILA_LIGHT_PROGRAMS").expect("TEQUILA_LIGHT_PROGRAMS");
+    let other = std::fs::read(file.split(';').next().unwrap()).unwrap();
+    for step in [0.0, 2.0] {
+        let wall = |code: &[u8]| Wall::seen_from(&gpu, code, 4, ROAD, ROAD_REACH, [0.0, 2.0 * step * FAR / ROAD[0] as f32], step);
+        let mut walls = [wall(ours()), wall(&other)];
+        for n in 0..20u32 {
+            // From the seventh frame on it drives across, 12 pixels a frame.
+            let car = |x: u32| n >= 7 && (0.0..LONG).contains(&(x as f32 - 12.0 * (n as f32 - 7.0)));
+            let depth = lit(ROAD, |x, _| 1.0 - FAR / 2.0 / if car(x) { NEAR } else { FAR });
+            let moved: Vec<Texel> =
+                (0..ROAD[1]).flat_map(|_| 0..ROAD[0]).map(|x| f([if car(x) { step - 12.0 } else { step } / ROAD[0] as f32, 0.0, 0.0, 0.0])).collect();
+            let light = lit(ROAD, |x, y| grain_at(n, x, y) * if n % 17 == 16 { 4.0 } else { 1.0 });
+            let all = walls.each_mut().map(|w| {
+                fill(&gpu, ROAD, &w.read[0], false, &depth);
+                fill(&gpu, ROAD, &w.read[6], false, &moved);
+                let turn = w.runs(&light);
+                w.bytes(turn)
+            });
+            assert!(all[0] == all[1], "view {step}, frame {n}");
+        }
+    }
+    const WHOLE: [u32; 2] = [1600, 896];
+    for step in [0.0, 2.0] {
+        let wall = |code: &[u8]| {
+            let mut w = Wall::seen_from(&gpu, code, 4, WHOLE, [0.8, 0.45], [0.0, 2.0 * step * FAR / WHOLE[0] as f32], step);
+            for n in 0..10 {
+                w.runs(&grain(WHOLE, n, 1.0));
+            }
+            w
+        };
+        let walls = [wall(ours()), wall(&other)];
+        // (In turn, so that the card's clock is the same for both.)
+        let mut all = [Vec::new(), Vec::new()];
+        for _ in 0..7 {
+            walls.iter().zip(&mut all).for_each(|(w, all)| all.push(w.costs(20)));
+        }
+        let [now, then] = all.map(|mut a| {
+            a.sort_by(f64::total_cmp);
+            a[a.len() / 2]
+        });
+        println!("view {step}: {now:.3} ms, the other {then:.3} ms");
     }
 }
 

@@ -232,3 +232,99 @@ impl<'a> Counted<'a> {
         None
     }
 }
+
+/// One loop of a program, for people ([`super::loops`]).
+#[derive(Clone, Debug)]
+pub struct Loop {
+    /// Where its header lies in the console's code.
+    pub offset: usize,
+    /// The passes the code states, if it does: such a loop has no limit.
+    pub literal: Option<u32>,
+    /// What its ways out test.
+    pub tests: Vec<String>,
+    /// What stands in it that says what kind it is.
+    pub marks: Vec<&'static str>,
+    pub blocks: usize,
+}
+
+/// The loops of `p`, in the order of the code.
+pub(super) fn loops(p: &Program) -> Vec<Loop> {
+    let mut rpo = vec![usize::MAX; p.blocks.len()];
+    for (n, &b) in crate::ir::reverse_postorder(&p.blocks).iter().enumerate() {
+        rpo[b] = n;
+    }
+    let counted = Counted::new(p);
+    let mut out = Vec::new();
+    for (h, block) in p.blocks.iter().enumerate().filter(|&(h, _)| rpo[h] != usize::MAX) {
+        let back = |q: usize| rpo[q] != usize::MAX && rpo[h] <= rpo[q];
+        if !block.preds.iter().any(|&q| back(q)) {
+            continue;
+        }
+        let mut body = vec![false; p.blocks.len()];
+        body[h] = true;
+        let mut work: Vec<usize> = block.preds.iter().copied().filter(|&q| back(q)).collect();
+        while let Some(b) = work.pop() {
+            if !std::mem::replace(&mut body[b], true) {
+                work.extend(p.blocks[b].preds.iter().copied().filter(|&q| rpo[q] != usize::MAX));
+            }
+        }
+        let within = |v: Value| match counted.made.get(&v) {
+            Some(&(b, _)) => body[b],
+            None => p.blocks.iter().enumerate().any(|(b, k)| body[b] && k.phis.iter().any(|f| f.value == v)),
+        };
+        let mut tests = Vec::new();
+        for (_, k) in p.blocks.iter().enumerate().filter(|&(b, _)| body[b]) {
+            if !k.exit.successors().iter().any(|&t| !body[t]) {
+                continue;
+            }
+            let Some(last) = k.insts.last() else { continue };
+            let mut text = last.name().to_owned();
+            for &(r, v) in last.reads.iter().filter(|(r, _)| !matches!(r, Reg::S(125..))) {
+                text.push_str(&format!(" {r:?}={}", counted.told(v, &within, 0)));
+            }
+            if last.name().contains("exec") {
+                // (What EXEC was made of last in that block.)
+                if let Some(w) = k.insts.iter().rev().flat_map(|i| &i.writes).find(|w| matches!(w.0, Reg::S(126))) {
+                    text.push_str(&format!(" exec={}", counted.told(w.1, &within, 0)));
+                }
+            }
+            tests.push(text);
+        }
+        let mut marks = Vec::new();
+        for (name, mark) in [
+            ("v_readfirstlane_b32", "first lane"),
+            ("s_ff1_i32_b64", "ff1"),
+            ("s_ff1_i32_b32", "ff1"),
+            ("image_bvh_intersect_ray", "bvh"),
+            ("image_bvh64_intersect_ray", "bvh"),
+        ] {
+            if body.iter().zip(&p.blocks).any(|(&is, k)| is && k.insts.iter().any(|i| i.name() == name)) {
+                marks.push(mark);
+            }
+        }
+        out.push(Loop {
+            offset: block.offset,
+            literal: counted.passes(h, back),
+            tests,
+            marks,
+            blocks: body.iter().filter(|&&b| b).count(),
+        });
+    }
+    out.sort_by_key(|l| l.offset);
+    out
+}
+
+impl Counted<'_> {
+    /// How a value is made, some steps back; `=` before what the loop (`within`) does not change.
+    fn told(&self, v: Value, within: &dyn Fn(Value) -> bool, depth: usize) -> String {
+        if !within(v) {
+            return "=".into();
+        }
+        let Some(inst) = self.inst(v) else { return "join".into() };
+        if depth == 3 {
+            return inst.name().into();
+        }
+        let of: Vec<String> = inst.reads.iter().filter(|(r, _)| !matches!(r, Reg::S(126..=127))).take(4).map(|&(_, v)| self.told(v, within, depth + 1)).collect();
+        format!("{}({})", inst.name(), of.join(","))
+    }
+}

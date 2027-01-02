@@ -471,11 +471,11 @@ pub const PRESET_ORDER: &[(&str, &str)] = &[
 ];
 
 /// Goes up whenever [`AppConfig::set_native_quality`] sets something else, so that those who play with a 1:1 preset get it.
-const NATIVE_EDITION: u32 = 4;
+const NATIVE_EDITION: u32 = 5;
 
 /// Resolution-specific profiles are offered separately on supported native GPUs.
 pub const NATIVE_PROFILES: &[(&str, &str)] =
-    &[("900p 1:1", "1600x900"), ("1080p 1:1", "1920x1080"), (ENHANCED, "1600x900"), (STEADY_3060, "1600x900")];
+    &[("900p 1:1", "1600x900"), ("1080p 1:1", "1920x1080"), (ENHANCED, "1600x900"), (STEADY_3060, "1600x900"), (STEADY_NATIVE, "1600x900")];
 
 /// The 1:1 profile whose light DLSS Ray Reconstruction makes.
 pub const ENHANCED: &str = "Cognac RTX 3060 — Enhanced 900p RT + RR";
@@ -486,13 +486,48 @@ pub const BEFORE_ENHANCED: &str = "Before Enhanced RT + RR";
 /// when a frame takes longer.
 pub const STEADY_3060: &str = "RTX 3060 · 900p · 25 FPS";
 pub const BEFORE_STEADY_3060: &str = "Before RTX 3060 · 25 FPS";
-/// Its frame cap, as the title's own setting has it.
-const STEADY_RATE: &str = "25";
-/// DLSS Quality, as [`LauncherConfig::upscaler_mode_to_scale`] has it.
-const STEADY_SCALE: f32 = 0.67;
+/// Drawn at its full size, 1600x900, with the Series X's settings or better ones, and openNR on a picture of three quarters of the size each way:
+/// 1200x676. No setting is below what the title itself takes on that console, rays included. The cap is out of the card's reach in the city.
+/// Like the other it never allows the experimental model: where nobody did, it is the profile without it.
+pub const STEADY_NATIVE: &str = "RTX 3060 — Native 900p — RR + RT + openNR 75%";
+pub const BEFORE_STEADY_NATIVE: &str = "Before RTX 3060 · Native 900p";
+/// The frame cap of a first start: the one the game has by itself.
+const START_RATE: &str = "30";
+/// The old start is saved under this name when the new one is taken in its place.
+pub const BEFORE_START: &str = "Before the new start";
+/// What `Unlimited` is for Native: the highest cap its setting offers.
+const NATIVE_HIGHEST_RATE: &str = "240";
+
+/// What is fixed in a profile made for an RTX 3060.
+struct Steady {
+    name: &'static str,
+    /// The settings there were when it was chosen for the first time are saved under this name.
+    before: &'static str,
+    /// Of the picture's size, as [`LauncherConfig::upscaler_mode_to_scale`] has DLSS Quality and DLAA.
+    scale: f32,
+    /// The frame cap, as the title's own setting has it.
+    rate: &'static str,
+    /// The Series X's settings, and openNR at 75 % where it is allowed.
+    open_nr: bool,
+}
+
+const STEADY: [Steady; 2] = [
+    Steady { name: STEADY_3060, before: BEFORE_STEADY_3060, scale: 0.67, rate: "25", open_nr: false },
+    Steady { name: STEADY_NATIVE, before: BEFORE_STEADY_NATIVE, scale: 1.0, rate: "22", open_nr: true },
+];
+
+fn steady(name: &str) -> Option<&'static Steady> {
+    STEADY.iter().find(|s| s.name == name)
+}
+
 /// With it textures nobody shows are kept only as far as the game stays under so many MiB of the card's memory (`LARP_PC_VRAM_AIM_MB`).
 /// No picture becomes coarser for it.
 pub const STEADY_VRAM_AIM_MB: u32 = 6144;
+
+/// Whether it is one of those with a frame cap for an RTX 3060.
+pub fn is_steady(name: &str) -> bool {
+    steady(name).is_some()
+}
 
 pub fn native_profile_size(name: &str) -> Option<&'static str> {
     NATIVE_PROFILES.iter().find_map(|&(key, size)| (key == name).then_some(size))
@@ -501,10 +536,13 @@ pub fn native_profile_size(name: &str) -> Option<&'static str> {
 /// Description of a preset (empty for unknown or user-named profiles).
 pub fn preset_description(name: &str) -> &'static str {
     if name == ENHANCED {
-        return "1600x900 with hardware RT and DLSS Ray Reconstruction, stretched to the screen, full textures. Costs about a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
+        return "1600x900 drawn 1:1 with hardware RT at the game's own level and DLSS Ray Reconstruction, full textures. Needs an NVIDIA RTX card with DXR 1.1 and 10 GB. Costs more than a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
     }
     if name == STEADY_3060 {
-        return "1600x900 from DLSS Quality (preset E) with hardware RT, Ray Reconstruction and full textures, capped at 25 FPS. Fixed quality, no frame generation. openNR stays off unless you already use it, then 50% and one pass. Not yet proven in long play. Your settings before it are kept under Saved.";
+        return "Drawn smaller (1072x608) and made 1600x900 by DLSS Quality (preset E), with hardware RT, Ray Reconstruction and full textures, capped at 25 FPS. Fixed quality, no frame generation. openNR stays off unless you already use it, then 50% and one pass. Not yet proven in long play. Your settings before it are kept under Saved.";
+    }
+    if name == STEADY_NATIVE {
+        return "Series X settings or better, drawn at the full 1600x900 (DLAA) with hardware RT, Ray Reconstruction and openNR at 75% (1200x676, one pass). Full textures, high shadows and water, full draw distance, no frame generation. The sharpest picture and the slowest: an RTX 3060 stays well below 20 FPS in the city with both models on. openNR comes on only where you have allowed it under Components. Your settings before it are kept under Saved.";
     }
     if native_profile_size(name).is_some() {
         return "Full resolution with DLAA, full textures, the engine's own ray-traced light and high quality water. Frame generation is off.";
@@ -997,8 +1035,11 @@ impl ColorConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default = "LauncherConfig::of_old_files")]
 pub struct LauncherConfig {
+    /// Nobody has chosen anything yet: there was neither a file of the launcher's nor the game's settings. ([`LauncherConfig::start_on`])
+    #[serde(skip)]
+    pub fresh: bool,
     #[serde(skip)]
     pub adapter_luid: Option<u64>,
     #[serde(skip)]
@@ -1038,6 +1079,8 @@ pub struct LauncherConfig {
     /// The frame cap there was before [`STEADY_3060`] brought its own. It comes back with the next preset.
     #[serde(default)]
     pub rate_before: Option<String>,
+    /// The console there was before [`STEADY_NATIVE`] chose the Series X.
+    pub console_before: Option<ConsoleTarget>,
 
     // Display & Upscaling (CONGAC_* / settings.ini)
     pub resolution: String,        // "default", "1280x720", "1920x1080", "2560x1440", "3840x2160", 16:10 sizes
@@ -1202,8 +1245,23 @@ pub struct LauncherConfig {
     pub xess_path: String,            // CONGAC_XESS_PATH / LARP_XESS_PATH
 }
 
+/// What this build is made for and named after: [`ENHANCED`] with the larger console's settings, 30 frames a second as the game has them by itself.
+/// (Not every card can do it: [`LauncherConfig::start_on`] is what a new player gets.)
 impl Default for LauncherConfig {
     fn default() -> Self {
+        let mut cfg = Self::of_old_files();
+        cfg.console = ConsoleTarget::SeriesX;
+        cfg.frame_rate = START_RATE.into();
+        cfg.set_native_quality("1600x900", true);
+        cfg.active_profile = ENHANCED.into();
+        cfg
+    }
+}
+
+impl LauncherConfig {
+    /// What a file means that does not name a value, and what the launcher itself started with up to 2.4.4: 1280x720, Series S, no rays, under the name of
+    /// Custom. It has to stay what it was, or an old file would change without its player.
+    pub fn of_old_files() -> Self {
         let games = Vec::new();
 
         let mut ini_values = BTreeMap::new();
@@ -1214,6 +1272,7 @@ impl Default for LauncherConfig {
         ini_values.insert("rt_dynamic_shadows".into(), "off".into());
 
         Self {
+            fresh: false,
             adapter_luid: None, selected_rtx: None, selected_vendor: None, selected_pack: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
             open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false,
             games,
@@ -1223,6 +1282,7 @@ impl Default for LauncherConfig {
             custom_profiles: BTreeMap::new(),
             custom_preset: None,
             rate_before: None,
+            console_before: None,
 
             resolution: "1280x720".into(),
             display_mode: "default".into(),
@@ -1613,18 +1673,124 @@ fn detect_title_id(dir: &Path) -> Option<String> {
 
 impl LauncherConfig {
     pub fn load() -> Self {
-        let p = config_path();
-        let mut cfg = if let Ok(raw) = fs::read_to_string(&p) {
-            serde_json::from_str::<LauncherConfig>(&raw).unwrap_or_default()
-        } else {
-            LauncherConfig::default()
-        };
+        let mut cfg = Self::read_at(&config_path());
+        // (The game has been played without this file: its settings are somebody's, and no start of ours is to take their place.)
+        if cfg.fresh && cfg.settings_ini_path().is_file() {
+            cfg = Self::of_old_files();
+        }
         cfg.refresh_game_metadata();
         cfg.load_settings_ini();
         cfg.load_bindings_ini();
         cfg.load_jf_ini();
         cfg.migrate_active_profile();
         cfg
+    }
+
+    /// The launcher's file as it is, and a start of its own where there is none. One that cannot be understood is kept beside it: the next save would be the
+    /// end of everything in it.
+    fn read_at(p: &Path) -> Self {
+        match fs::read_to_string(p) {
+            Ok(raw) => serde_json::from_str::<LauncherConfig>(&raw).unwrap_or_else(|_| {
+                let kept = p.with_extension("json.unreadable");
+                if !kept.exists() {
+                    let _ = fs::copy(p, &kept);
+                }
+                Self::of_old_files()
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { fresh: true, ..Self::default() },
+            Err(_) => Self::of_old_files(),
+        }
+    }
+
+    /// The first start of a new player, by what the card and the PC can do. Each name says what it is, [`Self::what_is_on`] says it in full, and why it is
+    /// not [`ENHANCED`] is [`crate::gpu::Card::lacks_for_enhanced`]. Controls, games and folders stay.
+    pub fn start_on(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
+        let (name, size) = match card {
+            Some(c) => c.start(),
+            None => ("Balanced", "1280x720"),
+        };
+        let of = if name == ENHANCED { Self::default() } else { Self::of_old_files() };
+        self.fresh = false;
+        (self.rate_before, self.console_before) = (None, None);
+        // (Nothing of what the other start set is to stay behind.)
+        self.apply_profile(name, of.capture_profile());
+        self.resolution = size.into();
+        self.frame_rate = START_RATE.into();
+        // The larger console's settings want its memory too.
+        self.console = if name == ENHANCED && ram_gib >= 24 { ConsoleTarget::SeriesX } else { ConsoleTarget::SeriesS };
+        if name != ENHANCED {
+            self.upscaler = card.map_or("off", |c| c.own_upscaler()).into();
+            self.apply_graphics_preset(name);
+        }
+    }
+
+    /// Whether these are still the values the launcher itself started with up to 2.4.4, under the name of `Custom`. They are nobody's choice, but may have
+    /// been played with: they are named for what they are and never changed by themselves.
+    pub fn is_old_start(&self) -> bool {
+        let plain = |cfg: &Self| {
+            let mut p = cfg.capture_profile();
+            // (The launcher fits the generator to the card, and has made Auto of Off.)
+            (p.frame_generator, p.dlss_int8_mode, p.mfg_unlocker) = (String::new(), None, false);
+            p.ini_values.retain(|_, v| v != "default");
+            p
+        };
+        self.active_profile == "Custom" && self.console == ConsoleTarget::SeriesS && plain(self) == plain(&Self::of_old_files())
+    }
+
+    /// The start a new player would get, for one who still has the old one. What there was is kept under [`BEFORE_START`].
+    pub fn take_new_start(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
+        if !self.custom_profiles.contains_key(BEFORE_START) {
+            self.custom_profiles.insert(BEFORE_START.into(), self.capture_profile());
+        }
+        self.custom_preset = Some(self.capture_profile());
+        self.start_on(card, ram_gib);
+    }
+
+    /// What is really drawn with these settings, in one line, whatever the profile is called: the same values that [`Self::write_settings_ini`] writes.
+    pub fn what_is_on(&self) -> String {
+        let size = if self.resolution == "default" { "the screen's size" } else { &self.resolution };
+        let upscaler = match if self.beer_rr && self.ray_tracing { "dlss" } else { self.upscaler.as_str() } {
+            "off" => None,
+            "dlss" => Some("DLSS"),
+            "fsr" => Some("FSR"),
+            "xess" => Some("XeSS"),
+            _ => Some("the game's own upscaler"),
+        };
+        let mut all = vec![match upscaler {
+            None => format!("Draws {size}, no upscaler"),
+            Some(by) if self.upscaler_scale >= 0.985 => format!("Draws {size} in full ({by} 1:1)"),
+            Some(by) => format!("Draws {:.0}% of {size} each way, {by} makes the rest", self.upscaler_scale * 100.0),
+        }];
+        all.push(format!("Xbox {} settings", self.console.label()));
+        let is = |key: &str, val: &str| self.ini_values.get(key).is_some_and(|v| v == val);
+        if !self.ray_tracing {
+            all.push("ray tracing OFF, so no Ray Reconstruction".into());
+        } else {
+            // (By what the game has on the Series X: structures high, moving shadows on, the sun's and the lamps' shadows low.)
+            let mut less = Vec::new();
+            if is("bvh_quality", "low") || is("bvh_quality", "off") || is("bvh_quality", "medium") { less.push("coarser structures") }
+            if is("rt_dynamic_shadows", "off") { less.push("no shadows of moving objects") }
+            if is("rt_directional_shadows", "off") { less.push("no sun shadows") }
+            if is("rt_local_shadows", "off") { less.push("no lamp shadows") }
+            all.push(if less.is_empty() { "hardware RT on".into() } else { format!("hardware RT on, below the console: {}", less.join(", ")) });
+            all.push(match self.ray_reconstruction.as_str() {
+                "off" if self.beer_rr => "Ray Reconstruction on",
+                "default" if self.beer_rr => "Ray Reconstruction on",
+                "off" => "Ray Reconstruction OFF",
+                "default" => "Ray Reconstruction as the game has it",
+                _ => "Ray Reconstruction on",
+            }.into());
+        }
+        all.push(match self.frame_rate.as_str() {
+            "0" | "default" => "the game's own frame cap".into(),
+            "unlimited" => "no frame cap".into(),
+            rate => format!("{rate} FPS cap"),
+        });
+        all.push(match self.frame_generation.as_str() {
+            "off" | "default" | "" => "no generated frames".into(),
+            by => format!("generated frames {by}"),
+        });
+        all.join(" · ")
     }
 
     /// Populates missing splash art, icons, and manifest `DisplayName` on existing entries.
@@ -2164,6 +2330,7 @@ impl LauncherConfig {
                             set_str(&mut self.hdr, &l, &mut changed);
                         }
                     }
+                    "frame_rate" if self.native_renderer && self.frame_rate == "unlimited" && val == NATIVE_HIGHEST_RATE => {}
                     "frame_rate" => set_str(&mut self.frame_rate, val, &mut changed),
                     "upscaler" => set_str(&mut self.upscaler, val, &mut changed),
                     "upscaler_mode" => {
@@ -2389,7 +2556,8 @@ impl LauncherConfig {
         p.reflex = d.reflex;
         p.simulation_fix = d.simulation_fix;
         p.subrender_workers = d.subrender_workers;
-        p.ini_values.retain(|k, _| !PRESET_KEEP_INI_KEYS.contains(&k.as_str()));
+        // (`default` is no choice: reading the game's file leaves such a key out, and that is no edit of the player's.)
+        p.ini_values.retain(|k, v| !PRESET_KEEP_INI_KEYS.contains(&k.as_str()) && v != "default");
         p
     }
 
@@ -2454,8 +2622,10 @@ impl LauncherConfig {
         self.native_edition = NATIVE_EDITION;
         self.ray_reconstruction = if rebuilt { "on" } else { "off" }.into();
         if rebuilt {
-            // Model F where the picture is made larger than it is drawn (900p on a 1440p screen), E at 1:1.
+            // Model F. It makes finer things than E did and would be too sharp with 0.3: of cloth, a road and houses in 1600x900 1:1 this comes the
+            // nearest to what is right (`picture_bench.rs`, way 33: 35.7 dB and not 34.6, and as sharp as the real thing where E stayed at 0.88 of it).
             self.rr_preset = "auto".into();
+            self.sharpening = 0.1;
         }
         self.beer_rr = false;
         self.path_tracing = "off".into();
@@ -2468,7 +2638,7 @@ impl LauncherConfig {
         self.water_light = true;
         self.texture_detail = "full".into();
         self.sharper_textures = true;
-        self.mip_bias = "-0.25".into();
+        self.mip_bias = if rebuilt { "-0.5" } else { "-0.25" }.into();
         for key in [
             "texture_quality", "texture_streaming_quality", "alpha_transmission", "lighting_quality",
             "mirror_quality", "reflection_quality", "directional_shadow_quality", "local_shadow_quality",
@@ -2491,6 +2661,12 @@ impl LauncherConfig {
             ("rt_lod_light_shadows", "off"), ("rt_dynamic_shadows", "off"),
         ] {
             self.ini_values.insert(key.into(), val.into());
+        }
+        if rebuilt {
+            // The game's own on the larger console: structures high, and moving things cast shadows. (The others above are what it has there by itself.)
+            for key in ["bvh_quality", "rt_dynamic_shadows"] {
+                self.ini_values.insert(key.into(), "default".into());
+            }
         }
         // What the Low preset leaves behind would stay here for good: one detailed vehicle at a time and the others as
         // painted boxes, small things gone early. The title's own values come back.
@@ -2529,30 +2705,74 @@ impl LauncherConfig {
 
     /// One of [`NATIVE_PROFILES`], and how large its picture is.
     fn set_native(&mut self, name: &str, size: &str) {
-        if name == STEADY_3060 { self.set_steady_3060(size) } else { self.set_native_quality(size, name == ENHANCED) }
+        match steady(name) {
+            Some(of) if of.open_nr => self.set_steady_nr(size, of),
+            Some(of) => self.set_steady_3060(size, "50%", of),
+            None => self.set_native_quality(size, name == ENHANCED),
+        }
     }
 
-    /// [`STEADY_3060`]: the same surfaces, light and textures as the 1:1 profiles, drawn smaller and made large by DLSS, at an even 25 frames a second.
-    fn set_steady_3060(&mut self, size: &str) {
+    /// [`STEADY_NATIVE`]. (People and traffic are the player's own choice, and stay.)
+    fn set_steady_nr(&mut self, size: &str, of: &Steady) {
+        self.set_steady_3060(size, "75%", of);
+        if self.open_nr_binding.is_some() {
+            self.ini_values.insert("neural_rendering".into(), "on".into());
+        }
+        self.console = ConsoleTarget::SeriesX;
+        // Those of the title's passes that cost the most and show the least, as high as on the Series X or higher (it has reflections and the water's
+        // triangles low).
+        for key in [
+            "lighting_quality", "reflection_quality", "global_illumination_quality", "shadow_alpha_shadow_quality", "shadow_grass_shadows",
+            "water_tessellation_quality",
+        ] {
+            self.ini_values.insert(key.into(), "medium".into());
+        }
+        // The console's own, where another preset has left less behind.
+        for key in ["fur_display_quality", "hair_simulation_quality", "hair_gpu_memory_budget", "deepsurface_quality", "tessellation"] {
+            if self.ini_values.get(key).is_some_and(|v| v == "low" || v == "medium") {
+                self.ini_values.insert(key.into(), "default".into());
+            }
+        }
+        for key in ["volumetrics_quality", "volumetrics_lighting_quality"] {
+            self.ini_values.insert(key.into(), "high".into());
+        }
+    }
+
+    /// [`STEADY_3060`]: the same surfaces, light and textures as the 1:1 profiles, drawn smaller and made large by DLSS, at an even rate.
+    fn set_steady_3060(&mut self, size: &str, part: &str, of: &Steady) {
         // The experimental model is no profile's choice. Whoever allowed it for this card, driver and file and has it on keeps it, in its cheaper form.
         let allowed = self.open_nr_binding.is_some();
         let neural = allowed && self.ini_values.get("neural_rendering").is_some_and(|v| v == "on");
         self.set_native_quality(size, true);
-        self.upscaler_scale = STEADY_SCALE;
+        self.upscaler_scale = of.scale;
         // (Textures are read as fine as the larger picture needs them, and no finer: -0.25 is for a picture drawn at its full size.)
-        self.mip_bias = "stable".into();
-        self.frame_rate = STEADY_RATE.into();
+        if of.scale < 1.0 {
+            self.mip_bias = "stable".into();
+            self.sharpening = 0.3;
+            // (As it was released. What it draws less than the console is in [`Self::what_is_on`].)
+            self.ini_values.insert("bvh_quality".into(), "low".into());
+            self.ini_values.insert("rt_dynamic_shadows".into(), "off".into());
+        }
+        self.frame_rate = of.rate.into();
         if allowed {
-            for (key, val) in [("neural_rendering", if neural { "on" } else { "off" }), ("neural_rendering_scale", "50%"), ("nr_passes", "1")] {
+            for (key, val) in [("neural_rendering", if neural { "on" } else { "off" }), ("neural_rendering_scale", part), ("nr_passes", "1")] {
                 self.ini_values.insert(key.into(), val.into());
             }
         }
     }
 
-    /// [`STEADY_3060`] is left for another preset: the cap there was before it comes back, unless the player has chosen another one since.
+    /// One of [`STEADY`] is left for another preset: the cap there was before it comes back, unless the player has chosen another one since. So does the
+    /// console.
     fn rate_back(&mut self) {
-        if let Some(rate) = self.rate_before.take() && self.frame_rate == STEADY_RATE {
+        if let Some(rate) = self.rate_before.take() && steady(&self.active_profile).is_none_or(|s| s.rate == self.frame_rate) {
             self.frame_rate = rate;
+        }
+        self.console_back();
+    }
+
+    fn console_back(&mut self) {
+        if let Some(console) = self.console_before.take() && self.console == ConsoleTarget::SeriesX {
+            self.console = console;
         }
     }
 
@@ -2565,12 +2785,13 @@ impl LauncherConfig {
 
     /// Whether a 1:1 profile is chosen and the settings are no longer that profile's. (`rays`: ray tracing is on.)
     fn departs_from_native(&self, rays: bool) -> bool {
-        let steady = self.active_profile == STEADY_3060;
-        let rebuilt = steady || self.active_profile == ENHANCED;
-        let scale = if steady { STEADY_SCALE } else { 1.0 };
+        let steady = steady(&self.active_profile);
+        let rebuilt = steady.is_some() || self.active_profile == ENHANCED;
+        let scale = steady.map_or(1.0, |s| s.scale);
         native_profile_size(&self.active_profile).is_some_and(|size| {
             !self.native_renderer || self.resolution != size || self.upscaler != "dlss"
-                || self.upscaler_scale != scale || steady && self.frame_rate != STEADY_RATE || self.frame_generation != "off" || self.frame_warp
+                || steady.is_some_and(|s| s.open_nr && self.console != ConsoleTarget::SeriesX || self.frame_rate != s.rate)
+                || self.upscaler_scale != scale || self.frame_generation != "off" || self.frame_warp
                 || rebuilt != (self.ray_reconstruction != "off") || rebuilt && !rays || self.supersampling != "off"
         })
     }
@@ -2596,13 +2817,22 @@ impl LauncherConfig {
             if name == ENHANCED && self.active_profile != name && !self.custom_profiles.contains_key(BEFORE_ENHANCED) {
                 self.custom_profiles.insert(BEFORE_ENHANCED.into(), self.capture_profile());
             }
-            if name != STEADY_3060 {
+            let of = steady(name);
+            if of.is_none() {
                 self.rate_back();
-            } else if self.active_profile != name {
-                if !self.custom_profiles.contains_key(BEFORE_STEADY_3060) {
-                    self.custom_profiles.insert(BEFORE_STEADY_3060.into(), self.capture_profile());
+            }
+            if let Some(of) = of.filter(|_| self.active_profile != name) {
+                if !self.custom_profiles.contains_key(of.before) {
+                    self.custom_profiles.insert(of.before.into(), self.capture_profile());
                 }
-                self.rate_before = Some(self.frame_rate.clone());
+                // (From one of them to another, the cap of before is still the one of before all.)
+                if self.rate_before.is_none() {
+                    self.rate_before = Some(self.frame_rate.clone());
+                }
+                self.console_back();
+                if of.open_nr {
+                    self.console_before = Some(self.console);
+                }
             }
             self.set_native(name, size);
             self.active_profile = name.to_string();
@@ -2622,8 +2852,9 @@ impl LauncherConfig {
 
     /// Marks a manual (launcher or in-game F10) graphics edit: switches to `Custom` and auto-saves it.
     pub fn mark_custom_graphics_edit(&mut self) {
-        // (What was there is the player's own from here on, its cap too.)
+        // (What was there is the player's own from here on, its cap and console too.)
         self.rate_before = None;
+        self.console_before = None;
         self.active_profile = "Custom".into();
         self.custom_preset = Some(self.capture_profile());
     }
@@ -2717,7 +2948,10 @@ impl LauncherConfig {
             "hdr".into(),
             if self.hdr == "renodx" && !self.native_renderer { "on".to_string() } else { self.hdr.clone() },
         );
-        if self.frame_rate != "0" {
+        if self.native_renderer && self.frame_rate == "unlimited" {
+            // (Native's setting has no such word, and would leave the title's own cap in place.)
+            merged.insert("frame_rate".into(), NATIVE_HIGHEST_RATE.into());
+        } else if self.frame_rate != "0" {
             merged.insert("frame_rate".into(), self.frame_rate.clone());
         } else {
             merged.insert("frame_rate".into(), "default".into());
@@ -3023,18 +3257,15 @@ mod jf_ini_tests {
     #[test]
     fn portable_first_run_needs_no_optional_frame_generation_dlls() {
         let mut cfg = super::LauncherConfig::default();
-        assert_eq!(cfg.frame_rate, "48");
-        assert_eq!(cfg.resolution, "1280x720");
-        assert_eq!(cfg.upscaler, "off");
-        assert_eq!(cfg.frame_generation, "off");
-        assert!(!cfg.mfg_unlocker && !cfg.ray_tracing);
+        assert_eq!(cfg.frame_rate, "30");
+        assert_eq!((cfg.frame_generation.as_str(), cfg.mfg_unlocker, cfg.frame_warp), ("off", false, false));
         assert!(cfg.check_updates_on_startup);
         cfg.check_updates_on_startup = false;
         cfg.custom_profiles.insert("Use later".into(), cfg.capture_profile());
         cfg.apply_graphics_preset("Default");
         assert!(cfg.custom_profiles.contains_key("Use later"));
         assert!(!cfg.check_updates_on_startup);
-        assert_eq!(cfg.frame_rate, "48");
+        assert_eq!((cfg.frame_rate.as_str(), cfg.frame_generation.as_str()), ("30", "off"));
     }
 
     #[test]
@@ -3058,7 +3289,7 @@ mod preset_tests {
         fs::create_dir_all(&dir).unwrap();
         let cfg = LauncherConfig {
             data_dir: dir.to_string_lossy().into_owned(),
-            ..LauncherConfig::default()
+            ..LauncherConfig::of_old_files()
         };
         (cfg, dir)
     }
@@ -3132,14 +3363,15 @@ mod preset_tests {
         cfg.texture_detail = "1 level down".into();
         cfg.ini_values.insert("draw_scale".into(), "125%".into());
         cfg.ini_values.insert("lighting_quality".into(), "ultra".into());
-        for &(name, size) in super::NATIVE_PROFILES.iter().filter(|p| p.0 != super::STEADY_3060) {
+        for &(name, size) in super::NATIVE_PROFILES.iter().filter(|p| !super::is_steady(p.0)) {
             assert!(cfg.apply_graphics_preset(name));
             cfg.write_settings_ini().unwrap();
             let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
             let rebuilt = name == super::ENHANCED;
             assert_eq!(cfg.dlss_int8_mode, "auto");
             for line in ["upscaler_mode = native", "frame_generation = off", "motion_blur = off", "ray_tracing = hardware",
-                         if rebuilt { "ray_reconstruction = on" } else { "ray_reconstruction = off" }, "texture_detail = full", "frame_warp = off", "reflection_estimate = on", "mip_bias = -0.25"] {
+                         if rebuilt { "ray_reconstruction = on" } else { "ray_reconstruction = off" }, "texture_detail = full", "frame_warp = off", "reflection_estimate = on",
+                         if rebuilt { "mip_bias = -0.5" } else { "mip_bias = -0.25" }, if rebuilt { "upscaler_sharpening = 0.1" } else { "upscaler_sharpening = 0.3" }] {
                 assert_eq!(ini.lines().filter(|s| s.trim() == line).count(), 1, "{line}");
             }
             cfg.load_settings_ini();
@@ -3221,6 +3453,72 @@ mod preset_tests {
     }
 
     #[test]
+    fn no_cap_is_the_highest_one_for_native() {
+        let (mut cfg, dir) = temp_cfg("no-cap");
+        for (native, rate) in [(true, "240"), (false, "unlimited")] {
+            (cfg.native_renderer, cfg.frame_rate) = (native, "unlimited".into());
+            cfg.write_settings_ini().unwrap();
+            assert!(fs::read_to_string(cfg.settings_ini_path()).unwrap().lines().any(|l| l.trim() == format!("frame_rate = {rate}")));
+            cfg.load_settings_ini();
+            assert_eq!(cfg.frame_rate, "unlimited");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_profile_with_open_nr_is_a_series_x_and_gives_everything_back() {
+        use super::ConsoleTarget::{SeriesS, SeriesX};
+        let (mut cfg, dir) = temp_cfg("steady-nr");
+        (cfg.native_renderer, cfg.frame_rate, cfg.console) = (true, "40".into(), SeriesS);
+        cfg.ini_values.insert("crowd_density".into(), "25%".into());
+        cfg.ini_values.insert("hair_simulation_quality".into(), "low".into());
+        cfg.open_nr_binding = Some(["RTX 3060", "610.88", "hash"].map(String::from));
+        let custom = cfg.graphics_snapshot();
+        // By way of the other one: the cap of before both comes back, and what it wrote into the game's file does not stay.
+        assert!(cfg.apply_graphics_preset(super::STEADY_3060));
+        cfg.write_settings_ini().unwrap();
+        assert_eq!((cfg.console, cfg.ini_values["neural_rendering"].as_str()), (SeriesS, "off"));
+        assert!(cfg.apply_graphics_preset(super::STEADY_NATIVE));
+        cfg.write_settings_ini().unwrap();
+        let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+        // (It draws the whole 1600x900, with the rays the console has or better ones.)
+        assert_eq!((cfg.resolution.as_str(), cfg.upscaler_scale, cfg.mip_bias.as_str()), ("1600x900", 1.0, "-0.5"));
+        for line in ["rt_directional_shadows = low", "frame_rate = 22", "upscaler = dlss", "upscaler_mode = native", "ray_tracing = hardware", "ray_reconstruction = on", "texture_detail = full", "rt_local_shadows = low",
+                     "neural_rendering = on", "neural_rendering_scale = 75%", "nr_passes = 1", "frame_generation = off", "frame_warp = off", "path_tracing = off", "draw_scale = 100%",
+                     "lighting_quality = medium", "directional_shadow_quality = high", "local_shadow_quality = high", "water_quality = high", "volumetrics_quality = high",
+                     "texture_quality = high", "ped_max_texture_quality = ultra", "crowd_density = 25%"] {
+            assert_eq!(ini.lines().filter(|s| s.trim() == line).count(), 1, "{line}");
+        }
+        for key in ["bvh_quality", "rt_dynamic_shadows"] {
+            assert!(!ini.lines().any(|s| s.split_once('=').is_some_and(|(k, v)| k.trim() == key && v.trim() != "default")), "{key}");
+        }
+        cfg.load_settings_ini();
+        cfg.migrate_active_profile();
+        assert_eq!((cfg.active_profile.as_str(), cfg.console), (super::STEADY_NATIVE, SeriesX));
+        // (What a lower preset left behind is the console's own again.)
+        assert!(!ini.lines().any(|s| s.trim() == "hair_simulation_quality = low"));
+        // The Series S is another profile, and the player's choice.
+        let mut other = cfg.clone();
+        other.console = SeriesS;
+        other.check_native_profile();
+        assert_eq!((other.active_profile.as_str(), other.console), ("Custom", SeriesS));
+        // The way back by another 1:1 profile.
+        let mut full = cfg.clone();
+        assert!(full.custom_profiles.contains_key(super::BEFORE_STEADY_NATIVE));
+        assert!(full.apply_graphics_preset("900p 1:1"));
+        assert_eq!((full.frame_rate.as_str(), full.console, full.ray_reconstruction.as_str()), ("40", SeriesS, "off"));
+        cfg.write_settings_ini().unwrap();
+        assert!(cfg.apply_graphics_preset("Custom"));
+        assert_eq!((cfg.frame_rate.as_str(), cfg.console, cfg.graphics_snapshot()), ("40", SeriesS, custom));
+        assert!(cfg.rate_before.is_none() && cfg.console_before.is_none());
+        // Without permission for the model it stays off.
+        cfg.open_nr_binding = None;
+        assert!(cfg.apply_graphics_preset(super::STEADY_NATIVE));
+        assert_eq!(cfg.ini_values["neural_rendering"], "off");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn the_steady_profile_never_turns_the_experimental_model_on() {
         let nr = |cfg: &LauncherConfig| ["neural_rendering", "neural_rendering_scale", "nr_passes"].map(|k| cfg.ini_values.get(k).cloned().unwrap_or_default());
         for (bound, on, is) in [(false, "off", ["off", "", ""]), (false, "on", ["off", "", ""]), (true, "off", ["off", "50%", "1"]), (true, "on", ["on", "50%", "1"])] {
@@ -3231,7 +3529,129 @@ mod preset_tests {
             assert_eq!(nr(&cfg), is.map(String::from), "{bound} {on}");
             assert_eq!(cfg.open_nr_binding.is_some(), bound);
         }
-        assert!(LauncherConfig::default().active_profile == "Custom" && LauncherConfig::default().rate_before.is_none());
+        assert!(LauncherConfig::of_old_files().active_profile == "Custom" && LauncherConfig::default().rate_before.is_none());
+    }
+
+    fn card(name: &str, vendor: u32, gb: u64, dxr: bool) -> crate::gpu::Card {
+        crate::gpu::Card { name: name.into(), vendor, mb: gb * 1024 - 100, dxr, details: "probed".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_new_player_starts_with_what_the_card_can_do_and_is_told_so() {
+        use super::ConsoleTarget::{SeriesS, SeriesX};
+        for (card, ram, name, size, console, rays, rebuilt, upscaler, short) in [
+            (Some(card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32, super::ENHANCED, "1600x900", SeriesX, true, true, "dlss", ""),
+            // (The larger console's settings want its memory.)
+            (Some(card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 16, super::ENHANCED, "1600x900", SeriesS, true, true, "dlss", ""),
+            (Some(card("NVIDIA GeForce RTX 2060", 0x10de, 12, true)), 32, "Medium", "1600x900", SeriesS, true, false, "dlss", "RTX 3060"),
+            (Some(card("NVIDIA GeForce RTX 4060", 0x10de, 8, true)), 32, "Balanced", "1600x900", SeriesS, false, false, "dlss", "10 GB of its own memory (this one has 8)"),
+            (Some(card("AMD Radeon RX 7800 XT", 0x1002, 16, true)), 32, "Medium", "1600x900", SeriesS, true, false, "fsr", "NVIDIA RTX"),
+            (Some(card("AMD Radeon RX 5700 XT", 0x1002, 8, false)), 32, "Balanced", "1600x900", SeriesS, false, false, "fsr", "DXR 1.1"),
+            (Some(card("NVIDIA GeForce GTX 1650", 0x10de, 4, false)), 16, "Low", "1280x720", SeriesS, false, false, "fsr", "NVIDIA RTX"),
+            (Some(crate::gpu::Card { name: "?".into(), mb: 12000, ..Default::default() }), 32, "Low", "1280x720", SeriesS, false, false, "fsr", "can be asked"),
+            (None, 32, "Balanced", "1280x720", SeriesS, false, false, "off", ""),
+        ] {
+            let (_, dir) = temp_cfg("start");
+            let mut cfg = LauncherConfig { fresh: true, data_dir: dir.to_string_lossy().into_owned(), ..LauncherConfig::default() };
+            cfg.controls.mouse_sensitivity = 0.0021;
+            cfg.start_on(card.as_ref(), ram);
+            let what = card.as_ref().map_or("nothing", |c| &c.name);
+            assert_eq!((cfg.active_profile.as_str(), cfg.resolution.as_str(), cfg.console, cfg.upscaler.as_str()), (name, size, console, upscaler), "{what}");
+            assert_eq!((cfg.ray_tracing, cfg.ray_reconstruction == "on", cfg.frame_rate.as_str(), cfg.frame_generation.as_str()), (rays, rebuilt, "30", "off"), "{what}");
+            assert!(!cfg.fresh && cfg.custom_preset.is_none() && cfg.controls.mouse_sensitivity == 0.0021, "{what}");
+            // It says itself what there is, and the card why there is no more.
+            let says = cfg.what_is_on();
+            assert!(says.contains(size) && says.contains(console.label()) && says.contains("30 FPS cap") && says.contains("no generated frames"), "{says}");
+            assert_eq!((says.contains("ray tracing OFF"), says.contains("Ray Reconstruction on")), (!rays, rebuilt), "{says}");
+            if let Some(card) = &card {
+                let lacks = card.lacks_for_enhanced().join(", ");
+                assert_eq!(lacks.is_empty(), name == super::ENHANCED, "{what}: {lacks}");
+                assert!(lacks.contains(short), "{what}: {lacks}");
+            }
+            // What the game is given is that profile, and it is still that profile after it has been read again.
+            cfg.write_settings_ini().unwrap();
+            let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+            let has = |line: &str| ini.lines().any(|l| l.trim() == line);
+            assert!(has(if rays { "ray_tracing = hardware" } else { "ray_tracing = off" }), "{what}");
+            assert!(has(if rebuilt { "ray_reconstruction = on" } else { "ray_reconstruction = off" }), "{what}");
+            assert!(has("frame_rate = 30") && has(&format!("upscaler = {upscaler}")), "{what}");
+            let before = (cfg.graphics_snapshot(), says);
+            cfg.load_settings_ini();
+            cfg.migrate_active_profile();
+            assert_eq!((cfg.active_profile.as_str(), cfg.console), (name, console), "{what}");
+            assert_eq!((cfg.graphics_snapshot(), cfg.what_is_on()), before, "{what}");
+            fs::remove_dir_all(dir).unwrap();
+        }
+        // The one for the card this build is made for hides nothing below the console.
+        assert!(LauncherConfig::default().what_is_on().contains("hardware RT on · Ray Reconstruction on"), "{}", LauncherConfig::default().what_is_on());
+        assert_eq!((LauncherConfig::default().active_profile.as_str(), LauncherConfig::default().console), (super::ENHANCED, SeriesX));
+    }
+
+    #[test]
+    fn an_older_file_keeps_every_value_of_its_player() {
+        let (_, dir) = temp_cfg("older");
+        let file = dir.join("congac-config.json");
+        // A file of 2.4.4 that nobody has touched: what it says is what it stays, and it is called what it is.
+        let mut old = LauncherConfig { data_dir: dir.to_string_lossy().into_owned(), ..LauncherConfig::of_old_files() };
+        old.custom_preset = Some(old.capture_profile());
+        fs::write(&file, serde_json::to_string(&old).unwrap()).unwrap();
+        let mut cfg = LauncherConfig::read_at(&file);
+        cfg.write_settings_ini().unwrap();
+        cfg.load_settings_ini();
+        cfg.migrate_active_profile();
+        assert!(!cfg.fresh && cfg.is_old_start());
+        assert_eq!((cfg.active_profile.as_str(), cfg.capture_profile()), ("Custom", old.capture_profile()));
+        assert_eq!(cfg.what_is_on(), "Draws 1280x720, no upscaler · Xbox Series S settings · ray tracing OFF, so no Ray Reconstruction · 48 FPS cap · no generated frames");
+        // Another start is taken only when asked for, and the way back is there.
+        cfg.take_new_start(Some(&card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32);
+        assert_eq!((cfg.active_profile.as_str(), cfg.is_old_start()), (super::ENHANCED, false));
+        assert_eq!(cfg.custom_profiles[super::BEFORE_START], old.capture_profile());
+        assert!(cfg.apply_graphics_preset("Custom"));
+        assert_eq!(cfg.graphics_snapshot(), old.graphics_snapshot());
+
+        // A player's own: any one value of it makes it theirs, and all of it stays.
+        let mut own = old.clone();
+        (own.resolution, own.ray_tracing, own.ray_reconstruction, own.frame_rate) = ("2560x1440".into(), true, "on".into(), "60".into());
+        own.ini_values.insert("water_quality".into(), "ultra".into());
+        own.ini_values.insert("rt_dynamic_shadows".into(), "off".into());
+        own.custom_profiles.insert("Evening".into(), own.capture_profile());
+        own.custom_preset = Some(own.capture_profile());
+        fs::write(&file, serde_json::to_string(&own).unwrap()).unwrap();
+        let mut cfg = LauncherConfig::read_at(&file);
+        cfg.write_settings_ini().unwrap();
+        cfg.load_settings_ini();
+        cfg.migrate_active_profile();
+        assert!(!cfg.is_old_start());
+        assert_eq!((cfg.active_profile.as_str(), cfg.capture_profile()), ("Custom", own.capture_profile()));
+        assert_eq!((&cfg.custom_profiles, &cfg.custom_preset), (&own.custom_profiles, &own.custom_preset));
+        // (What is drawn with less than the console has is said.)
+        assert!(cfg.what_is_on().contains("below the console: coarser structures, no shadows of moving objects"), "{}", cfg.what_is_on());
+
+        // A file from before a value had a name means what it meant then, not what a new player gets.
+        fs::write(&file, r#"{"active_profile":"Custom","ray_tracing":false}"#).unwrap();
+        let cfg = LauncherConfig::read_at(&file);
+        assert_eq!((cfg.capture_profile(), cfg.console), (LauncherConfig::of_old_files().capture_profile(), super::ConsoleTarget::SeriesS));
+
+        // One that cannot be read is not the end of it.
+        fs::write(&file, "{ \"games\": [").unwrap();
+        let cfg = LauncherConfig::read_at(&file);
+        assert!(!cfg.fresh);
+        assert_eq!(fs::read_to_string(dir.join("congac-config.json.unreadable")).unwrap(), "{ \"games\": [");
+        // And where there is none, somebody is new here.
+        assert!(LauncherConfig::read_at(&dir.join("none.json")).fresh);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reading_the_games_file_is_no_edit_of_the_players() {
+        let (mut cfg, dir) = temp_cfg("no-edit");
+        cfg.native_renderer = true;
+        assert!(cfg.apply_graphics_preset(super::ENHANCED));
+        cfg.write_settings_ini().unwrap();
+        let before = cfg.graphics_snapshot();
+        cfg.load_settings_ini();
+        assert_eq!(cfg.graphics_snapshot(), before);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

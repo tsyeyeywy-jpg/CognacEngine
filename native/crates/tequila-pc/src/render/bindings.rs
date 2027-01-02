@@ -105,6 +105,8 @@ pub struct Bindings {
     pub root_uavs: Vec<u8>,
     /// It reads one of t252 to t255, space 1.
     pub system: bool,
+    /// Among them t252, the tables' words. Without it a program knows of a table no more than the views that are bound for it by name.
+    pub tables: bool,
     pub cbvs: Vec<Constants>,
     pub raw_srvs: Vec<RawBuffer>,
     pub structures: Vec<Structure>,
@@ -206,6 +208,7 @@ impl Bindings {
         let pool = structures.iter().any(|s| s.places).then_some(POOL);
         let root_uavs = without_taken_out(root_uavs, looked_up.chain(pool), u8::MAX, "u", sets)?;
         let system = root_srvs.iter().any(|&t| t >= FIRST_SYSTEM);
+        let tables = root_srvs.contains(&FIRST_SYSTEM);
         root_srvs.retain(|&t| t < FIRST_SYSTEM);
 
         let mut shifts = 0u32;
@@ -254,7 +257,7 @@ impl Bindings {
         let slot_entries = entries(slot_views.map(|[slot, entry]| {
             if entry == EVERY_ENTRY { Err("a table read at places the program works out, as numbers of views".to_owned()) } else { Ok((byte(slot, "a table")?, entry)) }
         }))?;
-        Ok(Self { stage, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, cbvs, raw_srvs, structures, srvs, bundle, uavs, samplers, halves, slot_entries })
+        Ok(Self { stage, words, static_samplers, root_cbvs, root_srvs, root_uavs, system, tables, cbvs, raw_srvs, structures, srvs, bundle, uavs, samplers, halves, slot_entries })
     }
 }
 

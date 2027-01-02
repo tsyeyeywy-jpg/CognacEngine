@@ -206,6 +206,14 @@ fn optimize() -> bool {
     *ON.get_or_init(|| is_on("LARP_PC_OVERLAP_OPT", true))
 }
 
+/// A list that only meets textures of the end waits for the last of the end's batches that was at them, not for the whole of it: the next frame looks
+/// into one small picture that is made right behind Ray Reconstruction, and waited for the rest of the picture and what lies over it as well, up to
+/// 2.7 ms. `LARP_PC_OVERLAP_PARTS=0`: as before.
+pub(super) fn parts() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| is_on("LARP_PC_OVERLAP_PARTS", true)) && !super::without::parts()
+}
+
 /// A list that only copies one texture into another may run in front of the end as well, and programs at the end get copies of what such a list reads.
 /// (The engine keeps the depth for the next frame there. With that nobody at the end got a copy of it, and the next frame, which begins with the
 /// depth, waited for all of Ray Reconstruction each time.) `LARP_PC_OVERLAP_COPIES=0`: as before.
@@ -527,6 +535,8 @@ pub(super) enum Why {
 pub(super) struct End {
     reads: Map<u32, Vec<By>>,
     writes: Set<u32>,
+    /// By texture, the signals of the end's queue behind the last list that was at it and behind the last that wrote it.
+    behind: Map<u32, [u64; 2]>,
     bytes_read: Vec<Bytes>,
     bytes_written: Vec<Bytes>,
     /// Where the bytes of both, and those written, lie: by far most of what a list is at lies elsewhere, and is known to in no time.
@@ -595,6 +605,7 @@ impl End {
             self.reads.clear();
         }
         self.writes.clear();
+        self.behind.clear();
         self.bytes_read.clear();
         self.bytes_written.clear();
         self.at_all.0.clear();
@@ -642,11 +653,20 @@ impl End {
         self.since.extend(touch.iter().flat_map(|t| &t.writes));
     }
 
-    pub(super) fn add(&mut self, touch: Option<&Touch>) {
+    /// The list is of the end, and `signal` is the next of its queue behind it.
+    pub(super) fn add(&mut self, touch: Option<&Touch>, signal: u64) {
         let Some(t) = touch.filter(|t| !t.looks_up) else {
             self.unsaid = true;
             return;
         };
+        if parts() {
+            for (texture, _) in &t.reads {
+                self.behind.entry(*texture).or_default()[0] = signal;
+            }
+            for texture in &t.writes {
+                self.behind.insert(*texture, [signal; 2]);
+            }
+        }
         // (Work of our own at the end is on textures that nobody else has, or that the present tells of.)
         for &(texture, by) in &t.reads {
             let of = self.reads.entry(texture).or_insert_with(|| self.spare.pop().unwrap_or_default());
@@ -719,7 +739,24 @@ impl End {
         all.dedup();
     }
 
-    pub(super) fn read(&mut self, texture: u32) {
+    /// What all of these are over with, if that is known: the signal of the end's queue behind the last list they are about. `None`: the whole end.
+    pub(super) fn until(&self, whys: &[Why]) -> Option<u64> {
+        let behind = |texture: u32, of: usize| self.behind.get(&texture).map(|b| b[of]).filter(|n| *n != 0);
+        whys.iter().try_fold(0, |last, why| {
+            let of = match *why {
+                Why::Reads { texture, .. } => behind(texture, 1),
+                Why::Writes { texture, .. } | Why::Both { texture } => behind(texture, 0),
+                _ => None,
+            };
+            of.map(|n| last.max(n))
+        })
+    }
+
+    /// The window shows it, in front of that signal of the end's queue.
+    pub(super) fn read(&mut self, texture: u32, signal: u64) {
+        if parts() {
+            self.behind.entry(texture).or_default()[0] = signal;
+        }
         self.reads.entry(texture).or_insert_with(|| self.spare.pop().unwrap_or_default()).push(By::Copy);
     }
 
@@ -1298,6 +1335,9 @@ pub(super) struct Counts {
     /// Nobody waited; the end was over by itself.
     pub(super) free: AtomicU64,
     pub(super) waited: AtomicU64,
+    /// Lists that waited for a part of the end, and those whose part was over by then.
+    pub(super) in_part: AtomicU64,
+    pub(super) part_over: AtomicU64,
     pub(super) unsaid: AtomicU64,
     pub(super) shown_anew: AtomicU64,
     whys: Mutex<HashMap<String, u64>>,
@@ -1343,11 +1383,13 @@ impl Counts {
         whys.sort_unstable_by(|a, b| b.cmp(a));
         whys.truncate(6);
         Some(format!(
-            "; the end of {} frames ran beside the next one: a list waited for it {} times (most often {whys:?}), {} times it was over by then; {} ends that did not say what they \
+            "; the end of {} frames ran beside the next one: a list waited for it {} times (most often {whys:?}), {} times it was over by then; for a part of it {} times, and {} times that was over; {} ends that did not say what they \
              touch, {} views of copies that showed the texture after all{}",
             n(&self.ends),
             n(&self.waited),
             n(&self.free),
+            n(&self.in_part),
+            n(&self.part_over),
             n(&self.unsaid),
             n(&self.shown_anew),
             super::quiet::line(),
@@ -1374,7 +1416,7 @@ mod tests {
     #[test]
     fn a_list_waits_for_what_the_end_reads_or_writes_and_for_nothing_else() {
         let mut end = End::default();
-        end.add(Some(&touch(&[(6, View(0x53bf)), (6, View(0x7aff)), (14, By::Test)], &[414], &[[0x1000, 0x1100, 8]], &[[0x2000, 0x2010, 9]])));
+        end.add(Some(&touch(&[(6, View(0x53bf)), (6, View(0x7aff)), (14, By::Test)], &[414], &[[0x1000, 0x1100, 8]], &[[0x2000, 0x2010, 9]])), 1);
         let meets = |t: &Touch| end.meets(Some(t));
         assert_eq!(meets(&touch(&[(6, View(1)), (14, By::Copy)], &[7], &[[0x1000, 0x1100, 0]], &[[0x1100, 0x1200, 0], [0x2010, 0x2020, 0]])), [], "both may read, and neighbours do not meet");
         assert_eq!(meets(&touch(&[], &[6], &[], &[])), [Why::Writes { texture: 6, by: View(0x53bf) }, Why::Writes { texture: 6, by: View(0x7aff) }]);
@@ -1384,7 +1426,7 @@ mod tests {
         assert_eq!(meets(&touch(&[], &[], &[[0x200f, 0x2020, 6]], &[])), [Why::Bytes { at: 0x2000, len: 0x10, last: 9, program: 6, of: 0x11 }]);
         assert_eq!(meets(&Touch { ours: true, ..Default::default() }), [Why::Ours]);
         assert_eq!(end.meets(None), [Why::Unsaid]);
-        end.add(None);
+        end.add(None, 1);
         assert_eq!(end.meets(Some(&Touch::default())), [Why::Unsaid]);
         end.begin();
         assert_eq!(end.meets(Some(&touch(&[], &[6, 414], &[], &[]))), []);
@@ -1416,7 +1458,7 @@ mod tests {
     #[test]
     fn the_unlocked_check_can_only_reject_lists_the_end_would_keep_behind() {
         let mut end = End::default();
-        end.add(Some(&touch(&[(6, View(1))], &[7], &[], &[[100, 120, 9]])));
+        end.add(Some(&touch(&[(6, View(1))], &[7], &[], &[[100, 120, 9]])), 1);
         for t in [
             touch(&[(8, By::Copy)], &[], &[], &[]),
             touch(&[(6, By::Copy)], &[], &[], &[]),
@@ -1438,7 +1480,7 @@ mod tests {
     #[test]
     fn only_copies_of_what_the_end_leaves_alone_go_ahead_of_it() {
         let mut end = End::default();
-        end.add(Some(&touch(&[(6, View(0x53bf))], &[414], &[[0x1000, 0x1100, 8]], &[[0x2000, 0x2010, 9]])));
+        end.add(Some(&touch(&[(6, View(0x53bf))], &[414], &[[0x1000, 0x1100, 8]], &[[0x2000, 0x2010, 9]])), 1);
         let copy = |from: u64, to: u64, len: u64| {
             let mut t = Touch::default();
             t.bytes(from, len, false);
@@ -1463,7 +1505,7 @@ mod tests {
         let mut program = Touch { program: 5, ..Default::default() };
         program.bytes(0x8000, 16, false);
         assert!(!end.leaves_alone(&program));
-        end.add(None);
+        end.add(None, 1);
         assert!(!end.leaves_alone(&copy(0x8000, 0x9000, 0x800)));
     }
 
@@ -1500,7 +1542,7 @@ mod tests {
             }
             let mut end = End::default();
             end.begin();
-            end.add(Some(&t));
+            end.add(Some(&t), 1);
             let is = end.is_apart();
             end.begin();
             assert!(end.is_apart(), "the next one begins anew");
@@ -1517,7 +1559,7 @@ mod tests {
         assert!(!of(&[(0x20_0000, true, 0)], false), "a copy, perhaps for the processor");
         assert!(!of(&[], true), "the card's clock");
         let mut end = End::default();
-        end.add(None);
+        end.add(None, 1);
         assert!(!end.is_apart());
         frames_data(0, 0, 0, 0);
     }
@@ -1761,7 +1803,7 @@ mod tests {
     #[test]
     fn the_next_end_has_the_memory_of_the_last_and_nothing_it_said() {
         let mut end = End::default();
-        end.add(Some(&touch(&[(6, View(1)), (6, View(2)), (9, By::Copy), (3, By::Test)], &[414, 6], &[], &[])));
+        end.add(Some(&touch(&[(6, View(1)), (6, View(2)), (9, By::Copy), (3, By::Test)], &[414, 6], &[], &[])), 1);
         let mut at = vec![77];
         end.is_at(&mut at);
         assert_eq!(at, [3, 6, 414], "in order, each once, without what is only copied");
@@ -1771,8 +1813,8 @@ mod tests {
             assert_eq!(end.spare.len(), 3);
             assert!(end.spare.iter().all(|v| v.capacity() > 0));
         }
-        end.add(Some(&touch(&[(6, View(3))], &[], &[], &[])));
-        end.read(8);
+        end.add(Some(&touch(&[(6, View(3))], &[], &[], &[])), 1);
+        end.read(8, 1);
         assert_eq!(end.meets(Some(&touch(&[], &[6, 9, 8, 414], &[], &[]))), [Why::Writes { texture: 6, by: View(3) }, Why::Writes { texture: 8, by: By::Copy }]);
         end.is_at(&mut at);
         assert_eq!(at, [6]);
@@ -1808,7 +1850,7 @@ mod tests {
         };
         let mut end = End::default();
         // (The end reads a copy of 53, which nobody tells of, 6 itself, and it writes 7.)
-        end.add(Some(&touch(&[(6, View(1))], &[7], &[], &[])));
+        end.add(Some(&touch(&[(6, View(1))], &[7], &[], &[])), 1);
         let depth = into(53, 60);
         assert!(depth.is_all(false) && end.leaves_alone(&depth));
         for (from, to) in [(6, 60), (7, 60), (53, 6), (53, 7)] {

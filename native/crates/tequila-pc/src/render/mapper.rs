@@ -562,11 +562,8 @@ impl Mapper {
             tracing::warn!(why, "PC renderer: failed to settle mappings and copies");
         }
         let n = self.told.load(Acquire);
-        if self.done() < n {
-            // SAFETY: our fence; without an event the call returns when it has come so far.
-            if let Err(why) = unsafe { self.fence.SetEventOnCompletion(n, Default::default()) } {
-                tracing::warn!(%why, "PC renderer: failed to wait for mappings and copies");
-            }
+        if let Err(why) = super::until::until(&self.fence, n, "mappings and copies") {
+            tracing::warn!(why, "PC renderer: failed to wait for mappings and copies");
         }
         if self.copied.load(Relaxed) != 0 {
             self.retire_copies();

@@ -1,4 +1,4 @@
-# Congac 2.4.4 · Quick start
+# Congac 2.4.5 · Quick start
 
 [Русский](#быстрый-старт) · [Source and documentation](https://github.com/tsyeyeywy-jpg/CognacEngine) · [Releases](https://github.com/tsyeyeywy-jpg/CognacEngine/releases)
 
@@ -23,7 +23,7 @@ On a GeForce RTX system with the DLSS runtime installed, choose **Native** and s
 
 Check **F9** during play. On NVIDIA cards, the overlay also shows GPU temperature, clock speed, utilization and power draw when the driver provides them. The compact display reads **900p 1:1** or **1080p 1:1** when the rendered and displayed dimensions match. An arrow shows scaling. If no render size is available, the overlay cannot confirm 1:1.
 
-Fresh installs start at 1280 × 720 with frame generation, hardware ray tracing and external upscalers off. Install compatible vendor libraries separately if required. The default locations are `sdk/dlss`, `sdk/fsr` and `sdk/xess`. The portable ZIP includes Direct3D 12 Agility. No game files or generated title executables are included.
+Fresh installs look at the card first. A GeForce RTX card with DXR 1.1 and at least 10 GB of video memory, from the RTX 3060 up, starts on **Cognac RTX 3060 — Enhanced 900p RT + RR**: 1600 × 900 drawn 1:1, hardware ray tracing and Ray Reconstruction on, frame generation off. The Series X settings are used from 24 GB of RAM, the Series S settings below that. The profile needs the DLSS libraries. Any other PC starts on **Medium**, **Balanced** or **Low** for its card, and **Play → Preset** says what is missing for Enhanced. The line **Now: …** there always names what is really drawn. Updating never changes saved settings: a config from an older version keeps its values, and the new start is only offered. Install compatible vendor libraries separately if required. The default locations are `sdk/dlss`, `sdk/fsr` and `sdk/xess`. The portable ZIP includes Direct3D 12 Agility. No game files or generated title executables are included.
 
 The launcher checks GitHub for newer stable packages. Review them under **Updates**. Keep `data`, `mods`, `bindings.ini` and `congac-config.json` when moving to another folder.
 
@@ -50,6 +50,6 @@ The launcher checks GitHub for newer stable packages. Review them under **Update
 
 Во время игры проверь **F9**. На картах NVIDIA оверлей также показывает температуру, частоту ядра, загрузку и мощность видеокарты, если драйвер передаёт эти данные. Пометка **900p 1:1** или **1080p 1:1** означает, что размеры рендера и вывода совпадают. Стрелка показывает масштабирование. Если движок ещё не сообщил разрешение рендера, отметка 1:1 не появится.
 
-Новая установка запускается в 1280 × 720 без генерации кадров, аппаратной трассировки и внешнего масштабирования. Дополнительные библиотеки при необходимости устанавливаются в `sdk/dlss`, `sdk/fsr` и `sdk/xess`. Файлы игры в архив не входят.
+Новая установка сначала смотрит на видеокарту. GeForce RTX с DXR 1.1 и не менее чем 10 ГБ видеопамяти, начиная с RTX 3060, получает профиль **Cognac RTX 3060 — Enhanced 900p RT + RR**: 1600 × 900 без масштабирования, аппаратная трассировка и Ray Reconstruction включены, генерация кадров выключена. При 24 ГБ ОЗУ и больше берутся настройки Series X, при меньшем объёме Series S. Профилю нужны библиотеки DLSS. Остальные ПК получают **Medium**, **Balanced** или **Low** для своей карты, а **Play → Preset** объясняет, чего не хватает для Enhanced. Строка **Now: …** всегда показывает, что рисуется на самом деле. Обновление не меняет сохранённые настройки: старый конфиг остаётся как был, новый старт только предлагается. Дополнительные библиотеки при необходимости устанавливаются в `sdk/dlss`, `sdk/fsr` и `sdk/xess`. Файлы игры в архив не входят.
 
 Лаунчер проверяет стабильные релизы GitHub при запуске. Для установки открой **Updates**. При переносе сохрани `data`, `mods`, `bindings.ini` и `congac-config.json`.

@@ -1945,6 +1945,8 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// The tests of the limits by stage, for `told_loops`.
+    limits: Vec<V>,
     /// `LARP_LOOP_EXIT`: the branches (by IR block) into a latch whose limit they test
     /// ([`plan_latches`]), and the next count each such latch carries back.
     latch_guards: HashMap<usize, FoldedLatch>,
@@ -2137,8 +2139,19 @@ struct Span {
 /// zeros) can make that four billion iterations, which hangs the host GPU
 /// until the driver resets it. A lane that reaches the limit leaves the
 /// program as killed (a pixel discards).
-// shortcut: a genuine loop of more iterations than this is cut short too.
+///
+/// This number stands for "by the stage": what a loop then has is
+/// [`PIXEL_PASSES`], [`VERTEX_PASSES`] or [`COMPUTE_PASSES`]. A loop that
+/// counts to a literal has no limit at all (`super::counted`), and one that
+/// says on entry how many passes it will make has them, if the number can be
+/// meant (`bitcode::opt::told_loops`).
+// shortcut: a loop that does neither (it follows a list, or waits for a value) is cut short
+// when it makes more passes than that.
 pub(super) const LOOP_LIMIT: u32 = 1 << 20;
+/// Passes of a loop of a pixel program, of a vertex or mesh program, and of a compute program.
+pub(super) const PIXEL_PASSES: u32 = 1 << 7;
+pub(super) const VERTEX_PASSES: u32 = 1 << 8;
+pub(super) const COMPUTE_PASSES: u32 = 1 << 12;
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
@@ -5980,6 +5993,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            limits: Vec::new(),
             latch_guards: HashMap::new(),
             latch_next: HashMap::new(),
             report_loop: super::loop_report(),
@@ -7147,9 +7161,13 @@ impl<'a> Lower<'a> {
             }
             Input::GroupInfo => return Val::Missing("the thread-group info SGPR"),
             Input::MeshGroup => {
-                let Val::I32(g) = self.compute_id("groupId.i32", 94, 0) else {
+                let Val::I32(mut g) = self.compute_id("groupId.i32", 94, 0) else {
                     unreachable!()
                 };
+                if self.mesh_told() {
+                    let base = self.host_word(RootType::Other(super::shader::USER_GROUP_BASE), 0, 0);
+                    g = self.s.m.bin(self.s.entry, Bin::Add, g, base);
+                }
                 let n = self.s.m.i32(self.x.mesh_stride);
                 return Val::I32(self.s.m.bin(self.s.entry, Bin::Mul, g, n));
             }
@@ -7209,17 +7227,32 @@ impl<'a> Lower<'a> {
         self.load_input(id, col)
     }
 
-    /// A component of a compute thread or group id, read in the entry block.
+    /// Whether a mesh program is told the number of its draw's first group
+    /// ([`super::shader::USER_GROUP_BASE`]): its groups are numbered in x
+    /// alone, so the host can only draw more than 65,535 of them in parts.
+    /// `LARP_MESH_GROUP_BASE=0`: none is.
+    fn mesh_told(&self) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        matches!(self.x.native.io, StageIo::Ms { .. })
+            && self.room_for_a_word()
+            && *ON.get_or_init(|| env_switch_on("LARP_MESH_GROUP_BASE"))
+    }
+
     /// Whether the program is a compute program that reads its group's
     /// number in x alone, with room for a dword of the host's among its user data
     /// (the host's root signature holds 64 dwords, views included).
     fn one_dimensional(&self) -> bool {
-        const MOST: u32 = 20;
         let reads = |c| self.x.io.inputs.iter().any(|i| i.1 == Input::GroupId(c));
-        let words = self.x.native.layout.iter().map(|e| u32::from(e.user_data) + e.sgprs).max().unwrap_or(0);
-        matches!(self.x.native.io, StageIo::Cs(_)) && reads(0) && !reads(1) && !reads(2) && words <= MOST && !crate::spill::is_spilled(self.x.native)
+        matches!(self.x.native.io, StageIo::Cs(_)) && reads(0) && !reads(1) && !reads(2) && self.room_for_a_word()
     }
 
+    fn room_for_a_word(&self) -> bool {
+        const MOST: u32 = 20;
+        let words = self.x.native.layout.iter().map(|e| u32::from(e.user_data) + e.sgprs).max().unwrap_or(0);
+        words <= MOST && !crate::spill::is_spilled(self.x.native)
+    }
+
+    /// A component of a compute thread or group id, read in the entry block.
     fn compute_id(&mut self, name: &str, opcode: u32, c: u8) -> Val {
         let (entry, c) = (self.s.entry, self.s.m.i32(u32::from(c)));
         Val::I32(
@@ -21284,21 +21317,25 @@ impl<'a> Lower<'a> {
         // runs to the limit in every lane. A million iterations a pixel
         // hung the GPU for seconds a draw until Windows reset it
         // (PS_Textured_Eight).
-        // shortcut: a pixel loop past 128 iterations, a vertex or mesh loop
-        // past 256 or a compute loop past 4,096 is cut short. (They were
+        // So a pixel loop ends past 128 iterations, a vertex or mesh loop
+        // past 256 and a compute loop past 4,096, unless it says itself
+        // that it has more to do (`told_loops`). (They were
         // 1,024, 4,096 and 65,536: the opening cutscene then lost the card
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
         let limit = match self.loop_limit {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
+            LOOP_LIMIT if self.s.pixel => PIXEL_PASSES,
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => VERTEX_PASSES,
+            LOOP_LIMIT => COMPUTE_PASSES,
             named => named,
         };
         let limit = self.s.m.i32(limit);
         let checked = if has_body { phi } else { next };
         let over = self.s.m.cmp(c, p, checked, limit);
+        if self.loop_limit == LOOP_LIMIT && !self.report_loop {
+            self.limits.push(over);
+        }
         if self.report_loop {
             // The loop report: the lanes the limit stops here say which
             // program and loop, in a block only they run. The back edge
@@ -21477,6 +21514,7 @@ impl<'a> Lower<'a> {
         for (phi, incoming) in std::mem::take(&mut self.counters).into_values() {
             self.s.m.set_phi(phi, incoming);
         }
+        self.s.m.let_told_loops_run(&std::mem::take(&mut self.limits));
         Ok(())
     }
 

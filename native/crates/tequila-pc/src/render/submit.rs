@@ -376,6 +376,8 @@ struct End {
     of_last: bool,
     /// The queues that wait for that one already, or need not.
     waited: [bool; CARDS],
+    /// How far into it each queue waits already, where a list only met a part of it ([`overlap::parts`]).
+    in_part: [u64; CARDS],
     /// Last external wait placed on each engine compute queue by alone().
     compute_wait: [u64; QUEUES],
     /// Words it writes: the card's fences for them must not fall.
@@ -766,6 +768,7 @@ impl Submission {
         ours.signal(g.signalled, self.options.idle_fences);
         // SAFETY: as above.
         let _ = unsafe { card.queue.Wait(&ours.done, g.signalled) };
+        super::shares::goes_behind(&card.queue);
         super::tickhold::sent(&ours.queue, at);
         g.end = overlap::ready() && open.touch.is_some();
         if g.end {
@@ -775,7 +778,8 @@ impl Submission {
                 end.of.copied(&touch.copied);
             }
             overlap::notes(self.overlaps.ends.load(Relaxed) + 1, open.name, true, open.touch.as_deref());
-            end.of.add(open.touch.as_deref());
+            let next = end.signalled + 1;
+            end.of.add(open.touch.as_deref(), next);
         }
         // The compute list uses the copies even if overlap was turned off
         // between recording and submission. Transfer before publishing the list.
@@ -936,7 +940,8 @@ impl Submission {
         if of_end {
             // (An end is of the frame before the one it ends.)
             overlap::notes(ends + 1, open.name, true, open.touch.as_deref());
-            end.of.add(open.touch.as_deref());
+            // (The batch it is in ends with a signal, if no other comes before that.)
+            end.of.add(open.touch.as_deref(), end.signalled + 1);
             end.of.traces |= open.traces;
             return;
         }
@@ -956,9 +961,32 @@ impl Submission {
         if open.traces && end.of.traces {
             whys.push(Why::Structures);
         }
-        if !whys.is_empty() {
-            self.waits_for_end(end, which, g, &whys);
+        if whys.is_empty() {
+            return;
         }
+        match end.of.until(&whys).filter(|&n| n < end.n) {
+            Some(n) => self.waits_for_part(end, which, g, &whys, n),
+            None => self.waits_for_end(end, which, g, &whys),
+        }
+    }
+
+    /// All the list met of the end is over with its queue's signal `n`. What comes behind the list is looked at again.
+    fn waits_for_part(&self, end: &mut End, which: usize, g: &mut Going, whys: &[Why], n: u64) {
+        if n <= end.in_part[which] {
+            return;
+        }
+        end.in_part[which] = n;
+        // (Copies for the next frames help as they did.)
+        overlap::learn(whys);
+        if self.cards[LAST].reached(n, self.options.fences) {
+            self.overlaps.part_over.fetch_add(1, Relaxed);
+            return;
+        }
+        self.flush(which, g);
+        labels::went("behind a part of the end", which, n, end.n);
+        // SAFETY: a fence that lives as long as `self`; its signal is on its queue already, for the end is over.
+        let _ = unsafe { self.cards[which].queue.Wait(&self.cards[LAST].done, n) };
+        self.overlaps.in_part.fetch_add(1, Relaxed);
     }
 
     /// Whether what the engine's queue was given last is the end of a frame beside the next. (All of it is on its way then.)
@@ -980,10 +1008,11 @@ impl Submission {
         }
         let end = &mut *lock(&self.end);
         end.of.tells();
-        reads.iter().for_each(|&t| end.of.read(t));
+        reads.iter().for_each(|&t| end.of.read(t, end.signalled + 1));
         end.n = self.signals_last(end);
         end.of_last = true;
         end.waited = std::array::from_fn(|which| which == LAST);
+        end.in_part = [0; CARDS];
         end.nth = 0;
         g.end = false;
         self.overlaps.ends.fetch_add(1, Relaxed);
@@ -1015,6 +1044,7 @@ impl Submission {
         end.of_last = false;
         // (The others may still meet it.)
         end.waited = std::array::from_fn(|which| which == LAST || which == 0);
+        end.in_part = [0; CARDS];
         // SAFETY: a fence that lives as long as `self`; its signal is on its queue already.
         let _ = unsafe { self.cards[0].queue.Wait(&self.cards[LAST].done, end.n) };
         g.end = false;

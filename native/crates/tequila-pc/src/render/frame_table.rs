@@ -274,7 +274,7 @@ mod tests {
     fn saves_a_partial_batch_only_once() {
         let path = std::env::temp_dir().join(format!("congac-frame-tail-{}-{}.csv", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         let file = std::fs::File::create_new(&path).unwrap();
-        let mut table = Table { file, text: "17,33.0,2\n".into(), shown: 1, at_us: 0, worked: 0, before: Counted::default(), memory: [0; 4], motion: Motion::default(), activity: super::hooks::activity() };
+        let mut table = Table { file, text: "17,33.0,2\n".into(), shown: 1, at_us: 0, worked: 0, before: Counted::default(), memory: [0; 4], motion: Motion::default(), activity: crate::render::hooks::activity() };
         table.flush();
         table.flush();
         drop(table);

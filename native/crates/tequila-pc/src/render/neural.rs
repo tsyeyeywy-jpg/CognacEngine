@@ -34,6 +34,7 @@ use crate::d3d::err;
 const FEATURE: i32 = 18;
 const SHADER: &[u8] = include_bytes!("../../shaders/neural.dxil");
 const TILE_SHADER: &[u8] = include_bytes!("../../shaders/neural_tile.dxil");
+const FINE_SHADER: &[u8] = include_bytes!("../../shaders/neural_fine.dxil");
 /// What the model reads and writes when it does not get the picture itself.
 const PROXY: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 /// HDR10: the most a pixel's light is raised by the model's change.
@@ -348,21 +349,29 @@ fn tiled_resolve(c: Constants) -> bool {
     c.resolve == 1 && c.hdr == 0 && c.edges > 0.0 && c.size == c.work.map(|v| v * 2)
 }
 
+/// At three quarters of the size, and any other that is no whole part of it, the nearest pixels showed the model one pixel of three sharp and two soft,
+/// a pattern that is not in the picture, and four of its answers around a pixel drew what it made of leaves and skin softly. The cubic ones of
+/// `NR_FINE` do neither. `LARP_NR_FINE=0`: the nearest pixels and four answers, as before.
+fn fine() -> bool {
+    !std::env::var("LARP_NR_FINE").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 struct Bridge {
     device: ID3D12Device,
     signature: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
     tile: Option<ID3D12PipelineState>,
+    fine: Option<ID3D12PipelineState>,
     views: ID3D12DescriptorHeap,
     next: AtomicU32,
 }
 
 impl Bridge {
     fn new(device: &ID3D12Device) -> Result<Bridge, String> {
-        Self::with_tile(device, std::env::var("LARP_NR_RESOLVE_TILE").is_ok_and(|v| v.trim() == "1"))
+        Self::with(device, std::env::var("LARP_NR_RESOLVE_TILE").is_ok_and(|v| v.trim() == "1"), fine())
     }
 
-    fn with_tile(device: &ID3D12Device, tile: bool) -> Result<Bridge, String> {
+    fn with(device: &ID3D12Device, tile: bool, fine: bool) -> Result<Bridge, String> {
         let parameters = [D3D12_ROOT_PARAMETER1 {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
             Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: WORDS, ..Default::default() } },
@@ -409,18 +418,18 @@ impl Bridge {
                 ..Default::default()
             };
             let pipeline = device.CreateComputePipelineState(&desc).map_err(err("a pipeline"))?;
-            let tile = if tile {
-                desc.CS = D3D12_SHADER_BYTECODE { pShaderBytecode: TILE_SHADER.as_ptr().cast(), BytecodeLength: TILE_SHADER.len() };
-                device.CreateComputePipelineState(&desc)
-                    .inspect_err(|why| tracing::warn!("neural rendering: tiled resolve unavailable, using the usual resolve: {why}"))
-                    .ok()
-            } else {
-                None
+            let mut other = |wanted: bool, what: &str, program: &[u8]| {
+                desc.CS = D3D12_SHADER_BYTECODE { pShaderBytecode: program.as_ptr().cast(), BytecodeLength: program.len() };
+                let made = wanted.then(|| device.CreateComputePipelineState(&desc))?;
+                made.inspect_err(|why| tracing::warn!("neural rendering: {what} unavailable, using the usual passes: {why}")).ok()
             };
+            let tile = other(tile, "tiled resolve", TILE_SHADER);
+            let fine = other(fine, "the finer passes", FINE_SHADER);
             Ok(Bridge {
                 device: device.clone(),
                 pipeline,
                 tile,
+                fine,
                 views: device.CreateDescriptorHeap(&heap).map_err(err("room for views"))?,
                 signature,
                 next: AtomicU32::new(0),
@@ -458,6 +467,7 @@ impl Bridge {
                 static FIRST: OnceLock<()> = OnceLock::new();
                 FIRST.get_or_init(|| tracing::info!("neural rendering: tiled resolve from {:?} to {:?}", constants.work, constants.size));
             }
+            let pipeline = pipeline.or(self.fine.as_ref().filter(|_| constants.size != constants.work));
             list.SetPipelineState(pipeline.unwrap_or(&self.pipeline));
             list.SetComputeRoot32BitConstants(0, WORDS, (&raw const constants).cast(), 0);
             list.Dispatch(over[0].div_ceil(8), over[1].div_ceil(8), 1);
@@ -695,6 +705,11 @@ fn seen_as(format: u32, hdr: bool) -> Option<DXGI_FORMAT> {
 /// The size the model works at: even numbers, and no fewer than it takes.
 fn worked_at(size: [u32; 2], part: f32) -> [u32; 2] {
     if part >= 1.0 { size } else { size.map(|n| ((n as f32 * part / 2.0).round() as u32 * 2).clamp(64.min(n), n)) }
+}
+
+/// The size the model works at for such a picture, as the player has it now.
+pub(super) fn works_at(size: [u32; 2]) -> [u32; 2] {
+    worked_at(size, f32::from_bits(PART.load(Relaxed)))
 }
 
 /// The part of the size that counts: the player's once it has stood for a moment. (Each other one has the model made anew.)

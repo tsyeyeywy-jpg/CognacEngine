@@ -636,13 +636,14 @@ fn models(asked: Option<u32>, older: bool) -> Vec<u32> {
     }
 }
 
-/// Ray Reconstruction's model for a mode ([`quality`]'s number). Nothing chosen (0): E for a picture made as large as it is drawn, F for a larger one:
-/// from 1600x900 to 2560x1440 F stands nearer to what is right than E everywhere, by day and by night, standing and moving (cloth beside somebody who
-/// walks 41.1 and 36.6 dB, a mirrored street by night 30.2 and 28.6), flickers half as much and takes 0.8 ms less of an RTX 3060
-/// (`picture_bench.rs`, `what_a_larger_output_costs`). A driver before 580.00 has no F.
-fn rays_model(asked: u32, larger: bool, has_f: bool) -> u32 {
+/// Ray Reconstruction's model. Nothing chosen (0): F. From 1600x900 to 2560x1440 it stands nearer to what is right than E everywhere, by day and by
+/// night, standing and moving (cloth beside somebody who walks 41.1 and 36.6 dB, a mirrored street by night 30.2 and 28.6), flickers half as much and
+/// takes 0.8 ms less of an RTX 3060. As large as it is drawn, 1600x900, as well: 13.3 ms and not 14.9, 83 MiB less, cloth 35.7 dB and not 34.6, a wet
+/// road 34.4 and 33.0, by night 32.8 and 32.0; only house fronts far away are 0.2 behind. It makes finer things than E and wants less sharpening
+/// (0.1 and not 0.3, by which these were taken: `picture_bench.rs`, the ways 20 and 33; `what_a_larger_output_costs`). A driver before 580.00 has no F.
+fn rays_model(asked: u32, has_f: bool) -> u32 {
     match asked {
-        0 if larger && has_f => RAYS_F,
+        0 if has_f => RAYS_F,
         0 => RAYS_E,
         RAYS_F if !has_f => RAYS_E,
         asked => asked,
@@ -692,9 +693,8 @@ impl Request {
 fn feature(ngx: &Ngx, list: *mut c_void, request: Request, rays: bool) -> Result<Feature, String> {
     if rays {
         let asked = rr::model();
-        let model = |larger| rays_model(asked, larger, has_f());
-        // (In the order of their numbers: performance, balanced, quality, ultra performance, ultra quality, full size.)
-        return feature_with(ngx, list, request, true, Some(asked), model(request.quality != 5), [true, true, true, true, true, false].map(model));
+        let model = rays_model(asked, has_f());
+        return feature_with(ngx, list, request, true, Some(asked), model, [model; 6]);
     }
     let asked = asked_model();
     let older = super::figures::card_name().is_some_and(|name| is_older(&name)) && !super::unlock::int8_wanted();
@@ -1672,8 +1672,8 @@ mod tests {
         assert!(["NVIDIA GeForce RTX 3080 Ti", "NVIDIA GeForce RTX 2070", "NVIDIA RTX A4000", "Quadro RTX 4000"].into_iter().all(is_older));
         let newer = ["NVIDIA GeForce RTX 4080 SUPER", "NVIDIA GeForce RTX 5070", "NVIDIA RTX 2000 Ada Generation", "AMD Radeon RX 9070"];
         assert!(!newer.into_iter().any(is_older));
-        let asked = |model| [(false, true), (true, true), (true, false)].map(|(larger, has_f)| rays_model(model, larger, has_f));
-        assert_eq!([asked(0), asked(RAYS_F), asked(4)], [[5, 6, 5], [6, 6, 5], [4, 4, 4]]);
+        let asked = |model| [true, false].map(|has_f| rays_model(model, has_f));
+        assert_eq!([asked(0), asked(RAYS_F), asked(RAYS_E), asked(4)], [[6, 5], [6, 5], [5, 5], [4, 4]]);
     }
 
     /// Both kinds for every mode, one behind the other, from where a player's files would be found; and a picture by each.

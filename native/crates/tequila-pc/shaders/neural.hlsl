@@ -2,6 +2,7 @@
 //
 //   dxc -T cs_6_6 -E main -Fo neural.dxil neural.hlsl
 //   dxc -T cs_6_6 -E main -D NR_TILE=1 -Fo neural_tile.dxil neural.hlsl
+//   dxc -T cs_6_6 -E main -D NR_FINE=1 -Fo neural_fine.dxil neural.hlsl
 //
 // The model is shown an 8-bit, display-encoded picture at its working size: the "proxy". The encode pass makes it from the engine's picture: an
 // ordinary one as it is (or smaller), an HDR10 one (PQ, BT.2020) brought to linear BT.709 relative to the paper white and pressed into [0, 1) by
@@ -18,6 +19,10 @@
 // Where the model worked smaller, the change of a pixel is the mean of those of the four answers around it, each counted by how near it lies and
 // by how much what the model was shown there is like the pixel itself (`g_edges`). Drawn evenly over a silhouette, what was done to a face or a
 // roof lay on the sky beside it too, as a seam. Four equal answers, or none like the pixel, come to the even mean.
+//
+// NR_FINE: where the sizes are no whole number apart (three quarters), the nearest pixels made one pixel of three that the model saw sharp and two of
+// them soft, a pattern over all of asphalt and leaves which it took for the picture. A cubic over four by four pixels shows it all of them alike. And its
+// change is enlarged by sixteen answers rather than four, still each by how like the pixel it is, so that the fine part of it stays fine.
 
 cbuffer Params : register(b0) {
     uint g_mode;       // 0 encode, 1 resolve
@@ -126,6 +131,16 @@ float4 load_src(int2 at) {
     return g_src.Load(int3(q, 0));
 }
 
+#ifdef NR_FINE
+// Catmull and Rom's, of the distances.
+float4 cubic(float4 x) {
+    x = abs(x);
+    float4 near = (1.5 * x - 2.5) * x * x + 1.0;
+    float4 far = ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0;
+    return lerp(far * step(x, 2.0), near, step(x, 1.0));
+}
+#endif
+
 void encode_pass(uint2 tid) {
     if (tid.x >= g_work_w || tid.y >= g_work_h) {
         return;
@@ -143,6 +158,32 @@ void encode_pass(uint2 tid) {
     // model made them flicker.)
     float2 span = float2((float)g_src_w / (float)g_work_w, (float)g_src_h / (float)g_work_h);
     float2 centre = (float2(tid) + 0.5) * span;
+#ifdef NR_FINE
+    // (Between one and two pixels each way; beyond, four of them do not cover it, and a whole number of them is even by itself.)
+    if (all(span < 1.9)) {
+        float2 first = floor(centre - 1.5);
+        float4 across = cubic((first.x + 0.5 + float4(0, 1, 2, 3) - centre.x) / span.x);
+        float4 down = cubic((first.y + 0.5 + float4(0, 1, 2, 3) - centre.y) / span.y);
+        across /= dot(across, 1.0);
+        down /= dot(down, 1.0);
+        float3 mean = float3(0.0, 0.0, 0.0);
+        float3 least = float3(1.0, 1.0, 1.0);
+        float3 most = float3(0.0, 0.0, 0.0);
+        [unroll] for (int j = 0; j < 4; ++j) {
+            [unroll] for (int i = 0; i < 4; ++i) {
+                float3 one = to_proxy(decode(load_src(int2(first) + int2(i, j)).rgb));
+                mean += across[i] * down[j] * one;
+                // (Between the four nearest: a cubic draws a dark line beside a bright edge, which the model would take for one of the picture's.)
+                if (i > 0 && i < 3 && j > 0 && j < 3) {
+                    least = min(least, one);
+                    most = max(most, one);
+                }
+            }
+        }
+        g_dst[tid] = float4(linear_to_srgb(clamp(mean, least, most)), 1.0);
+        return;
+    }
+#endif
     int2 taps = clamp(int2(ceil(span - 0.01)), 2, 4);
     float3 sum = float3(0.0, 0.0, 0.0);
     [loop] for (int y = 0; y < taps.y; ++y) {
@@ -195,6 +236,71 @@ void prepare_tile(uint2 tid, uint lane) {
     }
     // Even lanes below the last row of the picture must participate.
     GroupMemoryBarrierWithGroupSync();
+}
+#endif
+
+#ifdef NR_FINE
+// Eight pixels of the picture lie over no more than eight of the model's; one more in front and two behind are looked at.
+static const int SIDE = 12;
+groupshared float3 near_shown[SIDE * SIDE];
+groupshared float3 near_change[SIDE * SIDE];
+
+int2 near_start(uint2 tid) {
+    float2 step = float2((float)g_work_w / (float)g_src_w, (float)g_work_h / (float)g_src_h);
+    return int2(floor((float2(tid & ~7u) + 0.5) * step - 0.5)) - 1;
+}
+
+void prepare_near(uint2 tid, uint lane) {
+    if (g_mode != 0 && g_same_size == 0) {
+        // (At a smaller part of the size fewer of them are wanted.)
+        int2 over = min(int2(ceil(7.0 * float2((float)g_work_w / (float)g_src_w, (float)g_work_h / (float)g_src_h))) + 5, SIDE);
+        int2 start = near_start(tid);
+        for (int n = (int)lane; n < over.x * over.y; n += 64) {
+            int2 cell = int2(n % over.x, n / over.x);
+            int3 q = int3(clamp(start + cell, int2(0, 0), int2(g_work_w, g_work_h) - 1), 0);
+            float3 shown = g_proxy.Load(q).rgb;
+            near_shown[cell.y * SIDE + cell.x] = shown;
+            near_change[cell.y * SIDE + cell.x] = change_of(shown, g_model.Load(q).rgb);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// The change for a pixel between sixteen of the model's. `before`: its light.
+float3 change_near(uint2 tid, float3 before) {
+    float2 at = (float2(tid) + 0.5) * float2((float)g_work_w / (float)g_src_w, (float)g_work_h / (float)g_src_h) - 0.5;
+    float2 first = floor(at);
+    float2 part = at - first;
+    int2 cell = int2(first) - 1 - near_start(tid);
+    float4 across = cubic(float4(-1, 0, 1, 2) - part.x);
+    float4 down = cubic(float4(-1, 0, 1, 2) - part.y);
+    float3 own = linear_to_srgb(to_proxy(before));
+    float3 sum = 0.0, even = 0.0;
+    float3 least = 1e9, most = -1e9;
+    float all_of = 0.0, even_of = 0.0;
+    [unroll] for (int j = 0; j < 4; ++j) {
+        [unroll] for (int i = 0; i < 4; ++i) {
+            int n = (cell.y + j) * SIDE + cell.x + i;
+            float3 change = near_change[n];
+            float3 apart = near_shown[n] - own;
+            float like = 1.0 / (1.0 + g_edges * dot(apart, apart));
+            float counts = across[i] * down[j] * like;
+            sum += counts * change;
+            all_of += counts;
+            if (i > 0 && i < 3 && j > 0 && j < 3) {
+                float share = (i == 1 ? 1.0 - part.x : part.x) * (j == 1 ? 1.0 - part.y : part.y) * like;
+                even += share * change;
+                even_of += share;
+                least = min(least, change);
+                most = max(most, change);
+            }
+        }
+    }
+    even /= max(even_of, 1e-6);
+    // (At an edge the outer ones, which count against it, can be all that is like the pixel: there the four around it decide.)
+    float sure = saturate(all_of / max(even_of, 1e-6) * 2.0 - 1.0);
+    float3 room = 0.25 * (most - least);
+    return lerp(even, clamp(sum / max(all_of, 1e-6), least - room, most + room), sure);
 }
 #endif
 
@@ -261,6 +367,10 @@ void resolve_pass(uint2 tid) {
     float3 change;
     if (g_same_size != 0) {
         change = change_of(g_proxy.Load(int3(tid, 0)).rgb, g_model.Load(int3(tid, 0)).rgb);
+#ifdef NR_FINE
+    } else if (g_edges > 0.0) {
+        change = change_near(tid, before);
+#endif
     } else if (g_edges > 0.0) {
         change = change_around(tid, before);
     } else {
@@ -294,6 +404,15 @@ void resolve_pass(uint2 tid) {
 void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
     prepare_tile(tid.xy, lane);
     resolve_pass(tid.xy);
+}
+#elif defined(NR_FINE)
+void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+    prepare_near(tid.xy, lane);
+    if (g_mode == 0) {
+        encode_pass(tid.xy);
+    } else {
+        resolve_pass(tid.xy);
+    }
 }
 #else
 void main(uint3 tid : SV_DispatchThreadID) {

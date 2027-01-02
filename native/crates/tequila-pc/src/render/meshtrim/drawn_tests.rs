@@ -736,3 +736,115 @@ fn what_is_left_in_a_buffer_draws_the_same_picture() {
         }
     }
 }
+
+/// What a draw costs apart from what it draws: a frame of the city has 8,400, and 3,000 of them have no group at all (the card's own programs
+/// leave them out by writing nought into their numbers). One call after the other, and many with one call.
+#[test]
+#[ignore = "a measurement"]
+fn what_a_draw_of_few_groups_costs() {
+    const EACH: u32 = 2000;
+    const STATES: usize = 8;
+    let gpu = Gpu::get().filter(takes_meshes).unwrap();
+    let parameters = [D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+        Anonymous: D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 } },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    }];
+    let root = rooted(&gpu, &D3D12_ROOT_SIGNATURE_DESC { NumParameters: 1, pParameters: parameters.as_ptr(), ..Default::default() });
+    let handed = "struct V { float4 at : SV_Position; float4 a : TEXCOORD0; };";
+    let states: Vec<ID3D12PipelineState> = (0..STATES)
+        .map(|i| {
+            let mesh = compiled("ms_6_5", &format!("{handed} ByteAddressBuffer from : register(t0);
+                [outputtopology(\"triangle\")] [numthreads(32, 1, 1)] void main(uint n : SV_GroupIndex, out vertices V v[32], out indices uint3 t[32]) {{
+                    SetMeshOutputCounts(32, 30); if (n < 30) t[n] = uint3(n, n + 1, n + 2);
+                    V o; o.at = float4(asfloat(from.Load(n * 4)) + 3, n & 1, 0.5, 1); o.a = n + {i}; v[n] = o; }}"));
+            let pixel = compiled("ps_6_1", &format!("{handed} float4 main(V v) : SV_Target {{ return v.a * {i}; }}"));
+            pipeline(&gpu, &root, [&mesh.expect("a compiler"), &pixel.unwrap()])
+        })
+        .collect();
+    let from = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, 1 << 20, D3D12_RESOURCE_FLAG_NONE);
+    gpu.write_buffer(&from, 0, &vec![0; 1 << 20]);
+    // SAFETY: plain creations, questions and lists of our own, run to their end.
+    unsafe {
+        let of = |kinds: &[D3D12_INDIRECT_ARGUMENT_DESC], stride, root: Option<&ID3D12RootSignature>| {
+            let mut made: Option<ID3D12CommandSignature> = None;
+            gpu.device.CreateCommandSignature(&D3D12_COMMAND_SIGNATURE_DESC { ByteStride: stride, NumArgumentDescs: kinds.len() as u32, pArgumentDescs: kinds.as_ptr(), NodeMask: 0 }, root, &mut made).unwrap();
+            made.unwrap()
+        };
+        let mesh = D3D12_INDIRECT_ARGUMENT_DESC { Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, ..Default::default() };
+        let view = D3D12_INDIRECT_ARGUMENT_DESC {
+            Type: D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW,
+            Anonymous: D3D12_INDIRECT_ARGUMENT_DESC_0 { ShaderResourceView: D3D12_INDIRECT_ARGUMENT_DESC_0_3 { RootParameterIndex: 0 } },
+        };
+        let (alone, many) = (of(&[mesh], 12, None), of(&[view, mesh], 20, Some(&root)));
+        let at = from.GetGPUVirtualAddress();
+        // Numbers of nought, of one group, and of one in three that has none; then the same with the view in front.
+        let groups = |way: u32, i: u32| match way { 0 => 0, 1 => 1, _ => u32::from(i % 3 != 0) };
+        let mut words = Vec::new();
+        for way in 0..3 {
+            (0..EACH).for_each(|i| words.extend([groups(way, i), 1, 1].map(u32::to_le_bytes).concat()));
+        }
+        let packed = words.len() as u64;
+        for way in 0..3 {
+            for i in 0..EACH {
+                words.extend((at + 256 * u64::from(i & 7)).to_le_bytes());
+                words.extend([groups(way, i), 1, 1].map(u32::to_le_bytes).concat());
+            }
+        }
+        let numbers = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, words.len() as u64, D3D12_RESOURCE_FLAG_NONE);
+        gpu.write_buffer(&numbers, 0, &words);
+        let canvas = Canvas::new(&gpu);
+        let times = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, 4096, D3D12_RESOURCE_FLAG_NONE);
+        let mut queries: Option<ID3D12QueryHeap> = None;
+        gpu.device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 64, NodeMask: 0 }, &mut queries).unwrap();
+        let queries = queries.unwrap();
+        let rate = gpu.queue.GetTimestampFrequency().unwrap() as f64;
+        // The way, whether a view is set before each, every how many draws the state changes, and whether one call has them all.
+        let kinds: Vec<(&str, u32, bool, u32, bool)> = vec![
+            ("none, nothing set", 0, false, 0, false),
+            ("none, a view each", 0, true, 0, false),
+            ("none, a view each, a state every third", 0, true, 3, false),
+            ("none, a view and a state each", 0, true, 1, false),
+            ("one group, a view each", 1, true, 0, false),
+            ("one group, a view each, a state every third", 1, true, 3, false),
+            ("one group, a view and a state each", 1, true, 1, false),
+            ("two in three have one, a view each", 2, true, 0, false),
+            ("none, one call for all", 0, true, 0, true),
+            ("one group, one call for all", 1, true, 0, true),
+            ("two in three have one, one call for all", 2, true, 0, true),
+        ];
+        let mut took = vec![Vec::new(); kinds.len()];
+        for round in 0..60 {
+            canvas.draw(&gpu, &root, |l| {
+                for (n, &(_, way, view, every, all)) in kinds.iter().enumerate() {
+                    l.SetPipelineState(&states[0]);
+                    l.SetGraphicsRootShaderResourceView(0, at);
+                    l.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 2 * n as u32);
+                    if all {
+                        l.ExecuteIndirect(&many, EACH, &numbers, packed + u64::from(way * EACH * 20), None, 0);
+                    } else {
+                        for i in 0..EACH {
+                            if every != 0 && i % every == 0 {
+                                l.SetPipelineState(&states[(i / every) as usize % STATES]);
+                            }
+                            if view {
+                                l.SetGraphicsRootShaderResourceView(0, at + 256 * u64::from(i & 7));
+                            }
+                            l.ExecuteIndirect(&alone, 1, &numbers, u64::from((way * EACH + i) * 12), None, 0);
+                        }
+                    }
+                    l.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 2 * n as u32 + 1);
+                }
+                l.ResolveQueryData(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 * kinds.len() as u32, &times, 0);
+            });
+            if round >= 20 {
+                let t: Vec<u64> = gpu.read_buffer(&times, 0, 16 * kinds.len() as u64).chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+                took.iter_mut().zip(t.chunks_exact(2)).for_each(|(all, pair)| all.push((pair[1] - pair[0]) as f64 / rate * 1e6 / f64::from(EACH)));
+            }
+        }
+        for (times, kind) in took.iter_mut().zip(&kinds) {
+            times.sort_by(f64::total_cmp);
+            println!("  {:7.3} us  {}", times[times.len() / 2], kind.0);
+        }
+    }
+}

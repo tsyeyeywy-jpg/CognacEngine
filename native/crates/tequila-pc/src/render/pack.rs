@@ -956,6 +956,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// How many programs read the tables' words; of those whose numbers are in the file `TEQUILA_TEST_PROGRAMS` names, each, and its code goes into
+    /// the folder `TEQUILA_TEST_DUMP` to be looked at.
+    #[test]
+    #[ignore = "needs the pack of the game's programs"]
+    fn who_reads_the_tables() {
+        let pack = Pack::open(&real()).unwrap();
+        let asked: Vec<u64> = std::env::var("TEQUILA_TEST_PROGRAMS")
+            .ok()
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .map_or_else(Vec::new, |text| text.split_whitespace().filter_map(|h| u64::from_str_radix(h, 16).ok()).collect());
+        let folder = std::env::var_os("TEQUILA_TEST_DUMP").map(PathBuf::from);
+        let mut count = std::collections::BTreeMap::new();
+        for (hash, stage) in pack.programs() {
+            let p = pack.program(hash, stage).unwrap();
+            let wants = p.bindings.words.iter().filter(|w| matches!(w.1, super::super::plan::Source::Table { .. })).count();
+            assert!(!p.bindings.tables || p.bindings.system);
+            let of: &mut [u32; 3] = count.entry(stage).or_default();
+            of[if p.bindings.tables { 2 } else { usize::from(wants != 0) }] += 1;
+            if asked.contains(&hash) {
+                println!("{hash:016x} {} {} tables given, it {}", name(stage), wants, if p.bindings.tables { "READS them" } else { "reads none" });
+                if let Some(folder) = &folder {
+                    std::fs::write(folder.join(format!("{hash:016x}.{}.dxil", name(stage))), &p.code[..]).unwrap();
+                }
+            }
+        }
+        println!("given no table, given some and reading none, reading them: {count:?}");
+    }
+
     /// (a) Every program of the real pack reads, as a program of its stage, and its code is one whole container.
     #[test]
     #[ignore = "needs the pack of the game's programs"]

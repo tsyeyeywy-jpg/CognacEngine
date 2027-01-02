@@ -664,7 +664,7 @@ impl Recorder {
                     match work {
                         Work::Vertices { count, instances, first } => list.DrawInstanced(count, instances, first, 0),
                         Work::Indices { count, instances, first, base } => list.DrawIndexedInstanced(count, instances, first, base, 0),
-                        Work::Groups { count } => list.DispatchMesh(count.min(PART), 1, 1),
+                        Work::Groups { count } => return self.mesh_row(list, made, 0xf, count),
                         Work::Indirect { kind, address } => return self.indirect(list, kind, address),
                     }
                 }

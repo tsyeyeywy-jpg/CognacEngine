@@ -117,6 +117,17 @@ pub(crate) struct Counts {
     standing: AtomicU64,
 }
 
+/// Why there is no pipeline to draw with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum No {
+    /// The player has switched off what it draws ([`light::left_out`]).
+    Chosen,
+    /// The driver takes neither of its forms, or its compiler crashes on them.
+    Refused,
+    /// The driver was still at it after the longest wait.
+    Late,
+}
+
 impl Program {
     /// Its programs' hashes: compute, vertex, pixel.
     pub(super) fn hashes(&self) -> [Option<u64>; 3] {
@@ -318,7 +329,7 @@ impl Programs {
     /// The first use on a list always goes through want(), including after eviction.
     /// A PSO already used by this very list is protected by the same lifetime as
     /// that first use. Recheck the published state once, without changing its age.
-    pub(super) fn on_list<'a>(&self, p: &'a Program, quad: bool, previous: usize) -> Option<(&'a Arc<Made>, Option<usize>)> {
+    pub(super) fn on_list<'a>(&self, p: &'a Program, quad: bool, previous: usize) -> Result<(&'a Arc<Made>, Option<usize>), No> {
         use windows::core::Interface;
         if previous != 0 && super::hooks::opt2()
             && let Some(made) = if quad { p.quad.get() } else { Some(&p.whole) }
@@ -326,15 +337,15 @@ impl Programs {
             && !light::left_out(p.light)
             && let Some(state) = made.state()
         {
-            return Some((made, Some(state.as_raw() as usize)));
+            return Ok((made, Some(state.as_raw() as usize)));
         }
         self.ready(p, quad).map(|made| (made, None))
     }
 
-    /// The pipeline to draw with now. `None`: not yet, or never (counted), or the player wants none of it.
-    pub(crate) fn ready<'a>(&self, p: &'a Program, quad: bool) -> Option<&'a Arc<Made>> {
+    /// The pipeline to draw with now, or why there is none: a choice of the player's and a failure are not the same ([`No`]).
+    pub(crate) fn ready<'a>(&self, p: &'a Program, quad: bool) -> Result<&'a Arc<Made>, No> {
         if light::left_out(p.light) {
-            return None;
+            return Err(No::Chosen);
         }
         let with_mask = || {
             self.note(&p.of, true, &p.words);
@@ -342,12 +353,12 @@ impl Programs {
         };
         let made = if quad { p.quad.get_or_init(with_mask) } else { &p.whole };
         if self.pipelines.want(made) {
-            return Some(made);
+            return Ok(made);
         }
         if let Some(why) = made.failed() {
             self.counts.without.fetch_add(1, Relaxed);
             self.say(why);
-            return None;
+            return Err(No::Refused);
         }
         // (It may only have been asked for ahead of its time, or its state went because nobody wanted it for long: now it is wanted.)
         let _ = self.pipelines.get(&p.of, quad);
@@ -357,16 +368,21 @@ impl Programs {
         self.counts.standing.fetch_sub(1, Relaxed);
         self.counts.waited_us.fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         slow::spent(On::Programs, began.elapsed());
-        if !there {
+        if there {
+            return Ok(made);
+        }
+        {
             if let Some(of) = made.stuck() {
                 self.say(&format!("{of}: the driver has been compiling it for more than half a minute; what it draws is left out until it is there"));
             } else if let Some(why) = made.failed() {
                 // (Whoever asks only once would else never hear why.)
                 self.say(why);
+                self.counts.without.fetch_add(1, Relaxed);
+                return Err(No::Refused);
             }
             self.counts.late.fetch_add(1, Relaxed);
         }
-        there.then_some(made)
+        Err(No::Late)
     }
 
     fn say(&self, why: &str) {
@@ -393,11 +409,7 @@ impl Programs {
         crate::panels::building::Counts { standing, waited, compiled: s.made.saturating_sub(s.from_disk), loaded: s.from_disk }
     }
 
-    /// Draws left out until their pipeline was there, and pipelines made.
-    pub(super) fn late(&self) -> u64 {
-        self.counts.late.load(Relaxed)
-    }
-
+    /// Pipelines made.
     pub(super) fn made(&self) -> u64 {
         self.pipelines.stats().made
     }

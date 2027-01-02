@@ -132,6 +132,21 @@ pub(super) fn of(plan: &Plan, hash: Option<u64>, across: Option<u32>) -> u32 {
     }
 }
 
+/// `count` groups in a row as the card takes them, each of them once: the first of a part, and how many it has.
+///
+/// A console's card numbers the groups of a mesh draw in one row, as long as it may be, and the engine's calls say one number (D3D12's other two
+/// dimensions have nothing to stand for: a program of the engine's reads its group's number in x alone). So a longer row is cut, and a program has
+/// to be told where its part begins ([`told`]): without that each part would draw the first groups again.
+pub(super) fn row(count: u32) -> impl Iterator<Item = (u32, u32)> {
+    (0..count.div_ceil(PART)).map(move |part| (part * PART, (count - part * PART).min(PART)))
+}
+
+/// How many of these groups a dispatch in so many parts leaves out, because a dimension is longer than the card takes.
+pub(super) fn beyond([x, y, z]: [u32; 3], parts: u32) -> u64 {
+    let all = |x: u64, y: u32, z: u32| x.saturating_mul(y.into()).saturating_mul(z.into());
+    all(x.into(), y, z) - all(u64::from(x).min(u64::from(parts) * u64::from(PART)), y.min(PART), z.min(PART))
+}
+
 /// What cuts them.
 pub(super) struct Parts {
     signature: ID3D12RootSignature,
@@ -254,6 +269,36 @@ mod tests {
                 assert_eq!(next, groups);
             }
         }
+    }
+
+    #[test]
+    fn a_row_of_groups_is_cut_without_a_gap_or_a_second_time() {
+        assert_eq!(row(0).count(), 0);
+        for count in [1, 2, PART - 1, PART, PART + 1, 2 * PART - 1, 2 * PART, 2 * PART + 1, 100_000, 1 << 22, u32::MAX - 1, u32::MAX] {
+            let mut next = 0u64;
+            for (first, groups) in row(count) {
+                assert_eq!(u64::from(first), next, "{count}");
+                assert!((1..=PART).contains(&groups));
+                // (What Direct3D allows a mesh dispatch in all.)
+                assert!(groups <= 1 << 22);
+                next += u64::from(groups);
+            }
+            assert_eq!(next, u64::from(count));
+            assert_eq!(row(count).count() as u32, count.div_ceil(PART));
+        }
+    }
+
+    #[test]
+    fn groups_beyond_a_dimension_are_counted() {
+        assert_eq!(beyond([0, 1, 1], 1), 0);
+        assert_eq!(beyond([PART, PART, 1], 1), 0);
+        assert_eq!(beyond([PART + 1, 2, 3], 1), 6);
+        assert_eq!(beyond([PART + 1, 2, 3], 2), 0);
+        assert_eq!(beyond([3 * PART, 1, 1], 2), u64::from(PART));
+        assert_eq!(beyond([1, PART + 2, 4], 1), 8);
+        // Partial tiles at the picture's edge are whole groups: 1600x900 in tiles of 16.
+        assert_eq!(beyond([1600u32.div_ceil(16), 900u32.div_ceil(16), 1], 1), 0);
+        assert!(beyond([u32::MAX; 3], 1) > 0);
     }
 
     #[test]
