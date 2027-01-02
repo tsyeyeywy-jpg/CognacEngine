@@ -491,6 +491,12 @@ pub const BEFORE_STEADY_3060: &str = "Before RTX 3060 · 25 FPS";
 /// Like the other it never allows the experimental model: where nobody did, it is the profile without it.
 pub const STEADY_NATIVE: &str = "RTX 3060 — Native 900p — RR + RT + openNR 75%";
 pub const BEFORE_STEADY_NATIVE: &str = "Before RTX 3060 · Native 900p";
+/// A picture as Sony's larger console makes it: 2560x1440 made 3840x2160 by the card's own upscaler (there PSSR), with rays for light, reflections and
+/// shadows. The title runs as on the Series X: it has no PlayStation settings on a PC. It is no 1:1 profile and no start for anybody: it is asked for.
+pub const PS5_PRO: &str = "PS5 Pro";
+const PS5_PRO_SIZE: &str = "3840x2160";
+/// DLSS Quality and its like, two thirds each way, as [`LauncherConfig::upscaler_mode_to_scale`] has it.
+const PS5_PRO_SCALE: f32 = 0.67;
 /// The frame cap of a first start: the one the game has by itself.
 const START_RATE: &str = "30";
 /// The old start is saved under this name when the new one is taken in its place.
@@ -537,6 +543,9 @@ pub fn native_profile_size(name: &str) -> Option<&'static str> {
 pub fn preset_description(name: &str) -> &'static str {
     if name == ENHANCED {
         return "1600x900 drawn 1:1 with hardware RT at the game's own level and DLSS Ray Reconstruction, full textures. Needs an NVIDIA RTX card with DXR 1.1 and 10 GB. Costs more than a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
+    }
+    if name == PS5_PRO {
+        return "Close to PS5 Pro: drawn at 2560x1440 and made 3840x2160 by DLSS Quality, FSR or XeSS in place of PSSR. Ray-traced light (high), reflections and shadows, high textures and water, detail distance 150%. The sun's ray-traced shadows stay at the level that is free of glowing hair, so shadow maps are medium, not low. Runs the game's Series X settings underneath. Meant for 16 GB of video memory: very heavy for an RTX 3060. Series S or Series X brings your settings back.";
     }
     if name == STEADY_3060 {
         return "Drawn smaller (1072x608) and made 1600x900 by DLSS Quality (preset E), with hardware RT, Ray Reconstruction and full textures, capped at 25 FPS. Fixed quality, no frame generation. openNR stays off unless you already use it, then 50% and one pass. Not yet proven in long play. Your settings before it are kept under Saved.";
@@ -1081,6 +1090,9 @@ pub struct LauncherConfig {
     pub rate_before: Option<String>,
     /// The console there was before [`STEADY_NATIVE`] chose the Series X.
     pub console_before: Option<ConsoleTarget>,
+    /// The profile and the settings there were before [`PS5_PRO`], for the way back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_ps5_pro: Option<(String, SettingsProfile)>,
 
     // Display & Upscaling (CONGAC_* / settings.ini)
     pub resolution: String,        // "default", "1280x720", "1920x1080", "2560x1440", "3840x2160", 16:10 sizes
@@ -1273,7 +1285,7 @@ impl LauncherConfig {
 
         Self {
             fresh: false,
-            adapter_luid: None, selected_rtx: None, selected_vendor: None, selected_pack: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
+            before_ps5_pro: None, adapter_luid: None, selected_rtx: None, selected_vendor: None, selected_pack: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
             open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false,
             games,
             selected_game: 0,
@@ -2761,6 +2773,51 @@ impl LauncherConfig {
         }
     }
 
+    /// [`PS5_PRO`]. People, traffic and the frame cap are the player's own choice, and stay.
+    fn set_ps5_pro(&mut self) {
+        let rtx = self.selected_rtx.unwrap_or_else(|| crate::runner::detect_primary_gpu().rtx_gen) != crate::runner::RtxGen::None;
+        self.set_native_quality(PS5_PRO_SIZE, rtx);
+        self.upscaler = match self.selected_vendor {
+            _ if rtx => "dlss",
+            Some(0x8086) => "xess",
+            _ => "fsr",
+        }
+        .into();
+        self.upscaler_scale = PS5_PRO_SCALE;
+        self.sharpening = 0.3;
+        self.mip_bias = "stable".into();
+        self.console = ConsoleTarget::SeriesX;
+        for key in ["global_illumination_quality", "subsurface_scatter_quality", "pom_quality", "particle_quality", "volumetrics_quality", "volumetrics_lighting_quality"] {
+            self.ini_values.insert(key.into(), "high".into());
+        }
+        // The renderer holds the sun's rays at low, and the lamps' at the title's own level (`settings/held.rs`): the maps still have work to do.
+        for key in ["directional_shadow_quality", "local_shadow_quality"] {
+            self.ini_values.insert(key.into(), "medium".into());
+        }
+        // The title's own on the larger console. (Trees vanish above it.)
+        for key in [
+            "bvh_quality", "rt_dynamic_shadows", "rt_local_shadows", "tree_quality", "imposter_quality", "tessellation", "deepsurface_quality",
+            "fur_display_quality", "hair_simulation_quality", "hair_gpu_memory_budget",
+        ] {
+            self.ini_values.insert(key.into(), "default".into());
+        }
+        for key in ["lod_scale", "grass_lod"] {
+            self.ini_values.insert(key.into(), "1.5".into());
+        }
+    }
+
+    /// A console is chosen. From [`PS5_PRO`] what there was before it comes back.
+    pub fn choose_console(&mut self, console: ConsoleTarget) {
+        if self.active_profile == PS5_PRO {
+            match self.before_ps5_pro.take() {
+                Some((name, before)) => self.apply_profile(&name, before),
+                None => _ = self.apply_graphics_preset("Custom"),
+            }
+        }
+        self.console_before = None;
+        self.console = console;
+    }
+
     /// One of [`STEADY`] is left for another preset: the cap there was before it comes back, unless the player has chosen another one since. So does the
     /// console.
     fn rate_back(&mut self) {
@@ -2785,6 +2842,10 @@ impl LauncherConfig {
 
     /// Whether a 1:1 profile is chosen and the settings are no longer that profile's. (`rays`: ray tracing is on.)
     fn departs_from_native(&self, rays: bool) -> bool {
+        if self.active_profile == PS5_PRO {
+            return !self.native_renderer || self.resolution != PS5_PRO_SIZE || self.upscaler == "off" || self.upscaler_scale != PS5_PRO_SCALE
+                || !self.ray_tracing || self.console != ConsoleTarget::SeriesX || self.frame_generation != "off" || self.supersampling != "off";
+        }
         let steady = steady(&self.active_profile);
         let rebuilt = steady.is_some() || self.active_profile == ENHANCED;
         let scale = steady.map_or(1.0, |s| s.scale);
@@ -2807,6 +2868,20 @@ impl LauncherConfig {
             }
             self.rate_back();
             self.active_profile = "Custom".into();
+            return true;
+        }
+        if name == PS5_PRO {
+            if !self.native_renderer { return false; }
+            if self.active_profile == "Custom" {
+                self.custom_preset = Some(self.capture_profile());
+            }
+            if self.active_profile != name {
+                self.rate_back();
+                self.before_ps5_pro = Some((self.active_profile.clone(), self.capture_profile()));
+                self.console_before = Some(self.console);
+            }
+            self.set_ps5_pro();
+            self.active_profile = name.to_string();
             return true;
         }
         if let Some(size) = native_profile_size(name) {
@@ -2855,6 +2930,7 @@ impl LauncherConfig {
         // (What was there is the player's own from here on, its cap and console too.)
         self.rate_before = None;
         self.console_before = None;
+        self.before_ps5_pro = None;
         self.active_profile = "Custom".into();
         self.custom_preset = Some(self.capture_profile());
     }
@@ -2863,6 +2939,7 @@ impl LauncherConfig {
     pub fn migrate_active_profile(&mut self) {
         let known = PRESET_ORDER.iter().any(|(n, _)| *n == self.active_profile)
             || native_profile_size(&self.active_profile).is_some()
+            || self.active_profile == PS5_PRO
             || self.custom_profiles.contains_key(&self.active_profile);
         // Once for each edition: whoever plays with a 1:1 preset gets what it is now. (An edit of the graphics makes it
         // Custom, so nothing of the player's own is lost, and what is turned off after that stays off.)
@@ -3585,6 +3662,53 @@ mod preset_tests {
         // The one for the card this build is made for hides nothing below the console.
         assert!(LauncherConfig::default().what_is_on().contains("hardware RT on · Ray Reconstruction on"), "{}", LauncherConfig::default().what_is_on());
         assert_eq!((LauncherConfig::default().active_profile.as_str(), LauncherConfig::default().console), (super::ENHANCED, SeriesX));
+    }
+
+    #[test]
+    fn the_ps5_pro_is_what_it_says_and_gives_everything_back() {
+        use super::{ConsoleTarget::{SeriesS, SeriesX}, PS5_PRO};
+        use crate::runner::RtxGen;
+        for (rtx, vendor, upscaler, rebuilt) in [
+            (Some(RtxGen::Rtx30), 0x10de, "dlss", true), (Some(RtxGen::None), 0x1002, "fsr", false), (Some(RtxGen::None), 0x8086, "xess", false),
+        ] {
+            let (mut cfg, dir) = temp_cfg("ps5-pro");
+            cfg.native_renderer = true;
+            (cfg.selected_rtx, cfg.selected_vendor) = (rtx, Some(vendor));
+            assert!(cfg.apply_graphics_preset("Balanced"));
+            (cfg.resolution, cfg.frame_rate) = ("1600x900".into(), "60".into());
+            cfg.ini_values.insert("crowd_density".into(), "25%".into());
+            let before = cfg.graphics_snapshot();
+            // Twice: the second time changes nothing, nor what comes back.
+            assert!(cfg.apply_graphics_preset(PS5_PRO) && cfg.apply_graphics_preset(PS5_PRO));
+            assert_eq!((cfg.resolution.as_str(), cfg.upscaler.as_str(), cfg.console, cfg.frame_rate.as_str()), ("3840x2160", upscaler, SeriesX, "60"));
+            cfg.write_settings_ini().unwrap();
+            let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+            for line in ["upscaler_mode = quality", "ray_tracing = hardware", "frame_generation = off", "global_illumination_quality = high", "reflection_quality = high",
+                         "directional_shadow_quality = medium", "texture_quality = high", "lod_scale = 1.5", "grass_lod = 1.5", "crowd_density = 25%",
+                         if rebuilt { "ray_reconstruction = on" } else { "ray_reconstruction = off" }] {
+                assert_eq!(ini.lines().filter(|l| l.trim() == line).count(), 1, "{line}");
+            }
+            cfg.load_settings_ini();
+            cfg.migrate_active_profile();
+            assert_eq!(cfg.active_profile, PS5_PRO);
+            // It outlives the launcher.
+            let mut cfg: LauncherConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            let mut edited = cfg.clone();
+            edited.resolution = "1920x1080".into();
+            edited.check_native_profile();
+            assert_eq!(edited.active_profile, "Custom");
+            let mut other = cfg.clone();
+            assert!(other.apply_graphics_preset("Low"));
+            assert_eq!(other.console, SeriesS);
+            cfg.choose_console(SeriesS);
+            assert_eq!((cfg.active_profile.as_str(), cfg.console), ("Balanced", SeriesS));
+            assert_eq!(cfg.graphics_snapshot(), before);
+            fs::remove_dir_all(dir).unwrap();
+        }
+        let (mut cfg, dir) = temp_cfg("ps5-pro-classic");
+        cfg.native_renderer = false;
+        assert!(!cfg.apply_graphics_preset(PS5_PRO));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

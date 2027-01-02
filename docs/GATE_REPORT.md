@@ -2,7 +2,7 @@
 
 2 January 2027. This report answers the findings of a Gate Rubric v4 audit of Congac. The questioned lines all came in with commit `b411cbd`. The audit document itself is not in this repository, so the findings are taken from the task that quoted them.
 
-"Fixed" means that the cause is removed in code, a test covers it and the release build passes. The build has been started with a complete new shader pack, but no measured run in the game exists yet. Only an auditor can set a gate to PASS.
+"Fixed" means that the cause is removed in code, a test covers it and the release build passes. One short run in the game exists, described under [Speed and sharpness](#speed-and-sharpness-at-1600x900-11). It does not replace the evidence listed for the OPEN receipts. Only an auditor can set a gate to PASS.
 
 | Gate | Status |
 | --- | --- |
@@ -47,7 +47,7 @@
 
 ### Evidence needed to close the OPEN receipts
 
-None of these exist yet.
+None of these is complete yet.
 
 1. A game log of this build with its hash, driver version and card.
 2. A frame table of one route of at least 60 s in which `late_draws` is zero.
@@ -88,11 +88,12 @@ The complete pack has 198 programs fewer than the title, the same 198 as before 
 - [config.rs](../launcher/src/config.rs): a new install picks its profile by the card. An RTX card from the RTX 3060 up, with DXR 1.1 and at least 10 GB, gets the Enhanced profile: 1600x900 at 1:1 with hardware ray tracing and Ray Reconstruction. The Series X settings are used from 24 GB of RAM.
 - [gpu.rs](../launcher/src/gpu.rs): other cards get Medium, Balanced or Low, and the launcher names what is missing for Enhanced.
 - The "Now: …" line says what is really drawn.
+- The optional **PS5 Pro** preset is never a default. Its description names what differs from the console, and leaving it restores the earlier settings. It has not been run in the game yet.
 - An older file keeps every value. Values it does not name are read as the old defaults. The new start is only offered, and the previous settings are saved as a profile first.
 - An unreadable file is copied to `*.json.unreadable`.
 - Enhanced no longer lowers `bvh_quality` and `rt_dynamic_shadows`. The cost of this in the game is not measured.
 
-**Tests:** `a_new_player_starts_with_what_the_card_can_do_and_is_told_so`, `an_older_file_keeps_every_value_of_its_player`, `reading_the_games_file_is_no_edit_of_the_players` and the profile tests.
+**Tests:** `a_new_player_starts_with_what_the_card_can_do_and_is_told_so`, `an_older_file_keeps_every_value_of_its_player`, `reading_the_games_file_is_no_edit_of_the_players`, `the_ps5_pro_is_what_it_says_and_gives_everything_back` and the profile tests.
 
 ## Speed and sharpness at 1600x900, 1:1
 
@@ -105,6 +106,21 @@ Ray Reconstruction alone on an RTX 3060, outside the game. The picture columns a
 
 Model F was measured with sharpening 0.1 and texture bias -0.5, model E with 0.3 and -0.25. On distant house fronts by day, F is 0.2 to 0.3 dB behind.
 
+**Run in the game.** RTX 3060, native 1600x900, Series X settings, ray tracing, Ray Reconstruction model F, openNR at 75%, traffic and crowds at 25%, no frame generation, complete new shader pack. The player played freely.
+
+| Figure | Value |
+| --- | ---: |
+| Time in the world | 28 s, 375 frames |
+| Average | 13.4 FPS |
+| Median frame | 73.6 ms |
+| P95 / P99 | 86.1 / 104.1 ms |
+| Longest frame, near the start | 604.5 ms |
+| GPU time, median | 72.8 ms |
+| Most video memory | 7,981 MiB |
+| `late_draws` | 0 |
+
+The renderer logged no errors. The run is too short to judge stability and was not compared with an older build on the same route. It used the same renderer source before the version number was raised.
+
 **20 FPS or more at native 1600x900 with Ray Reconstruction and openNR at 75% is not reached.** Earlier builds ran at 11.2 to 13.0 FPS in this mode on an RTX 3060 at 84 to 87 °C. 20 FPS would need about 27 ms less per frame. The two gains measured here add up to about 3 ms and were measured separately.
 
 ## Checks
@@ -114,7 +130,7 @@ Model F was measured with sharpening 0.1 and texture bias -0.5, model E with 0.3
 | Renderer, `tequila-pc` | 1 failure under load, all others passed |
 | Shader translator, `larp-shader` | 897 passed, 7 ignored |
 | Settings, `larp-game` | 91 passed |
-| Launcher | 67 passed, 5 ignored |
+| Launcher | 68 passed, 5 ignored |
 | Controls, `larp-hle` | 543 passed, 1 failed, 5 ignored |
 | 500 title programs through the validator | 0 refused |
 | `build_all.py --check` | 5 errors, all older than this change |

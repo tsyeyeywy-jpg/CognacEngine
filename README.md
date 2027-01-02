@@ -32,7 +32,11 @@ The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. 
 
 ## New in 2.4.5
 
-This section describes the source on `main`. The Windows download above follows the latest published release. Where a time is given, it was measured on an RTX 3060 outside the game. The effect on FPS in play has not been measured yet.
+Times below were measured on an RTX 3060 outside the game. One short run in the game averaged 13.4 FPS at native 1600x900 with ray tracing, Ray Reconstruction and openNR at 75%. It was not compared with 2.4.4 on the same route, so no FPS gain is claimed.
+
+### New
+
+- **PS5 Pro preset.** A third button beside Series S and Series X. It draws 2560x1440 and makes 3840x2160 with DLSS Quality, FSR or XeSS, with high ray-traced light and reflections, high textures and 150% detail distance. Ray-traced sun shadows stay at Low, because hair glows above it, so shadow maps are Medium. The game runs its Series X settings underneath, so this is a close match and not Sony's own settings. It is meant for 16 GB of video memory and has not been tested in the game yet. Series S or Series X brings your settings back.
 
 ### Improved
 

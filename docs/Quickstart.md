@@ -17,6 +17,10 @@ Open **Components → Your GPU** to check the adapter, driver and Native require
 
 Radeon supports a choice of FSR and compatible XeSS paths. Anti-Lag 2 requires driver support and pauses during frame generation. Intel Arc can use supported XeSS, XeFG and XeLL features. Radeon and Arc hardware validation is pending. NVIDIA RTX users can check NGX and opt in to experimental unsigned openNR in **DLSS 5**. Restore **Off** if unstable. Run the same route twice with identical graphics settings to compare frame times.
 
+### PS5 Pro preset
+
+With **Native** on, click **PS5 Pro** beside Series S and Series X. The game draws 2560 × 1440 and the upscaler of your card makes 3840 × 2160. Ray tracing is on and frame generation is off. Your frame cap, traffic and crowds stay. It is meant for 16 GB of video memory and is very heavy for an RTX 3060. Click **Series S** or **Series X** to get your earlier settings back.
+
 ### Native rendering at 900p or 1080p
 
 On a GeForce RTX system with the DLSS runtime installed, choose **Native** and select **900p 1:1** or **1080p 1:1** from **Play → Preset** or **Graphics → Native DLAA**. Both profiles use DLAA at 100%, full texture detail, local reflection estimates and the existing view distance or higher. They use hardware ray tracing for the light, with low ray-traced shadows, and turn off frame generation, Frame Warp and Ray Reconstruction. **Graphics → Ray tracing** switches the rays off, which gains about 1 ms on an RTX 3060 and makes dark scenes darker. The new output size applies on launch. Selecting a resolution alone leaves the render scale unchanged.
@@ -43,6 +47,10 @@ The launcher checks GitHub for newer stable packages. Review them under **Update
 В разделе **Components → Your GPU** проверьте видеокарту, драйвер и требования Native. Вкладка переключается на русский язык. Нажмите **Библиотеки → Установить для моей карты** или выберите **Импорт набора**, если файлы уже есть на диске. Перед заменой и откатом закройте игру.
 
 Для Radeon доступны FSR и совместимые режимы XeSS. Anti-Lag 2 требует поддержки драйвера и при генерации кадров приостанавливается. Для Intel Arc предусмотрены XeSS, XeFG и XeLL. Проверка на физических Radeon и Arc ещё нужна. В разделе **DLSS 5** для RTX можно проверить результат NGX, отдельно выбрать экспериментальный неподписанный openNR и сравнить два запуска на одном маршруте. При нестабильности выберите **Выкл.**
+
+### Пресет PS5 Pro
+
+При включённом **Native** нажми **PS5 Pro** рядом с Series S и Series X. Игра рисует 2560 × 1440, а апскейлер твоей карты делает из этого 3840 × 2160. Трассировка включена, генерация кадров выключена. Лимит FPS, трафик и толпа остаются твоими. Пресет рассчитан на 16 ГБ видеопамяти и очень тяжёл для RTX 3060. Кнопки **Series S** и **Series X** возвращают прежние настройки.
 
 ### Рендер в 900p или 1080p
 

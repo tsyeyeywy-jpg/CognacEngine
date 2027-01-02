@@ -506,6 +506,19 @@ impl CongacApp {
             if let Some(short) = &short {
                 ui.text(format!("Enhanced RT + RR is not for this card. It needs {}.", short.join(", "))).text_size(11.0).text_color(TEXT_MUTED);
             }
+            if self.cfg.native_renderer {
+                ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
+                    ui.text("Console look").text_size(11.0).text_color(TEXT_MUTED);
+                    if pill_chip(ui, config::PS5_PRO, active == config::PS5_PRO) {
+                        pick = Some(config::PS5_PRO.to_owned());
+                    }
+                    let note = match &card {
+                        Some(c) if c.mb < 15 * 1024 => format!("1440p to 4K · RT · Made for 16 GB of video memory, this card has {}: expect a low frame rate", c.mb.div_ceil(1024)),
+                        _ => "1440p to 4K · RT · Made for 16 GB of video memory".to_owned(),
+                    };
+                    ui.text(note).text_size(11.0).text_color(TEXT_MUTED);
+                });
+            }
             if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
                 ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
                     ui.text("Native DLAA").text_size(11.0).text_color(TEXT_MUTED);
@@ -827,14 +840,19 @@ impl CongacApp {
                         .border(1, BORDER)
                         .rounded(8)
                         .children(|ui| {
-                            let s_on = self.cfg.console == ConsoleTarget::SeriesS;
-                            if seg_item(ui, "Series S", s_on) {
-                                self.cfg.console = ConsoleTarget::SeriesS;
-                                self.dirty = true;
+                            let pro = self.cfg.active_profile == config::PS5_PRO;
+                            for console in [ConsoleTarget::SeriesS, ConsoleTarget::SeriesX] {
+                                if seg_item(ui, console.label(), !pro && self.cfg.console == console) {
+                                    self.cfg.choose_console(console);
+                                    self.dirty = true;
+                                }
                             }
-                            if seg_item(ui, "Series X", !s_on) {
-                                self.cfg.console = ConsoleTarget::SeriesX;
-                                self.dirty = true;
+                            if seg_item(ui, config::PS5_PRO, pro) && !pro {
+                                if self.cfg.native_renderer {
+                                    self.apply_graphics_preset_ui(ui, config::PS5_PRO);
+                                } else {
+                                    ui.toast("PS5 Pro needs Native: turn it on for this title first");
+                                }
                             }
                         });
 
@@ -1374,6 +1392,9 @@ impl CongacApp {
                                 let mut names: Vec<String> = PRESET_ORDER.iter().map(|(n, _)| n.to_string()).collect();
                                 if self.cfg.native_renderer && self.detected_gpu.is_rtx() {
                                     names.extend(config::NATIVE_PROFILES.iter().map(|(n, _)| n.to_string()));
+                                }
+                                if self.cfg.native_renderer {
+                                    names.push(config::PS5_PRO.to_owned());
                                 }
                                 let builtins = names.len();
                                 names.extend(self.cfg.custom_profiles.keys().cloned());
