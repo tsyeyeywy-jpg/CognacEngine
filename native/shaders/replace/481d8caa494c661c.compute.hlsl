@@ -617,7 +617,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         v669 = v316.y;
         v670 = asfloat(0x3dcccccdu);
         v671 = 0.0f;
-        // March the volume. Preserve the independent 4096-iteration watchdog on each loop.
+        // March the volume.
         [loop] while (true) {
             float v724;
             float v725;
@@ -2286,7 +2286,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                                         bool v2445 = v2438 >= v2417;
                                         if (v2445) break;
                                         uint v2447 = v2428 + 1u;
-                                        bool v2448 = v2447 < 4096u;
+                                        bool v2448 = true;
                                         if (!v2448) return;
                                         v2428 = v2447;
                                         v2429 = v2438;
@@ -2469,7 +2469,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                                         bool v2612 = v2587 >= v2417;
                                         if (v2612) break;
                                         uint v2614 = v2475 + 1u;
-                                        bool v2615 = v2614 < 4096u;
+                                        bool v2615 = true;
                                         if (!v2615) return;
                                         v2475 = v2614;
                                         v2476 = v2611;
@@ -3156,7 +3156,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                         bool v3370 = int(v3369) >= int(v2990);
                         if (v3370) break;
                         uint v3372 = v3007 + 1u;
-                        bool v3373 = v3372 < 4096u;
+                        bool v3373 = true;
                         if (!v3373) return;
                         v3007 = v3372;
                         v3008 = v3369;
@@ -3627,7 +3627,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                         bool v3864 = v3863 == v3856;
                         if (v3864) break;
                         uint v3866 = v3861 + 1u;
-                        bool v3867 = v3866 < 4096u;
+                        bool v3867 = true;
                         if (!v3867) return;
                         v3861 = v3866;
                         v3862 = v3863;
@@ -3654,7 +3654,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             bool v3887 = v3881 | v3886;
             if (v3887) break;
             uint v3889 = v643 + 1u;
-            bool v3890 = v3889 < 4096u;
+            bool v3890 = true;
             if (!v3890) return;
             v643 = v3889;
             v644 = v3876;
@@ -3778,7 +3778,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                 bool v3956 = 68u == v3955;
                 if (v3956) break;
                 uint v3958 = v3951 + 1u;
-                bool v3959 = v3958 < 4096u;
+                bool v3959 = true;
                 if (!v3959) return;
                 v3951 = v3958;
                 v3952 = v3955;

@@ -9,6 +9,9 @@
 //! A program's binding data is read when it is first asked for and kept.
 //!
 //! For the usual form, a swap folder wins over verified DXIL embedded in the executable, then the pack supplies form 83 or 0.
+//! NVIDIA's RTX cards have more of them, and newer ones ([`rtx`], `LARP_PC_RTX_PROGRAMS=0`: not those).
+//! `LARP_PC_MESH_TWINS=0`: an embedded mesh program runs for its own hash alone, not for the others with the same code ([`Pack::twin`]).
+//! `LARP_PC_MESH_2EE0=1`: [`MESH_2EE0`] runs, too.
 //! `LARP_PC_NATIVE_SHADERS=0` disables only the embedded programs. Explicit requests for the title's own programs still apply.
 //!
 //! Of the forms two are of use here. [`USUAL`] is the program as it is. [`JOINED`] is one half of a pair of a mesh and a pixel program
@@ -30,7 +33,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 
-use super::bindings::Bindings;
+use super::bindings::{Bindings, without_first_group};
 use super::desc::Stage;
 use super::theirs;
 
@@ -120,6 +123,8 @@ struct Entry {
     bindings: usize,
     code: usize,
     read: OnceLock<Result<Arc<Bindings>, String>>,
+    /// The same for a program that is not told its first group ([`without_first_group`]).
+    untold: OnceLock<Result<Arc<Bindings>, String>>,
 }
 
 impl Entry {
@@ -136,6 +141,8 @@ pub struct Code(Source);
 enum Source {
     Mapped { map: Arc<Map>, at: usize, len: usize },
     Embedded(&'static [u8]),
+    /// An embedded mesh program that knows nothing of a first group, where the pack's own is told it: it has a word less ([`without_first_group`]).
+    Untold(&'static [u8]),
     Renewed(&'static [u8]),
 }
 
@@ -145,7 +152,7 @@ impl Deref for Code {
     fn deref(&self) -> &[u8] {
         match &self.0 {
             Source::Mapped { map, at, len } => &map.bytes()[*at..*at + *len],
-            Source::Embedded(bytes) | Source::Renewed(bytes) => bytes,
+            Source::Embedded(bytes) | Source::Untold(bytes) | Source::Renewed(bytes) => bytes,
         }
     }
 }
@@ -278,14 +285,18 @@ const BUILTIN_NATIVE: &[BuiltinNative] = &[
     BuiltinNative { hash: 0xe5a6_ec76_5799_0b89, stage: Stage::Quad, expected_binds: "7e298cd268871ac2", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e5a6ec7657990b89.quad-mask-pixel.dxil") },
     BuiltinNative { hash: 0xe819_d0b3_1c21_3166, stage: Stage::Pixel, expected_binds: "5ffd2b5aba98ac49", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e819d0b31c213166.pixel.dxil") },
     BuiltinNative { hash: 0xe819_d0b3_1c21_3166, stage: Stage::Quad, expected_binds: "c5e2251f43c92423", nvidia_only: false, dxil: include_bytes!("../../shaders/native_overrides/e819d0b31c213166.quad-mask-pixel.dxil") },
-    // The checkerboard shadow masks (CS_GenerateShadowMasks_Checkerboard*, with 5cf0_0dc3 above): the pixel of a pair that is not traced is the mean of the
-    // traced ones around it on the same surface, and each of the two is written where it belongs. The engine copies the partner and writes the two the
-    // wrong way round in every other row: soft edges on skin and cloth were a pattern of dots.
-    BuiltinNative { hash: 0x208e_39fa_fbdf_639d, stage: Stage::Compute, expected_binds: "1291e9da18805576", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/208e39fafbdf639d.compute.dxil") },
-    BuiltinNative { hash: 0x4760_8b6c_1315_2cd1, stage: Stage::Compute, expected_binds: "3a820ac47270b948", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/47608b6c13152cd1.compute.dxil") },
-    BuiltinNative { hash: 0xb53d_d5ba_ea7a_c7da, stage: Stage::Compute, expected_binds: "1291e9da18805576", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/b53dd5baea7ac7da.compute.dxil") },
-    BuiltinNative { hash: 0xe6ac_855a_4cdd_b16d, stage: Stage::Compute, expected_binds: "6014b5a1215fd8d5", nvidia_only: true, dxil: include_bytes!("../../shaders/native_overrides/e6ac855a4cddb16d.compute.dxil") },
 ];
+
+/// Light and shadow of lamps flickered with this one: it takes the number of its corners from one thread of four waves that do not agree. (Tequila 489ef8a2)
+const MESH_2EE0: u64 = 0x2ee0_26ab_4e20_bbd5;
+/// The title's own search stands by for a driver that refuses the other's waves ([`Pack::alternate`]).
+const HAIR_SEARCH: u64 = 0x4842_6bae_580a_080c;
+
+/// What the frames before leave of the light from other surfaces.
+const GI_RESOLVE: u64 = 0x34fb_51b8_a031_2e82;
+
+#[path = "pack_rtx.rs"]
+mod rtx;
 
 struct BuiltinNative {
     hash: u64,
@@ -299,7 +310,13 @@ struct BuiltinNative {
 struct Builtins {
     enabled: bool,
     shaders: &'static [BuiltinNative],
+    /// Those in front of them on an RTX card ([`rtx::RTX`]).
+    rtx: &'static [BuiltinNative],
     nvidia: bool,
+    mesh_2ee0: bool,
+    mesh_twins: bool,
+    /// The embedded mesh programs whose own the pack has: how long its code and its bindings are, and its place among the programs.
+    meshes: OnceLock<Vec<(usize, usize, usize, &'static BuiltinNative)>>,
     /// Tied to this shader configuration and its pack. Only the preparation
     /// process allocates cells, and never for live swap folders.
     usual: Option<OnceLock<Box<[OnceLock<Code>]>>>,
@@ -308,26 +325,63 @@ struct Builtins {
 impl Builtins {
     fn new(shaders: &'static [BuiltinNative], setting: Option<&str>, nvidia: bool) -> Self {
         let off = setting.is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
-        Self { enabled: !off, shaders: if off { &[] } else { shaders }, nvidia, usual: super::prepare::fast().then(OnceLock::new) }
+        Self {
+            enabled: !off,
+            shaders: if off { &[] } else { shaders },
+            rtx: &[],
+            nvidia,
+            mesh_2ee0: super::screen::on("LARP_PC_MESH_2EE0"),
+            mesh_twins: super::dlss_inputs::says("LARP_PC_MESH_TWINS"),
+            meshes: OnceLock::new(),
+            usual: super::prepare::fast().then(OnceLock::new),
+        }
+    }
+
+    /// Those this process runs with.
+    fn ours() -> Self {
+        let new = Self::new(BUILTIN_NATIVE, std::env::var("LARP_PC_NATIVE_SHADERS").ok().as_deref(), super::is_nvidia());
+        let more = new.enabled && new.nvidia && super::dlss_inputs::says("LARP_PC_RTX_PROGRAMS");
+        Self { rtx: if more { rtx::RTX } else { &[] }, ..new }
+    }
+
+    /// All there are for this card, the first of a program before the others.
+    fn all(&self) -> impl Iterator<Item = &'static BuiltinNative> + use<> {
+        let (nvidia, flickers) = (self.nvidia, !self.mesh_2ee0);
+        self.rtx.iter().chain(self.shaders).filter(move |s| (!s.nvidia_only || nvidia) && !(flickers && s.hash == MESH_2EE0))
+    }
+
+    /// Part of the name of what is compiled of them.
+    fn name(&self) -> super::compiled::Name {
+        let base = named_by(self.shaders);
+        if self.rtx.is_empty() {
+            return base;
+        }
+        let twins: &[u8] = if self.mesh_twins { b"rtx, mesh twins" } else { b"rtx" };
+        super::compiled::name(super::compiled::name(base, &named_by(self.rtx).to_le_bytes()), twins)
     }
 
     fn builtin_native(&self, hash: u64, stage: Stage, bindings_bytes: &[u8]) -> Option<Code> {
-        let shader = self.shaders.iter().find(|s| s.hash == hash && s.stage == stage && (!s.nvidia_only || self.nvidia))?;
+        let mut there = self.all().filter(|s| s.hash == hash && s.stage == stage).peekable();
+        there.peek()?;
         // A title may itself be form 0. Respect the per-hash exclusions and the separate mesh switch in that case too.
         if theirs::wanted(hash) || (stage == Stage::Mesh && !theirs::instead(hash)) {
             return None;
         }
-        let digest = blake3::hash(bindings_bytes).to_hex();
-        (shader.expected_binds == &digest[..16]).then_some(Code(Source::Embedded(shader.dxil)))
+        let digest = |bytes: &[u8]| blake3::hash(bytes).to_hex();
+        let whole = digest(bindings_bytes);
+        let less = (stage == Stage::Mesh).then(|| without_first_group(bindings_bytes)).flatten().map(|bytes| digest(&bytes));
+        there.find_map(|s| match s.expected_binds {
+            binds if binds == &whole[..16] => Some(Code(if hash == HAIR_SEARCH { Source::Renewed(s.dxil) } else { Source::Embedded(s.dxil) })),
+            binds if less.as_ref().is_some_and(|less| binds == &less[..16]) => Some(Code(Source::Untold(s.dxil))),
+            _ => None,
+        })
     }
 }
 
 /// Another name when other programs of ours run in the place of the pack's: what is compiled of those before is of no use, and the pack's file says
 /// nothing of it.
 pub(super) fn ours() -> super::compiled::Name {
-    let off = std::env::var("LARP_PC_NATIVE_SHADERS").ok();
-    let builtins = Builtins::new(BUILTIN_NATIVE, off.as_deref(), super::is_nvidia());
-    named_by(builtins.shaders)
+    Builtins::ours().name()
 }
 
 fn named_by(shaders: &[BuiltinNative]) -> super::compiled::Name {
@@ -372,7 +426,7 @@ impl Pack {
     pub fn open(path: &Path) -> Result<Self, String> {
         let map = Map::of(path)?;
         let programs = index(map.bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-        let builtins = Builtins::new(BUILTIN_NATIVE, std::env::var("LARP_PC_NATIVE_SHADERS").ok().as_deref(), super::is_nvidia());
+        let builtins = Builtins::ours();
         Ok(Self { map: Arc::new(map), programs, others: None, builtins })
     }
 
@@ -422,8 +476,8 @@ impl Pack {
         }
         let i = self.position((hash, stage, USUAL)).ok_or_else(|| format!("no finished {} program {hash:016x} in the pack", name(stage)))?;
         let entry = &self.programs[i];
-        let bindings = self.bindings(entry)?;
         let code = self.cached(i).cloned().unwrap_or_else(|| self.usual_code(entry));
+        let bindings = if matches!(code.0, Source::Untold(_)) { self.untold(entry)? } else { self.bindings(entry)? };
         Ok(Program { code, bindings })
     }
 
@@ -451,8 +505,13 @@ impl Pack {
     fn usual_code(&self, entry: &Entry) -> Code {
         let (hash, stage) = (entry.hash, entry.stage);
         self.other(hash, stage, "")
-            .or_else(|| self.builtins.builtin_native(hash, stage, self.binding_bytes(entry)))
+            .or_else(|| {
+                let ours = self.builtins.builtin_native(hash, stage, self.binding_bytes(entry))?;
+                // (Where the player has chosen steady light, the build for that runs.)
+                (hash != GI_RESOLVE || super::renewed::of(hash, stage, &self.code(entry)).is_none()).then_some(ours)
+            })
             .or_else(|| self.native(hash, stage, NATIVE))
+            .or_else(|| self.twin(entry))
             .unwrap_or_else(|| {
                 // Darner cd1ef4b and 637c992 (GPL-3.0-or-later). Keep swap files, form 83 and explicit exclusions ahead of these.
                 let usual = self.code(entry);
@@ -463,6 +522,26 @@ impl Pack {
                 }
                 usual
             })
+    }
+
+    /// The embedded program of another mesh program that is the same. The title has most of its mesh programs many times, each under a hash of its
+    /// own: 8,765 stand in a pack, and 4,819 of them differ. What stands in for one does for every other with the same code and the same bindings.
+    /// (Tequila ac518193. Here on RTX cards alone, as the programs it is for.)
+    fn twin(&self, entry: &Entry) -> Option<Code> {
+        let builtins = &self.builtins;
+        if entry.stage != Stage::Mesh || !builtins.mesh_twins || builtins.rtx.is_empty() || !theirs::instead(entry.hash) {
+            return None;
+        }
+        let meshes = builtins.meshes.get_or_init(|| {
+            let own = |s: &'static BuiltinNative| {
+                let i = self.position((s.hash, Stage::Mesh, USUAL))?;
+                Some((self.programs[i].code, self.programs[i].bindings, i, s))
+            };
+            builtins.all().filter(|s| s.stage == Stage::Mesh).filter_map(own).collect()
+        });
+        let same = |of: &Entry| self.binding_bytes(of) == self.binding_bytes(entry) && *self.code(of) == *self.code(entry);
+        let (.., i, s) = meshes.iter().find(|(code, bindings, i, _)| (*code, *bindings) == (entry.code, entry.bindings) && same(&self.programs[*i]))?;
+        builtins.builtin_native(s.hash, Stage::Mesh, self.binding_bytes(&self.programs[*i]))
     }
 
     /// Ours for the place of the usual or the packed form, which binds and hands on what that does.
@@ -494,6 +573,15 @@ impl Pack {
     fn bindings(&self, entry: &Entry) -> Result<Arc<Bindings>, String> {
         let (hash, stage) = (entry.hash, entry.stage);
         self.read(entry).clone().map_err(|e| format!("{} program {hash:016x}: {e}", name(stage)))
+    }
+
+    /// What a mesh program of `entry` binds that is not told its first group.
+    fn untold(&self, entry: &Entry) -> Result<Arc<Bindings>, String> {
+        let read = || {
+            let less = without_first_group(self.binding_bytes(entry)).ok_or("its binding data has no first group to leave out")?;
+            Bindings::read(&less).map(Arc::new)
+        };
+        entry.untold.get_or_init(read).clone().map_err(|e| format!("{} program {:016x}: {e}", name(entry.stage), entry.hash))
     }
 
     fn read<'a>(&self, entry: &'a Entry) -> &'a Result<Arc<Bindings>, String> {
@@ -628,7 +716,7 @@ fn index(file: &[u8]) -> Result<Vec<Entry>, String> {
             return Err(format!("program {hash:016x} of stage number {stage}"));
         };
         if form == USUAL || form == JOINED || form == PACKED || SECOND.contains(&form) {
-            out.push(Entry { hash, stage, form, at: at as usize, bindings, code, read: OnceLock::new() });
+            out.push(Entry { hash, stage, form, at: at as usize, bindings, code, read: OnceLock::new(), untold: OnceLock::new() });
         }
     }
     // (Written in this order; what a search depends on is not taken on trust.)

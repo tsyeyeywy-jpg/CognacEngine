@@ -1161,7 +1161,10 @@ impl State {
             18 => other(crate::system::others()),
             19 => other(crate::engine::order::line()),
             20 => other(super::reflex::line()),
-            21 => other(super::tickhold::line()),
+            21 => {
+                other(super::tickhold::line());
+                other(super::tex_frame_budget::line());
+            }
             22 => other(super::warp::line()),
             23 => {
                 other(super::ledger::line());

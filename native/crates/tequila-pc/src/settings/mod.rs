@@ -237,7 +237,7 @@ fn meant(of: &Setting, text: &str) -> Option<f64> {
             (Target::FrameGeneration, "1" | "2") => Some(1.0),
             (Target::FrameGeneration, "3") => Some(2.0),
             (Target::FrameGeneration, "4") => Some(3.0),
-            (Target::FrameGenerator | Target::Upscaler, "1" | "2" | "3") => text.parse().ok(),
+            (Target::FrameGenerator | Target::Upscaler, "1" | "2" | "3") | (Target::Upscaler, "4") => text.parse().ok(),
             _ => of.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text)).map(|c| c.value),
         },
         // (A letter or its number, also of models the menu does not have; 0: the library's own choice.)
@@ -572,6 +572,7 @@ fn tell(o: &Opt) {
         Target::DlssPreset => crate::render::dlss::ask_model(value.map(|v| v as u32)),
         Target::RrPreset => crate::render::rr::ask_model(value.map_or(0, |v| v as u32)),
         Target::Fsr4Int8 => crate::render::fsr::ask_own(value == Some(1.0)),
+        Target::FsrVersion => crate::render::fsr::ask_3_1(value == Some(3.1)),
         Target::PathTracing => {
             let mode = crate::render::pt::ProfileMode::from_u8(value.unwrap_or_default() as u8);
             if let Err(why) = crate::render::pt::ask_mode(mode as u8) {
@@ -614,6 +615,9 @@ fn tell_rain(of: Target, value: Option<f64>) {
 fn tell_ours(what: Ours, value: Option<f64>) {
     match what {
         Ours::PadFirstPerson => tequila_input::pad_camera::set_binding(value.unwrap_or(0.0) as u8),
+        Ours::WaterSteady => crate::render::raw::ask_water_steady(value.unwrap_or(0.0) as u32),
+        Ours::WaterBrightness => crate::render::raw::ask_water_brightness(value.unwrap_or(1.0)),
+        Ours::WaterSharpness => crate::render::raw::ask_water_sharpness(value.unwrap_or(2.0) as u32),
         Ours::Adapter => crate::render::choose_card(value.map(|v| v as usize)),
         Ours::Pace => crate::render::refresh::set_pace(value.unwrap_or(0.0) as i32),
         Ours::DarkTitle => crate::system::comfort::dark_title(value.filter(|&v| v < 2.0).map(|v| v != 0.0)),

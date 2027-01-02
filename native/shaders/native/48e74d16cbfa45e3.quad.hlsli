@@ -1,7 +1,7 @@
 // Build with build_ada_lighting.py to retain form-0 FMad contraction.
 // Tiled lighting with the packed quad-mask root layout and bundled
 // descriptors. SSA numbers refer to the masked listing. Keep scalar
-// reciprocal rounding, mask discard and both 128-iteration watchdogs.
+// reciprocal rounding, and mask discard.
 cbuffer CB0 : register(b0, space0) { uint4 root[5]; };
 cbuffer CB129 : register(b129, space1) { float4 cb129[4096]; };
 cbuffer CB128 : register(b128, space1) { float4 frame[4096]; };
@@ -1054,7 +1054,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                                                 float v1651 = saturate(((mad((-v1539), v1637.z, (mad((-v1533), v1637.x, ((-v1518) * v1637.y))))) + v1637.w));
                                                 v1653 = (v1651 * v1651) * v1628;
                                                 uint v1654 = v1626 + 1u;
-                                                bool v1655 = v1654 >= 128u;
+                                                bool v1655 = false;
                                                 bool v1656 = v1647 || v1655;
                                                 if (v1656)
                                                 {
@@ -2503,7 +2503,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                         {
                             uint v3781 = v1451 ^ v1448;
                             uint v3782 = v1438 + 1u;
-                            bool v3783 = v3782 < 128u;
+                            bool v3783 = true;
                             if (v3783)
                             {
                                 v1438 = v3782;
@@ -2546,7 +2546,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                 else
                 {
                     uint v3798 = v1420 + 1u;
-                    bool v3799 = v3798 < 128u;
+                    bool v3799 = true;
                     if (v3799)
                     {
                         v1420 = v3798;

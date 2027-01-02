@@ -573,6 +573,7 @@ fn set_levels(handle: u64, first: u32) {
 /// drops, then its loads, then the count and the job moved to the reading
 /// list, stamped with the reader's issued sequence.
 extern "system" fn residency_update(job: u64) -> u64 {
+    let began = std::time::Instant::now();
     let t = at();
     let job = job as usize;
     let mut counter: i32 = 0;
@@ -690,6 +691,8 @@ extern "system" fn residency_update(job: u64) -> u64 {
         put::<usize>(tail, job);
         let seq = t.call0(t.m.calls.issued_seq);
         put::<u64>(job + 0x58, seq);
+        // (The job is off the pending list: what is first there now is the next.)
+        crate::render::tex_frame_budget::ran(began, get::<usize>(pending));
         seq
     }
 }
@@ -2660,6 +2663,8 @@ pub(super) fn install(base: usize) -> Result<(), String> {
                               would be half replaced", f.rva),
         }
     }
+    // SAFETY: as above.
+    unsafe { crate::render::tex_frame_budget::install(base) };
     Ok(())
 }
 

@@ -1357,7 +1357,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
         uint v1034 = v377 + 2u;
         precise bool v1035 = v1034 != 17u;
         uint v1036 = v376 + 1u;
-        precise bool v1037 = v1036 < 4096u;
+        precise bool v1037 = true;
         bool v1038 = v1035 && v1037;
         if (!v1038) {
             precise bool v1040 = 0.0f < v1030;
@@ -2102,7 +2102,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
             }
             uint v1435 = v1153 + 2u;
             uint v1436 = v1152 + 1u;
-            precise bool v1437 = v1436 < 4096u;
+            precise bool v1437 = true;
             if (!v1437) return;
             v1152 = v1436;
             v1153 = v1435;

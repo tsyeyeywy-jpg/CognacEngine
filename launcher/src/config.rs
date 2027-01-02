@@ -497,10 +497,20 @@ pub const PS5_PRO: &str = "PS5 Pro";
 const PS5_PRO_SIZE: &str = "3840x2160";
 /// DLSS Quality and its like, two thirds each way, as [`LauncherConfig::upscaler_mode_to_scale`] has it.
 const PS5_PRO_SCALE: f32 = 0.67;
+/// What the two consoles do by themselves: their own size, upscaler, settings and rays, motion blur, depth of field and heat haze included. Nothing of the
+/// launcher's is in them, and the card and the PC have no say: one file of settings for every computer.
+pub const CONSOLE_S: &str = "Console Series S — Original";
+pub const CONSOLE_X: &str = "Console Series X — Original";
+pub const CONSOLE_PROFILES: [(&str, ConsoleTarget, &str); 2] =
+    [(CONSOLE_S, ConsoleTarget::SeriesS, "1920x1080"), (CONSOLE_X, ConsoleTarget::SeriesX, "3840x2160")];
+
+fn console_original(name: &str) -> Option<(ConsoleTarget, &'static str)> {
+    CONSOLE_PROFILES.iter().find(|p| p.0 == name).map(|p| (p.1, p.2))
+}
 /// The frame cap of a first start: the one the game has by itself.
 const START_RATE: &str = "30";
-/// The old start is saved under this name when the new one is taken in its place.
-pub const BEFORE_START: &str = "Before the new start";
+/// What there was is saved under this name when the profile for the card is taken in its place.
+pub const BEFORE_START: &str = "Before the profile for this card";
 /// What `Unlimited` is for Native: the highest cap its setting offers.
 const NATIVE_HIGHEST_RATE: &str = "240";
 
@@ -530,6 +540,11 @@ fn steady(name: &str) -> Option<&'static Steady> {
 /// No picture becomes coarser for it.
 pub const STEADY_VRAM_AIM_MB: u32 = 6144;
 
+/// Whether it is the console's own look, as a new player has it.
+pub fn is_console_original(name: &str) -> bool {
+    [CONSOLE_S, CONSOLE_X].contains(&name)
+}
+
 /// Whether it is one of those with a frame cap for an RTX 3060.
 pub fn is_steady(name: &str) -> bool {
     steady(name).is_some()
@@ -543,6 +558,12 @@ pub fn native_profile_size(name: &str) -> Option<&'static str> {
 pub fn preset_description(name: &str) -> &'static str {
     if name == ENHANCED {
         return "1600x900 drawn 1:1 with hardware RT at the game's own level and DLSS Ray Reconstruction, full textures. Needs an NVIDIA RTX card with DXR 1.1 and 10 GB. Costs more than a quarter of the frame rate of 900p 1:1. Your settings before it are kept under Saved.";
+    }
+    if name == CONSOLE_S {
+        return "The game as it is on the Xbox Series S: 1920x1080 with its own upscaler, every quality setting and ray tracing at the console's own value, motion blur, depth of field and heat haze as there. No frame generation, nothing of the launcher's. This is what a new player starts with, whatever the card.";
+    }
+    if name == CONSOLE_X {
+        return "The game as it is on the Xbox Series X: 3840x2160 with its own upscaler, every quality setting and ray tracing at the console's own value, motion blur, depth of field and heat haze as there. No frame generation, nothing of the launcher's. Heavy: a 4K picture for a card of the console's class or better.";
     }
     if name == PS5_PRO {
         return "Close to PS5 Pro: drawn at 2560x1440 and made 3840x2160 by DLSS Quality, FSR or XeSS in place of PSSR. Ray-traced light (high), reflections and shadows, high textures and water, detail distance 150%. The sun's ray-traced shadows stay at the level that is free of glowing hair, so shadow maps are medium, not low. Runs the game's Series X settings underneath. Meant for 16 GB of video memory: very heavy for an RTX 3060. Series S or Series X brings your settings back.";
@@ -1046,7 +1067,7 @@ impl ColorConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default = "LauncherConfig::of_old_files")]
 pub struct LauncherConfig {
-    /// Nobody has chosen anything yet: there was neither a file of the launcher's nor the game's settings. ([`LauncherConfig::start_on`])
+    /// Nobody has chosen anything yet: there was neither a file of the launcher's nor the game's settings. ([`LauncherConfig::default`])
     #[serde(skip)]
     pub fresh: bool,
     #[serde(skip)]
@@ -1077,6 +1098,9 @@ pub struct LauncherConfig {
     pub int8_auto_opt_in: bool,
     pub amd_antilag: bool,
     pub rdna_compat: bool,
+    /// OptiScaler-F5 beside the game for each start, with its Neural Rendering in the place of the engine's own ([`crate::f5`]). Off by default.
+    #[serde(default)]
+    pub optiscaler_f5: bool,
     pub games: Vec<GameEntry>,
     pub selected_game: usize,
     pub console: ConsoleTarget,
@@ -1099,7 +1123,7 @@ pub struct LauncherConfig {
     pub display_mode: String,      // "default", "borderless", "windowed"
     pub hdr: String,               // "default", "off", "on", "renodx"
     pub frame_rate: String,        // menu choices in FRAME_RATE_OPTS
-    pub upscaler: String,          // "default", "off", "dlss", "fsr", "xess"
+    pub upscaler: String,          // "default", "off", "dlss", "fsr", "xess", "anr"
     pub dlss_preset: String,       // "default", "E", "M", "K", "J", "C"
     pub upscaler_scale: f32,       // 0.33 ..= 1.00
     pub sharpening: f32,           // 0.0 ..= 1.0
@@ -1257,15 +1281,12 @@ pub struct LauncherConfig {
     pub xess_path: String,            // CONGAC_XESS_PATH / LARP_XESS_PATH
 }
 
-/// What this build is made for and named after: [`ENHANCED`] with the larger console's settings, 30 frames a second as the game has them by itself.
-/// (Not every card can do it: [`LauncherConfig::start_on`] is what a new player gets.)
+/// What a new player starts with on any computer: [`CONSOLE_S`]. Profiles for a card are offered and never taken by themselves
+/// ([`LauncherConfig::take_profile_for`]).
 impl Default for LauncherConfig {
     fn default() -> Self {
         let mut cfg = Self::of_old_files();
-        cfg.console = ConsoleTarget::SeriesX;
-        cfg.frame_rate = START_RATE.into();
-        cfg.set_native_quality("1600x900", true);
-        cfg.active_profile = ENHANCED.into();
+        cfg.set_console_original(CONSOLE_S);
         cfg
     }
 }
@@ -1286,7 +1307,7 @@ impl LauncherConfig {
         Self {
             fresh: false,
             before_ps5_pro: None, adapter_luid: None, selected_rtx: None, selected_vendor: None, selected_pack: None, frame_table: None, ngx_report: None, direct_nr: false, last_ngx: None,
-            open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false,
+            open_nr_binding: None, last_open_nr: None, component_runs: None, open_nr_result: None, components_english: true, int8_auto_opt_in: false, amd_antilag: false, rdna_compat: false, optiscaler_f5: false,
             games,
             selected_game: 0,
             console: ConsoleTarget::SeriesS,
@@ -1714,17 +1735,17 @@ impl LauncherConfig {
         }
     }
 
-    /// The first start of a new player, by what the card and the PC can do. Each name says what it is, [`Self::what_is_on`] says it in full, and why it is
+    /// The profile that suits a card, for a player who asks for it. Each name says what it is, [`Self::what_is_on`] says it in full, and why it is
     /// not [`ENHANCED`] is [`crate::gpu::Card::lacks_for_enhanced`]. Controls, games and folders stay.
-    pub fn start_on(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
+    fn start_on(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
         let (name, size) = match card {
-            Some(c) => c.start(),
+            Some(c) => c.suits(),
             None => ("Balanced", "1280x720"),
         };
-        let of = if name == ENHANCED { Self::default() } else { Self::of_old_files() };
+        let of = if name == ENHANCED { Self::enhanced() } else { Self::of_old_files() };
         self.fresh = false;
         (self.rate_before, self.console_before) = (None, None);
-        // (Nothing of what the other start set is to stay behind.)
+        // (Nothing of what there was before is to stay behind.)
         self.apply_profile(name, of.capture_profile());
         self.resolution = size.into();
         self.frame_rate = START_RATE.into();
@@ -1734,6 +1755,41 @@ impl LauncherConfig {
             self.upscaler = card.map_or("off", |c| c.own_upscaler()).into();
             self.apply_graphics_preset(name);
         }
+    }
+
+    /// [`ENHANCED`] on its own, with the larger console's settings and 30 frames a second.
+    fn enhanced() -> Self {
+        let mut cfg = Self::of_old_files();
+        cfg.console = ConsoleTarget::SeriesX;
+        cfg.frame_rate = START_RATE.into();
+        cfg.set_native_quality("1600x900", true);
+        cfg.active_profile = ENHANCED.into();
+        cfg
+    }
+
+    /// One of [`CONSOLE_PROFILES`]: every setting of the picture at the title's own value for that console. (`off`: the title's own upscaler.)
+    fn set_console_original(&mut self, name: &str) {
+        let Some((console, size)) = console_original(name) else { return };
+        let stock = builtin_profile("Default").expect("the title's own values");
+        self.apply_graphics_fields(stock);
+        self.console = console;
+        self.resolution = size.into();
+        self.upscaler = "off".into();
+        self.upscaler_sharpener = "default".into();
+        self.sharpening = 0.0;
+        self.ray_tracing = true;
+        // The console has none.
+        self.ray_reconstruction = "off".into();
+        self.frame_rate = START_RATE.into();
+        self.frame_generation = "off".into();
+        self.frame_warp = false;
+        self.frame_warp_with_fg = false;
+        self.supersampling = "off".into();
+        self.steady_indirect_light = false;
+        self.extended_shadows = false;
+        // (The one key of ours the title has no value for: what another profile wrote would stay in the file.)
+        self.ini_values.insert("neural_rendering".into(), "off".into());
+        self.active_profile = name.into();
     }
 
     /// Whether these are still the values the launcher itself started with up to 2.4.4, under the name of `Custom`. They are nobody's choice, but may have
@@ -1749,8 +1805,8 @@ impl LauncherConfig {
         self.active_profile == "Custom" && self.console == ConsoleTarget::SeriesS && plain(self) == plain(&Self::of_old_files())
     }
 
-    /// The start a new player would get, for one who still has the old one. What there was is kept under [`BEFORE_START`].
-    pub fn take_new_start(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
+    /// The profile for this card, because the player asks for it. What there was is kept under [`BEFORE_START`].
+    pub fn take_profile_for(&mut self, card: Option<&crate::gpu::Card>, ram_gib: u32) {
         if !self.custom_profiles.contains_key(BEFORE_START) {
             self.custom_profiles.insert(BEFORE_START.into(), self.capture_profile());
         }
@@ -1766,6 +1822,7 @@ impl LauncherConfig {
             "dlss" => Some("DLSS"),
             "fsr" => Some("FSR"),
             "xess" => Some("XeSS"),
+            "anr" => Some("ANR"),
             _ => Some("the game's own upscaler"),
         };
         let mut all = vec![match upscaler {
@@ -2806,8 +2863,13 @@ impl LauncherConfig {
         }
     }
 
-    /// A console is chosen. From [`PS5_PRO`] what there was before it comes back.
+    /// A console is chosen. From [`PS5_PRO`] what there was before it comes back. From one console as it is to the other: its size comes too.
     pub fn choose_console(&mut self, console: ConsoleTarget) {
+        if console_original(&self.active_profile).is_some() {
+            let name = CONSOLE_PROFILES.iter().find(|p| p.1 == console).expect("both are there").0;
+            self.set_console_original(name);
+            return;
+        }
         if self.active_profile == PS5_PRO {
             match self.before_ps5_pro.take() {
                 Some((name, before)) => self.apply_profile(&name, before),
@@ -2846,6 +2908,10 @@ impl LauncherConfig {
             return !self.native_renderer || self.resolution != PS5_PRO_SIZE || self.upscaler == "off" || self.upscaler_scale != PS5_PRO_SCALE
                 || !self.ray_tracing || self.console != ConsoleTarget::SeriesX || self.frame_generation != "off" || self.supersampling != "off";
         }
+        if let Some((console, size)) = console_original(&self.active_profile) {
+            return self.resolution != size || self.console != console || self.upscaler != "off" || !rays || self.ray_reconstruction != "off"
+                || self.frame_generation != "off" || self.frame_warp || self.supersampling != "off";
+        }
         let steady = steady(&self.active_profile);
         let rebuilt = steady.is_some() || self.active_profile == ENHANCED;
         let scale = steady.map_or(1.0, |s| s.scale);
@@ -2882,6 +2948,16 @@ impl LauncherConfig {
             }
             self.set_ps5_pro();
             self.active_profile = name.to_string();
+            return true;
+        }
+        if console_original(name).is_some() {
+            if self.active_profile == "Custom" {
+                self.custom_preset = Some(self.capture_profile());
+            }
+            self.rate_back();
+            self.console_before = None;
+            self.before_ps5_pro = None;
+            self.set_console_original(name);
             return true;
         }
         if let Some(size) = native_profile_size(name) {
@@ -2925,6 +3001,17 @@ impl LauncherConfig {
         true
     }
 
+    /// [`Self::apply_graphics_preset`] on a card whose own upscaler is `upscaler`. The console's profiles turn every upscaler off; the quality a preset
+    /// after them names is that of the card's.
+    pub fn apply_preset_on(&mut self, name: &str, upscaler: &str) -> bool {
+        let from_console = console_original(&self.active_profile).is_some();
+        let applied = self.apply_graphics_preset(name);
+        if applied && from_console && matches!(name, "Low" | "Balanced" | "Medium" | "High" | "Ultra") && self.upscaler == "off" {
+            self.upscaler = upscaler.into();
+        }
+        applied
+    }
+
     /// Marks a manual (launcher or in-game F10) graphics edit: switches to `Custom` and auto-saves it.
     pub fn mark_custom_graphics_edit(&mut self) {
         // (What was there is the player's own from here on, its cap and console too.)
@@ -2940,6 +3027,7 @@ impl LauncherConfig {
         let known = PRESET_ORDER.iter().any(|(n, _)| *n == self.active_profile)
             || native_profile_size(&self.active_profile).is_some()
             || self.active_profile == PS5_PRO
+            || console_original(&self.active_profile).is_some()
             || self.custom_profiles.contains_key(&self.active_profile);
         // Once for each edition: whoever plays with a 1:1 preset gets what it is now. (An edit of the graphics makes it
         // Custom, so nothing of the player's own is lost, and what is turned off after that stays off.)
@@ -3614,7 +3702,84 @@ mod preset_tests {
     }
 
     #[test]
-    fn a_new_player_starts_with_what_the_card_can_do_and_is_told_so() {
+    fn a_new_player_starts_with_the_console_as_it_is() {
+        use super::{CONSOLE_S, CONSOLE_X, ConsoleTarget::{SeriesS, SeriesX}};
+        let (_, dir) = temp_cfg("first");
+        let mut cfg = LauncherConfig { data_dir: dir.to_string_lossy().into_owned(), ..LauncherConfig::read_at(&dir.join("none.json")) };
+        assert!(cfg.fresh);
+        assert_eq!((cfg.active_profile.as_str(), cfg.resolution.as_str(), cfg.console), (CONSOLE_S, "1920x1080", SeriesS));
+        // Nothing of the launcher's: no key of the title's settings is named, motion blur, depth of field and heat haze among them.
+        for (name, size, console) in [(CONSOLE_S, "1920x1080", SeriesS), (CONSOLE_X, "3840x2160", SeriesX)] {
+            assert!(cfg.apply_graphics_preset(name));
+            assert!(cfg.ini_values.iter().all(|(k, v)| v == if k == "neural_rendering" { "off" } else { "default" }), "{:?}", cfg.ini_values);
+            cfg.write_settings_ini().unwrap();
+            assert_eq!((cfg.active_profile.as_str(), cfg.resolution.as_str(), cfg.console), (name, size, console));
+            assert_eq!((cfg.upscaler.as_str(), cfg.frame_generation.as_str(), cfg.frame_warp, cfg.ray_reconstruction.as_str(), cfg.frame_rate.as_str()), ("off", "off", false, "off", "30"));
+            // What the game is given says the same, and it is still that profile after the file has been read again.
+            fs::write(cfg.settings_ini_path(), "motion_blur = off\ndepth_of_field = off\nheat_haze = off\ntexture_quality = low\nbvh_quality = low\nneural_rendering = on\n").unwrap();
+            cfg.write_settings_ini().unwrap();
+            let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+            // (A run of the game with just what a new player gets.)
+            if let Ok(to) = std::env::var("CONGAC_TEST_INI_TO") {
+                fs::write(std::path::Path::new(&to).join(format!("{}.ini", console.cli_arg())), &ini).unwrap();
+            }
+            for key in ["motion_blur", "depth_of_field", "heat_haze", "texture_quality", "bvh_quality", "rt_directional_shadows", "directional_shadow_quality", "vrs_enabled"] {
+                let named: Vec<&str> = ini.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == key).map(|(_, v)| v.trim()).collect();
+                assert!(named.iter().all(|v| *v == "default"), "{name} {key}: {named:?}");
+            }
+            for line in ["upscaler = off", "upscaler_mode = quality", "ray_tracing = hardware", "ray_reconstruction = off", "frame_generation = off", "frame_rate = 30", "supersampling = off", "neural_rendering = off"] {
+                assert_eq!(ini.lines().filter(|l| l.trim() == line).count(), 1, "{name}: {line}");
+            }
+            let mut again: LauncherConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            again.load_settings_ini();
+            again.migrate_active_profile();
+            assert_eq!((again.active_profile.as_str(), again.graphics_snapshot(), again.resolution.as_str()), (name, cfg.graphics_snapshot(), size));
+            // An edit makes it the player's own.
+            again.resolution = "1600x900".into();
+            again.check_native_profile();
+            assert_eq!(again.active_profile, "Custom");
+        }
+        // The other console brings its own size.
+        cfg.choose_console(SeriesS);
+        assert_eq!((cfg.active_profile.as_str(), cfg.resolution.as_str()), (CONSOLE_S, "1920x1080"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_preset_after_the_console_has_the_upscaler_it_speaks_of() {
+        let (_, dir) = temp_cfg("after-console");
+        let mut cfg = LauncherConfig::read_at(&dir.join("none.json"));
+        assert!(cfg.apply_preset_on("Low", "fsr"));
+        assert_eq!((cfg.upscaler.as_str(), cfg.active_profile.as_str()), ("fsr", "Low"));
+        // What the player turned off stays off, and the console's own stays the console's.
+        cfg.upscaler = "off".into();
+        assert!(cfg.apply_preset_on("Medium", "fsr"));
+        assert_eq!(cfg.upscaler, "off");
+        assert!(cfg.apply_preset_on(super::CONSOLE_X, "dlss") && cfg.upscaler == "off");
+        assert!(cfg.apply_preset_on("Default", "dlss") && cfg.upscaler == "off");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// With `CONGAC_TEST_PROFILES_TO` naming a folder: what the game is given by every profile, for measured runs of the profiles as they are.
+    #[test]
+    fn every_profile_writes_its_settings() {
+        for (i, (name, _)) in super::PRESET_ORDER.iter().enumerate() {
+            let (_, dir) = temp_cfg(&format!("profile{i}"));
+            let mut cfg = LauncherConfig { data_dir: dir.to_string_lossy().into_owned(), ..LauncherConfig::read_at(&dir.join("none.json")) };
+            assert!(cfg.apply_graphics_preset(name), "{name}");
+            cfg.write_settings_ini().unwrap();
+            let ini = fs::read_to_string(cfg.settings_ini_path()).unwrap();
+            assert!(ini.lines().any(|l| l.trim() == format!("upscaler = {}", cfg.upscaler)), "{name}");
+            if let Ok(to) = std::env::var("CONGAC_TEST_PROFILES_TO") {
+                let of = format!("; {name}|{}|{}|{}|{}|{}|{}", cfg.console.cli_arg(), cfg.resolution, cfg.dlss_preset, cfg.steady_indirect_light, cfg.extended_shadows, cfg.upscaler_scale);
+                fs::write(std::path::Path::new(&to).join(format!("{i:02}.ini")), format!("{of}\n{ini}")).unwrap();
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_profile_for_a_card_is_what_it_can_do_and_says_so() {
         use super::ConsoleTarget::{SeriesS, SeriesX};
         for (card, ram, name, size, console, rays, rebuilt, upscaler, short) in [
             (Some(card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32, super::ENHANCED, "1600x900", SeriesX, true, true, "dlss", ""),
@@ -3659,9 +3824,8 @@ mod preset_tests {
             assert_eq!((cfg.graphics_snapshot(), cfg.what_is_on()), before, "{what}");
             fs::remove_dir_all(dir).unwrap();
         }
-        // The one for the card this build is made for hides nothing below the console.
-        assert!(LauncherConfig::default().what_is_on().contains("hardware RT on · Ray Reconstruction on"), "{}", LauncherConfig::default().what_is_on());
-        assert_eq!((LauncherConfig::default().active_profile.as_str(), LauncherConfig::default().console), (super::ENHANCED, SeriesX));
+        // The one for the card this build is tuned on hides nothing below the console.
+        assert!(LauncherConfig::enhanced().what_is_on().contains("hardware RT on · Ray Reconstruction on"), "{}", LauncherConfig::enhanced().what_is_on());
     }
 
     #[test]
@@ -3727,7 +3891,7 @@ mod preset_tests {
         assert_eq!((cfg.active_profile.as_str(), cfg.capture_profile()), ("Custom", old.capture_profile()));
         assert_eq!(cfg.what_is_on(), "Draws 1280x720, no upscaler · Xbox Series S settings · ray tracing OFF, so no Ray Reconstruction · 48 FPS cap · no generated frames");
         // Another start is taken only when asked for, and the way back is there.
-        cfg.take_new_start(Some(&card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32);
+        cfg.take_profile_for(Some(&card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32);
         assert_eq!((cfg.active_profile.as_str(), cfg.is_old_start()), (super::ENHANCED, false));
         assert_eq!(cfg.custom_profiles[super::BEFORE_START], old.capture_profile());
         assert!(cfg.apply_graphics_preset("Custom"));
@@ -3750,6 +3914,22 @@ mod preset_tests {
         assert_eq!((&cfg.custom_profiles, &cfg.custom_preset), (&own.custom_profiles, &own.custom_preset));
         // (What is drawn with less than the console has is said.)
         assert!(cfg.what_is_on().contains("below the console: coarser structures, no shadows of moving objects"), "{}", cfg.what_is_on());
+
+        // What 2.4.5 itself started with on an RTX 3060 stays too: no update puts the console's start in the place of anybody's settings.
+        let mut of_245 = LauncherConfig { data_dir: dir.to_string_lossy().into_owned(), ..LauncherConfig::of_old_files() };
+        of_245.start_on(Some(&card("NVIDIA GeForce RTX 3060", 0x10de, 12, true)), 32);
+        for active in [super::ENHANCED, super::STEADY_NATIVE, super::STEADY_3060, "900p 1:1", "Medium", "Balanced", "Low", super::PS5_PRO] {
+            let mut had = of_245.clone();
+            assert!(had.apply_graphics_preset(active));
+            fs::write(&file, serde_json::to_string(&had).unwrap()).unwrap();
+            _ = fs::remove_file(had.settings_ini_path());
+            let mut cfg = LauncherConfig::read_at(&file);
+            cfg.write_settings_ini().unwrap();
+            cfg.load_settings_ini();
+            cfg.migrate_active_profile();
+            assert_eq!((cfg.fresh, cfg.active_profile.as_str(), cfg.resolution.as_str(), cfg.console), (false, active, had.resolution.as_str(), had.console));
+            assert_eq!(cfg.graphics_snapshot(), had.graphics_snapshot(), "{active}");
+        }
 
         // A file from before a value had a name means what it meant then, not what a new player gets.
         fs::write(&file, r#"{"active_profile":"Custom","ray_tracing":false}"#).unwrap();

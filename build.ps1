@@ -9,7 +9,6 @@ param(
     [switch]$Offline
 )
 
-# Use a new staging directory for every package. Never package an installation.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $TargetRoot = [IO.Path]::GetFullPath($TargetRoot)
@@ -17,7 +16,6 @@ $Output = [IO.Path]::GetFullPath($Output)
 $AgilityPackage = [IO.Path]::GetFullPath($AgilityPackage)
 $version = (Select-String -LiteralPath "$root\launcher\Cargo.toml" -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
 if (!$version) { throw 'Cannot determine the launcher version' }
-$stage = Join-Path $Output "stage-$([guid]::NewGuid().ToString('N'))"
 $zip = Join-Path $Output "Congac-$version-win64-portable.zip"
 $sums = Join-Path $Output 'SHA256SUMS.txt'
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $sums)) {
@@ -38,6 +36,9 @@ function Invoke-CongacBuild {
         Pop-Location
     }
 }
+
+& python (Join-Path $root 'scripts/release.py') --check
+if ($LASTEXITCODE -ne 0) { throw 'The sources do not agree on the release' }
 
 if (!$PackOnly) {
     if (!$env:RC) { $env:RC = (Get-Command rc.exe -ErrorAction Stop).Source }
@@ -69,57 +70,6 @@ if (!(Test-Path -LiteralPath $AgilityPackage -PathType Leaf)) {
 if ((Get-FileHash -LiteralPath $AgilityPackage -Algorithm SHA256).Hash -ne $agilityHash) {
     throw 'Unexpected Direct3D runtime package hash'
 }
-[void][IO.Directory]::CreateDirectory($stage)
-function Copy-CongacArtifact {
-    param([string]$Source, [string]$Destination)
-    $file = Get-Item -LiteralPath $Source
-    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or !$file.Length) { throw "Invalid release input $Source" }
-    $dst = Join-Path $stage $Destination
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
-    [IO.File]::Copy($file.FullName,$dst,$false)
-}
-
-Copy-CongacArtifact "$TargetRoot\launcher\release\congac-launcher.exe" 'congac-launcher.exe'
-Copy-CongacArtifact "$TargetRoot\translator\release\congac.exe" 'congac.exe'
-Copy-CongacArtifact "$TargetRoot\third_party\release\congac_controls.dll" 'bin\congac_controls.dll'
-foreach ($file in 'congac_native.dll','congac-native-make.exe','congac-pack.exe') {
-    Copy-CongacArtifact "$TargetRoot\native\release\$file" "native\$file"
-}
-Copy-CongacArtifact "$root\launcher\assets\congac.ico" 'congac.ico'
-Copy-CongacArtifact "$root\docs\Quickstart.md" 'README.md'
-Copy-CongacArtifact "$root\LICENSE" 'LICENSE'
-Copy-CongacArtifact "$root\THIRD-PARTY-NOTICES.md" 'THIRD-PARTY-NOTICES.md'
-Copy-CongacArtifact "$root\native\crates\tequila-pc\src\render\antilag-LICENSE.txt" 'native\antilag-LICENSE.txt'
-foreach ($file in Get-ChildItem -LiteralPath "$root\docs\licenses" -File -Recurse) {
-    Copy-CongacArtifact $file.FullName ([IO.Path]::GetRelativePath($root, $file.FullName))
-}
-$sourceShaders = Join-Path $root 'translator\target\shader-replace'
-$compiled = @(Get-ChildItem -LiteralPath $sourceShaders -File | Where-Object {
-    $_.Name -match '^[a-f0-9]{16}\.[a-z0-9_-]+\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs)$'
-})
-if (!$compiled.Count -or !$compiled.Where({$_.Extension -eq '.dxil'}).Count) { throw 'No compiled shaders found' }
-foreach ($file in $compiled) { Copy-CongacArtifact $file.FullName "shader-replace\$($file.Name)" }
-
-$runtime = [IO.Compression.ZipFile]::OpenRead($AgilityPackage)
-try {
-    $parts = @{
-        'build/native/bin/x64/D3D12Core.dll' = 'D3D12\D3D12Core.dll'
-        'LICENSE.txt' = 'docs\licenses\Direct3D\LICENSE.txt'
-        'LICENSE-CODE.txt' = 'docs\licenses\Direct3D\LICENSE-CODE.txt'
-        'distributable files.txt' = 'docs\licenses\Direct3D\distributable files.txt'
-    }
-    foreach ($pair in $parts.GetEnumerator()) {
-        $to = Join-Path $stage $pair.Value
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
-        $entry = $runtime.GetEntry($pair.Key) ?? $runtime.GetEntry($pair.Key.Replace(' ', '%20'))
-        if (!$entry) { throw "Missing Agility file $($pair.Key)" }
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$to)
-    }
-    Copy-CongacArtifact "$stage\docs\licenses\Direct3D\LICENSE.txt" 'native\D3D12\LICENSE.txt'
-    Copy-CongacArtifact "$stage\D3D12\D3D12Core.dll" 'native\D3D12\D3D12Core.dll'
-} finally { $runtime.Dispose() }
-[IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
-$sum = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText($sums, "$sum  $([IO.Path]::GetFileName($zip))" + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-Write-Output "Built $zip with $($compiled.Count) shader files"
-Write-Output "SHA-256 $sum"
+# The documents, the version in every place that states it and the contents are checked there: it packs nothing that lacks one.
+& python (Join-Path $root 'scripts/release.py') --pack $TargetRoot $AgilityPackage $Output
+if ($LASTEXITCODE -ne 0) { throw 'The release is not complete' }

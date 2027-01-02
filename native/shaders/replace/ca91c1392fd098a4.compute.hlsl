@@ -107,9 +107,11 @@ RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDes
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 groupshared uint _50[1027];
@@ -129,11 +131,9 @@ void comp_main()
 {
     uint4 _63 = asuint(_46_m0[2u]);
     uint _65 = gl_WorkGroupID.x + _63.x;
-    _50[1026u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _77;
-    InterlockedAdd(_50[1026u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _77);
-    uint _78 = WaveReadLaneFirst(_77);
+    // Exactly one of the group's two waves holds thread 0. That names both halves without a
+    // shared counter, which AMD's driver counts twice for some waves (Tequila be52c6713).
+    uint _78 = WaveActiveAnyTrue(gl_LocalInvocationIndex == 0u) ? 0u : 32u;
     uint _81 = (_78 + WaveGetLaneIndex()) % 64u;
     uint4 _86 = asuint(_46_m0[1u]);
     uint _87 = _86.y;
@@ -395,7 +395,7 @@ void comp_main()
                 bool _920 = _919 && _964;
                 uint _906 = _905 + 1u;
                 bool _922 = _919 ? _964 : true;
-                if (_906 < 4096u)
+                if (true)
                 {
                     _905 = _906;
                     _907 = _908;
@@ -4244,7 +4244,7 @@ void comp_main()
                                         float _17022 = asfloat(heap_ByteAddressBuffer(_16978).Load<uint>((min(((_17015 < _16987) ? _17014 : _17015), 2147483584u) >> 2u) * 4 + 0));
                                         uint _17023 = _16972 + _16987;
                                         uint _15810 = _15809 + 1u;
-                                        if (_15810 < 4096u)
+                                        if (true)
                                         {
                                             _15809 = _15810;
                                             _15811 = _15812;
@@ -4526,7 +4526,7 @@ void comp_main()
                                         }
                                         uint _15973 = (_16239 + 1u) + 1u;
                                         uint _15971 = _15970 + 1u;
-                                        if ((_15973 == 8u) || (_15971 >= 4096u))
+                                        if ((_15973 == 8u) || (false))
                                         {
                                             break;
                                         }
@@ -4644,7 +4644,7 @@ void comp_main()
                                             bool _16456 = _16455 && _16500;
                                             uint _16440 = _16439 + 1u;
                                             bool _16458 = _16455 ? _16500 : true;
-                                            if (_16440 < 4096u)
+                                            if (true)
                                             {
                                                 _16439 = _16440;
                                                 _16441 = _16442;
@@ -4917,7 +4917,7 @@ void comp_main()
                                                 }
                                                 uint _16597 = (_16828 + 1u) + 1u;
                                                 uint _16595 = _16594 + 1u;
-                                                if ((_16597 == 8u) || (_16595 >= 4096u))
+                                                if ((_16597 == 8u) || (false))
                                                 {
                                                     break;
                                                 }
@@ -5157,7 +5157,7 @@ void comp_main()
         uint _17384 = _50[_17273];
         GroupMemoryBarrierWithGroupSync();
         uint _17282 = _17281 + 1u;
-        if (((countbits(_17383) + countbits(_17384)) != 0u) && (_17282 < 4096u))
+        if (((countbits(_17383) + countbits(_17384)) != 0u) && (true))
         {
             _17281 = _17282;
             _17283 = _17284;
@@ -5175,5 +5175,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

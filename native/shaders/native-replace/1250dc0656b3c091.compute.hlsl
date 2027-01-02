@@ -11063,20 +11063,7 @@ void comp_main()
                                                                             bool _186582;
                                                                             if (int(0u) > int(_54237))
                                                                             {
-                                                                                uint _54480 = 0u;
-                                                                                for (;;)
-                                                                                {
-                                                                                    uint _54481 = _54480 + 1u;
-                                                                                    if (_54481 < 4096u)
-                                                                                    {
-                                                                                        _54480 = _54481;
-                                                                                        continue;
-                                                                                    }
-                                                                                    else
-                                                                                    {
-                                                                                        break;
-                                                                                    }
-                                                                                }
+                                                                                // The title stops here for good (a loop of nothing without a way out); the program ends instead, as before.
                                                                                 _183467 = _1127;
                                                                                 _186346 = true;
                                                                                 _186582 = false;

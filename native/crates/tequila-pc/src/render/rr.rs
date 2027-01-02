@@ -9,6 +9,7 @@
 //!
 //! Recorders tell of those ([`targets`], [`Recorder::tell_of_rays`]); [`find`] takes what fits the picture that is to be made. Without surfaces, which
 //! is said once, DLSS makes the picture alone. From Darner's `dlss/rr.rs` and Tequila's `rr.rs`, `rr/convert.rs`, `rrdecode.rs` (GPL-3.0-or-later).
+use std::cell::LazyCell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
@@ -26,6 +27,13 @@ use super::recorder::{Lists, Recorder, Renderer};
 use super::records::Says;
 use super::textures::Tex;
 use crate::title::get;
+
+#[path = "rr_glow.rs"]
+pub(super) mod glow;
+#[path = "rr_reflections.rs"]
+mod reflections;
+#[path = "rr_objects.rs"]
+mod objects;
 
 static ASKED: AtomicBool = AtomicBool::new(false);
 static THERE: AtomicBool = AtomicBool::new(false);
@@ -53,11 +61,14 @@ pub(super) struct Backoff {
 struct Streak {
     failed: u32,
     level: usize,
+    /// Raw passes can finish out of order. Remember successful frames too, so a
+    /// late report cannot start another streak. RR itself counts evaluations.
+    last_frame: Option<u64>,
 }
 
 impl Backoff {
     pub(super) const fn new(limit: u32) -> Self {
-        Self { limit, until: AtomicU64::new(0), streak: Mutex::new(Streak { failed: 0, level: 0 }) }
+        Self { limit, until: AtomicU64::new(0), streak: Mutex::new(Streak { failed: 0, level: 0, last_frame: None }) }
     }
 
     /// Only the rollback switch retains the old permanent refusal.
@@ -87,11 +98,23 @@ impl Backoff {
 
     /// Seconds until the next attempt if this failure started a pause. Ignore late
     /// failures from lists already being recorded during the pause.
-    pub(super) fn fail(&self, now: u64, recover: bool) -> Option<u64> {
+    pub(super) fn fail(&self, now: u64, recover: bool, frame: Option<u64>) -> Option<u64> {
         const SECONDS: [u64; 3] = [10, 30, 60];
         let mut streak = self.streak.lock().unwrap_or_else(|e| e.into_inner());
         if self.until.load(Relaxed) != 0 {
             return None;
+        }
+        if let Some(frame) = frame {
+            if let Some(last) = streak.last_frame {
+                if frame <= last {
+                    return None;
+                }
+                // The engine can stop tracing without ever switching the opaque form off.
+                if frame - last > 1 {
+                    streak.failed = 0;
+                }
+            }
+            streak.last_frame = Some(frame);
         }
         streak.failed += 1;
         if streak.failed < self.limit {
@@ -115,13 +138,13 @@ impl Backoff {
     }
 
     /// A successful picture or an explicit change of setting. Whether we recovered.
-    pub(super) fn reset(&self) -> bool {
+    pub(super) fn reset(&self, frame: Option<u64>) -> bool {
         let mut streak = self.streak.lock().unwrap_or_else(|e| e.into_inner());
-        if self.permanent() {
+        if self.permanent() || matches!((frame, streak.last_frame), (Some(now), Some(last)) if now < last) {
             return false;
         }
         let retried = streak.level != 0;
-        *streak = Streak::default();
+        *streak = Streak { last_frame: frame, ..Streak::default() };
         self.until.store(0, Release);
         retried
     }
@@ -140,7 +163,7 @@ pub(super) fn paused() -> bool {
 pub(crate) fn ask(on: bool) {
     let changed = ASKED.swap(on, Relaxed) != on;
     if recover() {
-        BACKOFF.reset();
+        BACKOFF.reset(None);
         if on {
             super::raw::reset_backoff();
         }
@@ -183,13 +206,29 @@ pub(super) fn asked() -> bool {
     ASKED.load(Relaxed)
 }
 
+/// Whether whoever makes the engine's picture has it for this card.
 pub(super) fn is_offered() -> bool {
+    if super::upscaler::by_anr() { super::anr::rays() } else { offered_by_nvidia() }
+}
+
+pub(super) fn offered_by_nvidia() -> bool {
     THERE.load(Relaxed)
+}
+
+/// [`enabled`], before the engine has asked who makes its picture: if ANR is to do it.
+pub(super) fn enabled_by_anr() -> bool {
+    usable(asked(), super::anr::rays(), BACKOFF.permanent(), super::light::rays)
 }
 
 /// Whether to prepare it at startup. A temporary budget pause is reversible.
 pub(super) fn enabled() -> bool {
-    asked() && is_offered() && !BACKOFF.permanent()
+    usable(asked(), is_offered(), BACKOFF.permanent(), super::light::rays)
+}
+
+/// Not without rays (`ray_tracing` off): there would be nothing to reconstruct but empty buffers. They are asked about last, when a card is chosen
+/// and the settings are read: the first answer holds for the run.
+pub(super) fn usable(asked: bool, offered: bool, given_up: bool, rays: impl FnOnce() -> bool) -> bool {
+    asked && offered && !given_up && rays()
 }
 
 #[inline]
@@ -197,10 +236,11 @@ pub(super) fn no_room_active() -> bool {
     NO_ROOM.load(Relaxed)
 }
 
-/// Whether it is to make the pictures.
+/// Whether it is to make the pictures: never while another than DLSS (or ANR, which has one too) makes them, whatever the player said of it. (Then the engine's surfaces are
+/// not kept for it, nothing runs beside the next frame for it, and its shadows and reflections stay the engine's.)
 #[inline]
 pub(super) fn on() -> bool {
-    enabled() && !no_room_active() && !backing_off()
+    (super::upscaler::may_be_dlss() || super::upscaler::by_anr()) && enabled() && !no_room_active() && !backing_off()
 }
 
 /// Why it makes no pictures though the player asked for it, in a word or two. (`works`: it made the last one.)
@@ -217,7 +257,7 @@ pub(super) fn waits(works: bool, rays: bool) -> Option<&'static str> {
 
 /// The card has too little memory for it just now.
 static NO_ROOM: AtomicBool = AtomicBool::new(false);
-/// On a card with less than this what it needs does not fit beside generated pictures, nor while memory is short. (One of 10 GB has some 9.3 GiB for us.)
+/// On a card with less than this what it needs may not fit beside generated pictures, nor while memory is short. (One of 10 GB has some 9.3 GiB for us.)
 const NEEDS_CARD: u64 = 19 << 29;
 /// Keep the long hold after exhaustion or Frame Generation. The card's early warning
 /// (less than 768 MiB free) gets a grace period and a shorter hold of its own.
@@ -229,6 +269,46 @@ const RR_RECOVERY_HEADROOM: u64 = 1536 << 20;
 const RETRIP_MS: u64 = 30_000;
 const STABLE_MS: u64 = 60_000;
 const COOLDOWN_MS: [u64; 4] = [RECOVER_MS, 15_000, 60_000, 300_000];
+
+/// `LARP_PC_RR_CAR_OPT=0`: on a card with less than [`NEEDS_CARD`] it steps aside whenever pictures are generated or less than 768 MiB are free, as before.
+/// (Super Resolution, which then takes its place without a word in the picture, leaves the grain of mirrored light on the paint of cars.)
+fn car_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dlss_inputs::says("LARP_PC_RR_CAR_OPT"))
+}
+
+/// What [`need`] says of the picture that is made now (0: none was asked for yet).
+static NEED: AtomicU64 = AtomicU64::new(0);
+
+/// A picture drawn and shown so large is asked for.
+pub(super) fn shows(render: [u32; 2], output: [u32; 2]) {
+    if car_opt() {
+        NEED.store(need(render, output), Relaxed);
+    }
+    sync_glass_rays();
+}
+
+/// The bytes it takes of the card for a picture: the library's part, and our [`FORMATS`] with the distance that is kept. The library's is a line through
+/// what an RTX 4080 with driver 621.14 gave each of its models (`dlss::tests::what_each_kind_takes_of_the_card_s_memory`), the most of them:
+///
+/// | drawn, shown | D, E | F | Super Resolution K | M |
+/// |---|---|---|---|---|
+/// | 720p, 1080p | 157 MiB | 176 | 80 | 164 |
+/// | 960p, 1440p | 334 | 307 | 141 | 287 |
+/// | 1440p, 2160p | 606 | 688 | 303 | 646 |
+/// | 2160p, 2160p | 1314 | 1308 | 303 | 1085 |
+///
+/// So Super Resolution in its place, which is M by itself, gives next to nothing back: in play at 960p for 1440p with 7400 MiB, 6480 to 6544 MiB were in
+/// use with M and 6566 to 6583 with E. (668 MiB less were seen while neither was there.)
+fn need(render: [u32; 2], output: [u32; 2]) -> u64 {
+    let [drawn, shown] = [render, output].map(|[w, h]| u64::from(w) * u64::from(h));
+    let library = (138 * drawn + 24 * shown).max(158 * drawn + 6 * shown);
+    // MiB for a million pixels; and bytes for each.
+    (library << 20) / 1_000_000 + 31 * drawn
+}
+
+/// So much stays free beside it, at the least and at the most: as much as it takes, for whoever takes its place is made before it is gone.
+const LEFT: [u64; 2] = [256 << 20, 768 << 20];
 
 fn forced(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
@@ -253,6 +333,11 @@ pub(crate) fn ask_force(on: bool) {
 
 pub(super) fn hold_force() {
     FORCE_HELD.store(true, Relaxed);
+}
+
+/// It is told of the water (`LARP_RR_WATER`).
+pub(super) fn knows_water() -> bool {
+    reflections::water()
 }
 
 /// Whether it is out of the question from the start, before there is a device: a card with less than [`NEEDS_CARD`], with pictures generated beside
@@ -300,13 +385,15 @@ struct Pressure {
     soft_until: u64,
     recovered_at: Option<u64>,
     trips: usize,
+    /// What it takes for the picture of now ([`need`]; 0: there is none yet). None: the card's size and its early warning alone count.
+    need: Option<u64>,
 }
 
 static PRESSURE: LazyLock<Mutex<Pressure>> = LazyLock::new(|| Mutex::new(Pressure::new(dlss_inputs::says("LARP_PC_RR_THRASH_GUARD"))));
 
 impl Pressure {
     fn new(guard: bool) -> Self {
-        Self { guard, hard: None, short_since: None, soft_until: 0, recovered_at: None, trips: 0 }
+        Self { guard, hard: None, short_since: None, soft_until: 0, recovered_at: None, trips: 0, need: None }
     }
 
     fn reset_trips(&mut self, now: u64) {
@@ -326,9 +413,15 @@ impl Pressure {
         if self.recovered_at.is_some_and(|at| now.saturating_sub(at) >= STABLE_MS) {
             self.reset_trips(now);
         }
-        let warning = room < NEEDS_CARD && short;
-        // card::look gives us the budget alone. Query usage only for exhaustion or a due retry.
-        let exhausted = warning && !generates && memory().is_some_and(|[used, budget]| budget != 0 && used >= budget);
+        // Generated pictures are no reason by themselves where it is known what fits: they are in what is used.
+        let left = self.need.map(|need| need.clamp(LEFT[0], LEFT[1]));
+        let generates = generates && left.is_none();
+        // card::look gives us the budget alone. Query usage once at the most, and only for a warning, exhaustion or a due retry.
+        let memory = LazyCell::new(memory);
+        let free = || memory.map(|[used, budget]| budget.saturating_sub(used));
+        // (More free than the early warning asks for: memory was refused.)
+        let warning = room < NEEDS_CARD && short && left.is_none_or(|left| free().is_none_or(|free| free < left || free >= LEFT[1]));
+        let exhausted = warning && !generates && memory.is_some_and(|[used, budget]| budget != 0 && used >= budget);
         let (hard, last) = no_room(room, generates, exhausted, self.hard.is_some(), now, self.hard.unwrap_or_default());
         self.hard = hard.then_some(last);
         let sustained = if warning {
@@ -346,7 +439,10 @@ impl Pressure {
         if retrip || sustained || (warning && self.soft_until != 0) {
             self.soft_until = now.saturating_add(COOLDOWN_MS[self.trips]);
         } else if self.soft_until != 0 && now >= self.soft_until
-            && (!self.guard || (!hard && !short && memory().is_some_and(|[used, budget]| budget.saturating_sub(used) >= RR_RECOVERY_HEADROOM)))
+            && (!self.guard || match self.need.zip(left) {
+                None => !hard && !short && free().is_some_and(|free| free >= RR_RECOVERY_HEADROOM),
+                Some((need, left)) => !hard && !warning && free().is_some_and(|free| free >= need + left),
+            })
         {
             self.soft_until = 0;
         }
@@ -377,6 +473,7 @@ pub(super) fn has_room(room: u64, short: bool) {
     }
     let generates = room != 0 && room < NEEDS_CARD && super::generate::wanted().is_ok_and(|n| n > 0);
     let mut pressure = held(&PRESSURE);
+    pressure.need = car_opt().then(|| NEED.load(Relaxed)).filter(|&n| n != 0);
     let is = pressure.update(room, generates, short, now_ms(), super::card::memory_used);
     let was = NO_ROOM.swap(is, Relaxed);
     drop(pressure);
@@ -384,7 +481,7 @@ pub(super) fn has_room(room: u64, short: bool) {
         (false, true) => tracing::info!(
             "Ray Reconstruction: {} MiB of the card's memory are less than it needs while {}: Super Resolution takes its place (Ray Reconstruction on \"force on\": it does not)",
             room >> 20,
-            if generates { "pictures are generated" } else { "memory is short" }
+            if generates && !car_opt() { "pictures are generated" } else { "memory is short" }
         ),
         (true, false) => tracing::info!("Ray Reconstruction: there is room for it again"),
         _ => {}
@@ -402,6 +499,106 @@ fn left_out(value: &str) -> [bool; 2] {
     [value == "0" || value.eq_ignore_ascii_case("reflections"), value == "0"]
 }
 
+/// A float written by the engine and its redirected slot in nearby memory.
+struct GlassRead {
+    engine: usize,
+    ours: usize,
+    raw: f32,
+    aimed: Vec<(usize, Vec<u8>, &'static [u8])>,
+}
+
+impl GlassRead {
+    fn set(&self, off: bool) {
+        // SAFETY: both addresses live for the process lifetime and are 4-byte aligned.
+        unsafe {
+            let engine = (*(self.engine as *const AtomicU32)).load(Relaxed);
+            (*(self.ours as *const AtomicU32)).store(if off { self.raw.to_bits() } else { engine }, Relaxed);
+        }
+    }
+}
+
+static GLASS_RAYS: OnceLock<Vec<GlassRead>> = OnceLock::new();
+
+fn keep_glass_rays_from(raw_keeps: Option<&str>, glass_switch: Option<&str>) -> bool {
+    let kept_raw = raw_keeps.is_some_and(|s| s.split(',').any(|w| w.trim().eq_ignore_ascii_case("glass")));
+    // (Upstream has it on. It asks up to four times as many rays of every pane, which nobody has measured on a card like an RTX 3060: here it is asked for.)
+    let asked = glass_switch.is_some_and(|v| ["1", "on", "true", "yes"].contains(&v.trim().to_ascii_lowercase().as_str()));
+    kept_raw || !asked
+}
+
+fn keep_glass_rays() -> bool {
+    keep_glass_rays_from(std::env::var("LARP_RAW_KEEPS").ok().as_deref(), std::env::var("LARP_RR_GLASS_RAYS").ok().as_deref())
+}
+
+fn aimed_patch(expect: &[u8], address: usize, at: usize, ours: usize) -> Option<Vec<u8>> {
+    let end = at.checked_add(expect.len())?;
+    if address.checked_add(4)? > expect.len() {
+        return None;
+    }
+    let disp = i32::try_from(ours as isize - end as isize).ok()?;
+    let mut new = expect.to_vec();
+    new[address..address + 4].copy_from_slice(&disp.to_le_bytes());
+    Some(new)
+}
+
+unsafe fn restore_aimed(aimed: Vec<(usize, Vec<u8>, &'static [u8])>) {
+    for (at, new, old) in aimed {
+        // SAFETY: by contract; bytes are verified before restoring.
+        let _ = unsafe { larp_loader::patch(at, &new, old) };
+    }
+}
+
+unsafe fn install_glass_rays(base: usize, build: &larp_game::KnownBuild) -> Vec<GlassRead> {
+    let mut all = Vec::new();
+    for v in build.glass_rays {
+        let engine = base + v.rva;
+        let result = larp_loader::near_data(engine, 8).map_err(|e| e.to_string()).and_then(|ours| {
+            let mut aimed = Vec::new();
+            for p in v.places {
+                let at = base + p.rva;
+                let Some(new) = aimed_patch(p.expect, p.address, at, ours) else {
+                    // SAFETY: by contract.
+                    unsafe { restore_aimed(aimed) };
+                    return Err(format!("+{:#x}: out of reach", p.rva));
+                };
+                // SAFETY: by contract; original bytes verified before patching.
+                if let Err(e) = unsafe { larp_loader::patch(at, p.expect, &new) } {
+                    // SAFETY: by contract.
+                    unsafe { restore_aimed(aimed) };
+                    return Err(format!("+{:#x}: {e}", p.rva));
+                }
+                aimed.push((at, new, p.expect));
+            }
+            Ok(GlassRead { engine, ours, raw: v.raw, aimed })
+        });
+        match result {
+            Ok(one) => {
+                // Start with the title's own value until Ray Reconstruction turns on.
+                one.set(false);
+                all.push(one);
+            }
+            Err(e) => {
+                tracing::warn!("Ray Reconstruction: glass-ray decimation stays enabled ({}): {e}", v.name);
+                for prev in all.drain(..) {
+                    // SAFETY: by contract.
+                    unsafe { restore_aimed(prev.aimed) };
+                }
+                break;
+            }
+        }
+    }
+    all
+}
+
+/// Switches redirected glass-ray parameters between all-4-rays (when DLSS RR is active) and the engine's own values.
+/// (Those too while VIPT draws what windows mirror: all four rays of every pixel would be for nothing.)
+pub(super) fn sync_glass_rays() {
+    if let Some(glass) = GLASS_RAYS.get() {
+        let disable_decimation = on();
+        glass.iter().for_each(|r| r.set(disable_decimation));
+    }
+}
+
 /// Leaves them out: only at the start.
 ///
 /// # Safety
@@ -414,6 +611,14 @@ pub(super) unsafe fn filters_off(base: usize) {
         match unsafe { larp_loader::patch(base + p.rva, p.expect, p.write) } {
             Ok(()) => tracing::info!("LARP_TITLE_DENOISERS: the engine's {}", p.name),
             Err(e) => tracing::warn!("LARP_TITLE_DENOISERS: the engine's filter stays ({} at +{:#x}): {e}", p.name, p.rva),
+        }
+    }
+    if !keep_glass_rays() {
+        // SAFETY: by contract.
+        let glass = unsafe { install_glass_rays(base, build) };
+        if !glass.is_empty() {
+            tracing::info!("Ray Reconstruction: glass-ray decimation disabled while RR is active (LARP_RR_GLASS_RAYS=1)");
+            let _ = GLASS_RAYS.set(glass);
         }
     }
 }
@@ -473,6 +678,27 @@ impl View {
         let mut all = [p[2][2]; 13];
         [axis(right, p[0][0]), axis(up, p[1][1]), axis(back, p[3][2])].iter().enumerate().for_each(|(i, row)| all[4 * i..4 * i + 4].copy_from_slice(row));
         all
+    }
+
+    /// The camera of the next frame, if it goes on as from `before` to this one.
+    fn next(&self, before: &View) -> View {
+        // (Both turn only: the way back is the matrix on its side.)
+        let turned: Matrix = std::array::from_fn(|i| std::array::from_fn(|j| {
+            (0..4).flat_map(|k| (0..4).map(move |l| (k, l))).map(|(k, l)| self.turned[i][k] * before.turned[l][k] * self.turned[l][j]).sum()
+        }));
+        let back = std::array::from_fn(|i| std::array::from_fn(|j| turned[j][i]));
+        View { turned, back, eye: std::array::from_fn(|i| 2.0 * self.eye[i] - before.eye[i]), ..*self }
+    }
+
+    /// Whether it looks from the same place the same way as another, and makes a picture alike.
+    fn same(&self, other: &View) -> bool {
+        self.eye == other.eye && self.turned == other.turned && self.alike(other)
+    }
+
+    /// Whether it makes a picture as another does, from less than a hundred metres away: that of a shadow or a mirror does not.
+    fn alike(&self, other: &View) -> bool {
+        let lens = |v: &View| [v.projection[0][0], v.projection[1][1]];
+        lens(self).iter().zip(lens(other)).all(|(a, b)| (a / b - 1.0).abs() < 0.05) && (0..3).map(|i| (self.eye[i] - other.eye[i]).powi(2)).sum::<f32>() < 1e4
     }
 
     /// Whether a picture drawn with it is moved by so many pixels.
@@ -563,7 +789,21 @@ impl Recorder {
         // Where the camera's constants are, and whether its picture is the one that is drawn for sure.
         let (camera, drawn) = match (compute, vertex, pixel) {
             // SAFETY: the caller's.
-            (Some(super::rr_hit::RESOLVE), ..) => return unsafe { self.keep_distance(pipe) },
+            (Some(objects::TRACE), ..) => return unsafe { self.reflection_trace(pipe) },
+            (Some(c), ..) if reflections::water_pass(c) => {
+                unsafe { self.capture_reflections(pipe, c) };
+                return;
+            }
+            (Some(c @ super::rr_hit::RESOLVE), ..) => {
+                // The resolve's 480-byte block is the previous view. Use the current
+                // motion draw or trace for the camera, even when both are recorded now.
+                unsafe {
+                    if !self.capture_reflections(pipe, c) {
+                        self.keep_distance(pipe);
+                    }
+                }
+                return;
+            }
             (Some(c), ..) if TRACED.contains(&c) => ((1, 18), false),
             (Some(FILTERED_GROUPS), ..) => ((1, 11), false),
             (None, Some(v), Some(p)) if [v, p] == MOVED || [p, v] == MOVED => ((1, 1), true),
@@ -594,6 +834,9 @@ impl Recorder {
             } else {
                 size(&depth)
             };
+            if compute == Some(FILTERED_GROUPS) || vertex == Some(FILTERED) {
+                self.reflection_filter(pipe, depth.id, r.space.frames());
+            }
             keep(&mut held(&TOLD).cameras, Camera { frame: r.space.frames(), depth: depth.id, size: picture, drawn, view });
         }
     }
@@ -624,10 +867,35 @@ pub(super) struct Found {
     mirrored: Option<(Arc<ID3D12Resource>, DXGI_FORMAT, [u32; 2])>,
     /// Both the conversion and a possible second, overlapping list borrow these.
     guides: OnceLock<Arc<Made5>>,
+    snapshots: reflections::Snapshots,
+    objects: Option<objects::Input>,
+    nothing: u64,
+    vectors: Arc<Tex>,
+    current: Option<View>,
+    previous: Option<(View, [f32; 2])>,
+    motion: OnceLock<Arc<ID3D12Resource>>,
     pub(super) depth: Arc<Tex>,
 }
 
 impl Found {
+    pub(super) fn history(&self, frame: u64, render: [u32; 2]) -> Option<(u64, [u32; 2], View)> {
+        self.current.map(|view| (frame, render, view))
+    }
+
+    pub(super) fn previous(&mut self, last: Option<(u64, [u32; 2], View)>, frame: u64, render: [u32; 2], scale: [f32; 2]) {
+        if reflections::motion() && self.current.is_some()
+            && let Some((at, size, view)) = last
+            && at.checked_add(1) == Some(frame) && size == render
+            && scale.iter().all(|v| v.is_finite() && *v != 0.0)
+        {
+            self.previous = Some((view, scale));
+        }
+    }
+
+    pub(super) fn specular_motion(&self) -> Option<&ID3D12Resource> {
+        self.motion.get().map(Arc::as_ref)
+    }
+
     /// All that is read of the engine's.
     pub(super) fn textures(&self) -> impl Iterator<Item = &Arc<Tex>> {
         self.surfaces.iter()
@@ -693,15 +961,21 @@ fn look(told: &Told, w: &Wanted, now: u64) -> Result<Found, Missing> {
     if since > FRESH {
         return Err(Missing { why: "the engine draws no surfaces".into(), since: Some(since) });
     }
-    let [a, b, c] = surfaces.textures.each_ref().map(Weak::upgrade);
+    let [a, b, c] = surfaces.textures.each_ref().map(Tex::still);
     let textures = a.zip(b).zip(c).map(|((a, b), c)| [a, b, c]).ok_or("the engine's surfaces are gone")?;
     let view = camera(told, w, now);
     if view.is_none() {
         without("the engine's camera is not found: it goes on with the surfaces");
     }
+    let current = told.cameras.iter().filter(|c| {
+        c.frame == now && c.depth == w.depth.id && c.size == w.render && c.view.moved(w.jitter, w.render)
+    }).max_by_key(|c| c.drawn).map(|c| c.view);
     // (Its texels are those of the whole texture: in a part of one they would be others.)
     let mirrored = super::rr_hit::kept(w.depth.id, now).filter(|_| surfaces.size == w.render);
-    Ok(Found { view, surfaces: textures, mirrored, guides: OnceLock::new(), depth: w.depth.clone() })
+    Ok(Found {
+        view, surfaces: textures, mirrored, guides: OnceLock::new(), depth: w.depth.clone(),
+        snapshots: Default::default(), objects: None, nothing: 0, vectors: w.vectors.clone(), current, previous: None, motion: OnceLock::new(),
+    })
 }
 
 /// How many of the pictures had the camera, and how far mirrored light went. (A warning is said once: it did not tell a first picture from all of them.)
@@ -741,7 +1015,16 @@ static USED: AtomicU64 = AtomicU64::new(0);
 
 /// What there is for a picture. Not enough: the log says why.
 pub(super) fn find(r: &Renderer, wanted: &Wanted) -> Result<Found, Missing> {
-    look(&held(&TOLD), wanted, r.space.frames()).inspect(tell_what_it_had).inspect_err(|missing| without(&missing.why))
+    let frame = r.space.frames();
+    let snapshots = reflections::take(wanted, frame);
+    let mut found = look(&held(&TOLD), wanted, frame).inspect(tell_what_it_had).inspect_err(|missing| without(&missing.why))?;
+    found.nothing = r.nothing.va;
+    found.snapshots = snapshots;
+    found.objects = objects::find(r, wanted, frame);
+    if reflections::motion() && !super::raw::goes() {
+        found.view = found.current.or(found.view);
+    }
+    Ok(found)
 }
 
 fn without(why: &str) {
@@ -755,7 +1038,7 @@ fn without(why: &str) {
 
 /// It made a picture.
 pub(super) fn made() {
-    if BACKOFF.reset() {
+    if BACKOFF.reset(None) {
         tracing::info!("Ray Reconstruction: active again");
         super::dlss::log_state("rr_resumed");
     }
@@ -767,7 +1050,7 @@ pub(super) fn made() {
 /// Thirty consecutive refusals give the library time to recover.
 pub(super) fn refused(why: &str) {
     without(why);
-    if let Some(seconds) = BACKOFF.fail(now_ms(), recover()) {
+    if let Some(seconds) = BACKOFF.fail(now_ms(), recover(), None) {
         if recover() {
             tracing::warn!("Ray Reconstruction: temporarily stepped aside after repeated failures; retrying in {seconds}s");
         } else {
@@ -780,8 +1063,8 @@ pub(super) fn refused(why: &str) {
 // ---- The shape it takes ---------------------------------------------------------------------------------------------------------------------
 
 const PROGRAM: &[u8] = include_bytes!("../../shaders/guides.dxil");
-const WORDS: usize = 20;
-const READS: u32 = 9;
+const WORDS: usize = 40;
+const READS: u32 = 14;
 
 /// Colours; what is mirrored head on; the way surfaces face and how rough they are; how far what they mirror is; where the picture of now counts.
 const FORMATS: [DXGI_FORMAT; 5] =
@@ -866,7 +1149,7 @@ impl<K, T> Cache<K, T> {
 }
 
 static PASS: Mutex<Option<Pass>> = Mutex::new(None);
-static GUIDES: Mutex<Cache<[u32; 2], Made5>> = Mutex::new(Cache::new());
+static GUIDES: Mutex<Cache<([u32; 2], bool), Made5>> = Mutex::new(Cache::new());
 // The renderer and its Submission are installed once for the life of the process.
 static LISTS: OnceLock<Arc<dyn Lists>> = OnceLock::new();
 
@@ -879,9 +1162,15 @@ fn prune_due(frame: u64, trim: bool, through: impl FnOnce(Instant) -> bool) -> b
     trim && frame.is_multiple_of(60) && Instant::now().checked_sub(super::dlss::GONE).is_some_and(through)
 }
 
+// VK #5238. No context can reuse the guides after a switch away from DLSS.
+// Keep the normal warm period for a transient RR miss on the same backend.
+fn detach_guides(dlss: bool, active: bool, short: bool, trim: bool) -> bool {
+    (!dlss && trim) || (short && !(dlss && active))
+}
+
 fn poll(short: bool) {
     static RETIRE: OnceLock<bool> = OnceLock::new();
-    // This also runs before DLSS has installed LISTS and after switching away.
+    // Keep polling after switching upscalers, including when NGX was never installed.
     if prune_due(super::frames::now(), dlss_inputs::vram_trim(), |at| LISTS.get().is_none_or(|lists| lists.through(at))) {
         super::overlap::prune();
         super::raw::prune();
@@ -889,7 +1178,7 @@ fn poll(short: bool) {
     }
     let Some(lists) = LISTS.get() else { return };
     let retire = *RETIRE.get_or_init(|| dlss_inputs::says("LARP_PC_RR_GUIDE_RETIRE"));
-    let pressure = short && !(on() && super::dlss::has_dlss());
+    let pressure = detach_guides(super::dlss::may_reconstruct(), on(), short, dlss_inputs::vram_trim());
     // Submission::through covers open, delayed and submitted pairs on every queue.
     // Device removal can signal all fence values without completing any work.
     let through = |when| lists.through(when) && super::card::get().is_some_and(|card| {
@@ -898,6 +1187,9 @@ fn poll(short: bool) {
     });
     let done = held(&GUIDES).poll(retire, pressure, through);
     drop(done);
+    objects::poll(retire, pressure, through);
+    reflections::poll(retire, pressure, &through);
+    glow::poll(retire, pressure, through);
     super::rr_hit::poll(retire, pressure, through);
     super::dlss::sweep(through);
 }
@@ -906,7 +1198,7 @@ fn poll(short: bool) {
 pub(super) fn ahead(device: &ID3D12Device) -> Result<(), String> {
     let mut pass = held(&PASS);
     if pass.is_none() {
-        *pass = Some(Pass::shared(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32)?);
+        *pass = Some(Pass::with_buffers(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32, 2)?);
     }
     Ok(())
 }
@@ -923,10 +1215,17 @@ const ROUGH_IN_NORMAL: u32 = 1 << 7;
 /// Attenuate luminance-only bias on rough surfaces. Explicit fallback
 /// diagnostics keep the original curve, as does LARP_RR_FIREFLY_BIAS_FIX=0.
 const FIREFLY_BIAS_FIX: u32 = 1 << 8;
+/// Distances count for surfaces as rough as the engine traces: at High its program of material masks (`f0c91b4d2578f5bf`) traces every pixel up to
+/// 0.5 and none from 0.75, so what it measured on satin and matte paint was given away between 0.36 and 0.48.
+const TRACED_REACH: u32 = 1 << 9;
+/// The picture has Max Ray Tracing's raw rays: how bright a surface is says nothing of whether it changed, however smooth it is.
+const RAW_RAYS: u32 = 1 << 11;
+/// Fill raw_distance's untraced result during conversion, without rereading the normal guide.
+const UNTRACED: u32 = 1 << 12;
 /// Two pixels each way lie over one of how far mirrored light went.
 const HALF: u32 = 1 << 10;
 /// What meets nothing went as far as NVIDIA's guide has it (65504), and nothing far is taken for near. Else both end at 64 m.
-const FAR_HIT: u32 = 1 << 9;
+const FAR_HIT: u32 = 1 << 21;
 
 /// Where the bound of 64 m stands, whatever is mirrored from farther away is taken for something at 64 m: its place a picture ago is reckoned wrong as
 /// soon as the camera moves, and the wet road smears the houses at its end. Driving at 1600x900 for 2560x1440, the fine detail of the mirrored street
@@ -939,6 +1238,13 @@ fn far_hit() -> bool {
 pub(super) fn firefly_fix() -> bool {
     static FIX: OnceLock<bool> = OnceLock::new();
     *FIX.get_or_init(|| dlss_inputs::says("LARP_RR_FIREFLY_BIAS_FIX"))
+}
+
+/// `LARP_PC_GUIDE_OPT=0`: distances end at a roughness of 0.48 and a bright spark on smooth surfaces forgets the frames before it under Max Ray Tracing
+/// too; both as before.
+pub(super) fn guide_opt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| dlss_inputs::says("LARP_PC_GUIDE_OPT"))
 }
 
 /// The two distances the engine gives in either order, the nearer one first, if depth can be made a distance by them.
@@ -958,13 +1264,13 @@ fn words(render: [u32; 2], view: Option<&View>, flags: u32, distance: [u32; 2], 
         (w[7], w[11]) = (view.projection[0][0].to_bits(), view.projection[1][1].to_bits());
     }
     w[15] = flags;
-    w[16..].copy_from_slice(&[distance[0], distance[1], planes[0].to_bits(), planes[1].to_bits()]);
+    w[16..20].copy_from_slice(&[distance[0], distance[1], planes[0].to_bits(), planes[1].to_bits()]);
     w
 }
 
 #[cfg(test)]
 fn guides<'a>(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, found: &'a Found, render: [u32; 2], beside: &Beside<'a>) -> Result<Guides<'a>, String> {
-    guides_in(device, &Batch::new(list), found, render, beside, None)
+    guides_in(device, &Batch::new(list), found, render, beside, None, None)
 }
 
 /// Records the guides and any replacement distance together. All textures are at home before and after.
@@ -975,16 +1281,21 @@ pub(super) fn guides_in<'a>(
     render: [u32; 2],
     beside: &Beside<'a>,
     raw: Option<super::raw::Distance>,
+    sanitize: Option<(&Arc<Tex>, &mut Option<dlss_inputs::Clean>)>,
 ) -> Result<Guides<'a>, String> {
     ahead(device)?;
     if found.guides.get().is_none() {
-        let cached = held(&GUIDES).acquire(|size| *size == render);
+        // Only downsize u4 for a fixed mask-off policy. A temporarily missing
+        // title mask must not force reallocation when it returns next frame.
+        let small_mask = dlss_inputs::rr_gpu_opt() && Masks::now() == Masks::None && beside.masks.iter().all(Option::is_none);
+        let key = (render, small_mask);
+        let cached = held(&GUIDES).acquire(|size| *size == key);
         let lease = match cached {
             Some(lease) => lease,
             None => {
-                let [a, b, c, d, e] = FORMATS.map(|f| texture(device, render, f));
+                let [a, b, c, d, e] = FORMATS.map(|f| texture(device, if small_mask && f == FORMATS[4] { [1, 1] } else { render }, f));
                 let made = [a?, b?, c?, d?, e?];
-                held(&GUIDES).install(render, made)
+                held(&GUIDES).install(key, made)
             }
         };
         let _ = found.guides.set(lease);
@@ -1000,6 +1311,7 @@ pub(super) fn guides_in<'a>(
     let unread = beside.masks[0].filter(|_| light.is_none());
     let masked = unread.is_none() && (light.is_some() || through.is_some() || policy.by_brightness());
     let distance = found.mirrored.as_ref().filter(|_| raw.is_none());
+    let untraced = raw.as_ref().is_some_and(|r| r.untraced() && super::dlss::pipe_opt());
     let size = distance.map_or([0; 2], |d| d.2);
     let flags = [
         (distance.is_some(), HAS_DISTANCE),
@@ -1009,13 +1321,16 @@ pub(super) fn guides_in<'a>(
         (light.is_some(), HAS_LIGHT),
         (through.is_some(), HAS_THROUGH),
         (raw.is_some(), SKIP_HIT),
+        (untraced, UNTRACED),
         (policy == Masks::Auto && light.is_none() && firefly_fix(), FIREFLY_BIAS_FIX),
         (distance.is_some() && size.map(|s| 2 * s) == render, HALF),
         (far_hit(), FAR_HIT),
+        (guide_opt(), TRACED_REACH),
+        (guide_opt() && super::raw::goes(), RAW_RAYS),
     ];
     let mut flags: u32 = flags.into_iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum();
     let normal = Some((&facing.resource, seen(facing, NUMBERS)));
-    let reads = [
+    let mut reads = [
         Some((&colour.resource, seen(colour, COLOUR))),
         normal,
         normal,
@@ -1025,26 +1340,52 @@ pub(super) fn guides_in<'a>(
         depth,
         light,
         through,
+        None, None, None, None, None,
     ];
     // Only identical resource AND format allow t1's red channel to stand in for t2.
     if reads[1] == reads[2] {
         flags |= ROUGH_IN_NORMAL;
     }
     let writes = [0, 1, 2, 3, 4].map(|i| (&guides[i], FORMATS[i]));
-    let words = words(render, found.view.as_ref(), flags, size, planes.unwrap_or_default());
-    {
+    let mut words = words(render, found.view.as_ref(), flags, size, planes.unwrap_or_default());
+    let rays = raw.is_some();
+    found.snapshots.bind(&mut reads, &mut words, rays);
+    let tries = super::raw::tries();
+    if rays && !tries.guides {
+        words[15] &= !(reflections::WATER | reflections::WATER_RAYS);
+    }
+    let moves = super::raw::specmv() || tries.motion;
+    let clean = {
         let mut slot = held(&PASS);
         let Some(pass) = slot.as_mut() else { return Err("Ray Reconstruction guide pass is unavailable".into()) };
-        turn_batch(batch.list, &guides.each_ref().map(|g| (g, Is::Home, Is::Written)));
-        pass.run_with(device, batch, &words, &reads, &writes, &[], render.map(|s| s.div_ceil(8)));
-    }
-    let mut home = guides.each_ref().map(|g| (g, Is::Written, Is::Home));
-    let done = raw.map(|raw| {
-        home[2].1 = Is::Read;
-        raw.record(device, batch, writes[2], writes[3])
-    });
-    turn_batch(batch.list, &home);
+        // RR accepts only render-resolution motion. Keep the copies for SR too if
+        // recording the raw distance or evaluating RR subsequently fails.
+        let clean = sanitize.map(|(vectors, out)| {
+            out.insert(dlss_inputs::clean_for_guides(device, batch, [(beside.color, render), (vectors, render)], guides))
+        }).map_or([None, None], |clean| clean.each_ref().map(Option::as_ref));
+        if clean == [None, None] {
+            turn_batch(batch.list, &guides.each_ref().map(|g| (g, Is::Home, Is::Written)));
+        }
+        pass.run_with(device, batch, &words, &reads, &writes, &[found.nothing; 2], render.map(|s| s.div_ceil(8)));
+        clean
+    };
+    let done = raw.filter(|_| !untraced).map(|raw| raw.record(device, batch, writes[2], writes[3]));
+    let raw_done = done.is_some();
+    dlss_inputs::guide_barriers(batch.list, guides, clean, false, raw_done);
     done.transpose()?;
+    if rays && words[15] & reflections::WATER != 0 {
+        reflections::record_water_hit(device, batch, words, &reads, writes[3], found.nothing).ok_or("the water's distances have no pass")?;
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("Max Ray Tracing: Ray Reconstruction is told of the water, and not of the ground below it"));
+    }
+    if raw_done && moves {
+        words[15] |= reflections::SCENE_RAYS;
+    }
+    // (With raw rays the model finds the movement of what is mirrored by the distances. The water's alone would give all else the ground's.)
+    if (!super::raw::goes() || moves)
+        && let Some(motion) = reflections::record_motion(device, batch, found, words, reads, guides) {
+        let _ = found.motion.set(motion);
+    }
     let [a, b, c, d, mask] = guides;
     let mask = if masked { Some(mask) } else { unread.map(|t| &t.resource) };
     Ok(Guides { surfaces: [a, b, c, d], mask })
@@ -1056,6 +1397,8 @@ mod tests;
 
 #[test]
 fn refusals_retry_after_a_pause_or_immediately_on_request() {
+    // (A test before this one may have left the engine with another upscaler.)
+    super::upscaler::dlss_stands_in();
     let was = asked();
     let there = THERE.swap(true, Relaxed);
     let used = USED.load(Relaxed);
@@ -1089,7 +1432,7 @@ fn refusals_retry_after_a_pause_or_immediately_on_request() {
         ask(true);
         assert!(BACKOFF.permanent() && !on());
         BACKOFF.until.store(0, Relaxed);
-        BACKOFF.reset();
+        BACKOFF.reset(None);
     }
     // Forced, it is back at once from where memory was short; Max Ray Tracing that needed the force holds it.
     assert!(!forced_by_environment(), "the test needs an environment without it");
@@ -1140,7 +1483,7 @@ fn firefly_bias_fades_only_luminance_and_preserves_the_title_masks() {
     let through = input(DXGI_FORMAT_R8_UNORM, &[0, 0, 0, 0, 153, 0]);
     let outputs = FORMATS.map(|format| texture(device, size, format).unwrap());
     let writes = [0, 1, 2, 3, 4].map(|i| (&outputs[i], FORMATS[i]));
-    let mut pass = Pass::shared(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32).unwrap();
+    let mut pass = Pass::with_buffers(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32, 2).unwrap();
     let mut mask = |flags| {
         let mut reads = [None; READS as usize];
         reads[1] = Some((&normals, DXGI_FORMAT_R8G8B8A8_UNORM));
@@ -1151,7 +1494,7 @@ fn firefly_bias_fades_only_luminance_and_preserves_the_title_masks() {
         gpu.run(|list| {
             turn_batch(list, &outputs.each_ref().map(|t| (t, Is::Home, Is::Written)));
             let constants = words(size, None, flags | HAS_MASK | ROUGH_IN_NORMAL, [0; 2], [0.1, 100.0]);
-            pass.run(device, list, &constants, &reads, &writes, [1, 1]);
+            pass.run_with(device, &Batch::new(list), &constants, &reads, &writes, &[unsafe { buffer.GetGPUVirtualAddress() }; 2], [1, 1]);
             turn_batch(list, &outputs.each_ref().map(|t| (t, Is::Written, Is::Home)));
         });
         gpu.copy_rows(&outputs[4], &buffer, FORMATS[4], size, 256, false);
@@ -1163,6 +1506,73 @@ fn firefly_bias_fades_only_luminance_and_preserves_the_title_masks() {
     assert_eq!(fixed, [217, 217, fixed[2], 0, 0, 0]);
     assert_eq!(mask(FIREFLY_BIAS_FIX | HAS_THROUGH | SKIP_HIT), [217, 217, fixed[2], 0, 153, 0]);
     assert_eq!(mask(FIREFLY_BIAS_FIX | HAS_LIGHT | HAS_THROUGH), [0, 12, 34, 78, 153, 255]);
+    // Raw rays: a spark on a mirror keeps its history too. The sky, glass and the engine's own masks stay as they are.
+    assert_eq!(mask(FIREFLY_BIAS_FIX | RAW_RAYS), [217, 0, 0, 0, 0, 0]);
+    assert_eq!(mask(FIREFLY_BIAS_FIX | RAW_RAYS | HAS_THROUGH), [217, 0, 0, 0, 153, 0]);
+    assert_eq!(mask(FIREFLY_BIAS_FIX | RAW_RAYS | HAS_LIGHT | HAS_THROUGH), [0, 12, 34, 78, 153, 255]);
+    let complaints = gpu.complaints();
+    assert!(complaints.is_empty(), "{complaints:?}");
+}
+
+/// Satin and matte paint keep what the engine measured, by both ways through the program; without the flag it is as before.
+#[test]
+fn distances_reach_as_rough_as_the_engine_traces() {
+    use super::testgpu::{Gpu, committed};
+
+    let Some(gpu) = Gpu::get() else { return };
+    let device = &gpu.device;
+    let size = [16, 8];
+    let buffer = committed(device, D3D12_HEAP_TYPE_DEFAULT, 256 * 8, D3D12_RESOURCE_FLAG_NONE);
+    let input = |size: [u32; 2], format, texel: &dyn Fn(u32) -> [u8; 4]| {
+        let t = texture(device, size, format).unwrap();
+        let mut rows = vec![0; 256 * size[1] as usize];
+        for (i, to) in rows.chunks_exact_mut(4).enumerate().filter(|(i, _)| i % 64 < size[0] as usize) {
+            to.copy_from_slice(&texel(i as u32 % 64));
+        }
+        gpu.write_buffer(&buffer, 0, &rows);
+        gpu.copy_rows(&t, &buffer, format, size, 256, true);
+        t
+    };
+    // How smooth each column is, so that they are 0, 0.3, 0.42, 0.47, 0.5, 0.625, 0.7 and 0.8 rough, two pixels each.
+    const ROUGH: [f32; 8] = [0.0, 0.3, 0.42, 0.47, 0.5, 0.625, 0.7, 0.8];
+    let smooth = |x: u32| ((1.0 - ROUGH[x as usize / 2]) * 255.0).round() as u8;
+    let normals = input(size, DXGI_FORMAT_R8G8B8A8_UNORM, &|x| [smooth(x), 255, 15, 128]);
+    let guides = FORMATS.map(|f| texture(device, size, f).unwrap());
+    let writes = [0, 1, 2, 3, 4].map(|i| (&guides[i], FORMATS[i]));
+    let mut pass = Pass::with_buffers(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32, 2).unwrap();
+    let mut hits = |flags: u32, metres: f32| -> [f32; 8] {
+        // One texel for four pixels, or one for each.
+        let hit_size = if flags & HALF != 0 { [8, 4] } else { size };
+        let far = input(hit_size, DXGI_FORMAT_R32_FLOAT, &|_| metres.to_le_bytes());
+        let mut reads = [None; READS as usize];
+        reads[1] = Some((&normals, DXGI_FORMAT_R8G8B8A8_UNORM));
+        reads[2] = reads[1];
+        reads[4] = Some((&far, DXGI_FORMAT_R32_FLOAT));
+        gpu.run(|list| {
+            turn_batch(list, &guides.each_ref().map(|g| (g, Is::Home, Is::Written)));
+            pass.run_with(device, &Batch::new(list), &words(size, None, flags | HAS_DISTANCE | ROUGH_IN_NORMAL, hit_size, [0.1, 100.0]), &reads, &writes, &[unsafe { buffer.GetGPUVirtualAddress() }; 2], [2, 1]);
+            turn_batch(list, &guides.each_ref().map(|g| (g, Is::Written, Is::Home)));
+        });
+        gpu.copy_rows(&guides[3], &buffer, FORMATS[3], size, 256, false);
+        let row = gpu.read_buffer(&buffer, 4 * 256, 32);
+        let at = |i: usize| {
+            let h = u16::from_le_bytes([row[4 * i], row[4 * i + 1]]);
+            (1.0 + f32::from(h & 0x3ff) / 1024.0) * 2f32.powi(i32::from(h >> 10 & 31) - 15)
+        };
+        std::array::from_fn(at)
+    };
+    let near = |a: [f32; 8], b: [f32; 8]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
+    for way in [0, HALF] {
+        for metres in [4.0, -4.0] {
+            // (The sign is no miss: the engine's own program takes the distance without it.)
+            let before = hits(way, metres);
+            assert!(near(before, [4.0, 4.0, 34.0, 59.0, 64.0, 64.0, 64.0, 64.0]), "{way} {before:?}");
+            let now = hits(way | TRACED_REACH, metres);
+            assert!(near(now, [4.0, 4.0, 4.0, 4.0, 4.0, 34.0, 52.0, 64.0]), "{way} {now:?}");
+        }
+        // Where nothing was traced nothing is made up.
+        assert_eq!(hits(way | TRACED_REACH, 0.0), [64.0; 8]);
+    }
     let complaints = gpu.complaints();
     assert!(complaints.is_empty(), "{complaints:?}");
 }
@@ -1185,12 +1595,12 @@ fn raw_hit_skip_preserves_sky_and_surface_texels_and_independent_roughness() {
     fill(&rough, input, &[0; 8]);
     let guides = FORMATS.map(|f| texture(device, size, f).unwrap());
     let writes = [0, 1, 2, 3, 4].map(|i| (&guides[i], FORMATS[i]));
-    let mut pass = Pass::shared(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32).unwrap();
+    let mut pass = Pass::with_buffers(device, PROGRAM, WORDS as u32, READS, FORMATS.len() as u32, 2).unwrap();
     let read = |i: usize, len| {
         gpu.copy_rows(&guides[i], &buffer, FORMATS[i], size, 256, false);
         gpu.read_buffer(&buffer, 0, len)
     };
-    for flags in [SKIP_HIT | HALF, SKIP_HIT | ROUGH_IN_NORMAL, ROUGH_IN_NORMAL] {
+    for flags in [SKIP_HIT | HALF, SKIP_HIT | ROUGH_IN_NORMAL, ROUGH_IN_NORMAL, SKIP_HIT | UNTRACED | ROUGH_IN_NORMAL] {
         let marker = [1, 2, 3, 4];
         fill(&guides[3], FORMATS[3], &marker);
         let mut reads = [None; READS as usize];
@@ -1198,11 +1608,26 @@ fn raw_hit_skip_preserves_sky_and_surface_texels_and_independent_roughness() {
         reads[2] = Some((if flags & ROUGH_IN_NORMAL == 0 { &rough } else { &normal }, input));
         gpu.run(|list| {
             turn_batch(list, &guides.each_ref().map(|g| (g, Is::Home, Is::Written)));
-            pass.run(device, list, &words(size, None, flags, [1, 1], [0.1, 100.0]), &reads, &writes, [1, 1]);
+            pass.run_with(device, &Batch::new(list), &words(size, None, flags, [1, 1], [0.1, 100.0]), &reads, &writes, &[unsafe { buffer.GetGPUVirtualAddress() }; 2], [1, 1]);
             turn_batch(list, &guides.each_ref().map(|g| (g, Is::Written, Is::Home)));
         });
         let hits = read(3, 4);
-        assert_eq!(hits, if flags & SKIP_HIT != 0 { marker } else { [0, 0x54, 0, 0x54] });
+        if flags & UNTRACED != 0 {
+            // Compare the fused fill against the original pass on these exact packed normals.
+            let mut distance = Pass::shared(device, include_bytes!("../../shaders/raw_distance.dxil"), 18, 4, 1).unwrap();
+            let mut params = [0; 18];
+            params[..2].copy_from_slice(&size);
+            fill(&guides[3], FORMATS[3], &marker);
+            gpu.run(|list| {
+                turn_batch(list, &[(&guides[3], Is::Home, Is::Written)]);
+                distance.run(device, list, &params, &[Some(writes[2]), None, None, None], &writes[3..4], [1, 1]);
+                turn_batch(list, &[(&guides[3], Is::Written, Is::Home)]);
+            });
+            assert_eq!(hits, read(3, 4));
+            assert_eq!(hits, [0xff, 0x7b, 0, 0]);
+        } else {
+            assert_eq!(hits, if flags & SKIP_HIT != 0 { marker } else { [0, 0x54, 0, 0x54] });
+        }
         let face = read(2, 16);
         assert_eq!(&face[14..16], if flags & ROUGH_IN_NORMAL == 0 { &[0, 0x3c] } else { &[0, 0] });
     }
@@ -1268,6 +1693,88 @@ mod pressure_tests {
         }
     }
 
+    /// Drawn and shown, and the most the library took for any of D, E and F, in MiB: `dlss::tests::what_each_kind_takes_of_the_card_s_memory`.
+    #[test]
+    fn what_it_needs_is_no_less_than_what_was_measured() {
+        for (render, output, measured) in [
+            ([1280, 720], [1920, 1080], 176),
+            ([1920, 1080], [1920, 1080], 339),
+            ([1280, 720], [2560, 1440], 213),
+            ([1707, 960], [2560, 1440], 334),
+            ([2560, 1440], [2560, 1440], 597),
+            ([2293, 960], [3440, 1440], 446),
+            ([1920, 1080], [3840, 2160], 464),
+            ([2560, 1440], [3840, 2160], 688),
+            ([3840, 2160], [3840, 2160], 1314),
+        ] {
+            let need = need(render, output) >> 20;
+            assert!((measured..=measured * 5 / 4 + 16).contains(&need), "{render:?} to {output:?}: {need}, measured {measured}");
+        }
+        assert_eq!(need([0; 2], [0; 2]), 0);
+    }
+
+    /// An 8 GB card with 6.4 GiB for the game and 5.8 in use, a picture of 720p shown in 1080p, and two pictures generated for each: Super Resolution had
+    /// always made it, whatever model of Ray Reconstruction was chosen. Now it stays for as long as it fits.
+    #[test]
+    fn generated_pictures_leave_it_where_it_fits() {
+        const MIB: u64 = 1 << 20;
+        let room = 6554 * MIB;
+        let memory = |free: u64| move || Some([room - free * MIB, room]);
+        let mut old = Pressure::new(true);
+        assert!(old.update(room, true, true, 0, memory(615)));
+        let new = || {
+            let mut p = Pressure::new(true);
+            p.need = Some(need([1280, 720], [1920, 1080]));
+            p
+        };
+        let mut p = new();
+        for ms in (0..60_000).step_by(16) {
+            assert!(!p.update(room, true, true, ms, memory(615 - ms / 16 % 300)), "{ms}");
+        }
+        // Less than what its place would take is left: not for one frame, but where it stays so.
+        assert!(!p.update(room, true, true, 60_000, memory(200)));
+        assert!(p.update(room, true, true, 60_000 + GRACE_MS, memory(200)));
+        // Back only where all of it fits beside that.
+        assert!(p.update(room, true, true, 70_000, memory(400)));
+        assert!(!p.update(room, true, true, 70_001, memory(615)));
+        // Nothing left at all: at once, and for long.
+        assert!(p.update(room, true, true, 70_100, memory(0)));
+        assert!(p.update(room, true, true, 70_099 + STAYS_AWAY_MS, memory(615)));
+        assert!(!p.update(room, true, true, 70_100 + STAYS_AWAY_MS, memory(615)));
+        // Memory was refused though Windows says there is plenty.
+        let mut p = new();
+        assert!(!p.update(room, false, true, 0, memory(2000)));
+        assert!(p.update(room, false, true, GRACE_MS, memory(2000)));
+        // No budget to be had: the early warning alone counts, and it does not come back blindly.
+        let mut p = new();
+        assert!(!p.update(room, true, true, 0, || None));
+        assert!(p.update(room, true, true, GRACE_MS, || None));
+        assert!(p.update(room, true, false, 60_000, || None));
+    }
+
+    /// A run at 1440p with 7400 MiB sent it away sixteen times, with never less than 397 MiB free. 2160p keeps nearly the old marks.
+    #[test]
+    fn a_swinging_budget_does_not_send_it_away_while_there_is_room() {
+        const MIB: u64 = 1 << 20;
+        let room = 7400 * MIB;
+        let away = |need: Option<u64>| {
+            let mut p = Pressure::new(true);
+            p.need = need;
+            let mut pictures = 0;
+            for ms in (0..300_000u64).step_by(16) {
+                let free = if ms / 5_000 % 4 == 0 { 397 } else { 1600 };
+                pictures += u32::from(p.update(room, false, free < 768, ms, || Some([room - free * MIB, room])));
+            }
+            pictures
+        };
+        // (Most of the 18750.)
+        assert!(away(None) > 9_375, "{}", away(None));
+        assert_eq!(away(Some(need([1712, 960], [2560, 1440]))), 0);
+        let large = need([2560, 1440], [3840, 2160]);
+        assert_eq!(large.clamp(LEFT[0], LEFT[1]), 768 * MIB);
+        assert!((large + LEFT[1]).abs_diff(RR_RECOVERY_HEADROOM) < 96 * MIB);
+    }
+
     #[test]
     fn missing_budget_neither_starts_a_pause_nor_clears_one() {
         let mut p = Pressure::new(true);
@@ -1307,6 +1814,22 @@ mod retirement {
     }
 
     struct Resource<'a>(&'a AtomicUsize);
+
+    #[test]
+    fn leaving_dlss_detaches_guides_even_when_roomy_but_respects_leases_and_fences() {
+        assert!(!detach_guides(true, true, true, true));
+        assert!(!detach_guides(true, false, false, true));
+        assert!(!detach_guides(false, true, false, false));
+        assert!(detach_guides(true, false, true, false));
+        let mut cache = Cache::new();
+        let lease = cache.install(1080, 1);
+        let detach = detach_guides(false, true, false, true);
+        assert!(cache.poll(true, detach, |_| panic!("still recording")).is_empty());
+        assert!(cache.current.is_none());
+        drop(lease);
+        assert!(cache.poll(true, false, |_| false).is_empty());
+        assert_eq!(cache.poll(true, false, |_| true), [Arc::new(1)]);
+    }
 
     impl Drop for Resource<'_> {
         fn drop(&mut self) {
@@ -1363,6 +1886,21 @@ mod retirement {
         assert!(cache.poll(false, false, |when| when < opened).is_empty());
         assert_eq!(cache.poll(false, false, |_| true), [Arc::new(1)]);
         assert_eq!(*cache.acquire(|&size| size == 2160).unwrap(), 2);
+    }
+
+    #[test]
+    fn glass_rays_opt_out_and_displacement_patching() {
+        assert!(!keep_glass_rays_from(None, None));
+        assert!(!keep_glass_rays_from(Some("screen,earlier"), Some("1")));
+        assert!(keep_glass_rays_from(Some(" Screen , glass "), None));
+        assert!(keep_glass_rays_from(None, Some("0")));
+        assert!(keep_glass_rays_from(None, Some(" off ")));
+        let expect = [0xc5, 0xfa, 0x10, 0x15, 0, 0, 0, 0];
+        let patched = aimed_patch(&expect, 4, 0x1_4000_1000, 0x1_4000_1108).unwrap();
+        assert_eq!(&patched[..4], &expect[..4]);
+        assert_eq!(i32::from_le_bytes(patched[4..8].try_into().unwrap()), 0x100);
+        assert!(aimed_patch(&expect, 5, 0x1_4000_1000, 0x1_4000_1108).is_none());
+        assert!(aimed_patch(&expect, 4, 0x1_4000_1000, 0x2_5000_0000).is_none());
     }
 
     #[test]

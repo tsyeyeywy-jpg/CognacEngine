@@ -83,6 +83,7 @@ fn main() {
     native.retain(|(name, path)| {
         name.ends_with(".mesh")
             && !native_overrides.join(format!("{name}.dxil")).is_file()
+            && !native_overrides.join("rtx").join(format!("{name}.dxil")).is_file()
             && std::fs::read_to_string(path).expect("a native source").lines().any(|l| l.starts_with("// BINDS: "))
     });
     // (The list is of `shaders/replace`: a program of the other folder may stand for the same one of the game's.)
@@ -131,9 +132,20 @@ fn main() {
                         .arg(&source)
                         .arg("-Fo")
                         .arg(to)
+                        .arg("-Fc")
+                        .arg(to.with_extension("ll"))
                         .output();
                     match run {
-                        Ok(run) if run.status.success() => {}
+                        // `c ? -1 : 0` as a float can come out as `sitofp i1`: AMD's driver makes +1 of its true.
+                        // (All roads in shade were black on Radeon: 117143a278e9a631.)
+                        Ok(run) if run.status.success() => {
+                            let listing = to.with_extension("ll");
+                            let text = std::fs::read_to_string(&listing).expect("a listing");
+                            if text.contains("sitofp i1 ") {
+                                failed.lock().unwrap().push(format!("{name}: `sitofp i1` in it, which AMD's driver gets wrong: write float(a) - float(b)"));
+                            }
+                            std::fs::remove_file(&listing).expect("a listing to remove");
+                        }
                         Ok(run) => failed.lock().unwrap().push(format!("{name}: {}", String::from_utf8_lossy(&run.stderr))),
                         Err(e) => failed.lock().unwrap().push(format!("{}: {e}; name the compiler in DXC", dxc.display())),
                     }

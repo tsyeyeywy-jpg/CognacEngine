@@ -164,7 +164,7 @@ float voxel_visibility(uint tabA, uint tabB, ByteAddressBuffer matBuf, uint matB
                        float3 position, ByteAddressBuffer voxCfgBuf, uint voxCfgBase, float maxDist,
                        ByteAddressBuffer objVoxBuf, uint objVoxBase, uint objOff)
 {
-    uint volCount = min(objVoxBuf.Load(raw_off(objVoxBase, objOff)), 128u);
+    uint volCount = objVoxBuf.Load(raw_off(objVoxBase, objOff));
     [branch]
     if (volCount == 0u)
         return 1.0f;

@@ -1164,6 +1164,13 @@ impl Views {
         let len = self.len_of[slot as usize].load(Relaxed);
         (self.va(slot), u64::from(len & !UNORDERED), len & UNORDERED != 0)
     }
+    /// Shows all of a flat texture of ours in a slot of the ring, to be read.
+    pub(super) fn picture(&self, slot: u32, picture: &ID3D12Resource) {
+        // SAFETY: a plain query.
+        let format = unsafe { picture.GetDesc() }.Format.0 as u32;
+        self.turn(slot, None);
+        self.texture(slot, picture, Some(&[format, D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0, 0, 1, 0, 0, 0, 0]), false);
+    }
     /// Shows a copy of the texture `tex` in a slot of the ring the way the engine's record shows the texture: the view's words. `None`: that is not to
     /// be had.
     ///
@@ -2092,7 +2099,7 @@ impl Views {
     /// As [`Self::record`].
     pub(crate) unsafe fn own_bytes_shown(&self, record: u64) -> Option<(u64, u64)> {
         // SAFETY: the caller's.
-        unsafe { self.bytes_and_shift(record) }.map(|(address, bytes, shift)| (address + shift, bytes - shift))
+        unsafe { self.bytes_and_shift(record) }.map(|(address, bytes, shift)| (address + shift, bytes.saturating_sub(shift)))
     }
 
     unsafe fn bytes_and_shift(&self, record: u64) -> Option<(u64, u64, u64)> {

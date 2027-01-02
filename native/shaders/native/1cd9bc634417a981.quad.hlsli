@@ -1,7 +1,7 @@
 // Build with build_ada_lighting.py to retain form-0 FMad contraction.
 // Tiled lighting with the packed quad-mask root layout and bundled
 // descriptors. SSA numbers refer to the masked listing. Keep scalar
-// reciprocal rounding, mask discard and both 128-iteration watchdogs.
+// reciprocal rounding, and mask discard.
 cbuffer CB0 : register(b0, space0) { uint4 root[5]; };
 cbuffer CB128 : register(b128, space1) { float4 frame[4096]; };
 cbuffer CB129 : register(b129, space1) { float4 cb129[4096]; };
@@ -1414,7 +1414,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                                                 float v2364 = saturate(((mad((-v2278), v2352.z, (mad((-v2274), v2352.x, ((-v2275) * v2352.y))))) + v2352.w));
                                                 v2366 = (v2364 * v2364) * v2344;
                                                 uint v2367 = v2342 + 1u;
-                                                bool v2368 = v2367 >= 128u;
+                                                bool v2368 = false;
                                                 uint v2369 = v2343 + 1u;
                                                 bool v2370 = v2369 >= v2340;
                                                 bool v2371 = v2370 || v2368;
@@ -2859,7 +2859,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                         {
                             uint v4494 = v2172 ^ v2169;
                             uint v4495 = v2159 + 1u;
-                            bool v4496 = v4495 < 128u;
+                            bool v4496 = true;
                             if (v4496)
                             {
                                 v2159 = v4495;
@@ -2902,7 +2902,7 @@ void main(noperspective float4 position : SV_Position, out float4 color : SV_Tar
                 else
                 {
                     uint v4511 = v2141 + 1u;
-                    bool v4512 = v4511 < 128u;
+                    bool v4512 = true;
                     if (v4512)
                     {
                         v2141 = v4511;

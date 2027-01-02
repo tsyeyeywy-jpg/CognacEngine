@@ -95,9 +95,11 @@ RWBuffer<float4> heap_RWBuffer_float4(uint i) { RWBuffer<float4> r = ResourceDes
 RWByteAddressBuffer heap_RWByteAddressBuffer(uint i) { RWByteAddressBuffer r = ResourceDescriptorHeap[i]; return r; }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 groupshared uint _50[1027];
@@ -117,11 +119,9 @@ void comp_main()
 {
     uint4 _63 = asuint(_46_m0[2u]);
     uint _65 = gl_WorkGroupID.x + _63.x;
-    _50[1026u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    uint _77;
-    InterlockedAdd(_50[1026u], (WaveGetLaneIndex() == 0u) ? 32u : 0u, _77);
-    uint _78 = WaveReadLaneFirst(_77);
+    // Exactly one of the group's two waves holds thread 0. That names both halves without a
+    // shared counter, which AMD's driver counts twice for some waves (Tequila be52c6713).
+    uint _78 = WaveActiveAnyTrue(gl_LocalInvocationIndex == 0u) ? 0u : 32u;
     uint _81 = (_78 + WaveGetLaneIndex()) % 64u;
     uint4 _86 = asuint(_46_m0[1u]);
     uint _87 = _86.y;
@@ -390,7 +390,7 @@ void comp_main()
                 bool _919 = _918 && _963;
                 uint _905 = _904 + 1u;
                 bool _921 = _918 ? _963 : true;
-                if (_905 < 4096u)
+                if (true)
                 {
                     _904 = _905;
                     _906 = _907;
@@ -2544,7 +2544,7 @@ void comp_main()
                                     float _11098 = asfloat(heap_ByteAddressBuffer(_11054).Load<uint>((min(((_11091 < _11063) ? _11090 : _11091), 2147483584u) >> 2u) * 4 + 0));
                                     uint _11099 = _11048 + _11063;
                                     uint _9885 = _9884 + 1u;
-                                    if (_9885 < 4096u)
+                                    if (true)
                                     {
                                         _9884 = _9885;
                                         _9886 = _9887;
@@ -2828,7 +2828,7 @@ void comp_main()
                                     }
                                     uint _10048 = (_10314 + 1u) + 1u;
                                     uint _10046 = _10045 + 1u;
-                                    if ((_10048 == 8u) || (_10046 >= 4096u))
+                                    if ((_10048 == 8u) || (false))
                                     {
                                         break;
                                     }
@@ -2951,7 +2951,7 @@ void comp_main()
                                         bool _10531 = _10530 && _10575;
                                         uint _10515 = _10514 + 1u;
                                         bool _10533 = _10530 ? _10575 : true;
-                                        if (_10515 < 4096u)
+                                        if (true)
                                         {
                                             _10514 = _10515;
                                             _10516 = _10517;
@@ -3228,7 +3228,7 @@ void comp_main()
                                             }
                                             uint _10672 = (_10903 + 1u) + 1u;
                                             uint _10670 = _10669 + 1u;
-                                            if ((_10672 == 8u) || (_10670 >= 4096u))
+                                            if ((_10672 == 8u) || (false))
                                             {
                                                 break;
                                             }
@@ -3460,7 +3460,7 @@ void comp_main()
         uint _11457 = _50[_11346];
         GroupMemoryBarrierWithGroupSync();
         uint _11355 = _11354 + 1u;
-        if (((countbits(_11456) + countbits(_11457)) != 0u) && (_11355 < 4096u))
+        if (((countbits(_11456) + countbits(_11457)) != 0u) && (true))
         {
             _11354 = _11355;
             _11356 = _11357;
@@ -3478,5 +3478,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

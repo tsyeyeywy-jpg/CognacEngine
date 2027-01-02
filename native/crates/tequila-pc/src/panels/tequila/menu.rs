@@ -280,6 +280,7 @@ fn status(o: &Shown) -> String {
     match def.target {
         Target::Hdr => render::hdr::status(),
         Target::Upscaler => upscaler(o),
+        Target::Ours(what @ (Ours::WaterSteady | Ours::WaterBrightness | Ours::WaterSharpness)) => render::raw::water_status(what != Ours::WaterSteady).into(),
         Target::FrameGeneration | Target::FrameGenerator => render::generate::status(),
         Target::FrameWarp | Target::FrameWarpReach => render::warp::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale | Target::NrLevel(_) | Target::NrPasses | Target::NrColorTone => render::neural::status(),
@@ -296,6 +297,7 @@ fn upscaler(o: &Shown) -> String {
         Who::Dlss => "DLSS",
         Who::Fsr => "FSR",
         Who::Xess => "XeSS",
+        Who::Anr => "ANR",
     };
     let wants = o.pick.map(|i| o.def.choices[i].text);
     let same = wants.is_none_or(|w| w.eq_ignore_ascii_case(is) || (w == "off" && is == "the game's own"));

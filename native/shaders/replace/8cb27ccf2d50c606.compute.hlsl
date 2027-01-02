@@ -216,7 +216,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gi : SV_Gr
     int cx0 = int(mad(W, jx, -0.5f));
     int cy0 = int(mad(H, jy, -0.5f));
     float iz = 1.0f / max(asfloat(0x3727c5acu), depth);
-    uint listLimit = min(uint(count), 4096u);
+    uint listLimit = uint(count);
     uint cellStride = dims.x * dims.y;
     uint lsh = (shifts >> 26) & 12u;
     uint llim = 2147483584u - lsh;

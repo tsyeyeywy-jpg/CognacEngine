@@ -109,7 +109,6 @@ static const uint MAX_ELEMENT = 134217727u;
 static const uint CLASS_LIMIT = 22u; // The largest secondary class is 21.
 groupshared uint counts[CLASS_LIMIT * 33];
 groupshared uint group_first[CLASS_LIMIT];
-groupshared uint wave_counter;
 
 // The heap slot of the list entry for byte b of a table (its user-data dword's value).
 uint list_word(uint table, uint b) { return table_lists.Load(((table + b) >> 5u) << 2u); }
@@ -138,15 +137,13 @@ void main(uint3 group_id : SV_GroupID, uint index : SV_GroupIndex)
     uint table1 = u.y;
     uint group = group_id.x + u.z;              // s6
 
-    // The translation's numbering of the console's threads: host wave by host wave, in the order they come.
+    // The console's threads by this wave's own thread numbers. A shared counter numbered the
+    // waves before: AMD's driver counts some waves of a large group twice (Tequila be52c6713),
+    // so some tiles were classified twice and others never.
     if (index < CLASS_LIMIT * 33u) counts[index] = 0u;
-    if (index == 0u) wave_counter = 0u;
     GroupMemoryBarrierWithGroupSync();
     uint lane = WaveGetLaneIndex();
-    uint first = 0u;
-    if (lane == 0u)
-        InterlockedAdd(wave_counter, 32u, first);
-    uint t = WaveReadLaneFirst(first) + lane;   // 32 reservations of 32 lanes, v0 in 0..1023
+    uint t = (WaveReadLaneFirst(index) & ~31u) + lane;   // 32 waves of 32 lanes, v0 in 0..1023
     uint host_wave = t >> 5u;                   // 0..31
 
     uint gid = (group << 10u) + t;              // 0x24

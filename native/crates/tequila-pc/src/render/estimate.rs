@@ -650,7 +650,7 @@ impl Recorder {
             let (param, entry) = written(Role::Measures);
             let Some(i) = roots.table_at(param) else { return };
             let record = self.cell(1, i, entry).record;
-            let Some((address, bytes)) = (record != 0).then(|| self.r.views.bytes_shown(record)).flatten() else {
+            let Some((address, bytes)) = (record != 0).then(|| self.r.views.own_bytes_shown(record)).flatten() else {
                 return self.r.why("light estimate: no bytes where the engine measures light");
             };
             let count = ctx!(self, pipe.values().1, u32).min(u32::try_from(bytes / MEASURED).unwrap_or(u32::MAX));

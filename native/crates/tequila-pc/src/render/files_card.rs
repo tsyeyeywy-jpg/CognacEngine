@@ -64,6 +64,9 @@ const CHUNKS_KEPT: usize = 2;
 const CHUNK_RESTS: Duration = Duration::from_secs(30);
 /// Bytes of rows the card gets in one go.
 const AT_ONCE: u64 = 64 << 20;
+/// Small textures can fit by the thousand under AT_ONCE. Give the first ones a fence
+/// after about 1.6 ms of creation work at RC3's mean of 25 us per texture.
+const UPLOADS_PER_LIST: usize = 64;
 /// Bytes of rows the card gets in one frame for textures that are shown already and become finer: what Classic lets go (`PACE_BUDGET_MB` in
 /// `larp_gpu::mips`). However many of them the engine asks for in a frame (`max_tex_upgrades_per_frame`), they do not all come in one.
 const FINER_A_FRAME: u64 = 48 << 20;
@@ -136,6 +139,8 @@ struct Options {
     /// An empty heap is used only when no other has room, and is no reason to move anything: it goes back to the card by itself. Rollback
     /// `LARP_PC_FILES_CARD_FILL=0`.
     fill: bool,
+    /// Many small textures go in several lists, so that the first are there sooner. Rollback `LARP_PC_STUTTER_GUARD=0`.
+    stutter_guard: bool,
 }
 
 impl Options {
@@ -153,6 +158,7 @@ impl Options {
             allocation_size: on("LARP_PC_FILES_CARD_ALLOCATION_SIZE"),
             trim: on("LARP_PC_FILES_CARD_TRIM"),
             fill: on("LARP_PC_FILES_CARD_FILL"),
+            stutter_guard: on("LARP_PC_STUTTER_GUARD"),
         }
     }
 }
@@ -1460,7 +1466,8 @@ impl Card {
         }
         let mut room = AT_ONCE.saturating_sub(jobs.iter().map(Job::bytes).sum()).min(1 << 20);
         let was = jobs.len();
-        while room > 0 && jobs.len() - was < 8 {
+        let limit = if self.options.stutter_guard { UPLOADS_PER_LIST } else { usize::MAX };
+        while room > 0 && jobs.len() - was < 8 && jobs.len() < limit {
             let fits = |next: &mut Job| {
                 let bytes = next.bytes();
                 bytes <= room && (next.kept.is_none() || bytes == 0 || pace.spent + bytes <= pace.allowance())
@@ -1866,7 +1873,31 @@ impl Worker {
         self.trimmed.is_some_and(|at| Self::interval(card).is_some_and(|interval| at.elapsed() >= interval))
     }
 
-    fn upload(&mut self, card: &Card, mut jobs: Vec<Job>, done: &mut dyn FnMut(Done)) {
+    fn upload(&mut self, card: &Card, jobs: Vec<Job>, done: &mut dyn FnMut(Done)) {
+        let boundary = |jobs: &[Job]| jobs.iter().enumerate().filter(|(_, j)| !j.cache_hit()).nth(UPLOADS_PER_LIST).map(|(i, _)| i);
+        if !card.options.stutter_guard || jobs.len() <= UPLOADS_PER_LIST {
+            return self.upload_list(card, jobs, done, true);
+        }
+        let Some(mut take) = boundary(&jobs) else {
+            return self.upload_list(card, jobs, done, true);
+        };
+        // Split only after selection. Preserve the frame's byte charge and every dependency,
+        // including a cache hit on a producer in an earlier list. Don't top up ahead of the tail.
+        let mut remaining = jobs.into_iter();
+        loop {
+            self.upload_list(card, remaining.by_ref().take(take).collect(), done, false);
+            // SAFETY: query only. Publish completed copies without waiting for the GPU.
+            self.land(card, unsafe { card.fence.GetCompletedValue() }, done);
+            if let Some(next) = boundary(remaining.as_slice()) {
+                take = next;
+                continue;
+            }
+            self.upload_list(card, remaining.collect(), done, false);
+            return;
+        }
+    }
+
+    fn upload_list(&mut self, card: &Card, mut jobs: Vec<Job>, done: &mut dyn FnMut(Done), top_up: bool) {
         let mut held = Vec::new();
         let mut copied = false;
         let recorded = if card.options.skip_empty && jobs.iter().all(Job::cache_hit) {
@@ -1877,7 +1908,7 @@ impl Worker {
             self.record(card, |list, pace| {
                 copied = fill(card, list, &jobs, &mut held);
                 let first = jobs.len();
-                if card.options.batch && copied {
+                if top_up && card.options.batch && copied {
                     card.top_up(pace, &mut jobs);
                     fill(card, list, &jobs[first..], &mut held);
                 }

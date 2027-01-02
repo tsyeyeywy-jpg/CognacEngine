@@ -131,17 +131,13 @@ struct Tile
     uint nearest, farthest, flagsPacked;
 };
 groupshared Tile halves[2];
-groupshared uint nextLane;
 
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
 {
-    // Allocate contiguous logical lanes without assuming SV_GroupIndex maps to wave lanes.
-    if (index == 0) nextLane = 0;
-    GroupMemoryBarrierWithGroupSync();
-    uint first = 0;
-    if (WaveIsFirstLane()) InterlockedAdd(nextLane, WaveGetLaneCount(), first);
-    uint id = WaveReadLaneFirst(first) + WaveGetLaneIndex();
+    // The wave's own thread numbers: no shared counter, which AMD's driver counts twice for
+    // some waves (Tequila be52c6713).
+    uint id = (WaveReadLaneFirst(index) & ~(WaveGetLaneCount() - 1u)) + WaveGetLaneIndex();
     uint2 local = uint2(id & 7, id >> 3);
     uint2 xy = group.xy * 8 + local;
     uint2 pixel = xy * 2;

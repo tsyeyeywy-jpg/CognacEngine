@@ -53,12 +53,39 @@ pub(crate) type Describe = Box<dyn Fn(usize) -> Option<Arc<[u8]>> + Send + Sync>
 
 type Known = (Arc<[u8]>, Option<Arc<Program>>);
 
+// Keep the eight-way MRU search bounded. With one set a loop over nine
+// programs takes the shared index lock on every switch. Split that index too,
+// so misses on unrelated objects need not contend on the same reader count.
+const SET_BITS: u32 = 3;
+
+fn object_sets<T: Default>(optimized: bool) -> Box<[T]> {
+    let count = if optimized { 1 << SET_BITS } else { 1 };
+    std::iter::repeat_with(T::default).take(count).collect()
+}
+
+#[inline]
+fn object_set(object: usize, count: usize) -> usize {
+    // High bits of a product spread even regularly spaced, aligned addresses.
+    (object.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (usize::BITS - SET_BITS)) & (count - 1)
+}
+
+#[derive(Default)]
+#[repr(align(64))]
+struct Shard(RwLock<Map<usize, Known>>);
+
 /// A recorder never outlives its renderer. API addresses are recycled, so a hit
 /// counts only while no object was freed since its description was looked at
 /// ([`objects::freed`]). Otherwise look again. The description comes as another
 /// count of an Arc all recording threads share, too much for each draw.
-#[derive(Default)]
-pub(super) struct Recent([Option<Seen>; 8]);
+pub(super) struct Recent {
+    sets: Box<[[Option<Seen>; 8]]>,
+}
+
+impl Default for Recent {
+    fn default() -> Self {
+        Self::new(super::pipelines::cache_opt())
+    }
+}
 
 struct Seen {
     object: usize,
@@ -68,32 +95,40 @@ struct Seen {
 }
 
 impl Recent {
+    fn new(optimized: bool) -> Self {
+        Self { sets: object_sets(optimized) }
+    }
+
+    #[inline]
     pub(super) fn get(&mut self, programs: &Programs, object: usize) -> Option<&Arc<Program>> {
         self.get_at(programs, object, objects::freed())
     }
 
+    #[inline]
     fn get_at(&mut self, programs: &Programs, object: usize, freed: u64) -> Option<&Arc<Program>> {
-        let index = self.0.iter().position(|entry| entry.as_ref().is_some_and(|s| s.object == object));
-        let i = index.unwrap_or(self.0.len() - 1);
-        let seen = index.and_then(|i| self.0[i].as_mut());
+        let bucket = object_set(object, self.sets.len());
+        let set = &mut self.sets[bucket];
+        let index = set.iter().position(|entry| entry.as_ref().is_some_and(|s| s.object == object));
+        let i = index.unwrap_or(set.len() - 1);
+        let seen = index.and_then(|i| set[i].as_mut());
         if seen.as_ref().is_none_or(|s| s.freed != freed) {
             let words = (programs.describe)(object)?;
             match seen {
                 Some(s) if Arc::ptr_eq(&s.program.words, &words) => s.freed = freed,
-                _ => self.0[i] = Some(Seen { object, freed, program: programs.described(object, words)? }),
+                _ => set[i] = Some(Seen { object, freed, program: programs.described(object, words)? }),
             }
         }
         if i != 0 {
-            self.0[..=i].rotate_right(1);
+            set[..=i].rotate_right(1);
         }
-        self.0[0].as_ref().map(|s| &s.program)
+        set[0].as_ref().map(|s| &s.program)
     }
 }
 
 pub(crate) struct Programs {
     pub(crate) pipelines: Pipelines,
     describe: Describe,
-    by_object: RwLock<Map<usize, Known>>,
+    by_object: Box<[Shard]>,
     /// Compute programs in another form than the engine's own, by hash and form ([`super::raw`], [`super::raw_shadows`]).
     seconds: Map<(u64, u8), (Pipeline, Arc<Made>)>,
     /// Draws wait this long for a pipeline that is not made yet; then they are left out.
@@ -157,7 +192,12 @@ impl Program {
 
 impl Programs {
     pub(crate) fn new(pipelines: Pipelines, describe: Describe, wait: Duration) -> Programs {
-        Programs { pipelines, describe, by_object: RwLock::default(), seconds: Map::default(), wait, drawn: None, counts: Counts::default(), failed: Mutex::default() }
+        Self::with_cache(pipelines, describe, wait, super::pipelines::cache_opt())
+    }
+
+    fn with_cache(pipelines: Pipelines, describe: Describe, wait: Duration, optimized: bool) -> Programs {
+        let by_object = object_sets(optimized);
+        Programs { pipelines, describe, by_object, seconds: Map::default(), wait, drawn: None, counts: Counts::default(), failed: Mutex::default() }
     }
 
     /// Writes down from now on what is drawn with.
@@ -187,7 +227,7 @@ impl Programs {
         match made.failed() {
             Some(why) => self.say(why),
             // (It may have gone because nobody wanted it for long.)
-            None => drop(self.pipelines.get(of, false)),
+            None => self.pipelines.request_again(made, of, false),
         }
         None
     }
@@ -276,7 +316,8 @@ impl Programs {
     }
 
     fn described(&self, object: usize, words: Arc<[u8]>) -> Option<Arc<Program>> {
-        if let Some((w, p)) = self.by_object.read().unwrap_or_else(|e| e.into_inner()).get(&object)
+        let by_object = &self.by_object[object_set(object, self.by_object.len())].0;
+        if let Some((w, p)) = by_object.read().unwrap_or_else(|e| e.into_inner()).get(&object)
             && Arc::ptr_eq(w, &words)
         {
             return p.clone();
@@ -301,7 +342,7 @@ impl Programs {
                 None
             }
         };
-        self.by_object.write().unwrap_or_else(|e| e.into_inner()).insert(object, (words, program.clone()));
+        by_object.write().unwrap_or_else(|e| e.into_inner()).insert(object, (words, program.clone()));
         program
     }
 
@@ -361,7 +402,7 @@ impl Programs {
             return Err(No::Refused);
         }
         // (It may only have been asked for ahead of its time, or its state went because nobody wanted it for long: now it is wanted.)
-        let _ = self.pipelines.get(&p.of, quad);
+        self.pipelines.request_again(made, &p.of, quad);
         let began = Instant::now();
         self.counts.standing.fetch_add(1, Relaxed);
         let there = !self.wait.is_zero() && made.comes(self.wait);
@@ -467,14 +508,14 @@ fn recent_programs_promote_hits_and_revalidate_recycled_addresses() {
         }),
         Duration::from_secs(20),
     );
-    let mut recent = Recent::default();
+    let mut recent = Recent::new(false);
     let first = recent.get_at(&programs, 0, 5).unwrap().clone();
     for i in 1..8 {
         recent.get_at(&programs, i, 5).unwrap();
     }
     assert!(Arc::ptr_eq(&first, recent.get_at(&programs, 0, 5).unwrap()));
     recent.get_at(&programs, 8, 5).unwrap();
-    assert_eq!(recent.0.each_ref().map(|s| s.as_ref().unwrap().object), [8, 0, 7, 6, 5, 4, 3, 2]);
+    assert_eq!(recent.sets[0].each_ref().map(|s| s.as_ref().unwrap().object), [8, 0, 7, 6, 5, 4, 3, 2]);
     // Nothing was freed: the nine were looked at once each, and a hit does not ask again.
     assert!(Arc::ptr_eq(&first, recent.get_at(&programs, 0, 5).unwrap()));
     assert_eq!(asked.load(Relaxed), 9);
@@ -483,15 +524,29 @@ fn recent_programs_promote_hits_and_revalidate_recycled_addresses() {
         assert!(Arc::ptr_eq(&first, recent.get_at(&programs, 0, 6).unwrap()));
     }
     assert_eq!(asked.load(Relaxed), 10);
+    // All nine fit across sets. Even after another object is freed, only
+    // the first access to each address has to revalidate its description.
+    let mut wide = Recent::new(true);
+    for generation in [5, 6] {
+        let before = asked.load(Relaxed);
+        for _ in 0..3 {
+            for i in 0..9 {
+                wide.get_at(&programs, i, generation).unwrap();
+            }
+        }
+        assert_eq!(asked.load(Relaxed) - before, 9);
+    }
     // Recycle the most recent address, without an intervening lookup.
     descriptions.write().unwrap()[0] = words();
     let replaced = recent.get_at(&programs, 0, 7).unwrap().clone();
     assert!(!Arc::ptr_eq(&first, &replaced));
-    assert_eq!(recent.0.each_ref().map(|s| s.as_ref().unwrap().object), [0, 8, 7, 6, 5, 4, 3, 2]);
+    assert!(Arc::ptr_eq(&replaced, wide.get_at(&programs, 0, 7).unwrap()));
+    assert_eq!(recent.sets[0].each_ref().map(|s| s.as_ref().unwrap().object), [0, 8, 7, 6, 5, 4, 3, 2]);
     assert!(Arc::ptr_eq(&replaced, &programs.of(0).unwrap()), "as without the recent ones");
     // One that is gone, with nothing in its place, is not drawn with.
     descriptions.write().unwrap().truncate(8);
     assert!(recent.get_at(&programs, 8, 8).is_none());
+    assert!(wide.get_at(&programs, 8, 8).is_none());
     // Freeing an object of the engine's is what has them looked at again.
     recent.get(&programs, 0).unwrap();
     let before = asked.load(Relaxed);
@@ -504,4 +559,86 @@ fn recent_programs_promote_hits_and_revalidate_recycled_addresses() {
     let (_, rechecked) = programs.on_list(replaced, false, Arc::as_ptr(made) as usize).unwrap();
     assert_eq!(rechecked.is_some(), super::hooks::opt2());
     assert_eq!(gpu.complaints(), Vec::<String>::new());
+}
+
+/// Time the recorder's program switch, readiness check and state/signature
+/// lookup. No compilation, command submission or thread creation in the timer.
+#[test]
+#[ignore = "eight-worker lookup microbenchmark, run with optimized tequila-pc and --nocapture"]
+fn recording_lookup_benchmark() {
+    use std::hint::black_box;
+    use std::sync::Barrier;
+    use super::bindings::tests::{COMPUTE, Data};
+    use super::pack::tests::pack;
+    use super::pipelines::tests::compiled;
+    use windows::core::Interface;
+
+    const THREADS: usize = 8;
+    const LOOKUPS: usize = 200_000;
+    const STRIDE: usize = 160;
+    let gpu = super::testgpu::Gpu::get().expect("benchmark requires D3D12");
+    let code = compiled("cs_6_0", "[numthreads(1,1,1)] void main() {}").expect("benchmark requires DXC");
+    let shaders: Vec<_> = (1..=128u64).map(|id| (id, 3, 0, Data::of(COMPUTE).written(), code.clone())).collect();
+    let pack = Arc::new(pack("program-lookup-bench", &shaders));
+    let words: Vec<Arc<[u8]>> = shaders.iter().map(|(id, ..)| [&[1, 5][..], &id.to_le_bytes(), &[1]].concat().into()).collect();
+    let caches = [false, true].map(|optimized| {
+        let words = words.clone();
+        let programs = Programs::with_cache(
+            Pipelines::new(&gpu.device, pack.clone(), 1).unwrap(),
+            Box::new(move |address| words.get(address / STRIDE - 1).cloned()),
+            Duration::from_secs(20),
+            optimized,
+        );
+        for i in 1..=shaders.len() {
+            let program = programs.of(i * STRIDE).unwrap();
+            assert_eq!(program.of.compute, Some(i as u64));
+            programs.ready(&program, false).unwrap();
+        }
+        programs
+    });
+
+    let measure = |optimized: bool, objects: usize| {
+        let start = Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS).map(|worker| {
+                let (programs, start) = (&caches[usize::from(optimized)], &start);
+                scope.spawn(move || {
+                    let mut recent = Recent::new(optimized);
+                    let mut held = None;
+                    let mut previous = 0;
+                    let mut lookup = |i: usize| {
+                        let object = (1 + (worker + i) % objects) * STRIDE;
+                        let hit = recent.get(programs, black_box(object)).unwrap();
+                        // As in Recorder::program_of, hold a new Arc only on a switch.
+                        if held.as_ref().is_none_or(|p| !Arc::ptr_eq(p, hit)) {
+                            held = Some(hit.clone());
+                        }
+                        let (made, checked) = programs.on_list(held.as_ref().unwrap(), false, previous).unwrap();
+                        previous = Arc::as_ptr(made) as usize;
+                        let state = checked.unwrap_or_else(|| made.state().unwrap().as_raw() as usize);
+                        black_box((state, made.signature.as_ref().unwrap().as_raw()));
+                    };
+                    (0..objects).for_each(&mut lookup);
+                    start.wait();
+                    let began = Instant::now();
+                    (0..LOOKUPS).for_each(lookup);
+                    began.elapsed()
+                })
+            }).collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).max().unwrap()
+        })
+    };
+    for objects in [1, 8, 32, 128] {
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..7 {
+            for mode in [round % 2, 1 - round % 2] {
+                samples[mode].push(measure(mode == 1, objects));
+            }
+        }
+        let [old, new] = samples.map(|mut times| {
+            times.sort_unstable();
+            times[times.len() / 2].as_secs_f64() * 1e9 / (THREADS * LOOKUPS) as f64
+        });
+        println!("{THREADS} workers, working set {objects}: {old:.2} -> {new:.2} ns/lookup (aggregate), {:.2}x", old / new);
+    }
 }

@@ -177,11 +177,11 @@ pub use interphigh::{
 };
 pub use shader::{MESH_REPORT_BUCKETS, MESH_REPORT_DWORDS, mesh_report_cell, mesh_report_slot};
 
-/// The loop limit without an override: 2^20.
+/// The loop limit without an override: 0, none.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
 /// The iteration count after which a translated loop is left, per lane and
-/// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
+/// per entry into the loop: [`DEFAULT_LOOP_LIMIT`], so never.
 ///
 /// With the `diagnostics` feature, `LARP_SHADER_LOOP_LIMIT` (decimal or
 /// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
@@ -190,6 +190,10 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 /// such loops are what makes a frame slow. The value is part of the
 /// translation, so the shader cache must key on it (`larp-gpu`'s does).
 pub fn loop_limit() -> u32 {
+    #[cfg(test)]
+    if let Some(limit) = TEST_LOOP_LIMIT.get() {
+        return limit;
+    }
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
@@ -198,6 +202,17 @@ pub fn loop_limit() -> u32 {
             lower::LOOP_LIMIT
         }
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LOOP_LIMIT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the limit a diagnostics build can name.
+#[cfg(test)]
+pub(crate) fn with_loop_limit<R>(limit: u32, f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&TEST_LOOP_LIMIT, Some(limit), f)
 }
 
 /// Whether a lane stopped by the iteration limit ([`loop_limit`]) says so:
@@ -2292,7 +2307,9 @@ fn emit_program(
     // served from LDS snapshots. Every other program is lowered as before.
     let mut l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
         lower::with_idle_raw_loads(by_hash::idle_raw_loads(c), || {
-            lower::with_snapshot_lane_reads(by_hash::snapshot_lane_reads(c), || lower::lower(&parts))
+            lower::with_snapshot_lane_reads(by_hash::snapshot_lane_reads(c), || {
+                lower::with_first_bits_of_nothing(by_hash::first_bits_of_nothing(c), || lower::lower(&parts))
+            })
         })
     })?;
     f16native::attempt(&l.dxil, std::mem::take(&mut l.f16_sites));

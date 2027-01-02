@@ -385,7 +385,6 @@ void march_views()
 static const uint MAX_WAVES = 16u;                                // 64 threads, waves of 4 lanes or more
 groupshared uint g_lds0;
 groupshared uint g_meet[2][MAX_WAVES][8];
-groupshared uint g_count;
 static uint wave_id;          // the host wave's number in the group
 static uint wave_n;           // host waves in the group
 static uint meet_set;         // the set the next meeting uses
@@ -2373,12 +2372,11 @@ void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
 {
     uint lx = idx & 7u, ly = (idx >> 3u) & 7u;                    // console thread (v0, v1)
     entry_views();
-    if (idx == 0u) { g_lds0 = 0u; g_count = 0u; }                // 0x60-0x68: thread (0, 0)
+    if (idx == 0u) g_lds0 = 0u;                // 0x60-0x68: thread (0, 0)
     GroupMemoryBarrierWithGroupSync();
-    // Each host wave's own dword of the meetings: its number in the order the waves take one.
-    uint first = 0u;
-    if (WaveIsFirstLane()) InterlockedAdd(g_count, 1u, first);
-    wave_id = WaveReadLaneFirst(first);
+    // Each host wave's own dword of the meetings, by its own thread numbers: no shared counter,
+    // which AMD's driver counts twice for some waves (Tequila be52c6713).
+    wave_id = WaveReadLaneFirst(idx) / WaveGetLaneCount();
     wave_n = (64u + WaveGetLaneCount() - 1u) / WaveGetLaneCount();
 
     // 0x2c-0x1e0: the near-plane mask's bits at the pixel and its neighbours pick the copy.

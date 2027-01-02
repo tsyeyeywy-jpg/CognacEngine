@@ -27,6 +27,7 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 tequila-input = { path = "crates/tequila-input" }
+tequila-anr = { path = "crates/tequila-anr" }
 tequila-overlay = { path = "crates/tequila-overlay" }
 tequila-pc = { path = "crates/tequila-pc" }
 tequila-sound = { path = "crates/tequila-sound" }

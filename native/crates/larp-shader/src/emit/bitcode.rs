@@ -18,6 +18,7 @@ mod pairs;
 #[allow(dead_code)]
 pub(crate) mod pass;
 pub(crate) mod reuse;
+pub(crate) mod shadow_mask_pairs;
 pub(crate) mod structural;
 #[allow(dead_code)]
 pub(crate) mod uniform_analysis;

@@ -467,7 +467,9 @@ mod tests {
         assert_eq!(own.code_for(o.code, b"what it binds", false), Ok(o.code));
         assert_eq!(own.code_for(packed, b"what it binds", true), Ok(packed));
         assert!(why(o.code, b"something else", false).contains("the translation has"));
-        assert!(why(packed, b"what it binds", false).contains("it hands on") && why(o.code, b"what it binds", true).contains("it hands on"));
+        // (Its own two may hand on a position alone, which is the same either way: a program of other values stands for the translation.)
+        let others = of(PACKED[0].0, HwStage::Ps).unwrap().code;
+        assert!(why(others, b"what it binds", false).contains("it hands on") && why(others, b"what it binds", true).contains("it hands on"));
         // The first thing the translation binds is another register now.
         let mut other = o.code.to_vec();
         let psv = larp_shader::Container::parse(o.code).unwrap().part(larp_shader::FourCC::PSV0).unwrap().data;

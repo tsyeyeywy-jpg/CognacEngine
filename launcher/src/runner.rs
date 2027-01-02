@@ -1681,6 +1681,7 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
     let adapter_luid = cfg.adapter_luid;
     let native_shared_fallback = cfg.native_shared_fallback;
     let beer_rr = cfg.beer_rr;
+    let mip_bias = cfg.mip_bias.clone();
     let console_arg = cfg.console.cli_arg().to_string();
     let larp_exe = resolve_path(&cfg.larp_exe);
 
@@ -1851,9 +1852,14 @@ pub fn start_prebuild_shaders(cfg: &LauncherConfig, fast_mode: bool) -> Result<S
                     "all unique"
                 }
             ));
+            // (Pipelines are prepared without OptiScaler beside the program. The next start of the game puts it back.)
+            if let Err(why) = crate::f5::clear(&native_dir) {
+                send_log(why);
+            }
             let mut comp = Command::new(&native_exe);
             if let Some(id) = adapter_luid { comp.env("LARP_PC_ADAPTER_LUID", format!("{id:016x}")); }
             comp.env("LARP_PC_DRIVER_PROFILE", "0");
+            static_bias(&mut comp, &mip_bias);
             comp.current_dir(&native_dir)
                 .env("TEMP", &temp_dir)
                 .env("TMP", &temp_dir)
@@ -2036,6 +2042,7 @@ fn launch_native_game(
     // pre-compile all ~84k graphics pipelines before entering the game even on the first run.
     let _ = (&render_pipelines, &classic_list, &native_list);
     sync_classic_pipeline_list_to_native(&cache_dir);
+    let f5 = crate::f5::sync(cfg, &native_dir)?;
 
     let mut cmd = Command::new(&native_exe);
     cmd.current_dir(&native_dir);
@@ -2058,6 +2065,7 @@ fn launch_native_game(
     if let Some(p) = &cfg.frame_table { cmd.env("LARP_FRAME_TABLE", p); }
     if let Some(p) = &cfg.ngx_report { cmd.env("LARP_NR_RESULT", p); }
     cmd.env("LARP_PC_DRIVER_PROFILE", "0");
+    static_bias(&mut cmd, &cfg.mip_bias);
     // Streamline probes DLSS-G on startup even on cards where the driver rejects it.
     // Keep DLSS SR, RR, Reflex and Frame Warp on their normal NGX/NVAPI paths.
     // (The 25 FPS profile goes without the unlocker whether or not it is chosen for the others, see `one_to_one` below.)
@@ -2073,8 +2081,14 @@ fn launch_native_game(
     if let Some(path) = &cfg.open_nr_result {
         cmd.env("LARP_OPENNR_RESULT", path);
     }
-    cmd.env("LARP_DLSS5_DIRECT", if rtx && cfg.direct_nr { "1" } else { "0" });
-    if rtx && cfg.direct_nr {
+    // (One Neural Rendering at a time: with OptiScaler-F5 the engine's own stays off for this start, whatever its setting says.)
+    cmd.env_remove("LARP_NEURAL_RENDERING");
+    if f5 {
+        cmd.env("LARP_NEURAL_RENDERING", "off");
+    }
+    let direct = rtx && cfg.direct_nr && !f5;
+    cmd.env("LARP_DLSS5_DIRECT", if direct { "1" } else { "0" });
+    if direct {
         cmd.env("LARP_NR_GUARDRAILS", "1");
         cmd.env("LARP_PC_NR_PRESSURE", "1");
     }
@@ -2093,6 +2107,10 @@ fn launch_native_game(
     cmd.env("LARP_MODS_DIR", resolve_path(r".\mods"));
     cmd.env("LARP_CONSOLE", cfg.console.cli_arg());
     native_profile_environment(&mut cmd, cfg);
+    // (The console's own start keeps the title's checkerboard for the sun's shadows on coast roads and motorways. Every other profile draws each pixel.)
+    if crate::config::is_console_original(&cfg.active_profile) && std::env::var_os("LARP_SUN_SHADOW_CHEQUERED").is_none() {
+        cmd.env("LARP_SUN_SHADOW_CHEQUERED", "1");
+    }
     // Skip the blocking full-compile popup only when the user intentionally chose Quick Pre-build
     // AND a real graphics pipeline list existed when Quick ran. On a fresh PC (ComputeOnly / NotCompiled)
     // or Full Pre-build (ready-*.bin present -> <1 ms), keep LARP_PC_RENDER_PREPARE=1.
@@ -2122,6 +2140,8 @@ fn launch_native_game(
     if !cfg.fsr_path.is_empty() {
         cmd.env("LARP_FSR_PATH", resolve_path(&cfg.fsr_path));
     }
+    // (The player brings ANR: Apex Compute does not let others pass it on.)
+    cmd.env("LARP_ANR_PATH", resolve_path(&crate::components::get("anr").folder));
     // The 1:1 presets make no frames in between. With the unlocker there every picture went through Streamline all the same,
     // and a frame needed about 10 ms longer until the card was through with it.
     let one_to_one = crate::config::native_profile_size(&cfg.active_profile).is_some() && cfg.frame_generation == "off";
@@ -2224,6 +2244,18 @@ fn launch_native_game(
     })
 }
 
+/// The samplers inside the programs of roads, ground and walls follow a sharp mip bias too. It is part of the compiled pipelines, so the step that
+/// prepares them and the game have to be told the same. A value given by hand counts.
+fn static_bias(cmd: &mut Command, mip_bias: &str) {
+    if std::env::var_os("LARP_PC_STATIC_BIAS").is_none() {
+        cmd.env("LARP_PC_STATIC_BIAS", if wants_static_bias(mip_bias) { "1" } else { "0" });
+    }
+}
+
+fn wants_static_bias(mip_bias: &str) -> bool {
+    mip_bias.trim().parse::<f32>().is_ok_and(|n| n <= -0.5)
+}
+
 fn native_profile_environment(cmd: &mut Command, cfg: &LauncherConfig) {
     if crate::config::native_profile_size(&cfg.active_profile).is_none() {
         return;
@@ -2255,6 +2287,11 @@ fn apply_shadow_settings(cmd: &mut Command, enabled: bool) {
 
 #[cfg(test)]
 mod pack_tests {
+    #[test]
+    fn only_a_sharp_mip_bias_reaches_the_samplers_in_programs() {
+        assert_eq!(["-0.5", " -1 ", "-0.25", "stable", "auto", "default", "0"].map(super::wants_static_bias), [true, true, false, false, false, false, false]);
+    }
+
     use super::{ShaderPrebuildEvent, another_pack, read_pipe_lines};
 
     #[test]

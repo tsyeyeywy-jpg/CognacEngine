@@ -568,5 +568,380 @@
         "sha256": "9b5fdbbaa1bf2dba953a98fd1191c3e8517b197dbbff357d982b34aab307f959"
       }
     ]
+  },
+  {
+    "id": "anr",
+    "name": "ANR · Apex Neural Rendering",
+    "version": "0.2.0",
+    "source": "https://github.com/apex-compute/ANR/releases/tag/v0.2.0",
+    "license": "Apex Compute (import only, not redistributable)",
+    "cards": "all",
+    "folder": "anr",
+    "dependencies": [],
+    "packages": [],
+    "files": [
+      {
+        "path": "adapters/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/adapters/pack.nrx",
+        "sha256": "c3e921cff62c8c6b39b7eb0ca33f18e75aeef5f894956e9098159921713922f1",
+        "publisher": ""
+      },
+      {
+        "path": "anr.dll",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/anr.dll",
+        "sha256": "0faa2e94de14fb200ca7e30bff7765d2bb9b44dc79099d47a71b9a5f5a67937a",
+        "publisher": ""
+      },
+      {
+        "path": "bridge/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/bridge/pack.nrx",
+        "sha256": "83ebf5ab60f8be9d17f2d4b8882f328720f90cab78fa47737b9d10653e309471",
+        "publisher": ""
+      },
+      {
+        "path": "kernels-d3d12/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/kernels-d3d12/pack.nrx",
+        "sha256": "fd3a3f200aad77efb877a69ef50178b54496092e5ddc614b2a555232218d0bee",
+        "publisher": ""
+      },
+      {
+        "path": "kernels-portable/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/kernels-portable/pack.nrx",
+        "sha256": "1910d51bcedfbe8aca53093aaf0f735026916361d2091ddd0803ae2d63853478",
+        "publisher": ""
+      },
+      {
+        "path": "kernels/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/kernels/pack.nrx",
+        "sha256": "f999b3758135686f4286433a8ce5d646a1a03d95b749da1b6f0fb6f798e0489f",
+        "publisher": ""
+      },
+      {
+        "path": "path_table.json",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/path_table.json",
+        "sha256": "18f9c1b27fd31770171e8c7c306fd87f4c835ba043f742e922ba24bfb1de163b",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-pq10/pack.nrx",
+        "sha256": "7dad4ae9ca78604cbcd83b22201c99227cd7938d2652188a1c2a22698ac5c9bc",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+        "sha256": "cd413229e760913c3b9a42f41bcf2f969e0fd12325520a95c447fa5a4871394a",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-3840x2160-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+        "sha256": "ae74f27d9bab04b2b04ca6c9e0926382db308b0aacc45f82b8cd245ae987a31d",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-nvidia-blackwell-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-nvidia-blackwell-pq10/pack.nrx",
+        "sha256": "4ccf939a10fa30de7c1c33004a3e048695ecd7daad8e67c245854a8c35d8d82f",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-nvidia-blackwell-scrgb16/pack.nrx",
+        "sha256": "8c8872319893f188934d9a9087f0d51004a923859be9e5ca5cc5cf6adefe1ccc",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-nvidia-blackwell-srgb8/pack.nrx",
+        "sha256": "855b402167f1377732fa7a517431dc6ba1deac28d0dcd349e2f9f093018ef2d4",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-pq10/pack.nrx",
+        "sha256": "fb1d5eefbeb84bbaebac3f64bb3b2a649ae36d94ed28fd34e313d845c5952e58",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-scrgb16/pack.nrx",
+        "sha256": "512613d42b2fa27e6bd9339e952f12640d4f7a4d8a7aadd92e8a4cc4ef71d41b",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-coopmat-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-coopmat-srgb8/pack.nrx",
+        "sha256": "c48873c42ba2c60b74809f80843b9814f22ae8743708756b9ee86eb9416604e4",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-cuda-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-cuda-pq10/pack.nrx",
+        "sha256": "1a64e47c39c111586e5f317e1d2cadb4fc76fbc38a3bfecff5962c2c4f06aedd",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-cuda-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-cuda-scrgb16/pack.nrx",
+        "sha256": "69115f54c76fb62d64220afdadb68f5eed909d6bf34636cc85ebb22cada66331",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-cuda-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-cuda-srgb8/pack.nrx",
+        "sha256": "47f8bf42ba1d629b7adfea28ee7d3c93307ad397d419e58876f1bc600d16ff7e",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-d3d12-linalg-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-d3d12-linalg-pq10/pack.nrx",
+        "sha256": "6a3ff82395d4ad4021a13e6951295572c7907a9a3b0f67bba2d3af168ba7bf86",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-d3d12-linalg-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-d3d12-linalg-scrgb16/pack.nrx",
+        "sha256": "1df4989384074b478bd91bb0ec41733dfcd1e165511ff657cbd7dbdd72a9e44b",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-d3d12-linalg-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-d3d12-linalg-srgb8/pack.nrx",
+        "sha256": "f00642b638feabec5f99d5f42eb9d9f398b09f76418ae44485d7cdd1d774fa66",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-packed-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-packed-pq10/pack.nrx",
+        "sha256": "3e82fde55c01c18010e11c3dab53c9e5c39fad38f87de8bdab77675ef60ba1a1",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-packed-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-packed-scrgb16/pack.nrx",
+        "sha256": "5f1bed543b94648c643709b62930797fb69a740554ea108dfeda2db0b59dd5ed",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-packed-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-packed-srgb8/pack.nrx",
+        "sha256": "70af7a94f5f3f6b536232f8e8566cce3603a419e42e1d47493ff33de8ff614e3",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-amd-rdna4-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-amd-rdna4-pq10/pack.nrx",
+        "sha256": "52f3ed21cbb93481a9ed416c53c79fa0c1bb82847e7e4191ffbdd87a2a38e93f",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-amd-rdna4-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-amd-rdna4-scrgb16/pack.nrx",
+        "sha256": "1cd185d86b859ecc46777a82279e5ffe143f231185a2d4c088ed21d2e03383b7",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-amd-rdna4-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-amd-rdna4-srgb8/pack.nrx",
+        "sha256": "19284ef4b77ae99035f15ab6c816b804a8f1dc8cda69251a8e299c233f9d46d5",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-linalg-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-linalg-pq10/pack.nrx",
+        "sha256": "02a673e827240dc9585be50b3451e82b934b045a1fa299f2c33668d43c7e690a",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-linalg-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-linalg-scrgb16/pack.nrx",
+        "sha256": "0140a3ef7adee3a6a9cb0d879edce370eec6551372afb07163763c0593335ef5",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-linalg-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-linalg-srgb8/pack.nrx",
+        "sha256": "d5d2b756cf3ed85effa0d6c3286456b5dac296c65489c2a0242fb34bb100163e",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-pq10/pack.nrx",
+        "sha256": "256952b905be6109f24dee0b2a4c8e27e9d25ed453ac704d87b51ad17006ed38",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-scrgb16/pack.nrx",
+        "sha256": "a08df8e531511a4b0b787578475ddd6dffab50ae62cac67276308ca718064d12",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-srgb8/pack.nrx",
+        "sha256": "59a5fdb902452c52b5cf53784411730fa8e949a223edebea903d960b600a12ab",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx-pq10/pack.nrx",
+        "sha256": "b08fd17ff7cd5d8cfc8c992b47a827ba1433d234a871b5b79907785661a75aeb",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx-scrgb16/pack.nrx",
+        "sha256": "de35628343b4b779a65d0fd2b36c98552395efd5003332f4453353141baa986a",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx-srgb8/pack.nrx",
+        "sha256": "2a750a78247749bf4f808af5f9375f8fba64141acc76950335509f4b042015a2",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx8-pq10/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx8-pq10/pack.nrx",
+        "sha256": "b49a260b89ccd74a494f22bb1afb0ebe349b65f2fed5696dd2a7bd54227f1271",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx8-scrgb16/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx8-scrgb16/pack.nrx",
+        "sha256": "7a11d623af984d8064c3ecfbe76e7c9da6bee942d2ac319788f6ff1085402909",
+        "publisher": ""
+      },
+      {
+        "path": "programs/fg-lite-any-portable-xmx8-srgb8/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/fg-lite-any-portable-xmx8-srgb8/pack.nrx",
+        "sha256": "f9ad0c1dfc705cae1ffe1a9ee50e4aed36ad9aaa013264e1ca0cf0246a20f423",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-cuda-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-cuda-any/pack.nrx",
+        "sha256": "1cd9e442d129e4ae939353a31ebb906614bf225c84d8c879cbf4cde63430d674",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-e4m3-khr-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-e4m3-khr-any/pack.nrx",
+        "sha256": "1a55c8358ed4ed9aa667703f21b788f0040aa8ea5bd458a857e2bf16cf3a401c",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-e4m3-khr-k32-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-e4m3-khr-k32-any/pack.nrx",
+        "sha256": "3bad51d3c0a002d4daff7c2a124a42d96c54e8e869ce4da3e79539ca1f4eb304",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-linalg-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-linalg-any/pack.nrx",
+        "sha256": "8c614db10142f4182b42ecbdf30cfb206ff520a29f24b99df9324abe11e6677f",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-xmx-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-xmx-any/pack.nrx",
+        "sha256": "adcc7d4ef6e752a11eaf4c78a3a00efb312722788f42a882c60f910fad927e4f",
+        "publisher": ""
+      },
+      {
+        "path": "programs/rr-anr-rr-xmx8-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/rr-anr-rr-xmx8-any/pack.nrx",
+        "sha256": "10c39d1d59e70eaca37839063315f469ab57175ddd89d283f16468f2cdb0631a",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-cuda-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-cuda-any/pack.nrx",
+        "sha256": "e7a94f449a89368e00e9de6c260e5f50d6fb34c5a048657e8db79d30090bcaa5",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-e4m3-khr-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-e4m3-khr-any/pack.nrx",
+        "sha256": "e3f051d26e342c077022ab2b935bf82984be2753a369b73d7851ce0655b7609f",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-e4m3-khr-k32-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-e4m3-khr-k32-any/pack.nrx",
+        "sha256": "f1590981c56727b24d3cf6d04194febfe46eda049c0442f4750b73716fab59f7",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-linalg-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-linalg-any/pack.nrx",
+        "sha256": "8400d258a3c8bb76437a63511f81c0a9e1463222b67d1cad7889c8a71a41ebb4",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-xmx-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-xmx-any/pack.nrx",
+        "sha256": "a46cc3820db82e97ba4bea34d1580cd93f455bbbd7e8dc98a9a00dcccc30f438",
+        "publisher": ""
+      },
+      {
+        "path": "programs/sr-anr-sr-xmx8-any/pack.nrx",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/programs/sr-anr-sr-xmx8-any/pack.nrx",
+        "sha256": "6a61dfb8118f9958740bcd6faf604c7441e88cd91d78775ac8331972462f1264",
+        "publisher": ""
+      },
+      {
+        "path": "size_table.json",
+        "member": "anr-sdk-windows-x64-0.2.0/bin/size_table.json",
+        "sha256": "3552904c0ec0a8394191d91a5eb44a64c517b6f11b2bd4087246e4a4e1967621",
+        "publisher": ""
+      }
+    ],
+    "import_archive": {
+      "url": "https://github.com/apex-compute/ANR/releases/download/v0.2.0/anr-sdk-windows-x64-0.2.0.zip",
+      "size": 60112427,
+      "sha256": "133fb21666cba908aeea554005a0463a582e08c9dd7ca56679d7294549d30451"
+    }
+  },
+  {
+    "id": "f5",
+    "name": "OptiScaler-F5 · Neural Rendering",
+    "version": "0.1.43",
+    "source": "https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/tag/v0.1.43",
+    "license": "GPL-3.0",
+    "cards": "RTX",
+    "folder": "experimental/optiscaler-f5",
+    "dependencies": [
+      "dlss"
+    ],
+    "packages": [
+      {
+        "url": "https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases/download/v0.1.43/v0.1.43-Optiscaler-F5.zip",
+        "size": 206173436,
+        "sha256": "405646d9a7d931cc841d3906ae92b15e2496edd0e3fdfaaf880fbe21b0edcbb5"
+      }
+    ],
+    "files": [
+      {
+        "path": "OptiScaler.dll",
+        "member": "OptiScaler.dll",
+        "sha256": "eba329aadc20b72131cf80e414d832694aa279afceea41ac242217675bf23b26",
+        "publisher": ""
+      },
+      {
+        "path": "nvngx.dll_dlssnr.dll",
+        "member": "nvngx.dll_dlssnr.dll",
+        "sha256": "49ed73826b844b900d7f5cf93098ce0801bbabb5dc417e4db4745ce7fe69d8a0",
+        "publisher": ""
+      },
+      {
+        "path": "LICENSE",
+        "member": "LICENSE",
+        "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+        "publisher": ""
+      }
+    ]
   }
 ]

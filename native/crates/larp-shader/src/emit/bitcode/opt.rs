@@ -98,7 +98,6 @@ mod lanes;
 pub(crate) mod mesh_fold_v2;
 pub(crate) mod pressure;
 mod promoted_rows;
-pub(crate) mod told_loops;
 pub(crate) mod trial;
 mod widen;
 use amd_branches::AmdBranches;

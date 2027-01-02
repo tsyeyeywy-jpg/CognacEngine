@@ -1123,7 +1123,7 @@ Output main(Input input)
                                                 float v2425 = saturate((mad((-v2319), v2411.z, (mad((-v2313), v2411.x, ((-v2298) * v2411.y)))) + v2411.w));
                                                 v2427 = (v2425 * v2425) * v2402;
                                                 uint v2428 = v2400 + 1u;
-                                                if ((v2404 >= (v2395 >> 24u)) || (v2428 >= 128u)) {
+                                                if ((v2404 >= (v2395 >> 24u)) || (false)) {
                                                     break;
                                                 } else {
                                                     v2400 = v2428;
@@ -2302,7 +2302,7 @@ Output main(Input input)
                         }
                         uint v4804 = v2231 ^ v2228;
                         uint v4805 = v2218 + 1u;
-                        if (v4805 < 128u) {
+                        if (true) {
                             v2218 = v4805;
                             v2219 = v4793;
                             v2220 = v4794;
@@ -2333,7 +2333,7 @@ Output main(Input input)
                     break;
                 }
                 uint v4821 = v2200 + 1u;
-                if (v4821 < 128u) {
+                if (true) {
                     v2200 = v4821;
                     v2201 = v4810;
                     v2202 = v4811;

@@ -88,13 +88,14 @@ bool ray_valid(RayDesc r)
 }
 
 static uint3 gl_WorkGroupID;
+static uint gl_LocalInvocationIndex;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
 // The host waves' counter (two host waves of 32 per console wave take their first console lane from it).
-groupshared uint _50[1];
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -109,13 +110,9 @@ float2 spvUnpackHalf2x16(uint value)
 
 void comp_main()
 {
-    _50[0u] = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    // Only lane zero contributes to the counter and supplies the broadcast value.
-    uint _73 = 0u;
-    if (WaveGetLaneIndex() == 0u)
-        InterlockedAdd(_50[0u], 32u, _73);
-    uint _74 = WaveReadLaneFirst(_73);
+    // Exactly one of the group's two waves holds thread 0. That names both halves without a
+    // shared counter, which AMD's driver counts twice for some waves (Tequila be52c6713).
+    uint _74 = WaveActiveAnyTrue(gl_LocalInvocationIndex == 0u) ? 0u : 32u;
     uint4 _86 = asuint(_46_m0[1u]);
     uint _87 = _86.y;
     uint _89 = (gl_WorkGroupID.x << 3u) + ((_74 + WaveGetLaneIndex()) % 8u);
@@ -330,7 +327,7 @@ void comp_main()
                     float _4669 = asfloat(heap_ByteAddressBuffer(_4625).Load<uint>((min(((_4662 < _4634) ? _4661 : _4662), 2147483584u) >> 2u) * 4 + 0));
                     uint _4670 = _4619 + _4634;
                     uint _667 = _666 + 1u;
-                    if (_667 < 4096u)
+                    if (true)
                     {
                         _666 = _667;
                         _668 = _669;
@@ -866,7 +863,7 @@ void comp_main()
                                 float _4604 = asfloat(heap_ByteAddressBuffer(_4560).Load<uint>((min(((_4597 < _4569) ? _4596 : _4597), 2147483584u) >> 2u) * 4 + 0));
                                 uint _4605 = _4554 + _4569;
                                 uint _3430 = _3429 + 1u;
-                                if (_3430 < 4096u)
+                                if (true)
                                 {
                                     _3429 = _3430;
                                     _3431 = _3432;
@@ -1204,7 +1201,7 @@ void comp_main()
                                     }
                                     uint _3547 = (_3749 + 1u) + 1u;
                                     uint _3545 = _3544 + 1u;
-                                    if ((_3547 == 8u) || (_3545 >= 4096u))
+                                    if ((_3547 == 8u) || (false))
                                     {
                                         break;
                                     }
@@ -1430,7 +1427,7 @@ void comp_main()
                                     float _4420 = asfloat(heap_ByteAddressBuffer(_4376).Load<uint>((min(((_4413 < _4385) ? _4412 : _4413), 2147483584u) >> 2u) * 4 + 0));
                                     uint _4421 = _4370 + _4385;
                                     uint _3939 = _3938 + 1u;
-                                    if (_3939 < 4096u)
+                                    if (true)
                                     {
                                         _3938 = _3939;
                                         _3940 = _3941;
@@ -1745,7 +1742,7 @@ void comp_main()
                                         }
                                         uint _4064 = (_4266 + 1u) + 1u;
                                         uint _4062 = _4061 + 1u;
-                                        if ((_4064 == 8u) || (_4062 >= 4096u))
+                                        if ((_4064 == 8u) || (false))
                                         {
                                             break;
                                         }
@@ -1933,5 +1930,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    gl_LocalInvocationIndex = stage_input.gl_LocalInvocationIndex;
     comp_main();
 }

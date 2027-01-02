@@ -12,12 +12,16 @@
 //!   forgotten after a frame or two, and soft spots of shadow or light came and went there, most of all with DLSS and Ray Reconstruction. From Beer 0.15.6
 //!   (Beer-XOF, GPL-3.0-or-later), with rules against light that stays behind vehicles from Fidelity (808squigg, GPL-3.0-or-later) and of our own;
 //!   the source says what was changed. `LARP_STEADY_INDIRECT_LIGHT=1`, a switch in the launcher (off by default), enables it instead of the pack's own.
+//!   It keeps one round of the probes' rays (32 frames), leaves no trail beside fast vehicles, and a thin edge keeps its light though the upscaler
+//!   shifts the picture. With it on, `LARP_STEADY_LEAVES=1` (off by default) runs the build in which leaves and whatever else sways keep a few frames
+//!   too. With it off and Max Ray Tracing on the short build runs, which guards the probes' history of rough surfaces. (All from Tequila 2.0.0.)
 //!
 //! Darner has seven more here: the five shadows of local lights (VODKA #2460) and their two filters (VODKA #4057). Tequila's packs have those
 //! already, in versions of its own that are faster, so they stay out.
 //!
 //! It is made with `dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug shaders/programs/<hash>.compute.hlsl`,
-//! the second with `-Gis` too, as Beer makes it.
+//! the second with `-Gis` too, as Beer makes it. Its other builds have `-D SHORT_HISTORY=1` (`_short`), `-D STEADY_LEAVES=1` (`_leaves`) and
+//! `-D GLOSS_STRAIGHT=1` (`_straight`).
 use std::sync::OnceLock;
 
 use super::desc::Stage;
@@ -25,14 +29,49 @@ use super::desc::Stage;
 /// What the frames before leave of the light from other surfaces.
 const LIGHT: u64 = 0x34fb_51b8_a031_2e82;
 
+static LIGHT_STEADY: &[u8] = include_bytes!("../../shaders/programs/34fb51b8a0312e82.dxil");
+/// The short-history build, with the guard of rough surfaces alone: where Max Ray Tracing is on and `LARP_STEADY_INDIRECT_LIGHT` is off.
+static LIGHT_SHORT: &[u8] = include_bytes!("../../shaders/programs/34fb51b8a0312e82_short.dxil");
+/// What sways keeps at least the floor's frames, is looked for around and averaged, and is still not held.
+static LIGHT_LEAVES: &[u8] = include_bytes!("../../shaders/programs/34fb51b8a0312e82_leaves.dxil");
+/// The same light from the same pixels, the near ones read four at a time and not one by one.
+static LIGHT_STRAIGHT: &[u8] = include_bytes!("../../shaders/programs/34fb51b8a0312e82_straight.dxil");
+
 /// Compute programs by hash, each in the forms a pack may have it in.
 static RENEWED: [(u64, &[&[u8]]); 2] = [
     (0x0e90_505e_ff27_4aa4, &[include_bytes!("../../shaders/programs/0e90505eff274aa4.dxil")]),
-    (LIGHT, &[include_bytes!("../../shaders/programs/34fb51b8a0312e82.dxil")]),
+    (LIGHT, &[LIGHT_STEADY]),
 ];
 
 fn on(said: &str) -> bool {
     matches!(said.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+}
+
+/// Whether [`LIGHT_LEAVES`] stands for [`LIGHT_STEADY`], where that runs at all.
+fn steady_leaves() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("LARP_STEADY_LEAVES").is_ok_and(|v| on(&v)))
+}
+
+/// Whether [`LIGHT_STRAIGHT`] stands for [`LIGHT_STEADY`]. Off without `LARP_STEADY_STRAIGHT=1`: an RTX 5070 Ti was 5 % faster with it, an RTX 2080
+/// slower with one much like it (measured by napfkuchen1 for Tequila), and nobody has timed an RTX 30.
+fn straight() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("LARP_STEADY_STRAIGHT").is_ok_and(|v| on(&v)))
+}
+
+/// Which build of [`LIGHT`] runs: `None`, the pack's own.
+fn light_choice(stays: bool, leaves: bool, raw: bool, straight: bool) -> Option<&'static [u8]> {
+    match (stays, leaves, straight) {
+        (true, ..) => raw.then_some(LIGHT_SHORT),
+        (_, true, _) => Some(LIGHT_LEAVES),
+        (_, _, true) => Some(LIGHT_STRAIGHT),
+        _ => Some(LIGHT_STEADY),
+    }
+}
+
+fn light_now() -> Option<&'static [u8]> {
+    light_choice(light_stays(), steady_leaves(), super::raw::wanted(), straight())
 }
 
 /// Whether the pack's own [`LIGHT`] runs (default: off unless `LARP_STEADY_INDIRECT_LIGHT=1`).
@@ -52,7 +91,13 @@ fn light_stays() -> bool {
 /// Another name when others of these run, as [`super::pack::ours`]: after an update, or after the player's switch, the programs are compiled before
 /// play and not in it.
 pub(super) fn named() -> super::compiled::Name {
-    named_without(light_stays().then_some(LIGHT))
+    named_for(light_now())
+}
+
+fn named_for(light: Option<&'static [u8]>) -> super::compiled::Name {
+    use super::compiled::name;
+    let base = named_without(Some(LIGHT));
+    light.map_or(base, |code| name(name(base, &LIGHT.to_le_bytes()), blake3::hash(code).as_bytes()))
 }
 
 fn named_without(stays: Option<u64>) -> super::compiled::Name {
@@ -106,7 +151,15 @@ fn declared(code: &[u8]) -> Option<Vec<[u32; 6]>> {
 
 /// The newer code for program `hash`, of which a pack has `code`.
 pub(super) fn of(hash: u64, stage: Stage, code: &[u8]) -> Option<&'static [u8]> {
-    of_with(hash, stage, code, light_stays())
+    if hash == LIGHT {
+        return light_of(stage, code, light_now()?);
+    }
+    of_with(hash, stage, code, true)
+}
+
+fn light_of(stage: Stage, code: &[u8], chosen: &'static [u8]) -> Option<&'static [u8]> {
+    let there = (stage == Stage::Compute).then(|| declared(code)).flatten()?;
+    (declared(chosen).as_ref() == Some(&there) && (traces(code) || !traces(chosen))).then_some(chosen)
 }
 
 fn of_with(hash: u64, stage: Stage, code: &[u8], stays: bool) -> Option<&'static [u8]> {
@@ -153,6 +206,22 @@ mod tests {
         let names = [None, Some(LIGHT), Some(RENEWED[0].0)].map(named_without);
         assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2]);
         assert_eq!(names[0], named_without(Some(0)), "one that is not here changes nothing");
+        let steady = named_for(light_choice(false, false, false, false));
+        let leaves = named_for(light_choice(false, true, true, false));
+        let straight = named_for(light_choice(false, false, false, true));
+        let short = named_for(light_choice(true, false, true, false));
+        let pack = named_for(light_choice(true, true, false, true));
+        let all = std::collections::HashSet::from([steady, leaves, straight, short, pack].map(|n| format!("{n:?}")));
+        assert_eq!(all.len(), 5);
+    }
+
+    #[test]
+    fn every_build_of_the_light_binds_the_same() {
+        for (stays, leaves, straight) in [(true, false, false), (false, false, false), (false, true, false), (false, false, true)] {
+            let build = light_choice(stays, leaves, true, straight).unwrap();
+            assert!(light_of(Stage::Compute, LIGHT_STEADY, build).is_some_and(|code| std::ptr::eq(code, build)));
+            assert!(light_of(Stage::Pixel, LIGHT_STEADY, build).is_none() && light_of(Stage::Compute, b"none", build).is_none());
+        }
     }
 
     #[test]

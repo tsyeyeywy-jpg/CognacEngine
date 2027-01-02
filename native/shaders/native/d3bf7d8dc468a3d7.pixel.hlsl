@@ -195,7 +195,7 @@ float tracedFade(Grid g, float distance, float fade, uint params, uint shift) {
     float stepSize = mul0(min(min(reach.x, reach.y), reach.z), 1 / float(settings.w));
     float3 stepLocal = -g.axis * stepSize, at = g.pointLocal;
     float lengthAlong = 0;
-    [loop] for (uint j = 0; j < min(settings.w, 128u); ++j) {
+    [loop] for (uint j = 0; j < settings.w; ++j) {
         at += stepLocal;
         lengthAlong += stepSize;
         float3 p = voxelAt(at - g.lo, g);
@@ -221,10 +221,10 @@ float tracedFade(Grid g, float distance, float fade, uint params, uint shift) {
 float voxelFade(uint list, uint flags, float3 world, uint shifts) {
     uint params = (shifts & 3) << 2, ls = (shifts >> 24) & 12;
     uint gs = (shifts >> 26) & 12, ds = (shifts >> 28) & 12;
-    uint count = min(lists.Load(list + ls), 128u);
+    uint count = lists.Load(list + ls);
     float radius = voxelParams.Load<float>(32 + params);
     [loop] for (uint j = 0; j < count; ++j) {
-        // list is a 16-bit index times 76, j < 128. The clamp cannot fire.
+        // list is a 16-bit index times 76.
         uint base = lists.Load(list + ls + 4 + 4 * j) * 84;
         Grid g = gridAt(base, gs, world);
         float3 p = voxelAt(g.pointLocal - g.lo, g);

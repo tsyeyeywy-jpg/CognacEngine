@@ -4,6 +4,52 @@ use super::super::textures::Textures;
 use super::*;
 
 #[test]
+fn a_successful_raw_resolve_wins_over_late_reports_from_parallel_lists() {
+    let raw = Backoff::new(3);
+    assert_eq!(raw.fail(10, true, Some(1)), None);
+    assert_eq!(raw.fail(20, true, Some(2)), None);
+    assert!(!raw.reset(Some(1))); // Late success cannot erase frame 2.
+    assert_eq!(raw.failed(), 2);
+    assert!(!raw.reset(Some(2)));
+    for frame in [2, 1, 2] {
+        assert_eq!(raw.fail(21, true, Some(frame)), None);
+    }
+    assert_eq!(raw.failed(), 0);
+    assert_eq!(raw.fail(30, true, Some(3)), None);
+    assert_eq!(raw.failed(), 1);
+    assert!(!raw.reset(Some(4)));
+    assert_eq!(raw.fail(41, true, Some(4)), None);
+    assert_eq!(raw.failed(), 0);
+}
+
+#[test]
+fn repeated_raw_pauses_expire_independently_of_rr_and_success_restores_the_short_retry() {
+    let raw = Backoff::new(2);
+    let rr = Backoff::new(30);
+    let mut ms = 0;
+    let mut frame = 0;
+    for (attempt, seconds) in [10, 30, 60, 60, 10].into_iter().enumerate() {
+        assert_eq!(raw.fail(ms, true, Some(frame)), None);
+        assert_eq!(raw.fail(ms + 16, true, Some(frame + 1)), Some(seconds));
+        assert!(!raw.permanent());
+        assert!(!raw.reset(Some(frame))); // An older list finishes during the pause.
+        let retry = ms + 16 + seconds * 1000;
+        assert!(raw.waiting(|| retry - 1));
+        assert_eq!(raw.fail(retry - 1, true, Some(frame + 2)), None);
+        assert_eq!(raw.failed(), 0);
+        assert!(!rr.waiting(|| retry - 1));
+        assert!(!raw.waiting(|| retry));
+        ms = retry;
+        frame += 2 + seconds * 60;
+        if attempt == 3 {
+            assert!(raw.reset(Some(frame)));
+            assert!(!raw.reset(Some(frame + 1)));
+            frame += 2;
+        }
+    }
+}
+
+#[test]
 fn a_small_card_has_no_room_for_it_beside_generated_pictures() {
     const GIB: u64 = 1 << 30;
     let first = |room, generates, short| no_room(room, generates, short, false, 5, 0);
@@ -168,6 +214,35 @@ fn fill(gpu: &Gpu, tex: &Tex, format: DXGI_FORMAT, bytes: usize, texel: impl Fn(
     gpu.copy_rows(&tex.resource, &buffer, format, SIZE, PITCH, true);
 }
 
+/// D3D12's device in software: what is only asked of the books needs no card.
+fn software() -> ID3D12Device {
+    use windows::Win32::Graphics::{Direct3D::D3D_FEATURE_LEVEL_12_0, Dxgi::*};
+    let mut made: Option<ID3D12Device> = None;
+    // SAFETY: plain creations.
+    unsafe {
+        let all: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        D3D12CreateDevice(&all.EnumWarpAdapter::<IDXGIAdapter1>().unwrap(), D3D_FEATURE_LEVEL_12_0, &mut made).unwrap();
+    }
+    made.unwrap()
+}
+
+/// What the engine let go goes a few frames later, whoever was told of it: no list may be begun with it any more, however lately it was told.
+#[test]
+fn what_the_engine_let_go_is_in_no_picture() {
+    let all = Textures::new(&software()).unwrap();
+    let [colour, facing, head_on] = [0x100usize, 0x200, 0x300].map(|o| Arc::downgrade(&made(&all, o, SIZE, 28, 5)));
+    let (depth, vectors) = (made(&all, 0x400, SIZE, 20, 2), made(&all, 0x500, SIZE, 34, 5));
+    let mut told = Told::default();
+    told.surfaces.push_back(Surfaces { frame: 100, depth: depth.id, size: SIZE, textures: [colour, facing.clone(), head_on] });
+    let wanted = Wanted { render: SIZE, jitter: [0.0; 2], depth: &depth, vectors: &vectors, hdr: true, vectors_at_output: false };
+    assert!(look(&told, &wanted, 101).is_ok());
+
+    // (Another size at the same object: the one before is let go, and is still there for the frames until it goes.)
+    made(&all, 0x200, [64, 64], 28, 5);
+    assert!(facing.upgrade().is_some());
+    assert!(look(&told, &wanted, 101).is_err_and(|missing| missing.why.contains("surfaces are gone")));
+}
+
 fn half(h: u16) -> f32 {
     let (e, m) = (i32::from(h >> 10 & 31), f32::from(h & 0x3ff));
     let v = if e == 0 { m * 2f32.powi(-24) } else { (1024.0 + m) * 2f32.powi(e - 25) };
@@ -204,7 +279,9 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     assert!(why(&told, &Wanted { hdr: false, ..wanted }, 100).contains("light"));
     // (Of a frame long ago it does not count.)
     assert!(look(&told, &wanted, 105).is_ok_and(|f| f.mirrored.is_none()));
-    let found = look(&told, &wanted, 100).unwrap();
+    let mut found = look(&told, &wanted, 100).unwrap();
+    let nothing = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_FLAG_NONE);
+    found.nothing = unsafe { nothing.GetGPUVirtualAddress() };
     // The camera that moved the picture so, not the last one.
     assert!(found.view == Some(view) && found.textures().count() == 3 && found.mirrored.is_some());
     // Less is drawn than there is room for: the surfaces and the camera do, what goes by the whole texture does not. More is no picture of theirs.
@@ -221,6 +298,16 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     let camera = [moved[0] * -2.0 / SIZE[0] as f32, moved[1] * 2.0 / SIZE[1] as f32];
     assert_eq!([by(camera, moved, 100), by(camera, moved, 99), by(camera, moved, 98), by(camera, [0.1, 0.1], 100), by([0.0; 2], [0.0; 2], 100)], [true, true, false, false, false]);
 
+    // A jitter match from an older frame can guide shading but cannot drive motion.
+    assert!(found.current.is_none());
+    told.cameras.push_back(Camera { frame: 100, depth: depth.id, size: SIZE, drawn: false, view });
+    let mut next = look(&told, &wanted, 100).unwrap();
+    assert_eq!(next.current, Some(view));
+    for (at, render, scale) in [(98, SIZE, [1.; 2]), (99, half_size, [1.; 2]), (99, SIZE, [0., 1.])] {
+        next.previous(Some((at, render, view)), 100, SIZE, scale);
+        assert!(next.previous.is_none());
+    }
+
     // Along (1, 0, 0): the lower twelve bits are x. (Red: how smooth.) A sky in the first row; a surface of its own kind in the last.
     fill(&gpu, &colour, DXGI_FORMAT_R8G8B8A8_UNORM, 4, |_, y| match y {
         0 => 0,
@@ -229,7 +316,8 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     });
     fill(&gpu, &facing, DXGI_FORMAT_R8G8B8A8_UNORM, 4, |x, y| match (x, y) {
         (_, 0) => 0,
-        (16.., _) => (0x800 << 12 | 0xfff) << 8 | 0x40,
+        (24.., _) => (0x800 << 12 | 0xfff) << 8 | 0x40,
+        (16.., _) => (0x800 << 12 | 0xfff) << 8 | 0x20,
         _ => (0x800 << 12 | 0xfff) << 8 | 0xc0,
     });
     fill(&gpu, &head_on, DXGI_FORMAT_R8G8B8A8_UNORM, 4, |_, y| if y == 0 { 0 } else { 0xff40_4080 });
@@ -272,6 +360,19 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     let (m, grey) = (mirrors(5, 5), mirrors(5, 15));
     assert!(m[0] > m[1] && m[1] == m[2] && m[1] > 0.0 && m[0] < 1.0, "{m:?}");
     assert!(grey[0] == grey[1] && grey[1] == grey[2] && (grey[0] - m[0]).abs() < 0.1, "{grey:?} {m:?}");
+    // An ordinary material uses VK #4684 exactly once, with 1 - gloss for
+    // linear roughness. Compare the integrated RGB at NoV = 0.5 for two finishes.
+    let mut paint = look(&told, &wanted, 100).unwrap();
+    paint.nothing = found.nothing;
+    paint.view = None;
+    let mut finishes = None;
+    gpu.run(|l| finishes = Some(super::guides(&gpu.device, l, &paint, SIZE, &beside).unwrap()));
+    let finishes = finishes.unwrap();
+    let paint_spec = read(finishes.surfaces[1], FORMATS[1], 8);
+    let paint_normal = read(finishes.surfaces[2], FORMATS[2], 8);
+    assert!(near(&paint_spec(24, 5), &[0.29229, 0.08649, 0.08649, 1.0]));
+    assert!(near(&paint_normal(24, 5), &[1.0, 0.0, 0.0, 1.0 - 64.0 / 255.0]));
+    assert!(paint_spec(5, 5)[0] > paint_spec(24, 5)[0]);
     // What lies around it of the same surface, not what is behind the step, nor the one that is no number; nothing where it is rough.
     let all = [hits(5, 5)[0], hits(3, 9)[0], hits(11, 9)[0], hits(13, 9)[0], hits(20, 9)[0]];
     assert!(all.iter().zip([10.0, 10.0, 10.0, 30.0, 64.0]).all(|(a, b)| (a - b).abs() < 0.05), "{all:?}");
@@ -279,8 +380,72 @@ fn what_was_told_becomes_the_guides_of_the_picture_it_fits() {
     gpu.copy_rows(&mask.unwrap(), &buffer, DXGI_FORMAT_R8_UNORM, SIZE, PITCH, false);
     let mask = gpu.read_buffer(&buffer, 0, (PITCH * SIZE[1]).into());
     assert_eq!([(0, 0), (0, 8), (8, 0), (8, 8)].map(|(x, y)| mask[(y * PITCH + x) as usize]), [102, 51, 102, 0]);
+    // Compare the actual pixels, including the clean motion and the raw normal-to-hit
+    // dependency. A compute queue runs the same preparation as a direct queue.
+    fill(&gpu, &vectors, DXGI_FORMAT_R16G16_FLOAT, 4, |x, _| if x == 1 { 0x3c00_7e00 } else { 0xbc00_3c00 });
+    fill(&gpu, &color, DXGI_FORMAT_R11G11B10_FLOAT, 4, |x, _| if x == 2 { 0xffff_ffff } else { 0x781e_03c0 });
+    let capture = |raw: bool, joint: bool| {
+        let mut clean = None;
+        let depth_view = (&depth.resource, DXGI_FORMAT(depth.view_format(0, false, 0).unwrap() as i32));
+        let distance = raw.then(|| crate::render::raw::Distance::test_untraced(&gpu.device, depth_view, SIZE));
+        let mut record = |list: &ID3D12GraphicsCommandList7| {
+            let batch = Batch::new(list);
+            if !joint {
+                clean = Some(dlss_inputs::clean(&gpu.device, &batch, [(&color, SIZE), (&vectors, SIZE)]));
+            }
+            guides_in(&gpu.device, &batch, &found, SIZE, &beside, distance.clone(), joint.then_some((&vectors, &mut clean))).unwrap();
+            let complaints = gpu.complaints();
+            assert!(complaints.is_empty(), "raw={raw}, joint={joint}: {complaints:?}");
+        };
+        if joint {
+            // SAFETY: the allocator and all textures stay through execution.
+            unsafe {
+                let kind = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+                let allocator: ID3D12CommandAllocator = gpu.device.CreateCommandAllocator(kind).unwrap();
+                let list: ID3D12GraphicsCommandList7 = gpu.device.CreateCommandList(0, kind, &allocator, None).unwrap();
+                record(&list);
+                list.Close().unwrap();
+                gpu.execute_beside(&list);
+            }
+        } else {
+            gpu.run(record);
+        }
+        let clean = clean.unwrap();
+        let copies = clean.iter().zip([DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16_FLOAT]).filter_map(|(t, f)| Some((t.as_ref()?, f)));
+        found.guides.get().unwrap().iter().zip(FORMATS).chain(copies).map(|(tex, format)| {
+            gpu.copy_rows(tex, &buffer, format, SIZE, PITCH, false);
+            let bytes = gpu.read_buffer(&buffer, 0, (PITCH * SIZE[1]).into());
+            let width = SIZE[0] as usize * match format {
+                DXGI_FORMAT_R16G16B16A16_FLOAT => 8,
+                DXGI_FORMAT_R16_FLOAT => 2,
+                DXGI_FORMAT_R8_UNORM => 1,
+                _ => 4,
+            };
+            bytes.chunks_exact(PITCH as usize).flat_map(|row| &row[..width]).copied().collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    };
+    for raw in [false, true] {
+        let original = capture(raw, false);
+        if dlss_inputs::says("LARP_DLSS_SANITIZE") {
+            assert_eq!(original.len(), 7);
+        }
+        let prepared = capture(raw, dlss_inputs::joint_guides());
+        assert_eq!(original.len(), prepared.len());
+        for (index, (before, after)) in original.iter().zip(prepared).enumerate() {
+            assert!(*before == after, "raw={raw}, output {index} differs");
+        }
+    }
+    if Masks::now() == Masks::None {
+        let unmasked = Beside { masks: [None, None], ..beside };
+        let fresh = look(&told, &wanted, 100).unwrap();
+        gpu.run(|list| assert!(super::guides(&gpu.device, list, &fresh, SIZE, &unmasked).unwrap().mask.is_none()));
+        // SAFETY: a query of a texture still held by fresh.
+        let desc = unsafe { fresh.guides.get().unwrap()[4].GetDesc() };
+        assert_eq!([desc.Width as u32, desc.Height], if dlss_inputs::rr_gpu_opt() { [1, 1] } else { SIZE });
+    }
     crate::render::rr_hit::tests::keep(None, 0, 0);
-    assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+    let complaints = gpu.complaints();
+    assert!(complaints.is_empty(), "{complaints:?}");
 }
 
 /// A number of sixteen bits (those that are ordinary, and none).

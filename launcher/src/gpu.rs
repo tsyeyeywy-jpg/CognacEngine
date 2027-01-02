@@ -95,8 +95,8 @@ impl Card {
         }
         all
     }
-    /// The preset and the size a new player starts with on this card. (Rays only where [`Self::advice`] has them too.)
-    pub fn start(&self) -> (&'static str, &'static str) {
+    /// The preset and the size that suit this card. They are offered, and nobody starts with them. (Rays only where [`Self::advice`] has them too.)
+    pub fn suits(&self) -> (&'static str, &'static str) {
         let known = !self.details.is_empty() && self.missing.is_empty() && !self.uma;
         if self.lacks_for_enhanced().is_empty() && !self.uma {
             (crate::config::ENHANCED, "1600x900")
@@ -128,20 +128,28 @@ impl Card {
                 "fsr"
             });
         }
+        // (Max Ray Tracing draws with DLSS, whatever is chosen. ANR has a Ray Reconstruction of its own.)
+        let max_rays = cfg.beer_rr && cfg.ray_tracing;
+        let own_rays = cfg.upscaler == "anr" && !max_rays;
         match cfg.upscaler.as_str() {
             "xess" => ids.push("xess"),
             "fsr" => ids.push("fsr"),
+            "anr" if !max_rays => ids.push("anr"),
             "dlss" if self.rtx() => ids.push("dlss"),
             _ => {}
         }
         if self.rtx() {
-            if cfg.ray_tracing && self.dxr && (cfg.beer_rr || matches!(cfg.ray_reconstruction.as_str(), "on" | "force on")) {
+            if cfg.ray_tracing && self.dxr && !own_rays && (cfg.beer_rr || matches!(cfg.ray_reconstruction.as_str(), "on" | "force on")) {
                 ids.extend(["dlss", "rr"])
             }
             if cfg.frame_warp {
                 ids.push("warp")
             }
-            if cfg.ini_values.get("neural_rendering").is_some_and(|v| v == "on") && launch {
+            if cfg.optiscaler_f5 && launch {
+                // (Its Neural Rendering is in the place of the engine's own for that start.)
+                ids.extend(["dlss", "f5"]);
+                ids.extend(crate::f5::model_for(self.generation()))
+            } else if cfg.ini_values.get("neural_rendering").is_some_and(|v| v == "on") && launch {
                 ids.push(if cfg.direct_nr && self.fits("RTX 20/30/40") { "open_nr" } else { "nr" })
             }
             if launch

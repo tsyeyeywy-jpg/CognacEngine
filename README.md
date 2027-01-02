@@ -2,7 +2,7 @@
   <img src="launcher/assets/congac-icon-lowres.png" width="108" height="108" alt="Congac">
 </p>
 
-<h1 align="center">Congac 2.4.5</h1>
+<h1 align="center">Congac 2.4.6</h1>
 
 <p align="center"><strong>Windows launcher and native D3D12 runtime</strong><br>
 Run a supported local title, tune graphics in game and see how each change affects frame time.</p>
@@ -30,7 +30,29 @@ We rewrote the Congac launcher in Rust and integrated our direct **Native** runt
 
 The portable build targets Windows x64, an x86-64-v3 CPU and a Direct3D 12 GPU. Native also needs compatible Resizable BAR support. The archive includes the Direct3D Agility runtime. You supply the supported game files. Optional vendor upscalers are installed separately.
 
-## New in 2.4.5
+## New in 2.4.6
+
+This release addresses findings from the 2.4.5 re-audit under Gate Rubric v4. See the [gate report](docs/ACTIVITY_GATE_V4_2.4.6.md) for test results and limitations. FPS has not been measured.
+
+- **First launch.** New installations start with Console Series S — Original at 1920×1080. Choose Series X for 3840×2160. Both profiles use the game's console settings with frame generation off. GPU-specific profiles remain optional. Updates preserve saved settings.
+- **Shader loops.** Native no longer inserts iteration limits or counters. Handwritten shaders also drop the old limits.
+- **Indirect dispatch.** Native splits one-dimensional workloads into batches without the previous group caps. Oversized multidimensional dispatches can still lose groups. F9 and the log report these losses.
+- **Ray tracing.** Each allocated acceleration structure keeps its own GPU address even if another command list is still recording its build.
+- **Shader sources.** The four previously binary-only shadow masks now use a translation pass included in the source tree.
+- **[Tequila](https://github.com/recompdev/tequila) v2.0.0 (`415e0594`).** These changes have not been tested in game here.
+  - Changes to Max RT reflections and indirect lighting aim to reduce flicker and trails.
+  - Ray Reconstruction receives updated reflection, glass, glow and exposure inputs. Set `LARP_RR_WATER=1` to expose additional water controls in F10.
+  - Streamed texture preparation has a 1 ms budget per frame.
+  - Updated cable widths and per-pixel sun shadows. Console profiles retain checkerboard shadows.
+  - Fixes for stale jobs and world cleanup order.
+  - FSR 3.1 is selectable alongside Auto.
+- **ANR 0.2.0 (experimental).** Apex Neural Rendering can be the upscaler and Ray Reconstruction. Apex Compute does not allow others to distribute it, so **Components** links to its page and imports the zip you downloaded. Its frame generation is not used.
+- **OptiScaler-F5 v0.1.43 (experimental).** DLSS 5 Neural Rendering with a menu of its own, for GeForce RTX. Install it in **Components** and switch it on there. It is off by default, makes no extra frames and replaces the engine's own DLSS 5 for that start. Switching it off removes its files again.
+- **Credits.** VODKA by skuza and larp-more-better are named with their repositories and revisions in [CREDITS.md](CREDITS.md), which is now in the ZIP too.
+
+The launcher rebuilds the shader pack once after this update.
+
+## Previous release (2.4.5)
 
 Times below were measured on an RTX 3060 outside the game. One short run in the game averaged 13.4 FPS at native 1600x900 with ray tracing, Ray Reconstruction and openNR at 75%. It was not compared with 2.4.4 on the same route, so no FPS gain is claimed.
 
@@ -44,19 +66,19 @@ Times below were measured on an RTX 3060 outside the game. One short run in the 
 - **Sharper picture.** The Enhanced profile uses sharpening 0.1 and texture bias -0.5 to match model F. openNR at 75% has a cleaner way in and out of the model, which keeps more fine detail.
 - **Faster lighting pass.** One heavy compute program takes 1.35 ms less while the camera is still, with a bit-identical result.
 - **Frame pacing.** Finished frames are shown at more even intervals, and the next frame waits only for the parts of the previous one it needs.
-- **First start.** New installs pick a profile by what the card can do. The preset card says what is really drawn and why Enhanced is not offered. Saved settings are kept on update.
+- **First start.** New installs picked a profile by what the card can do (until 2.4.6). The preset card says what is really drawn and why Enhanced is not offered. Saved settings are kept on update.
 
 ### Fixed
 
 - **Ray tracing structures.** A structure that could not be prepared is tried again. If that fails, it is counted under DROPPED in the F9 overlay and written to the log instead of passing as a good frame.
-- **Shader loops.** Loops that state their own bound run to it instead of stopping at a fixed cap. The guard against GPU hangs stays.
+- **Shader loops.** Loops that state their own bound run to it instead of stopping at a fixed cap. The guard against GPU hangs stayed (removed in 2.4.6).
 - **Large mesh draws.** Draws of more than 65,535 groups are split into parts that keep their group numbers.
 - **Lost device.** Waits for the GPU end with an error when the device is removed. A working device is never given up on by a timeout.
 - **Unreadable settings.** A launcher config that cannot be read is copied aside instead of being overwritten.
 
 The launcher rebuilds the shader pack once after this update, and changed shaders are compiled again on the first start. See the [gate report](docs/GATE_REPORT.md) for causes, tests, known limits and the evidence still missing.
 
-## Previous release (2.4.4)
+## New in 2.4.4
 
 - **F9 overlay.** Check GPU temperature, clock speed, utilization and power draw during play when sensor readings are available.
   Set `LARP_PANEL_GPU_SENSORS=0` before launch to disable sensor polling.
@@ -136,4 +158,4 @@ The **Updates** tab shows the latest compatible stable Congac release. Startup c
 - [Controls](third_party/jf-pc-native-controls/) · Keyboard and mouse integration
 - [Build and test](docs/Build.md) · Windows toolchain, reproducible packaging steps and diagnostics
 
-Congac is an independent project distributed under [GPL-3.0-or-later](LICENSE). See [credits and third-party notices](THIRD-PARTY-NOTICES.md) for upstream contributions and component licenses. No game executable, title data or console firmware is distributed here.
+Congac is an independent project distributed under [GPL-3.0-or-later](LICENSE). See [credits](CREDITS.md) and [third-party notices](THIRD-PARTY-NOTICES.md) for upstream contributions and component licenses. No game executable, title data or console firmware is distributed here.

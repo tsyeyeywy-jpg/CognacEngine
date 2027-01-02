@@ -31,9 +31,13 @@ Texture2D<float4> imageView(uint slot) { Texture2D<float4> t = ResourceDescripto
 Buffer<float4> floatView(uint slot) { Buffer<float4> b = ResourceDescriptorHeap[slot]; return b; }
 Buffer<uint4> uintView(uint slot) { Buffer<uint4> b = ResourceDescriptorHeap[slot]; return b; }
 
-// Counts and opacity occupy words 0..4, directions 5..388 and
-// two packed pairs per ray 389..644. Each ray has a single writer.
-groupshared uint scratch[645];
+// Counts and opacity.
+groupshared uint scratch[5];
+// Each ray's direction and first packed pair, aligned to be read as one, and its
+// second pair. Every thread goes through all of them in the final gather. Each ray
+// has a single writer.
+groupshared uint4 records[128];
+groupshared uint tails[128];
 
 [numthreads(8, 8, 1)]
 void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
@@ -116,23 +120,20 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
     uint v234 = select(v233, 0x0009423fu, (v169.w & 0x0fffffffu));
     bool v240 = (int(v171.x) < int(0u));
     uint v241 = select(v240, 0x0009423fu, (v171.x & 0x0fffffffu));
-    bool exhausted = false;
     uint hitCount = 0, opacityContribution = 0;
     precise float peak = 0, energy = 0, weightedEnergy = 0;
 
     // Each thread owns two rays, 64 entries apart. Only the first 32
     // rays feed the opacity and light estimates. All feed the final gather.
     [loop] for (uint ray = pixel; ray < 128; ray += 64) {
-        uint packed = 389 + 2 * ray;
-        uint xyz = 5 + 3 * ray;
         uint rayOffset = ((probe << 7u) + ray);
         uint rayIndex = min(rayOffset, 0x07ffffffu);
         float4 direction = rays[rayIndex];
         uint directionBits = asuint(direction.x);
-        if (exhausted || int(directionBits) < 0) {
+        if (int(directionBits) < 0) {
             // Keep every gather slot defined even for a sparse ray mask.
-            scratch[packed] = scratch[packed + 1] = 0;
-            scratch[xyz] = scratch[xyz + 1] = scratch[xyz + 2] = 0;
+            records[ray] = 0;
+            tails[ray] = 0;
             continue;
         }
         ++hitCount;
@@ -178,11 +179,8 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
         // Publish the direction and packed radiance for the final gather.
         uint v948 = ((f32tof16(min(65504.0f, v367)) << 16u) | (f32tof16(min(65504.0f, v368)) & 65535u));
         uint v954 = ((f32tof16(rayDistance.x) << 16u) | (f32tof16(min(65504.0f, v369)) & 65535u));
-        scratch[packed] = v948;
-        scratch[packed + 1] = v954;
-        scratch[xyz + 0] = asuint(directionX);
-        scratch[xyz + 1] = asuint(directionY);
-        scratch[xyz + 2] = directionZBits;
+        records[ray] = uint4(asuint(directionX), asuint(directionY), directionZBits, v948);
+        tails[ray] = v954;
 
         [branch] if (ray >= 32) continue;
 
@@ -269,6 +267,8 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                 // Walk the volume cascades from fine to coarse.
                 float4 v559 = asfloat(volumes.Load4((1200u + v557)));
                 precise float v565 = asfloat(volumes.Load((1292u + v557)));
+                // Every path through the walk needs the cascade count, once per step.
+                uint cascadeCount = volumes.Load((1836u + v557));
                 uint cascade = 0u;
                 uint v576 = asuint(mad(v565, probeZ, v559.z));
                 uint v577 = asuint(mad(v559.w, probeY, v559.y));
@@ -281,14 +281,13 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                     if ((abs(v585) <= 1.0f) & ((abs(v582) <= 1.0f) & (abs(v579) <= 1.0f))) {
                         v601 = 0u;
                     } else {
-                        uint v594 = volumes.Load((1836u + ((dispatch.y >> 28u) & 12u)));
-                        uint v598 = select(((v594 + 0xffffffffu) > cascade), 0xffffffffu, 0u);
+                        uint v598 = select(((cascadeCount + 0xffffffffu) > cascade), 0xffffffffu, 0u);
                         v601 = v598;
                     }
                     if (0xffffffffu == v601) {
-                        // The watchdog bounds the offset to 4095 * 16.
                         // Fetch xyz and scale in the same transaction.
-                        if (++cascade < 4096u) {
+                        ++cascade;
+                        {
                             uint at = v557 + (cascade << 4);
                             float4 next = asfloat(volumes.Load4(1200 + at));
                             float scaleZ = asfloat(volumes.Load(1292 + at));
@@ -297,16 +296,10 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                             v578 = asuint(mad(next.w, probeX, next.x));
                             continue;
                         }
-                        // Keep all threads participating in the final barrier
-                        // even if the source traversal watchdog expires.
-                        exhausted = true;
-                        v937 = 0xc47a0000u;
-                        break;
                     } else {
-                        uint v607 = volumes.Load((1836u + ((dispatch.y >> 28u) & 12u)));
                         precise float v616 = max(max(asfloat((0x7fffffffu & v578)), asfloat((0x7fffffffu & v577))), asfloat((0x7fffffffu & v576)));
                         uint v619 = cascade;
-                        precise float v621 = select(((v607 + 0xffffffffu) == v619), v616, 0.0f);
+                        precise float v621 = select(((cascadeCount + 0xffffffffu) == v619), v616, 0.0f);
                         if (v621 >= 1.0f) {
                             v937 = 0xc47a0000u;
                             break;
@@ -316,6 +309,9 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                         precise float v633 = float(v627.x);
                         precise float v636 = floor(mad(mad(0.5f, v582, 0.5f), v633, -0.5f));
                         precise float v639 = mad(mad(0.5f, v579, 0.5f), v633, -0.5f);
+                        // The atlas tile size (x) and the grid's extent (yz) are the same for
+                        // all eight corners, of which the last is never negative.
+                        uint3 grid = volumes.Load3((1416u + v557));
                         uint v642 = 0u;
                         uint best = 0u;
                         uint v644 = 0xc47a0000u;
@@ -333,7 +329,7 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                 v890 = best;
                                 v891 = v644;
                             } else {
-                                uint2 v661 = volumes.Load2((1420u + ((dispatch.y >> 28u) & 12u)));
+                                uint2 v661 = grid.yz;
                                 bool v668 = ((int(v661.y) <= int(v647)) | ((int(v661.x) <= int(v653)) | (int(v661.x) <= int(v650))));
                                 if (v668) {
                                     v890 = best;
@@ -380,7 +376,7 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                                         uint v778 = select(v777, asuint((1.0f - v772)), asuint(v775));
                                         uint v782 = select(v777, asuint((1.0f - v775)), asuint(v772));
                                         float2 v784 = asfloat(volumes.Load2((1360u + v695)));
-                                        uint v788 = volumes.Load((1416u + v695));
+                                        uint v788 = grid.x;
                                         uint v798 = (v788 + 2u);
                                         precise float v801 = float(v788);
                                         precise float v804 = (v801 * mad(asfloat((v782 ^ (asuint((0.0f - v746)) & 0x80000000u))), 0.5f, 0.5f));
@@ -588,7 +584,6 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
             }
         }
     }
-    if (exhausted) hitCount = 0;
     // Quantize before summing. Unsigned sums wrap exactly as the
     // per-lane atomic adds do, with one set of atomics per wave.
     uint opacitySum = WaveActiveSum(opacityContribution);
@@ -605,7 +600,6 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    if (exhausted) return;
 
     // All ray records and counters are now visible to the whole group.
     uint totalHits = scratch[3u];
@@ -663,32 +657,27 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
             precise float axisY = mad(normalY, v1465, mad(((normalY * v130) - v122), v1446, ((v1450 * v122) * v1449)));
             uint sampleIndex = 0u;
             precise float bestCosine = 0.0f;
-            precise float v1475 = 0.0f;
-            precise float v1476 = 0.0f;
-            precise float v1477 = 0.0f;
-            precise float v1478 = 0.0f;
+            uint bestRay = 128u;
             precise float v1479 = 0.0f;
             precise float v1480 = 0.0f;
             precise float v1481 = 0.0f;
             precise float v1482 = 0.0f;
             precise float weightSum = 0.0f;
-            precise float v1519, v1524, v1527, v1529, v1530, v1536;
-            precise float v1537, v1538, v1539;
+            precise float v1524, v1527, v1529, v1530, v1536;
             [loop] while (true) {
 
-                // Track both the best match and the weighted cone.
-                uint xyz = 5u + 3u * sampleIndex;
-                uint packed = 389u + 2u * sampleIndex;
-                uint v1489 = scratch[xyz];
-                uint v1493 = scratch[xyz + 1];
-                uint v1497 = scratch[xyz + 2];
-                uint v1503 = scratch[packed];
-                uint v1507 = scratch[packed + 1];
+                // Track the weighted cone, and of the best match its number alone.
+                uint4 rec = records[sampleIndex];
+                uint v1489 = rec.x;
+                uint v1493 = rec.y;
+                uint v1497 = rec.z;
+                uint v1503 = rec.w;
+                uint v1507 = tails[sampleIndex];
                 precise float v1511 = mad(asfloat(v1489), axisX, (asfloat(v1493) * axisY));
                 precise float cosine = saturate(mad(axisZ, asfloat(v1497), v1511));
                 bool v1516 = (cosine > bestCosine);
                 precise float v1518 = f16tof32((v1507 >> 16u));
-                v1519 = select(v1516, v1518, v1475);
+                bestRay = select(v1516, sampleIndex, bestRay);
                 precise float weight = saturate((64.0f * (-0.984375f + cosine)));
                 precise float v1523 = f16tof32(v1503);
                 v1524 = mad(v1523, weight, v1482);
@@ -699,19 +688,12 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                 v1530 = mad(v1518, weight, v1479);
                 uint v1533 = (sampleIndex + 1u);
                 v1536 = (weight + weightSum);
-                v1537 = select(v1516, v1528, v1478);
-                v1538 = select(v1516, v1526, v1477);
-                v1539 = select(v1516, v1523, v1476);
                 if (v1533 == rayCount) {
                     break;
                 }
                 float next1474 = max(cosine, bestCosine);
                 sampleIndex = v1533;
                 bestCosine = next1474;
-                v1475 = v1519;
-                v1476 = v1539;
-                v1477 = v1538;
-                v1478 = v1537;
                 v1479 = v1530;
                 v1480 = v1529;
                 v1481 = v1527;
@@ -719,10 +701,16 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
                 weightSum = v1536;
                 continue;
             }
-            v1543 = v1519;
-            v1544 = v1539;
-            v1545 = v1538;
-            v1546 = v1537;
+            // The best match counts only where no ray lies in the cone. Read it
+            // then, not in four registers through the whole loop.
+            v1543 = v1544 = v1545 = v1546 = 0.0f;
+            [branch] if (!(0.0f < v1536) && bestRay < 128u) {
+                uint color = records[bestRay].w, tail = tails[bestRay];
+                v1543 = f16tof32(tail >> 16u);
+                v1544 = f16tof32(color);
+                v1545 = f16tof32(color >> 16u);
+                v1546 = f16tof32(tail);
+            }
             v1547 = v1530;
             v1548 = v1529;
             v1549 = v1527;
@@ -733,22 +721,22 @@ void main(uint3 group : SV_GroupID, uint3 tid : SV_GroupThreadID)
         if (hasTail & leader) {
 
             // The last eight ray records are at fixed, group-uniform addresses.
-            uint v1556 = scratch[629u];
-            uint v1558 = scratch[630u];
-            uint v1560 = scratch[631u];
-            uint v1562 = scratch[632u];
-            uint v1564 = scratch[633u];
-            uint v1566 = scratch[634u];
-            uint v1568 = scratch[635u];
-            uint v1570 = scratch[636u];
-            uint v1572 = scratch[637u];
-            uint v1574 = scratch[638u];
-            uint v1576 = scratch[639u];
-            uint v1578 = scratch[640u];
-            uint v1580 = scratch[641u];
-            uint v1582 = scratch[642u];
-            uint v1584 = scratch[643u];
-            uint v1586 = scratch[644u];
+            uint v1556 = records[120u].w;
+            uint v1558 = tails[120u];
+            uint v1560 = records[121u].w;
+            uint v1562 = tails[121u];
+            uint v1564 = records[122u].w;
+            uint v1566 = tails[122u];
+            uint v1568 = records[123u].w;
+            uint v1570 = tails[123u];
+            uint v1572 = records[124u].w;
+            uint v1574 = tails[124u];
+            uint v1576 = records[125u].w;
+            uint v1578 = tails[125u];
+            uint v1580 = records[126u].w;
+            uint v1582 = tails[126u];
+            uint v1584 = records[127u].w;
+            uint v1586 = tails[127u];
             precise float v1590 = asfloat(scales.Load((dispatch.y & 12u)));
             float4 v1594 = exposure.Load(int3(0u, 0u, 0u));
             precise float v1636 = f16tof32(v1560);

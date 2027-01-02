@@ -1135,7 +1135,7 @@ Targets main(Pixel input)
                                             float v1902 = saturate((mad(v1899, v1890.z, mad(v1897, v1890.x, (v1895 * v1890.y))) + v1890.w));
                                             v1904 = ((v1902 * v1902) * v1878);
                                             uint v1905 = (v1876 + 1u);
-                                            bool v1907 = ((v1880 >= v1874) | (v1905 >= 128u));
+                                            bool v1907 = ((v1880 >= v1874) | (false));
                                             if (v1907)
                                             {
                                                 break;
@@ -2761,7 +2761,7 @@ Targets main(Pixel input)
                         }
                         uint v4521 = (v1753 ^ lightMask);
                         uint v4523 = (v1740 + 1u);
-                        bool v4525 = ((lightMask == v1753) | (v4523 >= 128u));
+                        bool v4525 = ((lightMask == v1753) | (false));
                         if (v4525)
                         {
                             break;
@@ -2795,7 +2795,7 @@ Targets main(Pixel input)
                 }
                 uint v4540 = (lightWord + 1u);
                 uint v4541 = (lightIteration + 1u);
-                bool v4542 = (v4541 < 128u);
+                bool v4542 = (true);
                 if (!(v4542))
                 {
                     discard;
@@ -2969,7 +2969,7 @@ Targets main(Pixel input)
         uint v6491 = asuint(select(v6485, mad(v6476.w, input.world.y, v6476.y), v4664));
         uint v6494 = asuint(select(v6485, mad(v6483, input.world.z, v6476.z), v4667));
         uint v6495 = (probeIteration + 1u);
-        bool v6496 = (v6495 < 128u);
+        bool v6496 = (true);
         bool v6498 = (v4695 | !v4659);
         if (!(v6496))
         {
@@ -3586,7 +3586,7 @@ Targets main(Pixel input)
             uint v5688 = asuint(mad(v5676.w, input.world.y, v5676.y));
             uint v5690 = asuint(mad(v5683, input.world.z, v5676.z));
             uint v5691 = (reflectionIteration + 1u);
-            bool v5692 = (v5691 < 128u);
+            bool v5692 = (true);
             if (!(v5692))
             {
                 discard;

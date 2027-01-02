@@ -308,8 +308,6 @@ pub(super) struct Built {
     pub(super) small: bool,
     /// What it takes at the most.
     pub(super) bytes: u64,
-    /// One with nothing in it, which stands where the engine's could not be built: rays go through it until one is.
-    pub(super) hollow: bool,
 }
 
 /// How a structure gets to the memory the engine has for its smaller self.
@@ -376,7 +374,7 @@ pub(super) fn enabled(value: &str) -> bool {
     ["1", "on", "true", "yes"].iter().any(|on| value.trim().eq_ignore_ascii_case(on))
 }
 
-fn pipeline(device: &ID3D12Device, signature: &ID3D12RootSignature, code: &[u8]) -> Result<ID3D12PipelineState, String> {
+pub(super) fn pipeline(device: &ID3D12Device, signature: &ID3D12RootSignature, code: &[u8]) -> Result<ID3D12PipelineState, String> {
     let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: std::mem::ManuallyDrop::new(Some(signature.clone())),
         CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
@@ -419,14 +417,13 @@ pub(crate) struct Counts {
     taken: AtomicU64,
     given_back: AtomicU64,
     refused: AtomicU64,
-    /// Programs that were given one that has memory, but was never built: they get the one with nothing in it. (The engine names some before it builds
-    /// them, when a place is loaded. There is nothing to wait for: the build may come later in the card's order, too, and memory nothing was built in
-    /// is not to be traced.)
+    /// Programs that were given one that has memory, but that no list has recorded a build of yet. They get its own address: the build may come
+    /// before them in the card's order, and that order decides. Seen here so that a build that never comes can be found.
     pub(super) early: AtomicU64,
-    /// Builds and copies the engine wanted that failed: rays lack something. Of those: where nothing stands now but one with nothing in it, and where
+    /// Builds and copies the engine wanted that failed: rays lack something. Of those: where none was before, and where
     /// what was there before still is.
     pub(super) lost: AtomicU64,
-    pub(super) hollow: AtomicU64,
+    pub(super) missing: AtomicU64,
     pub(super) stale: AtomicU64,
     /// Builds that went the second time, with what scratch there was given free.
     pub(super) second: AtomicU64,
@@ -604,7 +601,7 @@ pub(super) fn barrier(list: &ID3D12GraphicsCommandList7) {
     emit(list, &[memory, structures]);
 }
 
-fn emit(list: &ID3D12GraphicsCommandList7, all: &[D3D12_GLOBAL_BARRIER]) {
+pub(super) fn emit(list: &ID3D12GraphicsCommandList7, all: &[D3D12_GLOBAL_BARRIER]) {
     let group = D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
         NumBarriers: all.len() as u32,
@@ -769,6 +766,12 @@ impl Rays {
 
     fn taken(&self) -> RwLockWriteGuard<'_, Map<u64, Taken>> {
         self.taken.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// As if no list had recorded its build yet. What the card built there stays.
+    #[cfg(test)]
+    pub(super) fn forget_build(&self, at: u64) {
+        self.taken().get_mut(&at).expect("one that has memory").built = None;
     }
 
     // Nerr / beef-71 0950df6 (GPL-3.0-or-later). No guard escapes the lookup, including in the exclusive fallback.
@@ -1116,13 +1119,12 @@ impl Rays {
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;
         let n = |v: &AtomicU64| v.load(Relaxed);
-        let (mut alive, mut pieces, mut built, mut hollow) = (0u64, 0u64, 0u64, 0u64);
+        let (mut alive, mut pieces, mut built) = (0u64, 0u64, 0u64);
         self.inspect(|taken| {
             for t in taken.values() {
                 alive += 1;
                 pieces += if t.dealt { t.len } else { 0 };
                 built += u64::from(t.built.is_some());
-                hollow += u64::from(t.built.is_some_and(|b| b.hollow));
             }
         });
         let stretch: u64 = self.dealt.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|s| s.1).sum();
@@ -1131,7 +1133,7 @@ impl Rays {
             "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked, \
              {} triangles kept; {} lists of builds beside the graphics queue with {} KiB copied for them, {} times in its order; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
              {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; \
-             LOST: {} builds and copies ({} times with nothing in their place, {hollow} of those there now; {} times with what was there before), {} without \
+             LOST: {} builds and copies ({} times where none was before; {} times with what was there before), {} without \
              their triangles; {} went the second time, {} copied as they are; \
              build calls: {} compute context, {} graphics with async off, {} captured, {} without a compute queue, {} eligible for async{}",
             n(&c.built),
@@ -1158,7 +1160,7 @@ impl Rays {
             n(&c.refused),
             n(&c.early),
             n(&c.lost),
-            n(&c.hollow),
+            n(&c.missing),
             n(&c.stale),
             n(&c.unkept),
             n(&c.second),

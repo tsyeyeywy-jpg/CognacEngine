@@ -17,7 +17,7 @@ use super::super::files;
 use super::super::layouts::{Layout, Range};
 use super::super::resources::{self, What};
 use super::super::{rings, shelf};
-use super::super::textures::{Rows, Shape, Tex};
+use super::super::textures::{GRAPHICS, Rows, Shape, Tex, UNORDERED};
 use super::*;
 
 /// Memory the processor puts the bytes of its own copies into: pieces that go round.
@@ -710,7 +710,7 @@ impl Recorder {
             self.r.why_of(why.split(':').next().unwrap_or(&why), || format!("{why}: {:?} at {:#x}", t.title, p.rows.address));
             return false;
         }
-        self.r.textures.brought(t);
+        self.r.textures.brought(t, if self.compute_queue { COMPUTE } else { GRAPHICS });
         if overtaken {
             self.r.shelf.twice.fetch_add(1, Relaxed);
             self.r.textures.once_more(t);
@@ -930,6 +930,10 @@ impl Recorder {
         // SAFETY: the caller's.
         unsafe {
             let from_side = self.side(get(from + end::OBJECT), Use::Read)?;
+            // (Shaders may have written it with no wait of the engine's behind them: `waits_for_blocks`.)
+            if matches!(&from_side, Side::Ours(t) if t.title.flags & UNORDERED != 0) {
+                self.tracker.memory();
+            }
             let (n_to, n_from) = (get::<u32>(to + end::PART), get::<u32>(from + end::PART));
             let all = n_to == u32::MAX || n_from == u32::MAX;
             let usage = match &from_side {

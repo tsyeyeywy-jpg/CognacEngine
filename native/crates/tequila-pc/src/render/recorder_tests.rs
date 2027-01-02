@@ -572,26 +572,32 @@ fn a_long_dispatch_runs_in_parts() {
     d.set(at::PROGRAM, program);
     d.set(Pipe::Compute.values().3, RESULTS);
     let sum = |n: u32| (0..n).fold(0u32, u32::wrapping_add);
-    for (n, in_parts) in [(5u32, 0), (65_535, 0), (65_536, 1), (259_200, 1)] {
+    for n in [0u32, 1, 5, 65_534, 65_535, 65_536, 131_070, 259_200, 393_210, 393_211, 1_048_575, 1_048_576, 1_048_577, 2_097_152] {
+        let in_parts = u64::from(n > PART);
+        let whole = [n, sum(n), n.saturating_sub(1)];
         d.write(RESULTS, &[0; 3]);
         d.write(HIGH + 0x40, &[n, 1, 1]);
         let before = d.count(|c| &c.in_parts);
+        // SAFETY: the context is as the engine leaves it before each dispatch, and this is its thread.
         unsafe { d.rec.dispatch([n, 1, 1], None) };
-        assert_eq!(d.results(3), [n, sum(n), n - 1], "{n} groups");
+        assert_eq!(d.results(3), whole, "{n} groups");
         d.rec.tell();
         assert_eq!(d.count(|c| &c.in_parts), before + in_parts);
         // (Nobody knows how many this program has: it always goes in parts.)
         d.write(RESULTS, &[0; 3]);
+        // SAFETY: as above.
         unsafe { d.rec.dispatch([0; 3], Some(HIGH + 0x40)) };
-        assert_eq!(d.results(3), [n, sum(n), n - 1], "{n} groups by the card's numbers");
+        assert_eq!(d.results(3), whole, "{n} groups by the card's numbers");
         assert_eq!(d.count(|c| &c.in_parts), before + in_parts + 1, "the indirect numbers must go through the cutter");
     }
-    for never in [[u32::MAX; 3], [0, 1, 1], [70_000, 70_000, 1], [2_000_000, 1, 1]] {
+    assert_eq!(d.r.parts.left().0, 0);
+    // More than one row: whole up to what a slot holds. Beyond that, and in a dimension Direct3D does not have, it is said.
+    for (numbers, runs, left) in [([0u32, 1, 1], 0u32, 0), ([1, 0, 1], 0, 0), ([70_000, 2, 1], 140_000, 0), ([7 * PART, 1, 2], 14 * PART, 0), ([7 * PART + 1, 2, 1], 14 * PART, 1), ([1, 70_000, 1], 0, 2)] {
         d.write(RESULTS, &[0; 3]);
-        d.write(HIGH + 0x40, &never);
+        d.write(HIGH + 0x40, &numbers);
+        // SAFETY: as above.
         unsafe { d.rec.dispatch([0; 3], Some(HIGH + 0x40)) };
-        let most = if never[0] == 2_000_000 { 65_535 } else { 0 };
-        assert_eq!(d.results(1), [most], "{never:?}");
+        assert_eq!((d.results(1)[0], d.r.parts.left().0), (runs, left), "{numbers:?}");
     }
     d.quiet();
 }
@@ -2147,6 +2153,26 @@ fn rows_whose_address_nobody_has_stay_with_the_card() {
         assert_eq!((found(place), went(&d), frame(&mut d)), (10 * n, [behind + 1, twice + 1], false));
     }
     release(object);
+
+    // Written on both queues in the frame in which somebody asks. The copy at that frame's end is on the graphics queue, and need not find what the
+    // compute queue wrote: that is looked for one frame later all the same.
+    for (i, order) in [[false, true], [true, false]].into_iter().enumerate() {
+        let place = own + ((7 + i as u64) << 16);
+        let (texture, object) = new(&mut d, place);
+        for n in 0..=UNASKED {
+            write(&mut d, texture, n, false);
+            frame(&mut d);
+        }
+        assert_eq!(found(place), UNASKED - 1);
+        write(&mut d, texture, 400, order[0]);
+        write(&mut d, texture, 401, order[1]);
+        ask(object);
+        assert!(frame(&mut d));
+        // (As if the compute queue's list had come behind that copy.)
+        put(place as usize, 400u32);
+        assert_eq!(([(); 2].map(|()| frame(&mut d)), found(place)), ([true, false], 401), "graphics and compute, compute {order:?}");
+        release(object);
+    }
 
     // Asked for before anything was drawn into it: the texture made later knows.
     let place = own + (4 << 16);

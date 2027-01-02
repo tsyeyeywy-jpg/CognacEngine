@@ -139,7 +139,10 @@ Slice integrate(Search s, float3 normal, float2 axis, float2 radius)
     float facing = orderedDot(float3(mad(eye.yx, -tangent, axis.yx), -eye.z * tangent), n);
     // The sign is exactly -1, 0 or 1. Its product with the angle
     // rounds exactly, so all the slice bounds can reuse one tilt.
-    float side = facing > 0 ? 1 : (facing < 0 ? -1 : 0);
+    // Two unsigned conversions, not nested selects: DXC folds those into `sitofp i1`, and
+    // AMD's driver turns its true into +1. Flat ground seen at a low angle then hid its own
+    // sky and every road in shade was black. Found by zadyma (GPL-3.0-or-later) for Tequila.
+    float side = float(facing > 0) - float(facing < 0);
     float p = mad(asfloat(0xbc996e30), c, asfloat(0x3d981627));
     p = mad(c, p, asfloat(0xbe593484));
     p = mad(c, p, asfloat(0x3fc90da4));

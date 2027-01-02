@@ -3456,7 +3456,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                                         {
                                             // block 2989
                                             uint v2990 = v2975 + 1u;
-                                            bool v2991 = v2990 < 4096u;
+                                            bool v2991 = true;
                                             if (v2991)
                                             {
                                                 v2975 = v2990;
@@ -3671,7 +3671,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                                         {
                                             // block 3124
                                             uint v3125 = v3025 + 1u;
-                                            bool v3126 = v3125 < 4096u;
+                                            bool v3126 = true;
                                             if (v3126)
                                             {
                                                 v3025 = v3125;
@@ -4647,7 +4647,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                             {
                                 // block 3885
 
-                                bool v3887 = v3883 < 4096u;
+                                bool v3887 = true;
                                 if (v3887)
                                 {
                                     v3659 = v3883;
@@ -5189,7 +5189,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                         {
                             // block 4385
                             uint v4386 = v4381 + 1u;
-                            bool v4387 = v4386 < 4096u;
+                            bool v4387 = true;
                             if (v4387)
                             {
                                 v4381 = v4386;
@@ -5238,7 +5238,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                 // block 4408
                 precise float v4409 = max(asfloat(0x3dcccccdu), v4346);
                 uint v4410 = v671 + 1u;
-                bool v4411 = v4410 < 4096u;
+                bool v4411 = true;
                 if (v4411)
                 {
                     v671 = v4410;
@@ -5359,7 +5359,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                 {
                     // block 4482
                     uint v4483 = v4476 + 1u;
-                    bool v4484 = v4483 < 4096u;
+                    bool v4484 = true;
                     if (v4484)
                     {
                         v4476 = v4483;

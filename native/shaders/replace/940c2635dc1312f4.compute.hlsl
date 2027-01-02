@@ -440,8 +440,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         const float  invSafeZ   = 1.0f / max(9.99999975e-06f, linearZ);
 
         // Keep the uniform byte bias out of the per-lane loop state.
-        // [27:15] material, [14:3] layer cap minus one, [2:0] pass.
-        uint state = (transBits << 15u) | ((uint)(min(maxLayers, 4096) - 1) << 3u);
+        // [27:15] material, [14:3] layers minus one, [2:0] pass.
+        const uint behind = (uint)maxLayers - 1u;
+        uint state = transBits << 3u;
 
         [loop]
         for (;; ++state)
@@ -472,7 +473,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             uint probeIdx = bounded.y * asuint(maxGridX) + (bounded.y + bounded.x);
             // Count additional layers. Clearing the counter consumes the record stop bit.
             [loop]
-            for (uint remaining = (state >> 3u) & 4095u; ; --remaining, probeIdx += gridStride)
+            for (uint remaining = behind; ; --remaining, probeIdx += gridStride)
             {
                 uint3 pRaw = probeBuf.Load3(raw_off(probeBase, probeIdx * 12u));
                 float pZ = asfloat(pRaw.y);
@@ -538,7 +539,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 }
             }
         }
-        transBits = state >> 15u;
+        transBits = state >> 3u;
     }
 
     const bool noProbeFound  = (risWeightSum == 0.0f);

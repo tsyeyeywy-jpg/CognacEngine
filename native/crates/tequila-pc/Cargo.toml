@@ -14,6 +14,7 @@ pgo-flush = []
 [dependencies]
 blake3.workspace = true
 tequila-input.workspace = true
+tequila-anr.workspace = true
 tequila-overlay.workspace = true
 tequila-sound.workspace = true
 larp-core.workspace = true

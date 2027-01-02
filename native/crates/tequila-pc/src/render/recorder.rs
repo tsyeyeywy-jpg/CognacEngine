@@ -36,12 +36,13 @@ use super::layouts::{self, Bound, Range, Tracker, Writes};
 use super::listing;
 use super::overlap::{self, By, Touch};
 use super::pipelines::{Made, Rectangles};
-use super::parts::{self, PART, Parts};
+use super::parts::{self, PART, Parts, Way};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
 use super::programs::{No, Program, Programs};
 use super::quiet;
 use super::rays::Rays;
 use super::raw;
+use super::raw_seen;
 use super::raw_shadows::{self, Does};
 use super::pack;
 use super::rr;
@@ -137,10 +138,12 @@ const GI_RESOLVE: u64 = 0x34fb_51b8_a031_2e82;
 /// Only these verified DXIL binaries have been checked for the unconditional bounds test ahead of *all* stores.
 /// Check the DXBC digest and the thread counts in PSVRuntimeInfo2 (as in parts::group).
 fn shipped_resolve(code: &[u8]) -> bool {
-    const DIGESTS: [[u8; 16]; 3] = [
+    const DIGESTS: [[u8; 16]; 5] = [
         0x989c4f82_dafe26d3_63f92ad7_49a404ab_u128.to_be_bytes(), // shipped render.pack form 83
         0x3a62975e_3f5b4444_ba3872b2_c6dab976_u128.to_be_bytes(), // verified Ada override (b66c1b87)
         0x3f7e9e65_e8a36cfa_c7a6a139_8fe20c0d_u128.to_be_bytes(), // form 83 of packs made on the player's PC by 2.3.x
+        0xff738c90_d79a8360_12b411bd_f5bb814b_u128.to_be_bytes(), // the same source in packs made from 2.4.3 on
+        0x61b9c641_3f4c41f7_2c85bdb8_65e96ead_u128.to_be_bytes(), // that of `native_overrides/rtx`
     ];
     if code.get(..4) != Some(b"DXBC") || !DIGESTS.iter().any(|d| code.get(4..20) == Some(d.as_slice())) {
         return false;
@@ -179,6 +182,26 @@ pub(super) fn sums_exposure(program: Option<u64>) -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     program == Some(EXPOSURE_SUMS)
         && *ON.get_or_init(|| !std::env::var("LARP_EXPOSURE_UAV_BARRIER").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false")))
+}
+
+/// Paints a tile of the ground into a scratch texture.
+const PAINTS_A_TILE: u64 = 0x7684_dd77_8f02_c82f;
+/// Pack such a tile, or a skin put together of its parts, into a texture of blocks; and the two that lay cloth on skin.
+const MAKES_BLOCKS: [u64; 8] = [
+    0x829c_b781_768e_05c0,
+    0x542c_f11d_9113_c8ad,
+    0x4e29_6b18_85c3_7b29,
+    0x9598_8cc1_e16f_1d89,
+    0xa2fb_d6dd_5d79_1513,
+    0xba2e_a928_faff_d2b0,
+    0x6c41_60ea_b4a5_73bb,
+    0xdc33_a831_d92a_ddd1,
+];
+
+/// The steps that make a tile or a skin use the same scratch textures one after the other, and the engine says no wait between them. A card that runs
+/// two at once (Radeon) packs what the next one paints: black or foreign ground. (Darner, by way of Tequila c925f152f, GPL-3.0-or-later.)
+fn waits_for_blocks([compute, _, pixel]: [Option<u64>; 3], dispatch: bool) -> bool {
+    if dispatch { compute.is_some_and(|hash| MAKES_BLOCKS.contains(&hash)) } else { pixel == Some(PAINTS_A_TILE) }
 }
 
 /// What the engine says of textures' states and of memory.
@@ -386,6 +409,8 @@ counts! {
     /// Work the engine wanted and the picture lacks ([`Left::lost`]), and groups beyond what the card takes.
     left_out,
     cut_off,
+    /// Dispatches by the card's numbers it could not run whole ([`Parts::left`]).
+    cut_by_card,
     /// Left out as it should be: what the engine has made no pipeline for yet, quad masks that leave nothing, what the player has switched
     /// off, and what a pass of ours does instead.
     not_made,
@@ -616,6 +641,12 @@ impl Renderer {
         self.views.frame();
         self.benches_frame();
         self.rays.frame();
+        // (What the card could not run whole of a dispatch by its own numbers: known some frames later, and never passed over.)
+        let (left, [x, y, z]) = self.parts.left();
+        let before = self.counts.cut_by_card.swap(left.into(), Relaxed);
+        if u64::from(left) > before {
+            self.why_of("a dispatch by the card's numbers that Direct3D cannot run whole", || format!("{x} x {y} x {z} groups, {left} dispatches up to now"));
+        }
     }
 
     pub(crate) fn line(&self) -> String {
@@ -625,7 +656,7 @@ impl Renderer {
         whys.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         whys.truncate(16);
         format!(
-            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's; {} dispatches in parts), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); LOST {} and {} groups; left out as they should be: {} the engine has no pipeline for yet, {} by their \
+            "recorded: {} draws, {} dispatches ({} of both with arguments of the card's; {} dispatches in parts), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); LOST {}, {} groups and {} dispatches cut short by the card's numbers; left out as they should be: {} the engine has no pipeline for yet, {} by their \
              quad mask, {} by the player's choice, {} that ours do; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
              many; {whys:?}",
             n(&c.draws),
@@ -639,6 +670,7 @@ impl Renderer {
             n(&c.wasted),
             n(&c.left_out),
             n(&c.cut_off),
+            n(&c.cut_by_card),
             n(&c.not_made),
             n(&c.masked),
             n(&c.chosen),
@@ -1094,6 +1126,8 @@ pub(crate) struct Recorder {
     /// Scratch for patchable overlap copies. Empty on ordinary lists.
     word_copies: Vec<(u32, u32)>,
     run_copies: Vec<(u32, overlap::Instead)>,
+    /// What the dispatch being recorded is shown in the place of a texture of the engine's.
+    seen: Option<raw_seen::Instead>,
     stamps: u64,
     fixed: Fixed,
     transfers: u64,
@@ -1299,6 +1333,7 @@ impl Recorder {
             word_scratch: Vec::new(),
             word_copies: Vec::new(),
             run_copies: Vec::new(),
+            seen: None,
             stamps: 0,
             fixed: Fixed::default(),
             transfers: 0,
@@ -1617,7 +1652,7 @@ impl Recorder {
     pub(crate) unsafe fn aside(&mut self, textures: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
         // (Which of them it writes nobody says.)
         // SAFETY: the caller's.
-        unsafe { self.aside_with(textures, None, f) }
+        unsafe { self.aside_with(textures, None, &[], f) }
     }
 
     /// The same for work that reads some and writes others, and nothing else that anybody but the recording of a frame's own lists is at: the end of the
@@ -1628,11 +1663,21 @@ impl Recorder {
     #[track_caller]
     pub(super) unsafe fn aside_at(&mut self, reads: &[Arc<Tex>], writes: &[Arc<Tex>], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
         // SAFETY: the caller's.
-        unsafe { self.aside_with(&[reads, writes].concat(), Some((reads, writes)), f) }
+        unsafe { self.aside_reading(reads, writes, &[], f) }
+    }
+
+    /// As [`Self::aside_at`]; the list also reads these bytes of buffers as they lie (the card's address and how many).
+    ///
+    /// # Safety
+    /// See [`Self::begin`].
+    #[track_caller]
+    pub(super) unsafe fn aside_reading(&mut self, reads: &[Arc<Tex>], writes: &[Arc<Tex>], buffers: &[(u64, u64)], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.aside_with(&[reads, writes].concat(), Some((reads, writes)), buffers, f) }
     }
 
     #[track_caller]
-    unsafe fn aside_with(&mut self, textures: &[Arc<Tex>], says: Option<(&[Arc<Tex>], &[Arc<Tex>])>, f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
+    unsafe fn aside_with(&mut self, textures: &[Arc<Tex>], says: Option<(&[Arc<Tex>], &[Arc<Tex>])>, buffers: &[(u64, u64)], f: impl FnOnce(&ID3D12GraphicsCommandList7)) -> bool {
         self.end();
         // SAFETY: the caller's.
         if !unsafe { self.begin() } {
@@ -1653,6 +1698,7 @@ impl Recorder {
             let (reads, writes) = says.unwrap_or((textures, textures));
             reads.iter().for_each(|t| touch.reads(t.id, By::Ours));
             touch.writes.extend(writes.iter().map(|t| t.id));
+            buffers.iter().for_each(|&(va, len)| touch.bytes(va, len, false));
         }
         self.release_for_write(None);
         let Some(list) = commands(&self.open, None) else { return false };
@@ -2045,6 +2091,9 @@ impl Recorder {
             if matches!(work, Work::Indirect { .. }) && self.hashes()[2] == Some(WINDOWS) {
                 self.wait(Wait::WINDOWS);
             }
+            if waits_for_blocks(self.hashes(), false) {
+                self.tracker.memory();
+            }
             let Some(cmd) = commands(&self.open, list) else { return };
             self.tracker.emit_said(cmd);
             let counted = if listing::on() {
@@ -2127,6 +2176,33 @@ impl Recorder {
         }
     }
 
+    /// The record and already resolved heap slot, including a borrowed ready-table view.
+    /// Unlike record_at, distinguish an empty entry from a missing table or an out-of-range index.
+    ///
+    /// # Safety
+    /// As [`Self::says`].
+    pub(super) unsafe fn bound_entry(&mut self, pipe: Pipe, slot: u8, entry: u32) -> Option<(u64, u32)> {
+        // SAFETY: the caller's, for the current layout and its cells.
+        unsafe {
+            let roots = pipe.roots(self.ctx)?;
+            let i = roots.table_at(slot)?;
+            let n = usize::from(pipe != Pipe::Graphics);
+            let table = &self.tables[n][i];
+            let layout = roots.layout(i)?;
+            let size = layout.size();
+            if table.layout != layout.address() || (size != 0 && entry >= size) {
+                return None;
+            }
+            if table.run != NONE {
+                table.place(entry)?;
+            } else {
+                table.cells.get(entry as usize)?;
+            }
+            let cell = self.cell(n, i, entry);
+            Some((cell.record, cell.slot))
+        }
+    }
+
     /// The programs of the last draw or dispatch: compute, vertex, pixel.
     pub(super) fn hashes(&self) -> [Option<u64>; 3] {
         self.program.as_ref().map_or([None; 3], |(_, p)| p.hashes())
@@ -2196,6 +2272,10 @@ impl Recorder {
                 self.put(at::DRAW_BITS, ctx!(self, at::DRAW_BITS, u64) | engine::SHARED);
             }
             self.note_tables(1, bits);
+            self.seen = None;
+            if pipe == Pipe::Compute && raw::goes() && !self.mirrors_seen(pipe) {
+                return;
+            }
             self.prepare_work(pipe, bits | before);
             self.put(at::WORKED, 1u8);
             self.barriers();
@@ -2252,12 +2332,10 @@ impl Recorder {
                 // (What wrote the numbers is over before they are read here: a wait for the numbers is one for shaders too, [`Wait::of`].)
                 let Some(cmd) = commands(&self.open, list) else { return };
                 self.tracker.emit_said(cmd);
-                cut = self.cut(list, address, made.paired);
-                if cut.is_none() {
-                    parts = 1;
-                } else if made.paired {
-                    (parts, pairs) = (parts.div_ceil(2), parts::PAIRED);
-                }
+                cut = self.cut(list, address, made);
+                // (Of numbers that only the card has: [`Recorder::runs_cut`].)
+                parts = 1;
+                pairs = if cut.is_some() && made.paired { parts::PAIRED } else { 0 };
             }
             self.first_group = pairs;
             if !self.arguments(list, pipe, made, 0) {
@@ -2266,6 +2344,9 @@ impl Recorder {
             self.writes_depth(pipe, groups, indirect.is_none());
             if sums_exposure(self.hashes()[0]) {
                 self.wait(Wait::SUMS);
+            }
+            if waits_for_blocks(self.hashes(), true) {
+                self.tracker.memory();
             }
             let Some(cmd) = commands(&self.open, list) else { return };
             self.tracker.emit_said(cmd);
@@ -2308,21 +2389,23 @@ impl Recorder {
             }
             let began = slow::begins();
             match indirect {
-                _ if parts > 1 || cut.is_some() => {
+                _ if let Some((at, way)) = &cut => {
+                    self.runs_cut(list, pipe, made, *at, way, pairs);
+                    self.tally.in_parts += 1;
+                    self.tally.indirect += 1;
+                }
+                None if parts > 1 => {
                     for part in 0..parts {
-                        self.first_group = part * PART | pairs;
-                        if part > 0 {
-                            self.arguments(list, pipe, made, 0);
+                        self.first_group = part * PART;
+                        if part > 0 && !self.arguments(list, pipe, made, 0) {
+                            self.cuts_off(u64::from(groups[0] - part * PART), "arguments of a part of a dispatch", || made.past());
+                            break;
                         }
                         let Some(cmd) = commands(&self.open, list) else { return };
-                        match cut {
-                            Some(at) => cmd.ExecuteIndirect(&r.signatures[2], 1, &r.parts.numbers, Parts::place(at, part), None, 0),
-                            None => cmd.Dispatch((groups[0] - part * PART).min(PART), groups[1].min(PART), groups[2].min(PART)),
-                        }
+                        cmd.Dispatch((groups[0] - part * PART).min(PART), groups[1].min(PART), groups[2].min(PART));
                     }
                     self.first_group = 0;
                     self.tally.in_parts += 1;
-                    self.tally.indirect += u64::from(cut.is_some());
                 }
                 // (More than that Direct3D does not run at all.)
                 None => {
@@ -2358,7 +2441,7 @@ impl Recorder {
                 // It can decode a buffer record even without creating a UAV view.
                 if role == Role::Measures && r.buffers.has_shadows()
                     && let Some(record) = self.record_at(pipe, 1, 3)
-                    && let Some((address, bytes)) = r.views.bytes_shown(record)
+                    && let Some((address, bytes)) = r.views.own_bytes_shown(record)
                 {
                     r.buffers.invalidate(address, bytes);
                 }
@@ -2370,6 +2453,38 @@ impl Recorder {
                 self.follow_raw(pipe, indirect);
             }
             self.smooth(pipe);
+        }
+    }
+
+    /// In front of the dispatch that lights what rays met: what it is shown of the last picture ([`raw_seen`]). `false`: there is no list any more.
+    ///
+    /// # Safety
+    /// As [`Self::dispatch`], in front of it.
+    unsafe fn mirrors_seen(&mut self, pipe: Pipe) -> bool {
+        // SAFETY: the caller's, all the way down.
+        unsafe {
+            let program: usize = ctx!(self, at::PROGRAM);
+            if program == 0 || get::<u64>(program + 0x50) & 0x300_0000_0000_0000 == 0x200_0000_0000_0000 {
+                return true;
+            }
+            let object = get::<usize>(program + 0x120);
+            if object == 0 || self.program_of(object).is_err() || self.hashes()[0] != Some(raw_seen::LIT) {
+                return true;
+            }
+            let Some(roots) = pipe.roots(self.ctx) else { return true };
+            for i in 0..roots.tables.len() {
+                self.table(pipe, 1, i, &roots);
+            }
+            let there = self.seen_steady(pipe);
+            if !self.begin() {
+                return false;
+            }
+            if let Some((textures, picture)) = there {
+                let slot = self.ring_slots(1);
+                self.r.views.picture(slot, &picture);
+                self.seen = Some(raw_seen::Instead { textures, slot });
+            }
+            true
         }
     }
 
@@ -2434,19 +2549,60 @@ impl Recorder {
         }
     }
 
-    /// Cuts the numbers of groups at a title address into parts: where those lie. The arguments of the engine's dispatch come after it.
-    unsafe fn cut<'a>(&mut self, list: impl Into<Commands<'a>>, address: u64, pairs: bool) -> Option<u64> {
+    /// Makes commands of the numbers of groups at a title address: where those lie, and how they are run. The arguments of the engine's dispatch come after it.
+    pub(super) unsafe fn cut<'a>(&mut self, list: impl Into<Commands<'a>>, address: u64, made: &Made) -> Option<(u64, Way)> {
         let list = list.into();
         let r = self.shared();
         let address = r.space.title_address(address);
         self.reach("arguments of the card's", address, 12);
-        let (buffer, at) = r.space.place(address)?;
+        let Some((buffer, at)) = r.space.place(address) else {
+            r.why("numbers of groups in no memory of ours");
+            return None;
+        };
+        let way = r.parts.way(&r.device, made.signature.as_ref(), parts::place_of(&made.plan)).unwrap_or_else(|e| {
+            r.why(&e);
+            Way::Calls
+        });
         // SAFETY: a live buffer; the caller's list.
-        let cut = unsafe { r.parts.cut(commands(&self.open, list)?, buffer.GetGPUVirtualAddress() + at, pairs) };
+        let cut = unsafe { r.parts.cut(commands(&self.open, list)?, buffer.GetGPUVirtualAddress() + at, made.paired, &way) };
         self.tracker.cut_arguments();
         self.state = 0;
         self.sets[1].anew(0);
-        Some(cut)
+        Some((cut, way))
+    }
+
+    /// Runs the commands [`Self::cut`] made: every group once. The program and its arguments are set, with `pairs` for the first group.
+    ///
+    /// # Safety
+    /// As [`Self::dispatch`].
+    pub(super) unsafe fn runs_cut<'a>(&mut self, list: impl Into<Commands<'a>> + Copy, pipe: Pipe, made: &Made, at: u64, way: &Way, pairs: u32) -> bool {
+        let r = self.shared();
+        // SAFETY: the caller's.
+        unsafe {
+            match way {
+                Way::Commands(way) => {
+                    let Some(cmd) = commands(&self.open, list.into()) else { return false };
+                    r.parts.run(cmd, way, at, pairs != 0);
+                    // (The commands wrote a word of the constants: whoever comes next sets its own.)
+                    self.sets[1].anew(0);
+                    self.state = 0;
+                }
+                Way::Calls => {
+                    for part in 0..parts::ROWS {
+                        self.first_group = part * PART | pairs;
+                        if part > 0 && !self.arguments(list, pipe, made, 0) {
+                            self.first_group = 0;
+                            r.why("arguments of a part of a dispatch by the card's numbers");
+                            return false;
+                        }
+                        let Some(cmd) = commands(&self.open, list.into()) else { return false };
+                        r.parts.call(cmd, &r.signatures[2], at, part);
+                    }
+                }
+            }
+        }
+        self.first_group = 0;
+        true
     }
 
     /// How many groups the card made of the dispatch that comes, whose numbers lie at a title address: for [`quiet`], some frames from now.
@@ -3822,7 +3978,7 @@ impl Recorder {
             }
             for (run, unordered) in stage.srvs.iter().map(|r| (r, false)).chain(stage.uavs.iter().map(|r| (r, true))) {
                 // Watched lists, half-format views and missing entries retain the full path.
-                if r.fast_lookup && !has_touch && let (1, [(0, v)]) = (run.count, &run.views[..])
+                if r.fast_lookup && !has_touch && self.seen.is_none() && let (1, [(0, v)]) = (run.count, &run.views[..])
                     && stage.halves.binary_search(&(v.slot, v.entry)).is_err()
                     && let Some(i) = slots.table_at(v.slot)
                     && let Some(place) = self.tables[n][i].place(v.entry)
@@ -3968,7 +4124,9 @@ impl Recorder {
                     Some(i) => {
                         let mut slot = self.slot_of(n, i, v.entry);
                         self.bring(slot);
-                        if program.is_some() {
+                        if !unordered && let Some(seen) = self.seen_instead(self.seen, slot) {
+                            slot = seen;
+                        } else if program.is_some() {
                             let record = self.slot_record(n, i, v.entry);
                             slot = self.sees(slot, record, unordered, 0);
                         }
@@ -3980,7 +4138,7 @@ impl Recorder {
             let live_copies = program.is_some() && !unordered && !self.known.1.is_empty() && overlap::live();
             // Patchable overlap copies must retain their original allocation and miss boundaries.
             let ready_only = r.ready_runs && !live_copies && program != Some(overlap::MEASURES);
-            let key = (!ready_only || all_ready(run, slots.roots, &self.tables[n]))
+            let key = (self.seen.is_none() && (!ready_only || all_ready(run, slots.roots, &self.tables[n])))
                 .then(|| RunKey::new(run, slots.roots, &self.tables[n], r.run_mask, program, live_copies));
             if let Some(known) = key.as_ref().and_then(|k| self.runs.get(k)).copied() {
                 self.tally.runs_kept += 1;
@@ -4011,7 +4169,9 @@ impl Recorder {
                         slot = twin;
                     }
                 }
-                if program.is_some() {
+                if !unordered && let Some(seen) = self.seen_instead(self.seen, slot) {
+                    slot = seen;
+                } else if program.is_some() {
                     let record = self.slot_record(n, i, v.entry);
                     slot = self.sees(slot, record, unordered, *place);
                 }

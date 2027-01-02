@@ -7,6 +7,9 @@ use crate::native::{
 };
 use crate::{Container, ShaderError, io, ir, resource, structure, with_translation_setting};
 
+#[cfg(test)]
+mod loop_tests;
+
 const EMPTY: Container<'static> = Container {
     digest: [0; 16],
     version: (0, 0),
@@ -757,8 +760,10 @@ mod lane_loop_exit_tests {
         );
         assert!(found.iter().any(|o| o.starts_with("dx.op.barrier")), "{found:?}");
         assert!(stats.0 > 0, "{stats:?}");
-        // the loop's limit is taken at its exit test: a lane it stops runs on to the barriers
-        assert_eq!(stats.1, 1, "{stats:?}");
+        // the loop has no limit. One named for diagnosis is taken at its exit test: a lane it stops runs on to the barriers
+        assert_eq!(stats.1, 0, "{stats:?}");
+        let (_, stats) = super::super::with_loop_limit(4096, || summed(true, true));
+        assert!(stats.0 > 0 && stats.1 == 1, "{stats:?}");
     }
 
     #[test]
@@ -773,7 +778,7 @@ mod lane_loop_exit_tests {
     fn a_lane_loop_with_no_wave_sum_behind_it_keeps_its_back_edge_limit() {
         // zero regression: `LARP_GUARD_EXITS` unset folds only where the scan needs it
         // (or by hash), so another program's loop limit still leaves from its back edge
-        let (_, stats) = summed(true, false);
+        let (_, stats) = super::super::with_loop_limit(4096, || summed(true, false));
         assert_eq!(stats, (0, 0));
     }
 

@@ -8,13 +8,17 @@
 //! - [`Way::First`]: the model's queue goes before the others, as before 2.4.5;
 //! - [`Way::Even`]: it is one among them, so the graphics queue is not pushed aside;
 //! - [`Way::Behind`]: as that, and Ray Reconstruction only begins when the model is through with the picture before. Both fill the same units, and take
-//!   longer beside each other than one behind the other.
+//!   longer beside each other than one behind the other;
+//! - [`Way::Alone`]: as that, and the next frame's own work only begins when the model is through as well. In a trace of 3,148 frames in the city (RTX 3060,
+//!   1600x900, model at three quarters) Ray Reconstruction took 34 ms beside the graphics queue and 16 with it idle, the model 31 and 20, and what the
+//!   graphics queue did meanwhile took 2.4 times as long as alone: one behind the other that is some 65 ms of work in place of 74. Whether it comes to
+//!   that is for the measurement to say.
 //!
-//! Each has its turns of [`SETTLES`] + [`COUNTS`] frames, forwards and backwards, so that a road that gets busier counts for all three alike. Another than
+//! Each has its turns of [`SETTLES`] + [`COUNTS`] frames, forwards and backwards, so that a road that gets busier counts for all alike. Another than
 //! the first is only taken where it was shorter in most rounds and by [`BETTER`] on the whole. It is the same work in every way, to the last bit of the
 //! picture: only when each part of it runs is different.
 //!
-//! `LARP_PC_NR_SHARE=first`, `even` or `behind`: that one, and nothing is measured.
+//! `LARP_PC_NR_SHARE=first`, `even`, `behind` or `alone`: that one, and nothing is measured.
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,11 +29,12 @@ pub(super) enum Way {
     First,
     Even,
     Behind,
+    Alone,
 }
 
-const WAYS: [Way; 3] = [Way::First, Way::Even, Way::Behind];
+const WAYS: [Way; 4] = [Way::First, Way::Even, Way::Behind, Way::Alone];
 /// One round.
-const ORDER: [usize; 6] = [0, 1, 2, 2, 1, 0];
+const ORDER: [usize; 2 * WAYS.len()] = [0, 1, 2, 3, 3, 2, 1, 0];
 const ROUNDS: usize = 4;
 /// Frames after a change that say nothing: those before it are still on the card.
 const SETTLES: u32 = 5;
@@ -58,7 +63,7 @@ struct Trial {
     breaks: u32,
     now: Vec<f64>,
     /// Of every round the times of each way.
-    times: [[Vec<f64>; 3]; ROUNDS],
+    times: [[Vec<f64>; WAYS.len()]; ROUNDS],
 }
 
 /// The mean without the longest and the shortest tenth.
@@ -95,11 +100,11 @@ impl Trial {
     }
 
     /// The best way, and the milliseconds of a frame in each.
-    fn result(self) -> (Way, [f64; 3]) {
+    fn result(self) -> (Way, [f64; WAYS.len()]) {
         let rounds = self.times.map(|round| round.map(mean));
-        let all: [f64; 3] = std::array::from_fn(|way| rounds.iter().map(|r| r[way]).sum::<f64>() / ROUNDS as f64);
+        let all: [f64; WAYS.len()] = std::array::from_fn(|way| rounds.iter().map(|r| r[way]).sum::<f64>() / ROUNDS as f64);
         let won = |way: usize| rounds.iter().filter(|r| r[way] < r[0]).count() * 4 >= ROUNDS * 3 && all[way] < all[0] * BETTER;
-        let best = (1..3).filter(|&way| won(way)).min_by(|&a, &b| all[a].total_cmp(&all[b]));
+        let best = (1..WAYS.len()).filter(|&way| won(way)).min_by(|&a, &b| all[a].total_cmp(&all[b]));
         (WAYS[best.unwrap_or(0)], all)
     }
 }
@@ -139,14 +144,14 @@ impl Shares {
             }
             Some(trial) => {
                 if trial.frame(time) {
-                    let (way, [first, even, behind]) = self.trial.take().map(Trial::result).unwrap_or((Way::First, [0.0; 3]));
-                    if first.min(even).min(behind) <= least * LIMITED {
+                    let (way, [first, even, behind, alone]) = self.trial.take().map(Trial::result).unwrap_or((Way::First, [0.0; WAYS.len()]));
+                    if first.min(even).min(behind).min(alone) <= least * LIMITED {
                         // (If there is one that keeps to the limit better than the first it is taken until then.)
                         (self.way, self.calm, self.wants) = (way, 0, LATER);
                         return (self.way, None);
                     }
                     (self.way, self.done) = (way, true);
-                    says = Some(format!("a frame took {first:.1} ms with the model first, {even:.1} ms evenly, {behind:.1} ms with Ray Reconstruction behind it: {way:?} from here on"));
+                    says = Some(format!("a frame took {first:.1} ms with the model first, {even:.1} ms evenly, {behind:.1} ms with Ray Reconstruction behind it, {alone:.1} ms with one behind the other: {way:?} from here on"));
                 } else if trial.breaks > BREAKS {
                     (self.trial, self.calm) = (None, 0);
                 }
@@ -161,6 +166,7 @@ fn named(said: Option<&str>) -> Option<Way> {
         "first" | "0" | "off" | "false" | "no" => Some(Way::First),
         "even" => Some(Way::Even),
         "behind" => Some(Way::Behind),
+        "alone" => Some(Way::Alone),
         _ => None,
     }
 }
@@ -195,6 +201,13 @@ pub(super) fn goes_behind(queue: &ID3D12CommandQueue) {
     }
 }
 
+/// The engine's `queue` goes on with the next frame behind the model's list, which is on its queue already.
+pub(super) fn lets_go_first(queue: &ID3D12CommandQueue, (fence, n): (&ID3D12Fence, u64)) {
+    // SAFETY: a fence that lives as long as the window's lists; its signal is on its queue, which waits for nothing that comes behind this: the end of the
+    // frame it works on, and what the window showed before.
+    let _ = unsafe { queue.Wait(fence, n) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,7 +215,7 @@ mod tests {
     const OF: For = ([1600, 900], [1200, 676], [1072, 608], true);
 
     /// Plays until it has settled, with so many milliseconds a frame in each way. (The frames a change meets on the card still take the old way's time.)
-    fn plays(shares: &mut Shares, times: [f64; 3], mut more: impl FnMut(u32) -> f64) -> (Way, Option<String>, u32) {
+    fn plays(shares: &mut Shares, times: [f64; 4], mut more: impl FnMut(u32) -> f64) -> (Way, Option<String>, u32) {
         let (mut now, mut ways) = (Instant::now(), [Way::First; 3]);
         for n in 0..2000 {
             let (way, says) = shares.frame(OF, now, 0.0);
@@ -217,12 +230,19 @@ mod tests {
 
     #[test]
     fn the_quickest_way_is_taken_and_kept() {
-        for (times, way) in [([83.0, 79.0, 76.0], Way::Behind), ([48.0, 45.0, 47.0], Way::Even), ([40.0, 44.0, 46.0], Way::First), ([40.0, 39.8, 39.7], Way::First)] {
+        let all = [
+            ([83.0, 79.0, 76.0, 78.0], Way::Behind),
+            ([74.0, 73.7, 72.3, 65.0], Way::Alone),
+            ([48.0, 45.0, 47.0, 51.0], Way::Even),
+            ([40.0, 44.0, 46.0, 49.0], Way::First),
+            ([40.0, 39.8, 39.7, 39.6], Way::First),
+        ];
+        for (times, way) in all {
             let mut shares = Shares::new();
             // Frames are uneven, and the road gets busier.
             let (found, says, n) = plays(&mut shares, times, |n| f64::from(n * 7919 % 13) - 6.0 + f64::from(n) * 0.01);
             assert_eq!(found, way, "{times:?}: {says:?}");
-            assert!(n < 700, "{n}");
+            assert!(n < 900, "{n}");
             let later = Instant::now() + Duration::from_secs(600);
             assert_eq!(shares.frame(OF, later, 0.0), (way, None));
         }
@@ -231,10 +251,10 @@ mod tests {
     #[test]
     fn breaks_do_not_count_and_another_size_is_another_case() {
         let mut shares = Shares::new();
-        let (found, says, _) = plays(&mut shares, [60.0, 55.0, 58.0], |n| if n % 97 == 0 { 400.0 } else { 0.0 });
+        let (found, says, _) = plays(&mut shares, [60.0, 55.0, 58.0, 59.0], |n| if n % 97 == 0 { 400.0 } else { 0.0 });
         // (Calm is asked for first, which it never is here.)
         assert_eq!((found, says), (Way::First, None));
-        let (found, ..) = plays(&mut shares, [60.0, 55.0, 58.0], |n| if n > 230 && n % 97 == 0 { 400.0 } else { 0.0 });
+        let (found, ..) = plays(&mut shares, [60.0, 55.0, 58.0, 59.0], |n| if n > 230 && n % 97 == 0 { 400.0 } else { 0.0 });
         assert_eq!(found, Way::Even);
         let other = ([1600, 900], [1200, 676], [1600, 900], true);
         assert_eq!(shares.frame(other, Instant::now(), 0.0), (Way::First, None));
@@ -269,7 +289,7 @@ mod tests {
 
     #[test]
     fn the_switch_names_one() {
-        assert_eq!(["first", "0", " Even ", "behind"].map(|v| named(Some(v))), [Some(Way::First), Some(Way::First), Some(Way::Even), Some(Way::Behind)]);
+        assert_eq!(["first", "0", " Even ", "behind", "ALONE"].map(|v| named(Some(v))), [Some(Way::First), Some(Way::First), Some(Way::Even), Some(Way::Behind), Some(Way::Alone)]);
         assert_eq!([None, Some("auto"), Some("")].map(named), [None; 3]);
     }
 }

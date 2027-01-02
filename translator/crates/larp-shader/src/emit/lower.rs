@@ -1616,14 +1616,40 @@ struct Span {
     written: Vec<(Value, V)>,
 }
 
+/// Whether any lane that enters a block can reach the program's end from it. Where none can (a loop of
+/// the title's without a way out: its assertions stop the card in one), the console hangs; DXIL has no such loop ("Loop must have
+/// break"), so the lanes end at its back edge instead. This is not a limit: no loop that can end is among them.
+fn ways_to_the_end(exits: &[LaneExit]) -> Vec<bool> {
+    let mut ends: Vec<bool> = exits.iter().map(|e| matches!(e, LaneExit::End | LaneExit::Indirect)).collect();
+    loop {
+        let mut more = false;
+        for (b, exit) in exits.iter().enumerate().rev() {
+            let now = match *exit {
+                LaneExit::Jump(t) => ends[t],
+                LaneExit::Branch { taken, not_taken, .. } => ends[taken] || ends[not_taken],
+                LaneExit::End | LaneExit::Indirect => true,
+            };
+            more |= now && !ends[b];
+            ends[b] |= now;
+        }
+        if !more {
+            return ends;
+        }
+    }
+}
+
 /// Iterations after which a loop is left (per entry into it), unless
-/// [`super::loop_limit`] says otherwise. The console runs a loop as long as
-/// its data says; data the host has not mirrored yet (a null view reads
-/// zeros) can make that four billion iterations, which hangs the host GPU
-/// until the driver resets it. A lane that reaches the limit leaves the
-/// program as killed (a pixel discards).
-// shortcut: a genuine loop of more iterations than this is cut short too.
-pub(super) const LOOP_LIMIT: u32 = 1 << 20;
+/// [`super::loop_limit`] says otherwise. 0: there is no limit, and nothing
+/// counts. A loop runs until the title's own test ends it, as on the console:
+/// no counter, no compare and no way out of ours is in the program. A limit
+/// is a tool of a diagnostics build alone (`CONGAC_SHADER_LOOP_LIMIT`).
+pub(super) const LOOP_LIMIT: u32 = 0;
+
+#[cfg(test)]
+thread_local! {
+    /// How many loops were given a counter: none, but with a limit named for diagnosis.
+    pub(super) static GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
@@ -4856,11 +4882,11 @@ impl<'a> Lower<'a> {
                 self.s.m.new_block()
             });
         }
-        // Loop headers count iterations (`LOOP_LIMIT`), but those of loops
-        // that count to a literal (`super::counted`): they end by what
-        // the code states.
+        // Loops run as long as the title's own tests say. With a limit named for
+        // diagnosis ([`LOOP_LIMIT`]) their headers count, but those of loops that
+        // count to a literal (`super::counted`): they end by what the code states.
         let mut counted = None;
-        for &b in &order {
+        for &b in order.iter().filter(|_| super::loop_limit() != LOOP_LIMIT) {
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
             let header = p.blocks[b].preds.iter().any(|&q| back(q))
                 && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
@@ -4868,6 +4894,8 @@ impl<'a> Lower<'a> {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
+                #[cfg(test)]
+                GUARDS.set(GUARDS.get() + 1);
             }
         }
         if !self.left.is_empty() {
@@ -18044,6 +18072,11 @@ impl<'a> Lower<'a> {
                 let abort = self.abort_block();
                 Term::CondBr(ok, self.block[t].expect("reachable"), abort)
             }
+            LaneExit::Jump(t) if self.rpo[t] <= self.rpo[b] && !ways_to_the_end(&self.x.st.exits)[t] => {
+                let abort = self.abort_block();
+                let never = self.s.m.bool(false);
+                Term::CondBr(never, self.block[t].expect("reachable"), abort)
+            }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
                 Term::Br(self.block[t].expect("reachable"))
@@ -18148,6 +18181,12 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                let backwards = |l: &Self, to: usize| l.rpo[to] <= l.rpo[b];
+                let cond = if (backwards(self, taken) || backwards(self, not_taken)) && !ways_to_the_end(&self.x.st.exits)[b] {
+                    self.s.m.bool(!backwards(self, taken))
+                } else {
+                    cond
+                };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
@@ -18201,24 +18240,8 @@ impl<'a> Lower<'a> {
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        // Per stage unless the switch names one: a loop that never meets its
-        // exit (a count read from a buffer the host has not got yet, say)
-        // runs to the limit in every lane. A million iterations a pixel
-        // hung the GPU for seconds a draw until Windows reset it
-        // (PS_Textured_Eight).
-        // shortcut: a pixel loop past 128 iterations, a vertex or mesh loop
-        // past 256 or a compute loop past 4,096 is cut short. (They were
-        // 1,024, 4,096 and 65,536: the opening cutscene then lost the card
-        // 14-25 frames in, in a minimap or shadow mesh draw; with every
-        // loop cut at 64 it ran 90 frames. Raise them again once shaders
-        // stop reading data that is not there yet.)
-        let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
-            named => named,
-        };
-        let limit = self.s.m.i32(limit);
+        // (Only with a limit that was named: [`LOOP_LIMIT`].)
+        let limit = self.s.m.i32(super::loop_limit());
         let over = self.s.m.cmp(c, p, next, limit);
         if super::loop_report() {
             // The loop report: the lanes the limit stops here say which

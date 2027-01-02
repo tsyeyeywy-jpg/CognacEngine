@@ -733,7 +733,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                             v3137 = v3114;
                             break;
                         }
-                        if (nextLightStep >= 4096u) return;
                         lightStep = nextLightStep;
                         v2760 = v3121;
                         v2761 = v3117;
@@ -1483,7 +1482,6 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID)
                 break;
             }
             // The translation aborts before a 4097th step, even though the console cap is higher.
-            if (nextStep >= 4096u) return;
 
             // Only continuing rays need a new distance bound and step limit.
             precise float v3489 = saturate(nextDistance == 0.0f ? 0.0f : nextDistance * invStepRange);

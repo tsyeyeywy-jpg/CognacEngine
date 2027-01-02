@@ -636,7 +636,6 @@ float light_mask(Pixel p, uint at, uint set, uint planes, float3 l)
     [branch] if ((set & 0x1000000u) != 0u)
     {
         // Two at a time, so that one wait serves both.
-        planes = min(planes, 128u);
         float open = 1.0f;
         [loop] for (uint i = 0u; i < planes && open != 0.0f; i += 2u)
         {

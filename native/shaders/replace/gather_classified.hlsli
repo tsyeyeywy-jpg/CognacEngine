@@ -494,7 +494,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
             float tinted = FLOAT_MAX, sunShare = -2.0f;
             [branch] if (!noShadow && M[160].z > tLook)
             {
-                float taps = clamp(round(mad(mad(-across, M[178].y - 2.0f, -1.0f), saturate(0.071428575f * (t - 16.0f)), mad(across, M[178].y - 2.0f, 2.0f))), 1.0f, 4096.0f);
+                float taps = max(round(mad(mad(-across, M[178].y - 2.0f, -1.0f), saturate(0.071428575f * (t - 16.0f)), mad(across, M[178].y - 2.0f, 2.0f))), 1.0f);
                 sunShare = -1.0f;
                 uint id;
                 float edge;
@@ -993,7 +993,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
             {
                 // Towards the sun: the light that reaches the point through the layers, two steps of it under way at a time.
                 float3 through = 1.0f.xxx;
-                int count = int(clamp((8.0f * saturate(mad(-0.0002f, tLook, 1.0f))) * sqrt(max3(T)), 4.0f, 4096.0f));
+                int count = int(max((8.0f * saturate(mad(-0.0002f, tLook, 1.0f))) * sqrt(max3(T)), 4.0f));
                 float rcpCount = 1.0f / float(count);
                 float before = 0.0f;
                 [loop] for (int i = 0; i < count; i += 2)
@@ -1062,10 +1062,6 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
             if (steps >= (10000u << 5u) || inWater || tNext > tEnd || (M[65].z >= T.z && M[65].z >= T.y && M[65].z >= T.x))
             {
                 break;
-            }
-            if (steps >= (4096u << 5u))
-            {
-                return;
             }
             dt = max(0.1f, min(stepNext, mad(0.1f, 1.0f - max3(T), 1.0f) * room));
         }

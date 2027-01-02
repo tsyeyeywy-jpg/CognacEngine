@@ -94,7 +94,7 @@ pub struct Now {
     pub window: Option<(u32, u32)>,
 }
 
-pub use dlss::{DLSS, FSR, XESS};
+pub use dlss::{ANR, DLSS, FSR, XESS};
 pub use framewarp::{OverlayStats as Warp, WarpState};
 
 static NOW: Mutex<Option<Now>> = Mutex::new(None);
@@ -143,6 +143,7 @@ mod dlss {
     pub const DLSS: u32 = 1;
     pub const FSR: u32 = 2;
     pub const XESS: u32 = 3;
+    pub const ANR: u32 = 4;
 
     pub(crate) fn dispatch_sizes() -> Option<[u32; 4]> {
         super::of(|n| n.drawn_for)

@@ -250,7 +250,6 @@ float shadowTile(uint tile, uint2 pixel, uint offsets, HeapBuffer globals)
 float clipPlanes(float3 toLight, uint record, uint count)
 {
     float kept = 1.0f;
-    count = min(count, 128u);
     [loop] for (uint i = 0u; i < count; ++i)
     {
         float4 plane = lights.Load<float4>(record + 160u + (i << 5u));
@@ -596,12 +595,6 @@ void main(float4 position : SV_Position, out float4 o0 : SV_Target0, out uint o1
     {
         uint firstWord = WaveActiveMin(range & 65535u);
         uint lastWord = WaveActiveMax(range >> 16u);
-        // Form 0's watchdog gives the wave up after 128 words.
-        if (firstWord <= lastWord && lastWord - firstWord >= 128u)
-        {
-            discard;
-            return;
-        }
         uint lightOffset = (offsets >> 28u) & 12u;
         [loop] for (uint word = firstWord; word <= lastWord; ++word)
         {

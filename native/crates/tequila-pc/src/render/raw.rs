@@ -4,20 +4,23 @@
 //! The title is changed for it before it runs ([`super::raw_title`]), so the choice counts at the next start. Then, while Ray Reconstruction makes the
 //! pictures:
 //!
-//! * the five programs that say which rays are traced, and for what surfaces ([`PROGRAMS`]), run in another form ([`REFLECTIONS`]);
+//! * the four programs that say which rays are traced and which random numbers they use ([`PROGRAMS`]) run in another form ([`REFLECTIONS`]);
+//!   the material mask program (`f0c91b4d2578f5bf`) stays in its usual form so worn, rough and skin surfaces keep their stochastic IGN probe blend
+//!   instead of breaking into hard-edged flakes and raw-ray speckles (Darner PR #1300 / #1161 by way of Tequila 2.0.0, GPL-3.0-or-later);
 //! * behind the engine's pass that lays the reflections of solid things over those before, a program of ours writes this frame's rays in the place of
 //!   its result, weighed as its own passes would have on average (`shaders/raw_energy.hlsl`); behind those of water and glass, plainly
 //!   (`shaders/raw_layers.hlsl`);
+//! * what it finds on the screen itself has its light from a picture that does not shake ([`super::raw_seen`]);
 //! * how far each ray went is copied where it is traced, and is what Ray Reconstruction is told of that (`shaders/raw_distance.hlsl`).
 //!
-//! In between (a menu, Ray Reconstruction switched off) the engine's programs run as they are, but for the one that writes which surfaces are smooth
-//! enough: that one is in the form that goes beside ours ([`TITLES`]). If something is missing the title stays as it is, and the log says what.
+//! In between (a menu, Ray Reconstruction switched off) the engine's programs run as they are. If something is missing the title stays as it is,
+//! and the log says what.
 //!
 //! From Tequila's `crates/larp-gpu/src/rrraw.rs` and `rrraw/` and `crates/larp-hle/src/rrtitle.rs`, after larp-more-better v0.8.1 (Beer) and
 //! Foxhound's beer (GPL-3.0-or-later). (That the engine frees two of its lists twice when nothing is made larger, see `engine/ultra.rs`, and that water
 //! turns to squares if the size changes in play, which it never does here, LarpSandwich Native by MochaMishu has found too.)
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -26,7 +29,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::desc::Stage;
 use super::dlss::{GONE, held};
 use super::engine::Pipe;
-use super::pack::{Pack, REFLECTIONS, TITLES};
+use super::pack::{Pack, REFLECTIONS};
 use super::passes::{Batch, Is, Pass, Seen, texture, turn_batch, turn_pair};
 use super::programs::Programs;
 use super::raw_title::{self, Refused};
@@ -60,15 +63,29 @@ fn wants(title: Option<&str>, raw: Option<&str>, setting: bool) -> (bool, Option
     if taken_back { (false, Some("LARP_RR_RAW says no; it stays off".into())) } else { (on, why) }
 }
 
-/// Whether this start is to have it.
-pub(super) fn wanted() -> bool {
-    let of = |name| std::env::var(name).ok();
-    wants(of("LARP_RR_RAW_TITLE").as_deref(), of("LARP_RR_RAW").as_deref(), ASKED.load(Relaxed)).0
+/// [`wants`], but never where rays find nothing: the buffers it would hand on are empty then. (`rays` is asked only if it is wanted at all.)
+fn wants_with_rays((on, why): (bool, Option<String>), rays: impl FnOnce() -> bool) -> (bool, Option<String>) {
+    if on && !rays() { (false, Some("ray tracing is off; it stays off".into())) } else { (on, why) }
 }
 
-/// How rough a surface may be and still have its raw rays: the rougher ones keep what the engine's own passes made of them.
-const ROUGH: f32 = 0.35;
+/// What this start is to have, of the switches, the setting and ray tracing.
+fn decided() -> (bool, Option<String>) {
+    let of = |name| std::env::var(name).ok();
+    wants_with_rays(wants(of("LARP_RR_RAW_TITLE").as_deref(), of("LARP_RR_RAW").as_deref(), ASKED.load(Relaxed)), super::light::rays)
+}
 
+/// Whether this start is to have it.
+pub(super) fn wanted() -> bool {
+    decided().0
+}
+
+/// How rough a surface may be and still have its raw rays (1.0: all surfaces).
+/// Off by default because Max Ray Tracing turns off the engine's own reflection smoother and temporal accumulation,
+/// so skipping rough surfaces leaves un-denoised boiling reflections on rough leather/paint; opt in with `LARP_RR_RAW_ROUGH`.
+const ROUGH: f32 = 1.0;
+
+/// `LARP_RR_RAW_ROUGH`: a roughness between 0 and 1 (default: off / `1.0`, every surface gets its raw rays); `1`, `all` or `off` disable the cutoff. And what is to
+/// be said of it.
 fn rough_from(said: Option<&str>) -> (f32, Option<String>) {
     let Some(said) = said.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else { return (ROUGH, None) };
     if matches!(said.as_str(), "all" | "off") {
@@ -81,20 +98,11 @@ fn rough_from(said: Option<&str>) -> (f32, Option<String>) {
     }
 }
 
-fn rough() -> f32 {
-    static ROUGHEST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *ROUGHEST.get_or_init(|| {
-        let (rough, why) = rough_from(std::env::var("LARP_RR_RAW_ROUGH").ok().as_deref());
-        if let Some(why) = why {
-            tracing::warn!("Max Ray Tracing: {why}");
-        }
-        rough
-    })
-}
+/// How many of the 81 pixels around one (itself among them) must face and shine as it does for its raw rays (0: off by default).
+/// Opt in with `LARP_RR_RAW_ALIKE` (e.g. `20`).
+const ALIKE: u32 = 0;
 
-/// How many of the 81 pixels around one (itself among them) must face and shine as it does for its raw rays.
-const ALIKE: u32 = 20;
-
+/// `LARP_RR_RAW_ALIKE`: 0 to 81 (default: `0` / off, every surface gets its raw rays); 0 or `off` disable the cutoff. And what is to be said of it.
 fn alike_from(said: Option<&str>) -> (u32, Option<String>) {
     let Some(said) = said.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else { return (ALIKE, None) };
     if said == "off" {
@@ -106,26 +114,41 @@ fn alike_from(said: Option<&str>) -> (u32, Option<String>) {
     }
 }
 
+/// What [`alike_from`] comes to in this run.
 fn alike() -> u32 {
-    static ALIKE_NOW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    static ALIKE_NOW: OnceLock<u32> = OnceLock::new();
     *ALIKE_NOW.get_or_init(|| {
-        let (n, why) = alike_from(std::env::var("LARP_RR_RAW_ALIKE").ok().as_deref());
+        let (alike, why) = alike_from(std::env::var("LARP_RR_RAW_ALIKE").ok().as_deref());
         if let Some(why) = why {
             tracing::warn!("Max Ray Tracing: {why}");
         }
-        n
+        alike
     })
 }
 
-/// The programs that say which rays are traced, and for what surfaces. The last writes how smooth surfaces are.
+/// What [`rough_from`] comes to in this run.
+fn rough() -> f32 {
+    static ROUGHEST: OnceLock<f32> = OnceLock::new();
+    *ROUGHEST.get_or_init(|| {
+        let (rough, why) = rough_from(std::env::var("LARP_RR_RAW_ROUGH").ok().as_deref());
+        if let Some(why) = why {
+            tracing::warn!("Max Ray Tracing: {why}");
+        }
+        rough
+    })
+}
+
+/// The programs that say which rays are traced and which random numbers they use.
+/// `f0c9_1b4d_2578_f5bf` (material masks) intentionally stays in its usual form (0): its `REFLECTIONS` form replaced the eight IGN dither
+/// comparisons (`max(t2, t1) > ign`) with `>= 1.0`, forcing rough, worn and skin pixels that should blend with probes to trace single raw RT rays
+/// and sparkle. Its matching probe-history guard lives in `shaders/programs/34fb51b8a0312e82.compute.hlsl` (Darner PR #1300 / #1161, GPL-3.0-or-later).
 const OPAQUE: u64 = 0xfd83_93c7_f4e0_e3da;
 const CULL: u64 = 0x03e3_e267_83a5_799b;
-const MATERIAL: u64 = 0xf0c9_1b4d_2578_f5bf;
-const PROGRAMS: [u64; 5] = [OPAQUE, 0x0494_59e0_c78e_0d50, 0x1127_6d0c_8bbe_180a, CULL, MATERIAL];
+const PROGRAMS: [u64; 4] = [OPAQUE, 0x0494_59e0_c78e_0d50, 0x1127_6d0c_8bbe_180a, CULL];
 
 /// The pipelines it takes, by hash and form.
 pub(super) fn forms() -> Vec<(u64, u8)> {
-    PROGRAMS.into_iter().map(|hash| (hash, REFLECTIONS)).chain([(MATERIAL, TITLES)]).collect()
+    PROGRAMS.into_iter().map(|hash| (hash, REFLECTIONS)).collect()
 }
 
 static ARMED: AtomicBool = AtomicBool::new(false);
@@ -149,6 +172,9 @@ fn in_pack(pack: &Pack) -> Result<(), String> {
     })
 }
 
+/// So long the start of the game waits for ANR. (The first time on a PC it took a weak card half a minute.)
+const ANR_BEGINS: std::time::Duration = std::time::Duration::from_secs(90);
+
 /// Changes the title for it, if it is wanted and all it needs is there; else the log says what is not, and everything is as without it. An error: the
 /// title must not be started.
 ///
@@ -156,24 +182,26 @@ fn in_pack(pack: &Pack) -> Result<(), String> {
 /// The program of this build is mapped at `base` and nothing of it runs yet. Behind [`upscaler::install`].
 pub(super) unsafe fn install(base: usize, pack: &Pack, device: &ID3D12Device) -> Result<(), String> {
     let of = |name| std::env::var(name).ok();
-    let (on, why) = wants(of("LARP_RR_RAW_TITLE").as_deref(), of("LARP_RR_RAW").as_deref(), ASKED.load(Relaxed));
+    let (on, why) = decided();
     if let Some(why) = why {
         tracing::warn!("Max Ray Tracing: {why}");
     }
     if !on {
         return Ok(());
     }
-    for name in ["LARP_RR_RAW_KEEP", "LARP_RR_RAW_GUIDES", "LARP_RR_RAW_SPECMV"] {
+    for name in ["LARP_RR_RAW_KEEP", "LARP_RR_RAW_GUIDES"] {
         if of(name).is_some_and(|v| !v.trim().is_empty()) {
             tracing::warn!("Max Ray Tracing: {name} does nothing here");
         }
     }
     let there = || {
-        if upscaler::wish() != Who::Dlss {
-            return Err("it needs DLSS, which is not chosen or not to be had".to_owned());
+        // (ANR takes a while to begin, and this is decided once: it is waited for.)
+        let by_anr = upscaler::wants_anr() && rr::asked() && super::anr::rays_after(ANR_BEGINS).inspect_err(|why| tracing::warn!("Max Ray Tracing: {why}")).is_ok();
+        if !by_anr && upscaler::wish() != Who::Dlss {
+            return Err("it needs DLSS or ANR, which is not chosen or not to be had".to_owned());
         }
         // The title patch is permanent. Keep its own denoisers on a card where RR may step aside.
-        if !rr::enabled() {
+        if !(if by_anr { rr::enabled_by_anr() } else { rr::enabled() }) {
             return Err("it needs Ray Reconstruction, which is not switched on or not to be had".to_owned());
         }
         let room = super::card::memory_used().map_or(0, |[_, budget]| budget);
@@ -229,16 +257,28 @@ pub(crate) fn holds(key: &str) -> Option<f64> {
     Some(ULTRA)
 }
 
-/// The upscaler that is had for `wish`: the engine is changed for Ray Reconstruction, so DLSS stays until the next start.
+/// The upscaler that is had for `wish`: the engine is changed for Ray Reconstruction, so one that has it stays until the next start.
 pub(super) fn held_by(wish: Who) -> Who {
     static SAID: AtomicBool = AtomicBool::new(false);
-    if wish == Who::Dlss || !armed() || !Who::Dlss.there() {
+    if wish == Who::Dlss || !armed() {
         return wish;
     }
-    if !SAID.swap(true, Relaxed) {
-        tracing::warn!("Max Ray Tracing: another upscaler needs a restart of the game; DLSS stays until then");
+    let is = stays(wish, || Who::Dlss.there(), || super::anr::rays() && Who::Anr.there());
+    if is != wish && !SAID.swap(true, Relaxed) {
+        tracing::warn!("Max Ray Tracing: an upscaler without Ray Reconstruction needs a restart of the game; {is:?} stays until then");
     }
-    Who::Dlss
+    is
+}
+
+/// Who that is for `wish`, by whether DLSS and ANR (with its Ray Reconstruction) are to be had.
+fn stays(wish: Who, dlss: impl Fn() -> bool, anr: impl Fn() -> bool) -> Who {
+    match wish {
+        Who::Dlss => wish,
+        Who::Anr if anr() => wish,
+        _ if dlss() => Who::Dlss,
+        _ if anr() => Who::Anr,
+        _ => wish,
+    }
 }
 
 pub(crate) const LOW_VRAM: &str = "Paused: low VRAM for Ray Reconstruction (lower texture detail, disable Frame Generation, or set it to force on).";
@@ -253,7 +293,7 @@ pub(crate) fn status() -> &'static str {
     if NOT_MADE.load(Relaxed) {
         "Not active: a shader it needs is missing. Delete native\\render.pack, then press Prepare Shaders."
     } else if REFUSED.load(Relaxed) || BACKOFF.permanent() {
-        "Not active: turn on DLSS and Ray Reconstruction, then restart the game. The log says what was missing."
+        "Not active: turn on DLSS (or ANR) and Ray Reconstruction, then restart the game. The log says what was missing."
     } else if !armed() {
         if wanted() { "Counts from the next start of the game." } else { "Off." }
     } else if rr::enabled() && !rr::no_room_active() && (backing_off() || rr::backing_off()) {
@@ -282,7 +322,6 @@ fn armed_status(asked: bool, enabled: bool, paused: bool, goes: bool) -> &'stati
 
 static GOES: AtomicBool = AtomicBool::new(false);
 static LAST_OPAQUE_FRAME: AtomicU64 = AtomicU64::new(0);
-static LAST_FAIL_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 
 #[inline]
 fn backing_off() -> bool {
@@ -294,8 +333,7 @@ pub(super) fn paused() -> bool {
 }
 
 pub(super) fn reset_backoff() {
-    BACKOFF.reset();
-    LAST_FAIL_FRAME.store(u64::MAX, Relaxed);
+    BACKOFF.reset(None);
 }
 
 /// The rays of the frame that is recorded are raw.
@@ -312,7 +350,7 @@ pub(super) fn form(hash: u64, programs: &Programs) -> u8 {
     }
     if hash == OPAQUE {
         let there = || PROGRAMS.iter().all(|&hash| programs.second(hash, REFLECTIONS).is_some());
-        let goes = rr::on() && !backing_off() && upscaler::who() == Who::Dlss && there();
+        let goes = rr::on() && !backing_off() && matches!(upscaler::who(), Who::Dlss | Who::Anr) && there();
         if GOES.swap(goes, Relaxed) != goes {
             if !goes {
                 LAST_OPAQUE_FRAME.store(0, Relaxed);
@@ -326,11 +364,7 @@ pub(super) fn form(hash: u64, programs: &Programs) -> u8 {
             }
         }
     }
-    match (goes(), hash) {
-        (true, _) => REFLECTIONS,
-        (false, MATERIAL) => TITLES,
-        _ => 0,
-    }
+    if goes() { REFLECTIONS } else { 0 }
 }
 
 /// Of the last picture Ray Reconstruction made: 1 its rays were smoothed, 2 raw; nought: it made none.
@@ -355,25 +389,42 @@ pub(super) fn begins() -> bool {
     armed() && PICTURE.load(Relaxed) != 1 + u8::from(goes())
 }
 
+/// Whether this is the first picture after a warning. The log has to say so: the warning alone reads as if
+/// Ray Reconstruction stayed away for the rest of the run.
+fn back(warned: &AtomicBool) -> bool {
+    warned.load(Relaxed) && warned.swap(false, Relaxed)
+}
+
+/// The last picture was made of raw rays, for the panels.
+pub(super) fn runs() -> bool {
+    armed() && PICTURE.load(Relaxed) == 2
+}
+
 /// It made a picture, or did not.
 pub(super) fn made(it: bool) {
     PICTURE.store(if it { 1 + u8::from(goes()) } else { 0 }, Relaxed);
     if it {
-        WARNED_WITHOUT_RR.store(false, Relaxed);
+        if back(&WARNED_WITHOUT_RR) {
+            tracing::info!(target: "dlss_state", "Ray Reconstruction makes the pictures again");
+        }
     } else {
         without_rr("sr_fallback");
     }
 }
 
-/// Multiple passes and even late reports from a parallel list count at most once per frame.
-fn count_failure(backoff: &rr::Backoff, last: &AtomicU64, frame: u64, now_ms: u64, recover: bool) -> Option<u64> {
-    if recover && last.try_update(Relaxed, Relaxed, |old| (old == u64::MAX || frame > old).then_some(frame)).is_err() {
+/// GOES can stay set across menus. Only charge a failed pass to a frame that
+/// actually traced opaque rays. Optional inputs have no failed pass to charge.
+fn count_failure(backoff: &rr::Backoff, frame: Option<u64>, opaque: u64, now_ms: u64, recover: bool) -> Option<u64> {
+    if !recover {
+        return backoff.fail(now_ms, false, None);
+    }
+    if opaque == 0 || frame != Some(opaque) {
         return None;
     }
-    backoff.fail(now_ms, recover)
+    backoff.fail(now_ms, true, frame)
 }
 
-fn fails(now: u64, why: &str) {
+fn fails(frame: Option<u64>, why: &str) {
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = held(&SAID);
     if said.len() < 20 && !said.iter().any(|s| s == why) {
@@ -381,7 +432,7 @@ fn fails(now: u64, why: &str) {
         said.push(why.to_owned());
     }
     drop(said);
-    if let Some(seconds) = count_failure(&BACKOFF, &LAST_FAIL_FRAME, now, rr::now_ms(), rr::recover()) {
+    if let Some(seconds) = count_failure(&BACKOFF, frame, LAST_OPAQUE_FRAME.load(Relaxed), rr::now_ms(), rr::recover()) {
         if rr::recover() {
             tracing::warn!("Max Ray Tracing: temporarily stepped aside after repeated missing frames; retrying in {seconds}s");
         } else {
@@ -425,6 +476,7 @@ static FRAMES: Mutex<Frames> = Mutex::new(Frames { pending: None, words: None, t
 /// The last resize may also have been the last use of this path.
 pub(crate) fn prune() {
     held(&FRAMES).prune();
+    super::raw_seen::prune();
 }
 
 const WORDS: DXGI_FORMAT = DXGI_FORMAT_R32_UINT;
@@ -508,12 +560,12 @@ fn make_passes(device: &ID3D12Device) -> Result<(), String> {
     let mut passes = held(&PASSES);
     if passes.is_none() {
         *passes = Some(Passes {
-            energy: Pass::with_buffers(device, include_bytes!("../../shaders/raw_energy.dxil"), 7, 4, 2, 3)?,
+            energy: Pass::with_buffers(device, include_bytes!("../../shaders/raw_energy.dxil"), 8, 4, 2, 3)?,
             layers: Pass::with_buffers(device, include_bytes!("../../shaders/raw_layers.dxil"), 4, 2, 2, 1)?,
             distance: Pass::shared(device, include_bytes!("../../shaders/raw_distance.dxil"), 18, 4, 1)?,
         });
     }
-    Ok(())
+    super::raw_seen::make_passes(device)
 }
 
 /// Does something with textures that are at home, and are written by programs meanwhile.
@@ -526,8 +578,9 @@ fn written(list: &ID3D12GraphicsCommandList7, [a, b]: [&ID3D12Resource; 2], f: i
 
 /// What [`energy`] is made of, all at home.
 struct Energy<'a> {
-    /// The samples of the rays; which ray each pixel has; how surfaces face and how smooth they are; how bright the picture is.
-    reads: [Seen<'a>; 4],
+    /// Samples, ray ownership, and surface normals and roughness.
+    reads: [Seen<'a>; 3],
+    exposure: Option<Seen<'a>>,
     writes: [Seen<'a>; 2],
     /// The card's addresses of two of the engine's constants, and of the numbers of groups of its dispatch, if the card counted them.
     scales: u64,
@@ -535,32 +588,182 @@ struct Energy<'a> {
     counted: Option<u64>,
     size: [u32; 2],
     half: bool,
+    /// [`finite_only`].
+    finite: bool,
+    /// Rougher surfaces keep the engine's own (1: none).
     rough: f32,
+    /// What has fewer pixels alike around it keeps the engine's own (0: none).
     alike: u32,
+}
+
+/// `LARP_RR_RAW_FINITE=0`: a pixel in a place without traced rays keeps an endless sample, as before. It is packed as the brightest there is: a white dot.
+fn finite_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| super::dlss_inputs::says("LARP_RR_RAW_FINITE"))
+}
+
+/// `LARP_RR_RAW_GLASS=0`: leaves the engine's glass reflection resolve untouched instead of writing raw samples into it.
+fn raw_glass() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = super::dlss_inputs::says("LARP_RR_RAW_GLASS");
+        if !on {
+            tracing::info!("Max Ray Tracing: LARP_RR_RAW_GLASS=0, leaving the engine's glass reflection resolve");
+        }
+        on
+    })
+}
+
+/// `LARP_RR_RAW_SPECMV=1`: drives camera-only specular motion vectors from the raw hit-distance guide.
+pub(super) fn specmv() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = super::dlss_inputs::asks("LARP_RR_RAW_SPECMV");
+        if on {
+            tracing::info!("Max Ray Tracing: LARP_RR_RAW_SPECMV=1, using camera-only specular motion vectors");
+        }
+        on
+    })
 }
 
 fn energy(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, e: &Energy) -> Result<(), String> {
     let mut passes = held(&PASSES);
     let pass = &mut passes.as_mut().ok_or("no programs of ours")?.energy;
     let [first, second] = e.writes;
-    let words = [e.size[0], e.size[1], e.half.into(), (first.0 != second.0).into(), e.counted.is_some().into(), e.rough.to_bits(), e.alike];
+    let words = [
+        e.size[0],
+        e.size[1],
+        e.half.into(),
+        (first.0 != second.0).into(),
+        e.counted.is_some().into(),
+        e.finite.into(),
+        e.rough.to_bits(),
+        e.alike,
+    ];
     let buffers = [e.scales, e.frame, e.counted.unwrap_or(e.scales)];
-    written(list, [first.0, second.0], || pass.run_with(device, &Batch::new(list), &words, &e.reads.map(Some), &e.writes, &buffers, e.size.map(|n| n.div_ceil(16))));
+    let [samples, rays, surfaces] = e.reads;
+    let reads = [Some(samples), Some(rays), Some(surfaces), e.exposure];
+    written(list, [first.0, second.0], || pass.run_with(device, &Batch::new(list), &words, &reads, &e.writes, &buffers, e.size.map(|n| n.div_ceil(16))));
     Ok(())
 }
 
+/// For tries while the game runs, `LARP_RR_RAW_WATER_TRY`: a file with `guides=1 motion=0 smooth=0 cap=0 keep=0 spread=0 even=0 waves=0 gain=0`, read again and again. Without it those count.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Tries {
+    /// Ray Reconstruction is told of the water.
+    pub(super) guides: bool,
+    /// And of how what is mirrored moves.
+    pub(super) motion: bool,
+    /// Over how many pixels each way the water's rays are evened out.
+    smooth: u32,
+    /// No ray of the water's counts for more than two to the power of this times what is usual around it (0: all count in full).
+    cap: u32,
+    /// What it had above that is gathered over 6 << `keep` frames (0: it is lost), and `spread` fifths of it go to what is around in each.
+    keep: u32,
+    spread: u32,
+    /// How readily that of few rays is spread along the reflection, in halves (0: never).
+    even: u32,
+    /// How much the waves of now shape the light, in halves (0: not at all).
+    waves: u32,
+    /// How much brighter than it is that light is shown, in quarters.
+    gain: u32,
+}
+
+impl Tries {
+    const USUAL: Tries = Tries { guides: true, motion: false, smooth: 0, cap: 0, keep: 0, spread: 0, even: 0, waves: 0, gain: 0 };
+
+    fn read(text: &str) -> Tries {
+        let of = |name: &str| text.split_whitespace().filter_map(|w| w.split_once('=')).find(|(k, _)| *k == name).and_then(|(_, v)| v.parse::<u32>().ok());
+        Tries { guides: of("guides").unwrap_or(1) != 0, motion: of("motion").unwrap_or(0) != 0, smooth: of("smooth").unwrap_or(0).min(7), cap: of("cap").unwrap_or(0).min(7), keep: of("keep").unwrap_or(0).min(3), spread: of("spread").unwrap_or(0).min(3), even: of("even").unwrap_or(0).min(7), waves: of("waves").unwrap_or(0).min(7), gain: of("gain").unwrap_or(0).min(12) }
+    }
+
+    /// As the settings say. A level that is steadier cuts what one ray may bring sooner and gathers it for longer; a sharper one spreads less
+    /// and has more of the waves' shape.
+    fn chosen([steady, gain, sharp]: [u32; 3]) -> Tries {
+        let (cap, keep) = [(0, 0), (3, 2), (2, 3), (1, 3)][steady.min(3) as usize];
+        let (even, waves) = [(7, 0), (6, 2), (4, 4), (2, 6), (0, 7)][sharp.min(4) as usize];
+        if cap == 0 { Tries::USUAL } else { Tries { cap, keep, even, waves, gain, ..Tries::USUAL } }
+    }
+
+    /// Whether [`rr::glow`] is asked for.
+    pub(super) fn glows(self) -> bool {
+        self.cap != 0 && self.keep != 0
+    }
+
+    /// As [`layer`] takes them.
+    fn evens(self) -> u32 {
+        self.smooth | self.cap << 3
+    }
+}
+
+/// What the player chose for the lamps in water: how steady (0: not at all), how many quarters brighter, how sharp.
+static WATER: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(2)];
+
+pub(crate) fn ask_water_steady(level: u32) {
+    WATER[0].store(level, Relaxed);
+}
+
+/// So many times as bright as they are.
+pub(crate) fn ask_water_brightness(times: f64) {
+    WATER[1].store(((times - 1.0) * 4.0).round().clamp(0.0, 12.0) as u32, Relaxed);
+}
+
+pub(crate) fn ask_water_sharpness(level: u32) {
+    WATER[2].store(level, Relaxed);
+}
+
+/// Why a choice for the lamps in water has no effect now, for its row in the menu. `needs_steady`: it is not the one that turns them steady.
+pub(crate) fn water_status(needs_steady: bool) -> &'static str {
+    if !armed() {
+        "No effect now: Max Ray Tracing is off."
+    } else if !rr::knows_water() {
+        "No effect now: it needs LARP_RR_WATER=1."
+    } else if needs_steady && !tries().glows() {
+        "No effect now: Steady water lights is off."
+    } else {
+        ""
+    }
+}
+
+/// What `LARP_RR_RAW_WATER_TRY` says, if it is given: it goes before the settings.
+fn tried() -> Option<Tries> {
+    static NOW: OnceLock<Option<&'static Mutex<Tries>>> = OnceLock::new();
+    let now = NOW.get_or_init(|| {
+        static SAID: Mutex<Tries> = Mutex::new(Tries::USUAL);
+        let path = std::env::var("LARP_RR_RAW_WATER_TRY").ok()?;
+        tracing::info!("Max Ray Tracing: water is tried as {path} says");
+        let _ = std::thread::Builder::new().name("water tries".into()).spawn(move || loop {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                let tries = Tries::read(&text);
+                if std::mem::replace(&mut *held(&SAID), tries) != tries {
+                    tracing::info!("Max Ray Tracing: water is tried with {tries:?}");
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        });
+        Some(&SAID)
+    });
+    now.map(|said| *held(said))
+}
+
+pub(super) fn tries() -> Tries {
+    tried().unwrap_or_else(|| Tries::chosen(WATER.each_ref().map(|w| w.load(Relaxed))))
+}
+
 /// The samples of what water or glass mirrors, and whose they are, go into the two targets of the engine's. `counted`: as [`Energy::counted`];
-/// `nothing`: an address of noughts.
-fn layer(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, reads: [Seen; 2], writes: [Seen; 2], size: [u32; 2], counted: Option<u64>, nothing: u64) -> Result<(), String> {
+/// `nothing`: an address of noughts; `water`: keeps the engine's result where a water pixel was filled from history.
+fn layer(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, reads: [Seen; 2], writes: [Seen; 2], size: [u32; 2], counted: Option<u64>, nothing: u64, water: Option<u32>) -> Result<(), String> {
     let mut passes = held(&PASSES);
     let pass = &mut passes.as_mut().ok_or("no programs of ours")?.layers;
-    let words = [size[0], size[1], (writes[0].0 != writes[1].0).into(), counted.is_some().into()];
+    let flags = u32::from(counted.is_some()) | (u32::from(water.is_some()) << 1) | (water.unwrap_or(0) << 2);
+    let words = [size[0], size[1], (writes[0].0 != writes[1].0).into(), flags];
     written(list, [writes[0].0, writes[1].0], || pass.run_with(device, &Batch::new(list), &words, &reads.map(Some), &writes, &[counted.unwrap_or(nothing)], size.map(|n| n.div_ceil(8))));
     Ok(())
 }
 
 /// Snapshot the exact inputs before deciding to omit the ordinary distance guide. A
 /// later recording can replace a trace or change GOES between the two dispatches.
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Distance<'a> {
     depth: Seen<'a>,
     trace: [ID3D12Resource; 2],
@@ -595,7 +798,8 @@ fn distance_for<'a>(
     let frames = held(&FRAMES);
     let kept = frames.traces.iter().find(|t| t.depth == of && now.abs_diff(t.frame) <= FRESH && (t.size == render || t.size == half(render)));
     let (Some(kept), Some(view)) = (kept, view) else {
-        fails(now, "how far the rays of this picture went is not known");
+        // RR can still make this picture with its ordinary distance guide.
+        fails(None, "how far the rays of this picture went is not known");
         return None;
     };
     let lens = view.lens();
@@ -608,6 +812,20 @@ fn distance_for<'a>(
 }
 
 impl Distance<'_> {
+    #[cfg(test)]
+    pub(super) fn test_untraced<'a>(device: &ID3D12Device, depth: Seen<'a>, size: [u32; 2]) -> Distance<'a> {
+        make_passes(device).unwrap();
+        let trace = TRACED.map(|format| texture(device, size, format).unwrap());
+        let mut words = [0; 18];
+        words[..4].copy_from_slice(&[size[0], size[1], size[0], size[1]]);
+        Distance { depth, trace, words }
+    }
+
+    /// With another camera's jitter, raw_distance only distinguishes sky from surfaces.
+    pub(super) fn untraced(&self) -> bool {
+        self.words[17] == 0
+    }
+
     /// The guide converter left both views in the UAV layout, but wrote only the normals.
     /// Make those readable and leave the distance writable until the last batch of barriers.
     pub(super) fn record(self, device: &ID3D12Device, batch: &Batch, facing: Seen, out: Seen) -> Result<(), String> {
@@ -676,9 +894,27 @@ const TRACE: [Place; 2] = [(1, 2), (1, 4)];
 const TRACE_DRAWN: [Place; 2] = [(1, 1), (1, 4)];
 
 /// What a view of the engine's shows.
-struct Shown {
-    tex: Arc<Tex>,
-    format: DXGI_FORMAT,
+pub(super) struct Shown {
+    pub(super) tex: Arc<Tex>,
+    pub(super) format: DXGI_FORMAT,
+}
+
+/// Entry 86 is a texture SRV, distinct from the scales buffer at entry 22.
+/// A plain uploaded texture lives with its view and needs no render-target transitions.
+enum Exposure {
+    Target(Shown),
+    Uploaded(ID3D12Resource, DXGI_FORMAT),
+    Null,
+}
+
+impl Exposure {
+    fn seen(&self) -> Option<Seen<'_>> {
+        match self {
+            Self::Target(t) => Some(t.seen()),
+            Self::Uploaded(resource, format) => Some((resource, *format)),
+            Self::Null => None,
+        }
+    }
 }
 
 impl Shown {
@@ -700,10 +936,19 @@ impl Recorder {
     ///
     /// # Safety
     /// As [`Self::says`].
-    unsafe fn shown(&mut self, pipe: Pipe, (slot, entry): Place, what: &str) -> Result<Shown, String> {
-        const FLAT: u32 = D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32;
+    pub(super) unsafe fn shown(&mut self, pipe: Pipe, place: Place, what: &str) -> Result<Shown, String> {
+        // SAFETY: the caller's.
+        unsafe { self.shown_if_present(pipe, place, what) }?.ok_or_else(|| format!("{what} is not there"))
+    }
+
+    /// As above, distinguishing an absent input from an invalid view.
+    unsafe fn shown_if_present(&mut self, pipe: Pipe, (slot, entry): Place, what: &str) -> Result<Option<Shown>, String> {
         // SAFETY: the caller's.
         let says = unsafe { self.says(pipe, slot, entry) };
+        self.shown_record(says, what)
+    }
+
+    pub(super) fn shown_record(&self, says: Option<Says>, what: &str) -> Result<Option<Shown>, String> {
         let textures = &self.shared().textures;
         let (object, words, unordered) = match says {
             Some(Says::Shader { resource, desc }) => (Some(resource.object), desc, false),
@@ -714,8 +959,13 @@ impl Recorder {
             }
             _ => (None, None, false),
         };
-        let tex = object.and_then(|object| textures.get(object)).ok_or_else(|| format!("{what} is not there"))?;
-        let (words, part) = tex.view(words.as_ref(), unordered).ok_or_else(|| format!("{what} is a view that the card cannot have"))?;
+        let Some(tex) = object.and_then(|object| textures.get(object)) else { return Ok(None) };
+        Self::flat_view(tex, words.as_ref(), unordered, what).map(Some)
+    }
+
+    fn flat_view(tex: Arc<Tex>, words: Option<&[u32; 10]>, unordered: bool, what: &str) -> Result<Shown, String> {
+        const FLAT: u32 = D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32;
+        let (words, part) = tex.view(words, unordered).ok_or_else(|| format!("{what} is a view that the card cannot have"))?;
         // (`D3D12_UAV_DIMENSION_TEXTURE2D` is the same number. Another order of the colours is a view our programs do not know.)
         let colours = match words[0] {
             2 | 10 | 24 | 28 | 29 => 0xfff,
@@ -730,11 +980,75 @@ impl Recorder {
         Ok(Shown { tex, format: DXGI_FORMAT(words[0] as i32) })
     }
 
+    /// Resolve the current dispatch's view, never an exposure from a previous picture.
+    /// A persistent view can keep the texture after its object or address has left Textures.
+    /// None: there is no such texture (any more), which is no failure.
+    unsafe fn exposure(&mut self, pipe: Pipe) -> Result<Option<Exposure>, String> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| super::dlss_inputs::says("LARP_RR_RAW_EXPOSURE")) {
+            // SAFETY: as for raw_solid.
+            return Ok(unsafe { self.shown_if_present(pipe, EXPOSURE, "how bright the picture is") }?.map(Exposure::Target));
+        }
+        // SAFETY: the resolve's tables still belong to this recorder.
+        let (record, slot) = unsafe { self.bound_entry(pipe, EXPOSURE.0, EXPOSURE.1) }.ok_or("missing exposure table entry")?;
+        let views = &self.shared().views;
+        // SAFETY: a nonzero record from this dispatch is readable until the next engine call.
+        let says = if record == 0 { None } else { unsafe { views.read(record) } };
+        let desc = match &says {
+            // A null SRV reads zero. raw_energy's invalid-parameter path then preserves
+            // traced samples without applying a made-up exposure or reusing stale history.
+            None if record == 0 => return Ok(Some(Exposure::Null)),
+            Some(Says::Shader { resource, .. }) if resource.object == 0 => return Ok(Some(Exposure::Null)),
+            Some(Says::Shader { desc, .. }) => desc.as_ref(),
+            Some(Says::Placed { unordered: false, resource, desc }) if resource[0] == D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32 => {
+                if desc[10] == 0 && desc[11] == 0 {
+                    return Ok(Some(Exposure::Null));
+                }
+                desc[..10].try_into().ok()
+            }
+            _ => return Err("invalid exposure SRV at table 0 entry 86".into()),
+        };
+        if let Some((resource, words, tex)) = views.texture_shown(slot) {
+            if let Some(tex) = tex {
+                return Self::flat_view(tex, desc, false, "exposure").map(|t| Some(Exposure::Target(t)));
+            }
+            // Uploaded textures keep their actual (possibly remapped) view words.
+            if words[1] != D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32 || words[2] & 7 != 0 || words[4] != 0 || words[6] != 0 {
+                return Err("invalid uploaded exposure view".into());
+            }
+            return Ok(Some(Exposure::Uploaded(resource, DXGI_FORMAT(words[0] as i32))));
+        }
+        // Views::own_with installs a null SRV until the first write creates a target.
+        // Only accept that state for a live, single-texel exposure target. A stale
+        // name must never resolve to a new object that happens to share its address.
+        if let Some(Says::Shader { resource, .. }) = &says {
+            let Some(super::resources::What::Texture { desc: shape, .. }) = resource.what() else {
+                return Err("exposure SRV no longer names a texture".into());
+            };
+            let shape = super::textures::Shape::of(&shape);
+            if slot < super::views::TITLE && views.texture_in(slot) == 0 && shape.drawn()
+                && (shape.dimension, shape.width, shape.height, shape.depth, shape.samples) == (3, 1, 1, 1, 1)
+                && desc.is_none_or(|d| d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32)
+                && self.shared().textures.id_of(resource.object).is_none()
+            {
+                return Ok(Some(Exposure::Null));
+            }
+        }
+        // Ring views have no persistent keeper. Decode their original record as usual.
+        Ok(self.shown_record(says, "exposure")?.map(Exposure::Target))
+    }
+
+    #[cfg(test)]
+    pub(super) unsafe fn exposure_for_test(&mut self, pipe: Pipe) -> Result<Option<ID3D12Resource>, String> {
+        // SAFETY: the fixture owns the context and its records.
+        Ok(unsafe { self.exposure(pipe) }?.and_then(|e| e.seen().map(|(resource, _)| resource.clone())))
+    }
+
     /// The card's address of at least so many bytes of constants. (The scales of light lie in a buffer: the engine has the card write them.)
     ///
     /// # Safety
     /// As [`Self::says`].
-    unsafe fn constants_shown(&mut self, pipe: Pipe, (slot, entry): Place, bytes: u32, what: &str) -> Result<u64, String> {
+    pub(super) unsafe fn constants_shown(&mut self, pipe: Pipe, (slot, entry): Place, bytes: u32, what: &str) -> Result<u64, String> {
         // SAFETY: the caller's, both times.
         let Some((address, size)) = (unsafe { self.bytes_at(pipe, slot, entry) }) else {
             let says = unsafe { self.says(pipe, slot, entry) };
@@ -757,20 +1071,21 @@ impl Recorder {
             match (compute, vertex, pixel) {
                 (Some(OPAQUE), ..) => self.remember_rays(pipe),
                 (Some(CULL), ..) => self.keep_words(),
-                (Some(RESOLVE), ..) => self.raw_solid(pipe, counted).inspect(|()| {
-                    if BACKOFF.reset() {
-                        tracing::info!("Max Ray Tracing: active again");
-                        super::dlss::log_state("raw_resumed");
+                (Some(super::raw_seen::HALVES), ..) => return self.seen_from(pipe),
+                (Some(RESOLVE), ..) => self.raw_solid(pipe, counted),
+                (Some(c), ..) if LAYERS.contains(&c) => {
+                    if c == LAYERS[1] && !raw_glass() {
+                        return;
                     }
-                }),
-                (Some(c), ..) if LAYERS.contains(&c) => self.raw_layer(pipe, counted),
+                    self.raw_layer(pipe, counted, c == LAYERS[0])
+                }
                 (Some(BEHIND), ..) => self.keep_trace(pipe, TRACE),
                 (None, Some(v), Some(p)) if v == BEHIND_DRAWN.0 && BEHIND_DRAWN.1.contains(&p) => self.keep_trace(pipe, TRACE_DRAWN),
                 _ => return,
             }
         };
         if let Err(why) = done {
-            fails(self.shared().space.frames(), &why);
+            fails(Some(self.shared().space.frames()), &why);
         }
     }
 
@@ -829,7 +1144,12 @@ impl Recorder {
         unsafe {
             let samples = self.shown(pipe, SAMPLES, "the samples of what is mirrored")?.is(DXGI_FORMAT_R11G11B10_FLOAT, "the samples of what is mirrored")?;
             let surfaces = self.shown(pipe, SURFACES, "how surfaces face")?;
-            let exposure = self.shown(pipe, EXPOSURE, "how bright the picture is")?;
+            // Some pictures have no exposure. Leave the engine's result in place
+            // as before, without treating this as either a failure or a recovery.
+            let Some(exposure) = self.exposure(pipe)? else {
+                fails(None, "how bright the picture is is not there");
+                return Ok(());
+            };
             let [a, b] = [0, 1].map(|i| self.shown(pipe, OUTPUTS[i], "a place for what is mirrored").and_then(|t| t.is(WORDS, "a place for what is mirrored")));
             let outputs = [a?, b?];
             let scales = self.constants_shown(pipe, SCALES, 8, "the scales of light")?;
@@ -852,26 +1172,35 @@ impl Recorder {
                 return Err(format!("the rays are {grid:?} for a picture of {size:?}"));
             }
             let counted = self.groups_at(counted);
-            let read: Vec<_> = [&samples, &surfaces, &exposure].iter().map(|t| t.tex.clone()).chain(theirs).collect();
+            let target = match &exposure { Exposure::Target(t) => Some(t.tex.clone()), _ => None };
+            let read: Vec<_> = [samples.tex.clone(), surfaces.tex.clone()].into_iter().chain(target).chain(theirs).collect();
             let written = outputs.each_ref().map(|t| t.tex.clone());
             let what = Energy {
-                reads: [samples.seen(), (&rays, WORDS), surfaces.seen(), exposure.seen()],
+                reads: [samples.seen(), (&rays, WORDS), surfaces.seen()],
+                exposure: exposure.seen(),
                 writes: [outputs[0].seen(), outputs[1].seen()],
                 scales,
                 frame,
                 counted,
                 size,
                 half: grid != size,
+                finite: finite_only(),
                 rough: rough(),
                 alike: alike(),
             };
             let mut done = Err("no list to be had".to_owned());
-            self.aside_at(&read, &written, |list| done = energy(&r.device, list, &what));
-            done
+            let buffers = [(scales, 8), (frame, u64::from(FRAME_BYTES)), (counted.unwrap_or(0), 12)];
+            self.aside_reading(&read, &written, &buffers[..2 + usize::from(counted.is_some())], |list| done = energy(&r.device, list, &what));
+            done.inspect(|()| {
+                if BACKOFF.reset(rr::recover().then_some(now)) {
+                    tracing::info!("Max Ray Tracing: active again");
+                    super::dlss::log_state("raw_resumed");
+                }
+            })
         }
     }
 
-    unsafe fn raw_layer(&mut self, pipe: Pipe, counted: Option<u64>) -> Result<(), String> {
+    unsafe fn raw_layer(&mut self, pipe: Pipe, counted: Option<u64>, water: bool) -> Result<(), String> {
         let r = self.shared();
         // SAFETY: as above.
         unsafe {
@@ -896,7 +1225,20 @@ impl Recorder {
             let (counted, nothing) = (self.groups_at(counted), r.nothing.va);
             let (read, written) = ([samples.tex.clone(), owners.tex.clone()], outputs.map(|t| t.tex.clone()));
             let mut done = Err("no list to be had".to_owned());
-            self.aside_at(&read, &written, |list| done = layer(&r.device, list, [samples.seen(), owners.seen()], [outputs[0].seen(), outputs[1].seen()], size, counted, nothing));
+            let buffers = counted.map(|va| (va, 12));
+            self.aside_reading(&read, &written, buffers.as_slice(), |list| {
+                let (tries, writes) = (tries(), [outputs[0].seen(), outputs[1].seen()]);
+                if water && tries.glows() {
+                    let of = rr::glow::Layer { samples: samples.seen(), owners: owners.seen(), writes, size, counted, nothing };
+                    let how = rr::glow::How { times: (1 << tries.cap) as f32, frames: (6 << tries.keep) as f32, spread: tries.spread as f32 * 0.2, evenly: tries.even as f32 * 0.5, waves: tries.waves as f32 * 0.5, gain: 1.0 + tries.gain as f32 * 0.25 };
+                    match rr::glow::record(&r.device, list, r.space.frames(), &of, how) {
+                        Ok(true) => return done = Ok(()),
+                        Ok(false) => {}
+                        Err(why) => return done = Err(why),
+                    }
+                }
+                done = layer(&r.device, list, [samples.seen(), owners.seen()], writes, size, counted, nothing, water.then(|| tries.evens()));
+            });
             done
         }
     }
@@ -917,27 +1259,47 @@ mod status_tests {
     use super::*;
 
     #[test]
+    fn whoever_has_ray_reconstruction_stays_while_the_engine_is_changed() {
+        let stays = |wish, dlss: bool, anr: bool| stays(wish, || dlss, || anr);
+        for wish in [Who::Own, Who::Fsr, Who::Xess] {
+            // (As it was before there was ANR: DLSS if it is there.)
+            assert_eq!([stays(wish, true, false), stays(wish, true, true)], [Who::Dlss; 2], "{wish:?}");
+            assert_eq!([stays(wish, false, true), stays(wish, false, false)], [Who::Anr, wish]);
+        }
+        assert_eq!([stays(Who::Dlss, true, true), stays(Who::Anr, true, true)], [Who::Dlss, Who::Anr]);
+        assert_eq!(stays(Who::Anr, true, false), Who::Dlss, "one that does no Ray Reconstruction here");
+    }
+
+    #[test]
+    fn a_return_is_said_once_after_each_warning() {
+        let warned = AtomicBool::new(false);
+        assert!(!back(&warned));
+        for _ in 0..2 {
+            warned.store(true, Relaxed);
+            assert!(back(&warned));
+            assert!(!back(&warned));
+        }
+    }
+
+    #[test]
     fn no_reflections_or_no_camera_is_not_a_missing_trace() {
         let backoff = rr::Backoff::new(MOST);
-        let last = AtomicU64::new(u64::MAX);
         assert!(!expects_distance(1, 0, true));
         assert!(expects_distance(1 + FRESH, 1, true));
         for now in 2 + FRESH..602 + FRESH {
             for (opaque, view) in [(1, true), (now, false)] {
                 if expects_distance(now, opaque, view) {
-                    count_failure(&backoff, &last, now, now * 16, true);
+                    count_failure(&backoff, Some(now), opaque, now * 16, true);
                 }
             }
         }
         assert_eq!(backoff.failed(), 0);
         assert!(!backoff.waiting(|| 0));
-        assert_eq!(last.load(Relaxed), u64::MAX);
     }
 
     #[test]
     fn five_failed_passes_count_once_and_retries_slow_until_success() {
         let backoff = rr::Backoff::new(MOST);
-        let last = AtomicU64::new(u64::MAX);
         let mut frame = 0;
         let mut ms = 0;
         for (attempt, seconds) in [10, 30, 60, 60, 10].into_iter().enumerate() {
@@ -945,7 +1307,7 @@ mod status_tests {
                 frame += 1;
                 ms += 16;
                 for pass in 0..5 {
-                    let pause = count_failure(&backoff, &last, frame, ms, true);
+                    let pause = count_failure(&backoff, Some(frame), frame, ms, true);
                     assert_eq!(pause, (bad == MOST && pass == 0).then_some(seconds));
                 }
                 assert_eq!(backoff.failed(), bad % MOST);
@@ -956,13 +1318,13 @@ mod status_tests {
             assert_eq!(backoff.failed(), 0);
             // A new opaque run clears a partial streak, but keeps the accumulated delay.
             frame += 1;
-            assert_eq!(count_failure(&backoff, &last, frame, ms, true), None);
+            assert_eq!(count_failure(&backoff, Some(frame), frame, ms, true), None);
             assert_eq!(backoff.failed(), 1);
             backoff.restart_count();
             assert_eq!(backoff.failed(), 0);
             if attempt == 3 {
-                assert!(backoff.reset());
-                assert!(!backoff.reset());
+                assert!(backoff.reset(Some(frame)));
+                assert!(!backoff.reset(Some(frame)));
             }
         }
     }

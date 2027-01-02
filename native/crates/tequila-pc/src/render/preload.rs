@@ -11,15 +11,18 @@
 //! disk the 6,727 of those that no list names took 2.8 s on eight threads (the test `what_a_fuller_start_costs`).
 //!
 //! In play nothing of this goes on by itself: the driver makes pipelines slower the more threads ask it, and a draw may be one that asks.
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::collections::HashSet;
+use std::sync::{PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
-use super::ahead::{Wanted, in_order};
+use super::ahead::{Wanted, in_order, name_of};
+use super::compiled::Name;
 use super::desc::Pipeline;
 use super::frames;
-use super::pipelines::{KEPT, Why, kept_with, memory_here};
+use super::pipelines::{KEPT, Short, Why, kept_with, memory_here};
 use super::prepare::Headroom;
 use super::programs::Programs;
 use crate::panels::waiting::{self, Wish};
@@ -33,6 +36,8 @@ const GAME_COMMIT: u64 = 18 << 30;
 const LEAST: Headroom = Headroom { commit: 6 << 30, ram: 4 << 30 };
 /// Free slots kept below `most` in `Auto` so active play does not trigger immediate eviction sweeps.
 const ROOM: usize = 2048;
+/// So many forms that fade come besides at the most ([`used_first`]). They take places of [`ROOM`], as they do when play asks for them.
+const FADING: usize = ROOM / 4;
 /// So many are in the queue at a time: what is asked for meanwhile does not stand behind thousands, and memory is looked at in between.
 const BATCH: usize = 256;
 /// With a number of the player's own, this goes on in play: one after the other, with a pause between them.
@@ -53,9 +58,27 @@ const GROWN: u64 = 10 << 30;
 /// With less than this the states nobody ever drew with go again.
 const SHORT: Headroom = Headroom { commit: 4 << 30, ram: 2 << 30 };
 
-/// Whether the PC is so short of memory that what was only made ahead goes.
-pub(super) fn is_short() -> bool {
-    Headroom::now().is_some_and(|free| free.ram < SHORT.ram || free.commit < SHORT.commit)
+/// With less ordinary memory than this, or less than [`PAGED`] in the page file, it is not left to Windows what goes.
+const HARDLY: u64 = 768 << 20;
+const PAGED: u64 = 12 << 30;
+
+/// Whether the PC is so short of memory that what was only made ahead goes, and how much of it.
+pub(super) fn is_short() -> Short {
+    let Some(free) = Headroom::now() else { return Short::No };
+    let now = shortage(free);
+    static SAID: AtomicU8 = AtomicU8::new(0);
+    if SAID.swap(now as u8, Relaxed) != now as u8 {
+        tracing::info!(ram_mib = free.ram >> 20, commit_mib = free.commit >> 20, "PC renderer: memory for pipelines made ahead: short of it: {now:?}");
+    }
+    now
+}
+
+fn shortage(free: Headroom) -> Short {
+    match () {
+        () if free.ram >= SHORT.ram && free.commit >= SHORT.commit => Short::No,
+        () if free.ram >= HARDLY && free.commit >= PAGED => Short::Ram,
+        () => Short::All,
+    }
 }
 
 /// Whether there is memory for more states beside a game that has `own` by now.
@@ -66,6 +89,39 @@ fn has_room(free: Option<Headroom>, own: u64) -> bool {
 
 /// Still to be asked for, for the bar of the start.
 static COMING: AtomicU64 = AtomicU64::new(0);
+/// What was asked for by name, by the start and since. None: nobody wrote it down, for the start makes only what lists name.
+static ASKED: RwLock<Option<HashSet<Name>>> = RwLock::new(None);
+
+fn asked_for(some: &[Wanted]) {
+    let names: Vec<Name> = some.iter().map(|(of, quad)| name_of(of, *quad)).collect();
+    ASKED.write().unwrap_or_else(PoisonError::into_inner).get_or_insert_default().extend(names);
+}
+
+/// Whether [`is_new`] has an answer: not while the start still has some to ask for.
+pub(super) fn knows() -> bool {
+    COMING.load(Relaxed) == 0 && ASKED.read().unwrap_or_else(PoisonError::into_inner).is_some()
+}
+
+/// Whether nobody has asked for a pipeline yet, neither the start nor play. It counts as asked for from here on.
+pub(super) fn is_new(name: Name) -> bool {
+    let known = ASKED.read().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|all| all.contains(&name));
+    !known && ASKED.write().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|all| all.insert(name))
+}
+
+pub(super) fn paced() -> bool {
+    super::dlss_inputs::says("LARP_PC_PRELOAD_PACE")
+}
+
+/// Only the startup producer may wait for space. Recorders also call prepare (for the quad mask).
+/// The earlier-run and frequent lists arrive before fill and used to bypass its batch limit entirely.
+pub(super) fn pace_startup(pending: impl Fn() -> u64) {
+    if pending() < BATCH as u64 || std::thread::current().name() != Some("pc-ahead") {
+        return;
+    }
+    while pending() > (BATCH / 2) as u64 {
+        std::thread::sleep(LOOK);
+    }
+}
 
 /// How many are not in the renderer's own queue yet, while nobody plays.
 pub(super) fn coming() -> u64 {
@@ -137,7 +193,7 @@ impl Preload {
         let Self { limit, wait, warm, .. } = plan;
         let gib = |bytes: u64| bytes as f64 / f64::from(1 << 30);
         let [ram, commit] = free.map_or([0.0; 2], |f| [gib(f.ram), gib(f.commit)]);
-        tracing::info!(?how, limit, wait, warm, pairs, "PC renderer: pipelines made while the game loads: {ram:.1} of {:.1} GiB of memory are free, {commit:.1} with the page file", gib(total));
+        tracing::info!(?how, limit, wait, warm, pairs, paced = paced(), "PC renderer: pipelines made while the game loads: {ram:.1} of {:.1} GiB of memory are free, {commit:.1} with the page file", gib(total));
         plan
     }
 
@@ -195,7 +251,7 @@ impl Preload {
                 if short && !std::mem::replace(&mut low, true) {
                     tracing::info!("PC renderer: pipelines are made for their programs only as memory allows: the game has {} MiB by now", own >> 20);
                 }
-                next(plays, short, true, false, programs.waiting() as usize)
+                next(plays, short, true, false, programs.waiting() as usize, paced())
             },
         );
         let retried = came - (all - pairs.len());
@@ -212,6 +268,7 @@ impl Preload {
         // SAFETY: this thread's own priority.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
         let (began, all) = (Instant::now(), wanted.len());
+        let pace = paced();
         COMING.store(all as u64, Relaxed);
         let (mut low, mut played) = (false, false);
         let came = feed(
@@ -221,17 +278,20 @@ impl Preload {
                 COMING.store((all - some.end) as u64, Relaxed);
             },
             || {
-                let plays = frames::world_drawn() && !tequila_input::on_loading_screen() && !tequila_input::paused();
+                let plays = frames::world_drawn() && (pace || !tequila_input::on_loading_screen()) && !tequila_input::paused();
                 if plays && !std::mem::replace(&mut played, true) {
-                    tracing::info!("PC renderer: somebody plays: what is left of the pipelines made ahead waits for the next loading screen or pause");
+                    tracing::info!("PC renderer: somebody plays: slowing pipeline preload");
                 }
                 let short = !Headroom::now().is_some_and(|free| free.ram >= LEAST.ram && free.commit >= LEAST.commit);
                 if short && !std::mem::replace(&mut low, true) {
                     tracing::info!("PC renderer: too little memory is left for more pipelines made ahead");
                 }
-                next(plays, short, matches!(self.how, How::Most(_)), self.wait, programs.waiting() as usize)
+                next(plays, short, matches!(self.how, How::Most(_)), self.wait, programs.waiting() as usize, pace)
             },
         );
+        if fades() {
+            asked_for(&wanted[..came]);
+        }
         COMING.store(0, Relaxed);
         tracing::info!("PC renderer: {came} of {all} pipelines nothing was drawn with yet are made ahead, after {:.1} s", began.elapsed().as_secs_f64());
     }
@@ -301,15 +361,17 @@ enum Next {
 }
 
 /// `short`: there is too little memory. `asked`: the player gave a number. `waits`: the start waits for it. `queued`: so many are not made yet.
-fn next(plays: bool, short: bool, asked: bool, waits: bool, queued: usize) -> Next {
+fn next(plays: bool, short: bool, asked: bool, waits: bool, queued: usize, pace: bool) -> Next {
+    // Recheck play and headroom between refills instead of blocking midway through a batch.
+    let batch = if pace { BATCH / 2 } else { BATCH };
     match (short, plays) {
         // (Memory may be there again when the game has loaded; but nobody waits for that.)
         (true, _) if waits && !plays => Next::Never,
         (true, _) | (_, true) if short || !asked => Next::Later(LOOK_IN_PLAY),
         (_, true) if queued > 0 => Next::Later(PAUSE),
         (_, true) => Next::Some(1, PAUSE),
-        _ if queued > BATCH => Next::Later(LOOK),
-        _ => Next::Some(BATCH, Duration::ZERO),
+        _ if queued > batch => Next::Later(LOOK),
+        _ => Next::Some(batch, Duration::ZERO),
     }
 }
 
@@ -335,13 +397,25 @@ fn feed(n: usize, mut ask: impl FnMut(std::ops::Range<usize>), mut next: impl Fn
 }
 
 /// The first `most` of `all` that are not among `named` (which were asked for), the likeliest first: compute pipelines, which the engine stands still
-/// for one after the other; then what is made of programs something was drawn with, what has one of them, the forms of these with the quad mask, and the rest.
+/// for one after the other; then what is made of programs something was drawn with, what has one of them, the forms of these with the quad mask, and the
+/// rest. Before all of them, and besides, up to [`FADING`] of what play will ask for itself ([`used_first`]).
 pub(super) fn likely(all: Vec<Pipeline>, named: Vec<Wanted>, most: usize) -> Vec<Wanted> {
+    if fades() {
+        asked_for(&named);
+    }
+    likely_by(all, named, most, used_first())
+}
+
+fn likely_by(all: Vec<Pipeline>, named: Vec<Wanted>, most: usize, used_first: bool) -> Vec<Wanted> {
     if most == 0 {
         return Vec::new();
     }
+    let whole: HashSet<Name> = named.iter().filter(|(_, quad)| used_first && !quad).map(|(of, _)| name_of(of, false)).collect();
     let mut order = in_order(all, named);
     order.retain(|(kind, _)| *kind != 0);
+    // (In the order of `named`: first those of what was drawn with last.)
+    let of_named = |(kind, (of, _)): &mut (u8, Wanted)| used_first && *kind == 4 && whole.contains(&name_of(of, false));
+    let mut first: Vec<Wanted> = order.extract_if(.., of_named).take(FADING.min(most)).map(|(_, of)| of).collect();
     order.sort_by_key(|(kind, (of, _))| match kind {
         _ if of.compute.is_some() => 0,
         4 => 3,
@@ -349,7 +423,20 @@ pub(super) fn likely(all: Vec<Pipeline>, named: Vec<Wanted>, most: usize) -> Vec
         kind => *kind,
     });
     order.truncate(most);
-    order.into_iter().map(|(_, of)| of).collect()
+    first.extend(order.into_iter().map(|(_, of)| of));
+    first
+}
+
+/// Whether play asks for the form that fades of all that is drawn whole ([`Programs`]): not on a PC of the smallest kind.
+fn fades() -> bool {
+    kept_with(memory_here()) != KEPT
+}
+
+/// Whether the start makes the forms that fade of what lists name, too. Play asks for them as soon as it draws the whole ones, and they are then made one
+/// after the other behind the game, most in the first seconds of the world: what the start has of them does not go through Windows' file then.
+/// `LARP_PC_PSO_USED_FIRST=0`: they are left to play, as before.
+fn used_first() -> bool {
+    super::dlss_inputs::says("LARP_PC_PSO_USED_FIRST") && fades()
 }
 
 #[cfg(test)]
@@ -360,6 +447,15 @@ mod tests {
 
     fn free(ram: u64, commit: u64) -> Option<Headroom> {
         Some(Headroom { ram: ram * GIB, commit: commit * GIB })
+    }
+
+    #[test]
+    fn what_play_wants_goes_only_when_there_is_nowhere_left_to_put_it() {
+        let of = |ram, commit| shortage(free(ram, commit).unwrap());
+        assert_eq!([of(2, 90), of(8, 4)], [Short::No; 2]);
+        // A PC with 32 GiB in a city: little of it is free, and the page file is as good as empty.
+        assert_eq!([of(1, 90), of(1, 12)], [Short::Ram; 2]);
+        assert_eq!([of(0, 90), of(1, 11), of(8, 3)], [Short::All; 3]);
     }
 
     #[test]
@@ -408,6 +504,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_startup_producer_waits_for_a_batch_to_drain() {
+        use std::cell::Cell;
+        let check = || {
+            let left = Cell::new(BATCH);
+            pace_startup(|| {
+                let n = left.get();
+                left.set(n.saturating_sub(BATCH / 4));
+                n as u64
+            });
+            left.get()
+        };
+        assert_eq!(check(), BATCH * 3 / 4);
+        assert_eq!(std::thread::Builder::new().name("pc-ahead".into()).spawn(check).unwrap().join().unwrap(), BATCH / 4);
+    }
+
+    #[test]
     fn pairs_come_beside_what_has_a_name_and_only_where_there_is_room() {
         let of = |asked, how, roomy, cached| Preload::pairs_of(asked, how, roomy, cached);
         assert_eq!([(true, true), (true, false), (false, true)].map(|(roomy, cached)| of(None, How::Auto, roomy, cached)), [PAIRS, 0, 0]);
@@ -425,14 +537,18 @@ mod tests {
 
     #[test]
     fn nothing_goes_on_in_play_unless_somebody_wants_it() {
-        assert_eq!(next(true, false, false, false, 0), Next::Later(LOOK_IN_PLAY));
-        assert_eq!([0, 3].map(|queued| next(true, false, true, false, queued)), [Next::Some(1, PAUSE), Next::Later(PAUSE)]);
-        assert_eq!([0, BATCH, BATCH + 1].map(|queued| next(false, false, false, false, queued)), [Next::Some(BATCH, Duration::ZERO), Next::Some(BATCH, Duration::ZERO), Next::Later(LOOK)]);
-        // Too little memory: later, but nobody waits for it.
-        for (plays, asked) in [(false, false), (false, true), (true, false), (true, true)] {
-            assert_eq!(next(plays, true, asked, false, 0), Next::Later(LOOK_IN_PLAY));
+        for pace in [false, true] {
+            assert_eq!(next(true, false, false, false, 0, pace), Next::Later(LOOK_IN_PLAY));
+            assert_eq!([0, 3].map(|queued| next(true, false, true, false, queued, pace)), [Next::Some(1, PAUSE), Next::Later(PAUSE)]);
+            let batch = if pace { BATCH / 2 } else { BATCH };
+            let more = Next::Some(batch, Duration::ZERO);
+            assert_eq!([0, batch, batch + 1].map(|queued| next(false, false, false, false, queued, pace)), [more, more, Next::Later(LOOK)]);
+            // Too little memory: later, but nobody waits for it.
+            for (plays, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+                assert_eq!(next(plays, true, asked, false, 0, pace), Next::Later(LOOK_IN_PLAY));
+            }
+            assert_eq!(next(false, true, true, true, 0, pace), Next::Never);
         }
-        assert_eq!(next(false, true, true, true, 0), Next::Never);
     }
 
     #[test]
@@ -477,5 +593,40 @@ mod tests {
         assert_eq!(said(9), [(7, 0), (1, 4), (3, 2), (1, 9), (8, 9)]);
         assert_eq!(said(2), [(7, 0), (1, 4)]);
         assert!(said(0).is_empty());
+    }
+
+    #[test]
+    fn what_the_start_asked_for_is_not_new_and_nothing_is_twice() {
+        // (The other tests write names down here as well: these are of programs of their own.)
+        let of = |hash| (Pipeline::compute(hash, 0), false);
+        let new = |hash| is_new(name_of(&of(hash).0, false));
+        asked_for(&[of(0x7e57_0001), of(0x7e57_0002)]);
+        assert!(knows());
+        assert_eq!([0x7e57_0001, 0x7e57_0002, 0x7e57_0003, 0x7e57_0003].map(new), [false, false, true, false]);
+        asked_for(&[of(0x7e57_0004)]);
+        assert!(!new(0x7e57_0004) && !new(0x7e57_0003));
+    }
+
+    #[test]
+    fn what_play_will_ask_for_comes_first_and_takes_no_place_of_others() {
+        let draws = |vertex, pixel| Pipeline { vertex: Some(vertex), pixel: Some(pixel), compute: None, graphics: Some(super::super::created::plain()), ..Pipeline::compute(0, 0) };
+        let all = vec![draws(8, 9), draws(1, 4), Pipeline::compute(7, 0)];
+        // One faded, so all of its kind may. Of (3, 4) a list has the whole form alone; of (1, 2) nobody drew that.
+        let named = vec![(draws(1, 2), true), (draws(3, 4), false), (Pipeline::compute(6, 0), false)];
+        let said = |most, used| likely_by(all.clone(), named.clone(), most, used).iter().map(|(p, quad)| (p.compute.or(p.vertex).unwrap(), *quad)).collect::<Vec<_>>();
+        let before = [(7, false), (1, false), (3, true), (1, true), (8, true), (8, false)];
+        assert_eq!(said(9, false), before);
+        assert_eq!(said(9, true), [(3, true), (7, false), (1, false), (1, true), (8, true), (8, false)]);
+        for most in 1..3 {
+            assert_eq!(said(most, false), before[..most]);
+            assert_eq!(said(most, true), [&[(3, true)], &before[..most]].concat(), "nothing else goes for it");
+        }
+        assert!(said(0, true).is_empty());
+        // Not without end, and what is too much stands where it stood.
+        let named: Vec<Wanted> = std::iter::once((draws(1, 2), true)).chain((0..FADING as u64 + 5).map(|n| (draws(100 + n, 2), false))).collect();
+        let said = likely_by(Vec::new(), named, 4 * FADING, true);
+        assert_eq!(said.iter().map(|(p, quad)| (p.vertex.unwrap(), *quad)).collect::<Vec<_>>(), (0..FADING as u64 + 5).map(|n| (100 + n, true)).collect::<Vec<_>>());
+        let few = likely_by(Vec::new(), (0..9).map(|n| (draws(n, 2), n == 8)).collect(), 3, true);
+        assert_eq!(few.len(), 6, "no more besides than there is room for");
     }
 }

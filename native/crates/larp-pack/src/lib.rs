@@ -196,7 +196,7 @@ const MADE_AS: [&str; 4] = [
 ];
 /// The same for the cards without rays, whose packs held this crate as it was when they were made: `lib.rs` as it stood before [`ballots`] came.
 const MADE_WITHOUT_RAYS: [&str; 4] =
-    [include_str!("../made-as/lib-without-rays.rs.txt"), include_str!("bindings.rs"), include_str!("handed.rs"), include_str!("ours.rs")];
+    [include_str!("../made-as/lib-without-rays.rs.txt"), include_str!("bindings.rs"), include_str!("handed.rs"), include_str!("../made-as/ours-without-rays.rs.txt")];
 
 /// Whether pixel programs run in waves of 64 lanes on a card, where the console's have 32: on AMD's with more than 32. (Intel's and NVIDIA's packs
 /// stay as they are.)
@@ -912,7 +912,7 @@ mod tests {
             files.iter().flat_map(|f| f.lines()).filter(|l| !l.contains("LOOKED_AT: &str")).for_each(|l| _ = all.update(l.as_bytes()).update(b"\n"));
             all.finalize().to_hex()[..16].to_owned()
         };
-        const LOOKED_AT: &str = "49b9ce9d1b6f4dc2";
+        const LOOKED_AT: &str = "d8c71171c6931e24";
         assert_eq!(word(&MAKER), LOOKED_AT);
         // A card without rays has packs of its own.
         assert_ne!(identity(CARD), identity(Card { no_rays: true, ..CARD }));

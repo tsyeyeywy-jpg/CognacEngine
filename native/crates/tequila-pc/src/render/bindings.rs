@@ -122,6 +122,31 @@ pub struct Bindings {
     pub slot_entries: Vec<(u8, u32)>,
 }
 
+/// The binding data of a mesh program without the word for its draw's first group, which packs have from 2.4.5 on: the words behind it move up by one, as
+/// they stood before. The programs of ours that are written in the translation's terms read them there. None where there is no such word.
+pub(super) fn without_first_group(data: &[u8]) -> Option<Vec<u8>> {
+    // (The tag, the stage, no code, how many words; each word four numbers: its own, the slot, where it is from and which there.)
+    let word = |at: usize| Some(u32::from_le_bytes(*data.get(at..)?.first_chunk()?));
+    const ROWS: usize = 16;
+    if data.get(..4)? != TAG || word(8)? != 0 {
+        return None;
+    }
+    let count = word(12)? as usize;
+    let rows = || (0..count).map(|i| ROWS + 16 * i);
+    let its = rows().find(|&at| word(at + 8) == Some(FIRST_GROUP_X))?;
+    let number = word(its)?;
+    let mut out = Vec::with_capacity(data.len() - 16);
+    out.extend_from_slice(&data[..12]);
+    out.extend_from_slice(&(count as u32 - 1).to_le_bytes());
+    for at in rows().filter(|&at| at != its) {
+        let n = word(at)?;
+        out.extend_from_slice(&(n - u32::from(n > number)).to_le_bytes());
+        out.extend_from_slice(data.get(at + 4..at + 16)?);
+    }
+    out.extend_from_slice(data.get(ROWS + 16 * count..)?);
+    Some(out)
+}
+
 impl Bindings {
     /// The words of `b0, space0` it declares: a constant buffer is whole rows of four.
     pub fn word_count(&self) -> u32 {

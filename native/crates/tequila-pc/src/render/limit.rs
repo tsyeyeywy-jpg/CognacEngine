@@ -264,6 +264,21 @@ fn fits_beside([budget, used]: [u64; 2], bytes: u64) -> bool {
     budget.saturating_sub(used).saturating_sub(FREE) >= bytes
 }
 
+/// When the engine last began to make all its pictures anew for another upscaler, with ANR before or after it.
+static REMAKES: Mutex<Option<Instant>> = Mutex::new(None);
+/// So long new buffers stay on a small card then while this much is left. The old pictures and what made them are still there, so the card looks full for a
+/// moment, and 320 MiB of buffers came to lie beside it for the rest of the run: 7 frames a second in place of 20 on an RTX 3070 Ti of 8 GB.
+const REMAKING: Duration = Duration::from_secs(10);
+pub(super) const REMAKING_LEAST: u64 = 64 << 20;
+
+pub(super) fn remakes() {
+    *REMAKES.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+pub(super) fn remaking() -> bool {
+    REMAKES.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|since| since.elapsed() < REMAKING)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

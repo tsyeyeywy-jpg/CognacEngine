@@ -207,15 +207,6 @@ struct Job {
     /// The engine's buffer that takes the size it can be made smaller to (0: none).
     size_to: usize,
     of_file: bool,
-    /// See [`Built::hollow`].
-    hollow: bool,
-}
-
-impl Job {
-    /// One with nothing in it, where the engine's own could not be built.
-    fn hollow(to: u64) -> Job {
-        Job { of: Inputs::of_nothing(), to, again: false, size_to: 0, of_file: false, hollow: true }
-    }
 }
 
 /// Why a structure is not built, and whether it may be when more of the card's memory is free.
@@ -590,7 +581,7 @@ impl Recorder {
             // SAFETY: the caller's.
             let (of, size_to) = unsafe { (get::<Inputs>(record + 0x28), get::<usize>(record + 0x20)) };
             let small = !again && of.kind != TOP && of.flags & ALLOW_COMPACTION != 0;
-            Job { of, to, again, size_to: if small { size_to } else { 0 }, of_file: false, hollow: false }
+            Job { of, to, again, size_to: if small { size_to } else { 0 }, of_file: false }
         };
         let mut jobs = self.spare.jobs();
         jobs.extend(records.iter().zip(to).enumerate().map(job));
@@ -610,7 +601,7 @@ impl Recorder {
         let known = records.iter().zip(to).filter(|(record, to)| **record != 0 && **to != 0);
         let mut jobs = self.spare.jobs();
         // SAFETY: the caller's.
-        jobs.extend(known.map(|(&record, &to)| Job { of: unsafe { get(record + 0x28) }, to, again: false, size_to: 0, of_file: true, hollow: false }));
+        jobs.extend(known.map(|(&record, &to)| Job { of: unsafe { get(record + 0x28) }, to, again: false, size_to: 0, of_file: true }));
         // SAFETY: the caller's.
         unsafe { self.structures(&jobs) };
         self.spare.keep_jobs(jobs);
@@ -649,7 +640,6 @@ impl Recorder {
                     Moves::Not => {
                         c.lost.fetch_add(1, Relaxed);
                         r.why_of("a structure to be made smaller that was not built for it, and has no room as it is", || format!("{source:?} to {room} bytes"));
-                        self.stands_in(to, room);
                         continue;
                     }
                 };
@@ -663,21 +653,9 @@ impl Recorder {
         }
     }
 
-    /// Builds one with nothing in it where the engine's own is not: rays may come to it nevertheless, and the card may never come back from memory
-    /// nothing was built in.
-    ///
-    /// # Safety
-    /// As [`Recorder::begin`].
-    unsafe fn stands_in(&mut self, to: u64, room: u64) {
-        let r = self.shared();
-        if room >= r.rays.least {
-            r.rays.counts.hollow.fetch_add(1, Relaxed);
-            // SAFETY: the caller's.
-            unsafe { self.structures(&[Job::hollow(to)]) };
-        }
-    }
-
-    /// The structure an entry of a table names. One that was never built is one with nothing in it.
+    /// The structure an entry of a table names: its own address wherever it has memory, built or not as far as this list knows. Lists are recorded
+    /// beside each other, and a build may come before this in the card's order that is recorded after it: that order decides, as on the console.
+    /// One with nothing in it stands only for an entry that names none, or none of ours.
     ///
     /// # Safety
     /// As [`Recorder::begin`].
@@ -695,6 +673,7 @@ impl Recorder {
                 r.why_of("a structure for rays that is named before it is built", || {
                     format!("{at:#x} in frame {} by {}", r.space.frames(), self.program.as_ref().map_or_else(|| "?".to_owned(), |(_, p)| p.names()))
                 });
+                return at;
             }
             None if r.rays.on() => {
                 r.rays.counts.lost.fetch_add(1, Relaxed);
@@ -709,7 +688,7 @@ impl Recorder {
     ///
     /// # Safety
     /// As [`Recorder::begin`].
-    pub(super) unsafe fn structure_named(&mut self, n: usize, i: usize, entry: u32) -> Option<u64> {
+    pub(in crate::render) unsafe fn structure_named(&mut self, n: usize, i: usize, entry: u32) -> Option<u64> {
         // SAFETY: the caller's; a record of ours has eight words.
         let at = unsafe {
             let record = self.cell(n, i, entry).record;
@@ -757,26 +736,17 @@ impl Recorder {
                 c.lost.fetch_add(1, Relaxed);
                 r.why_of(&fails.why, || {
                     let now = match there {
-                        Some((_, Some(b))) if !b.hollow => "; rays find what was there before",
-                        _ => "; rays find nothing there",
+                        Some((_, Some(_))) => "; rays find what was there before",
+                        _ => "; nothing is built there",
                     };
                     let kind = if job.of.kind == TOP { "instances" } else { "geometries" };
                     format!("{}: {} {kind}{}{now}", r.rays.whereabouts(job.to), job.of.count, if job.again { ", again" } else { "" })
                 });
+                // (No other one is put there in its place: a picture that lacks something must not look like one where nothing was.)
                 match there {
-                    Some((_, Some(_))) => {
-                        c.stale.fetch_add(1, Relaxed);
-                    }
-                    // Rays may come to it nevertheless: then there is nothing in it.
-                    Some((room, None)) if room >= r.rays.least && job.of.count != 0 => {
-                        if let Err(again) = self.prepare(&mut batch, &Job::hollow(job.to)) {
-                            r.why(&again.why);
-                        } else {
-                            c.hollow.fetch_add(1, Relaxed);
-                        }
-                    }
-                    _ => {}
-                }
+                    Some((_, Some(_))) => c.stale.fetch_add(1, Relaxed),
+                    _ => c.missing.fetch_add(1, Relaxed),
+                };
             }
             self.finish(&mut batch);
             self.return_bench(self.bench_queue());
@@ -920,7 +890,7 @@ impl Recorder {
         let mut build = Build { to: job.to, of: job.of, again, instances, geometries: descriptors, notes: 0, size: None };
         let triangles: u32 = geometries.iter().map(Geometry::triangles).sum();
         let kept = if top { 4 * u64::from(job.of.count) } else { 4 * (geometries.len() as u64 + 2) + 36 * u64::from(triangles) };
-        let is = Built { flags: job.of.wanted(), sum, small: again && before.is_some_and(|b| b.small), bytes: if again { before.map_or(0, |b| b.bytes) } else { sizes[0] }, hollow: job.hollow };
+        let is = Built { flags: job.of.wanted(), sum, small: again && before.is_some_and(|b| b.small), bytes: if again { before.map_or(0, |b| b.bytes) } else { sizes[0] } };
         let place = if reuse && again && !top { all.updated(job.to, is, kept) } else { all.built(job.to, is, kept, top) };
 
         let mut first = 0;

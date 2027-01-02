@@ -25,7 +25,7 @@
 // - Replaces all 6 SW GCN cubemap face projections with hardware TextureCube::SampleLevel,
 //   using branch-local handle declarations and exact 1.0f / x division, matching 7e39.
 // - Removes all WaveReadLaneFirst calls, restores [loop] on the nested tile/bitmask loops,
-//   restores the inner-loop 128-iteration watchdog, restores sin() range reduction, and
+//   restores sin() range reduction, and
 //   folds exp2(0.25*log2(x)) to sqrt(sqrt(x)). Wave-size-agnostic (no [WaveSize]).
 //
 // Views put right (both had stood the wrong way round here):
@@ -4413,7 +4413,7 @@ PSOutput main(noperspective float4 pos : SV_Position)
                                 if ((0x1000000u & v1477) != 0u) {
                                     v1593 = (t0.Load(raw_off(bias0, _uLBase + 60u)) >> 24u);
                                     v1631 = asfloat(0x3f800000u);
-                                    [loop] for (v1598 = 0u; v1598 < v1593 && v1598 < 128u; ++v1598) {
+                                    [loop] for (v1598 = 0u; v1598 < v1593; ++v1598) {
                                         float4 _pl = asfloat(t0.Load4(raw_off(bias0, _uLBase + 160u + (v1598 << 5u))));
                                         v1614 = (-(v1489) * _pl.y);
                                         v1616 = mad(-(v1504), _pl.x, v1614);

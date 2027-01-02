@@ -4339,7 +4339,7 @@ PSOut main(float4 pos : SV_Position) {
                                                 float v2767 = (v2766 * v2766);
                                                 v2768 = (v2767 * v2745);
                                                 v2769 = (v2743 + 1u);
-                                                bool v2770 = (v2769 >= 128u);
+                                                bool v2770 = (false);
                                                 bool v2771 = (v2763 || v2770);
                                                 if (v2771) {
                                                     break;
@@ -7960,7 +7960,7 @@ PSOut main(float4 pos : SV_Position) {
                             break;
                         } else {
                             v5695 = (v2567 + 1u);
-                            bool v5696 = (v5695 < 128u);
+                            bool v5696 = (true);
                             if (v5696) {
                                 {
                                     uint _p0 = v5695;
@@ -8019,7 +8019,7 @@ PSOut main(float4 pos : SV_Position) {
                     break;
                 } else {
                     v5711 = (v2549 + 1u);
-                    bool v5712 = (v5711 < 128u);
+                    bool v5712 = (true);
                     if (v5712) {
                         {
                             uint _p0 = v5711;

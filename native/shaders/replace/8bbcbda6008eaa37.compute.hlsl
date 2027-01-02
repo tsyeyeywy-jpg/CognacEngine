@@ -1001,7 +1001,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                                         else
                                         {
                                             uint v2318 = v2296 + 1u;
-                                            if (v2318 < 4096u)
+                                            if (true)
                                             {
                                                 v2296 = v2318;
                                                 v2297 = v2306;
@@ -1069,7 +1069,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                                         else
                                         {
                                             uint v2482 = v2343 + 1u;
-                                            if (v2482 < 4096u)
+                                            if (true)
                                             {
                                                 v2343 = v2482;
                                                 v2344 = v2479;
@@ -1417,7 +1417,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                         }
                         else
                         {
-                            if (v3260 < 4096u)
+                            if (true)
                             {
                                 v2887 = v3260;
                                 v2888 = v3254;
@@ -1590,7 +1590,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                         else
                         {
                             uint v3758 = v3753 + 1u;
-                            if (v3758 < 4096u)
+                            if (true)
                             {
                                 v3753 = v3758;
                                 v3754 = v3755;
@@ -1609,7 +1609,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             bool v3778 = ((0.0f < v1416) || (0.0f > v1416)) || ((v3515 > v423) || ((cb128[65].z >= v3618) && ((cb128[65].z >= v3627) && (cb128[65].z >= v3608))));
             if (!v3778)
             {
-                if (v3782 < 4096u)
+                if (true)
                 {
                     v627 = v3782;
                     v629 = v3605;
@@ -1694,7 +1694,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 else
                 {
                     uint v3849 = v3842 + 1u;
-                    if (v3849 < 4096u)
+                    if (true)
                     {
                         v3842 = v3849;
                         v3843 = v3846;

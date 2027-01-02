@@ -530,17 +530,21 @@ impl Copies {
 
 /// Copies the frame's depth, and its movements if they are `wanted`, behind what is in `list`, which is open.
 pub(super) fn copy(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, wanted: bool) -> Result<Arc<Copies>, String> {
+    copy_resources(list, &depth.resource, &vectors.resource, wanted)
+}
+
+pub(super) fn copy_resources(list: &ID3D12GraphicsCommandList7, depth: &ID3D12Resource, vectors: &ID3D12Resource, wanted: bool) -> Result<Arc<Copies>, String> {
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a plain question.
-    unsafe { depth.resource.GetDevice(&mut device) }.map_err(err("the card of a texture"))?;
-    let copies = copies(&device.ok_or("a texture without a card")?, &depth.resource, &vectors.resource)?;
+    unsafe { depth.GetDevice(&mut device) }.map_err(err("the card of a texture"))?;
+    let copies = copies(&device.ok_or("a texture without a card")?, depth, vectors)?;
     let ours = &[&copies.depth, &copies.vectors][..1 + usize::from(wanted)];
     // SAFETY: an open list; the engine's two textures are at home, where copies read them, and kept with it; ours are kept long enough ([`LEFT`]).
     unsafe {
         turn(list, ours, Lie::Home, Lie::CopiedInto);
-        list.CopyResource(&copies.depth, &depth.resource);
+        list.CopyResource(&copies.depth, depth);
         if wanted {
-            list.CopyResource(&copies.vectors, &vectors.resource);
+            list.CopyResource(&copies.vectors, vectors);
         }
         turn(list, ours, Lie::CopiedInto, Lie::Home);
     }
@@ -549,14 +553,15 @@ pub(super) fn copy(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex
 
 /// The upscaler's work is in `list`, which is open: the frame's depth and movements are copied behind it. Nothing, if nobody wants them.
 /// [`recorded`] has to follow.
-pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, said: Said) -> Option<Inputs> {
+/// It takes the movements DLSS itself got, which are finite. The pass that made them so has left them at home, ready to be copied. (From Tequila 2.0.0.)
+pub(super) fn copied_with_motion(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &ID3D12Resource, said: Said) -> Option<Inputs> {
     let generates = matches!(wanted(), Ok(1..));
     if !generates && !super::warp::wanted() {
         return None;
     }
     // (Frame Warp turns a picture by its depth alone.)
     let moves = generates || super::neural::asked();
-    let copies = match copy(list, depth, vectors, moves) {
+    let copies = match copy_resources(list, &depth.resource, vectors, moves) {
         Ok(copies) => copies,
         Err(why) => {
             give_up(generator(), why);
@@ -571,6 +576,11 @@ pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &T
     }
     let consumed = super::warp::seen(view.filter(|_| !said.reset));
     Some(Inputs { copies, moves, said, view, consumed })
+}
+
+#[cfg(test)]
+pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, said: Said) -> Option<Inputs> {
+    copied_with_motion(list, depth, &vectors.resource, said)
 }
 
 /// What was gathered, on its way to a present.

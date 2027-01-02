@@ -400,6 +400,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tequila-anr"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "tequila-game"
 version = "0.1.0"
 dependencies = [
@@ -426,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "tequila-overlay"
-version = "2.4.5"
+version = "2.4.6"
 dependencies = [
  "smallvec",
  "tracing",
@@ -448,6 +455,7 @@ dependencies = [
  "larp-modman",
  "larp-pe",
  "memchr",
+ "tequila-anr",
  "tequila-input",
  "tequila-overlay",
  "tequila-sound",

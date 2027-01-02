@@ -121,10 +121,10 @@ void bin_offsets(uint group, uint t, uint tiles, uint tile_rays, uint rays_slot,
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // Each thread writes a run of chunks that follow each other. The bound (4.2 million chunks a group) and the
-    // one on the bin below are for counts that make no sense, as the limit of the translation's loops.
+    // Each thread writes a run of chunks that follow each other. The bound on the bin below keeps the
+    // group's own table from being read past its end.
     uint all = g_start[BINS];
-    uint run = min((all + THREADS - 1u) / THREADS, 4096u);
+    uint run = all / THREADS + uint(all % THREADS != 0u);
     uint i = t * run;
     uint end = min(i + run, all);
     if (i >= end)

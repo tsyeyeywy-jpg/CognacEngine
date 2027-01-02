@@ -74,12 +74,9 @@ void grid_views(uint aBase, uint bBase)
 void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
 {
     uint lx = idx & 7u, ly = (idx >> 3u) & 7u;                    // console thread
-    if (idx == 0u) g_count = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    // Each host wave's own dword of the meetings: its number in the order the waves take one.
-    uint first = 0u;
-    if (WaveIsFirstLane()) InterlockedAdd(g_count, 1u, first);
-    wave_id = WaveReadLaneFirst(first);
+    // Each host wave's own dword of the meetings, by its own thread numbers: no shared counter,
+    // which AMD's driver counts twice for some waves (Tequila be52c6713).
+    wave_id = WaveReadLaneFirst(idx) / WaveGetLaneCount();
     // DX wave widths are powers of two. Count the wave containing lane 63 too.
     wave_n = 1u + (63u >> firstbithigh(WaveGetLaneCount()));
     meet_set = 0u;

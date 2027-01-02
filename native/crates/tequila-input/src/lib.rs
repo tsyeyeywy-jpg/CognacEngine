@@ -314,6 +314,12 @@ pub fn paused() -> bool {
     HOST.get().is_some_and(|host| unsafe { mouselook::paused(host.image.base()) })
 }
 
+/// Whether the title's Photo Mode is active.
+pub fn photo_mode() -> bool {
+    // SAFETY: the host owns the verified retail image until the program exits.
+    HOST.get().is_some_and(|host| unsafe { mouselook::photo_mode(host.image.base()) })
+}
+
 /// Whether somebody presses something this very moment, whatever the frames do. (While they go on, [`untouched_for`] says it.)
 pub fn stirs() -> bool {
     frame::stirs()

@@ -155,7 +155,6 @@ float4 levelTransform(uint n, uint shift, out float zScale)
 }
 
 // Advance to the first enclosing level, or use the last available one.
-// A false return denotes the original loop watchdog, distinct from a miss.
 struct GridInfo
 {
     uint shift, count;
@@ -173,7 +172,6 @@ bool projectGrid(GridInfo info, float3 position, out float3 coord, out uint leve
         ++level;
         float zScale;
         float4 row = levelTransform(level, info.shift, zScale);
-        if (level >= 4096u) return false;
         coord = mad(float3(row.ww, zScale), position, row.xyz);
     }
     return true;
@@ -204,10 +202,6 @@ void main(uint3 gid : SV_GroupID)
     uint packedPixel = asuint(record.x);
     uint packedNormal = asuint(record.z);
     uint layerCount = frame[31].y;
-    uint v33 = dispatch.w & 3u;
-    uint v34 = v33 << 2u;
-    uint v35 = 76u + v34;
-    float4 v36 = float4(t1_128.Load<float2>(v35), 0.0f, 0.0f);
 
     // Decode the 13-bit pixel coordinates and three normal components.
     uint v39 = (packedNormal >> 8u) & 0xffu;
@@ -252,10 +246,8 @@ void main(uint3 gid : SV_GroupID)
     precise float v91 = v86 * normalX;
     float v92 = (normalX == 0.0f) ? 0.0f : v91;
     float v93 = 0.5f + float(pixelY);
-    float v94 = v36.x * v76;
     float v95 = v89 * normalX;
     float v96 = mad(v92, v84, -1.0f);
-    float v97 = v36.y * v93;
     float v98 = -v81;
     float v99 = mad(v89, normalY, v98);
     float v100 = v81 * v95;
@@ -266,7 +258,7 @@ void main(uint3 gid : SV_GroupID)
         uint2 extent = grid.Load2(1796u + ((dispatch.w >> 28u) & 12u));
         uint stride = extent.x * extent.y;
         float4 empty = asfloat(0x0000ffffu).xxxx;
-        [loop] for (uint layer = 0u; layer < min(layerCount, 4096u); ++layer)
+        [loop] for (uint layer = 0u; layer < layerCount; ++layer)
         {
             uint start = ((layer * stride + recordIndex) << 7u) + lane;
             tiles[min(start,       0x7ffffffu)] = empty;
@@ -289,6 +281,12 @@ void main(uint3 gid : SV_GroupID)
         if (leader) nextEntry = 0u;
         GroupMemoryBarrierWithGroupSync();
 
+        // Read the viewport and both scales together, once per valid tile.
+        float4 viewport = t1_128.Load<float4>(68u + ((dispatch.w & 3u) << 2u));
+        float2 scale = viewport.zw;
+        float v94 = scale.x * v76;
+        float v97 = scale.y * v93;
+
         uint v219 = reversebits(lane);
         uint v220 = v71 & 65535u;
         uint v223 = v204 ^ v220;
@@ -300,12 +298,7 @@ void main(uint3 gid : SV_GroupID)
         float v234 = 0.03125f * v233;
         float v235 = float(v232);
         float v236 = float(v223);
-        uint4 v237 = roots[1];
-        uint v239 = v237.w & 3u;
-        uint v240 = v239 << 2u;
-        uint v241 = 76u + v240;
-        float4 v242 = float4(t1_128.Load<float2>(v241), 0.0f, 0.0f);
-        uint v245 = v237.w >> 28u;
+        uint v245 = dispatch.w >> 28u;
         uint v246 = v245 & 12u;
         uint v247 = 1796u + v246;
         uint3 tileGrid = grid.Load3(v247);
@@ -333,6 +326,13 @@ void main(uint3 gid : SV_GroupID)
         uint v284 = asuint(v283);
         float v285 = mad(normalZ, v272, mad(v273, normalY, v277));
 
+        // The four neighbors share a sample origin and the center depth.
+        uint originX = uint(int(mad(mad(scale.x, v226.x, v94), v263, -0.5f)));
+        uint originY = uint(int(mad(mad(scale.y, v226.y, v97), v268, -0.5f)));
+        float depthBias = asfloat(frame[16]).w;
+        precise float v366 = 1.0f / max(asfloat(0x3727c5acu), record.y);
+        bool v479 = (v224 == 2u) || (v225 == 1u);
+
         // Accumulate the neighboring records before weighting this direction.
         uint v293 = 0u;
         float v294 = 0.0f;
@@ -353,7 +353,7 @@ void main(uint3 gid : SV_GroupID)
         float v523;
         [loop] while (true)
         {
-            uint v302 = v293 + uint(int(mad(mad(v242.x, v226.x, v94), v263, -0.5f)));
+            uint v302 = v293 + originX;
             uint v304 = 0u;
             float v305 = v294;
             float v306 = v295;
@@ -365,7 +365,7 @@ void main(uint3 gid : SV_GroupID)
             float v312 = v301;
             [loop] while (true)
             {
-                uint v313 = v304 + uint(int(mad(mad(v242.y, v226.y, v97), v268, -0.5f)));
+                uint v313 = v304 + originY;
                 uint v314 = v313 | v302;
                 bool v315 = int(v314) < int(0u);
                 if (v315)
@@ -417,6 +417,10 @@ void main(uint3 gid : SV_GroupID)
                         }
                         else
                         {
+                            // Fetch the two records while decoding the normal.
+                            uint v466 = min(v322, 0x7ffffffu);
+                            float4 v467 = t2_18.Load(v466);
+                            float4 v470 = t2_17.Load(v466);
                             uint v343 = (v340 >> 8u) & 0xffu;
                             uint v345 = v340 & 255u;
                             uint v347 = (v340 >> 16u) & 0xffu;
@@ -431,9 +435,8 @@ void main(uint3 gid : SV_GroupID)
                             float v357 = mad(v352, 2.0f, -1.0f);
                             float v358 = mad(v353, 2.0f, -1.0f);
                             float v361 = v356 * v356;
-                            float v363 = v335 + asfloat(frame[16]).w;
+                            float v363 = v335 + depthBias;
                             uint v365 = v322 >> 5u;
-                            precise float v366 = 1.0f / max(asfloat(0x3727c5acu), record.y);
                             uint v367 = v365 & 134217720u;
                             float v368 = v363 - record.y;
                             float v370 = v335 - record.y;
@@ -494,14 +497,10 @@ void main(uint3 gid : SV_GroupID)
                             float v458 = asfloat(v451);
                             float v459 = v457 - v458;
                             float v460 = v458 + v457;
-                            float v461 = v263 * mad(v242.x, v453, v94);
+                            float v461 = v263 * mad(scale.x, v453, v94);
                             float v462 = -v456;
-                            uint v466 = min(v322, 0x7ffffffu);
-                            float4 v467 = t2_18.Load(v466);
-                            float4 v470 = t2_17.Load(v466);
-                            float v473 = v268 * mad(v242.y, v462, v97);
+                            float v473 = v268 * mad(scale.y, v462, v97);
                             float v476 = v473 * v473;
-                            bool v479 = (v224 == 2u) || (v225 == 1u);
                             bool v481 = (v355 == 2u) || (v349 == 1u);
                             bool v482 = v481 ? (!v479) : v479;
                             float v483 = v482 ? v305 : 1.0f;
@@ -707,11 +706,6 @@ void main(uint3 gid : SV_GroupID)
             float v722 = v721 * v701;
             v725 = v722;
         }
-        uint4 v726 = roots[1];
-        uint v728 = v726.w & 3u;
-        uint v729 = v728 << 2u;
-        uint v730 = 68u + v729;
-        float4 viewport = t1_128.Load<float4>(v730);
         float tileSize = float(tileGrid.z);
         uint tileBits = asuint(tileSize);
         uint4 v740 = frame[27];
@@ -2960,7 +2954,7 @@ void main(uint3 gid : SV_GroupID)
                                 {
                                     uint v11246 = attempt + 1u;
                                     uint v11247 = v6183 + 1u;
-                                    if (v11247 < 4096u)
+                                    if (true)
                                     {
                                         v6183 = v11247;
                                         attempt = v11246;
@@ -3214,7 +3208,7 @@ void main(uint3 gid : SV_GroupID)
                     else
                     {
                         uint v11486 = v11479 + 1u;
-                        if (v11486 < 4096u)
+                        if (true)
                         {
                             v11479 = v11486;
                             v11480 = v11482;
@@ -3234,7 +3228,7 @@ void main(uint3 gid : SV_GroupID)
                 else
                 {
                     uint v11492 = v992 + 1u;
-                    if (v11492 < 4096u)
+                    if (true)
                     {
                         v992 = v11492;
                         layerIndex = v11489;

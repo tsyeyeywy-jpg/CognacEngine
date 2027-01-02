@@ -72,6 +72,8 @@ pub enum Target {
     RrPreset,
     /// The player's own build of FSR 4's upscaler in the place of AMD's: 0 off, 1 on.
     Fsr4Int8,
+    /// Which version FSR upscales with: 0 the library's choice, 3.1.
+    FsrVersion,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
@@ -251,6 +253,12 @@ pub enum Ours {
     MemoryGuard,
     /// SHI8: hold game ticks evenly when Intel XeSS Frame Generation runs alongside NVIDIA Reflex.
     XessEven,
+    /// With Max Ray Tracing, lamps in water are gathered over frames and do not flash (`render::raw`): 0 off to 3.
+    WaterSteady,
+    /// How bright those lamps are shown there, 1 to 4 times as they are.
+    WaterBrightness,
+    /// From spread and smooth (0) to as the rays found them (4).
+    WaterSharpness,
 }
 
 /// What DLSS 5's model is told of its work ([`Target::NrLevel`]). From Beer 0.15.6's rows for it
@@ -287,6 +295,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => None,
+            Target::FsrVersion => Some("auto"),
             Target::Sharpening => Some("0.2"),
             Target::Exposure => Some("0.0 EV"),
             Target::Warmth => Some("0%"),
@@ -356,6 +365,7 @@ impl Target {
             | Target::DlssPreset
             | Target::RrPreset
             | Target::Fsr4Int8
+            | Target::FsrVersion
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
             | Target::NrLevel(_)
@@ -407,7 +417,9 @@ impl Ours {
             Ours::AudioMuteBackground | Ours::AudioRealtime => "off",
             Ours::Pace | Ours::PauseIdle | Ours::SkipIntro | Ours::SkipStart | Ours::Supersampling | Ours::Stretch => "off",
             Ours::JobWake | Ours::MemoryGuard | Ours::XessEven => "on",
-            Ours::UpdateFirst => "off",
+            Ours::UpdateFirst | Ours::WaterSteady => "off",
+            Ours::WaterBrightness => "100%",
+            Ours::WaterSharpness => "normal",
         }
     }
 }
@@ -864,6 +876,22 @@ pub const TEQUILAS: usize = 129;
 /// own menu starts from, and the filmic switch.
 ///
 /// The shared graphics settings come first, followed by native-only options.
+const WATER_BRIGHTNESS: &[Choice] = &[
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.5),
+    c("175%", 1.75),
+    c("200%", 2.0),
+    c("225%", 2.25),
+    c("250%", 2.5),
+    c("275%", 2.75),
+    c("300%", 3.0),
+    c("325%", 3.25),
+    c("350%", 3.5),
+    c("375%", 3.75),
+    c("400%", 4.0),
+];
+
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "resolution",
@@ -1025,9 +1053,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR or XeSS to change the render scale.",
+        about: "Game Default (TAAU) uses the game's upscaler. At 1920x1080 it renders at 1280x720. Select DLSS, FSR, XeSS or ANR (experimental, see the launcher's Components) to change the render scale.",
         target: Target::Upscaler,
-        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("anr", 4.0)],
         when: When::Reset,
         env: Some("LARP_UPSCALER"),
     },
@@ -1108,7 +1136,7 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::NeuralRendering,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
-        env: None,
+        env: Some("LARP_NEURAL_RENDERING"),
     },
     Setting {
         key: "neural_rendering_scale",
@@ -1611,6 +1639,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_DLSS_PRESET"),
     },
     Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR version",
+        about: "The version FSR upscales with. Auto: AMD's library picks, FSR 4 where the card has it. 3.1: FSR 3.1, or auto where the library does not have it. Frame generation is not changed by it.",
+        target: Target::FsrVersion,
+        choices: &[c("auto", 0.0), c("3.1", 3.1)],
+        when: When::Reset,
+        env: Some("LARP_FSR_VERSION"),
+    },
+    Setting {
         key: "fsr4_int8",
         page: Page::Picture,
         label: "FSR 4 INT8 model",
@@ -1619,6 +1657,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("AMD's library is loaded once, before the game begins"),
         env: Some("LARP_FSR4_INT8"),
+    },
+    Setting {
+        key: "water_steady",
+        page: Page::Picture,
+        label: "Steady water lights",
+        about: "Lamps and signs mirrored in water do not flicker. Higher is calmer. Needs Max Ray Tracing and LARP_RR_WATER=1.",
+        target: Target::Ours(Ours::WaterSteady),
+        choices: &[c("off", 0.0), c("low", 1.0), c("medium", 2.0), c("high", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "water_brightness",
+        page: Page::Picture,
+        label: "Water light brightness",
+        about: "How bright lamps and signs are in water. 100% is as the rays found them. Needs Steady water lights.",
+        target: Target::Ours(Ours::WaterBrightness),
+        choices: WATER_BRIGHTNESS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "water_sharpness",
+        page: Page::Picture,
+        label: "Water sharpness",
+        about: "Sharper keeps lamps in water small and shaped by the waves, but can show spots. Softer hides spots. Needs Steady water lights.",
+        target: Target::Ours(Ours::WaterSharpness),
+        choices: &[c("softest", 0.0), c("soft", 1.0), c("normal", 2.0), c("sharp", 3.0), c("sharpest", 4.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "hud_placement",

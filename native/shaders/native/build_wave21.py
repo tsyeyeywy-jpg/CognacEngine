@@ -37,7 +37,7 @@ def ray_binning():
     # Share the seven complete ray walks. Specialize only these raw reads,
     # failing closed if a reference expression or its scope changes.
     text = (REFERENCE / f"{RAYS}.compute.hlsl").read_text(encoding="utf-8")
-    # The fixed row stride, watchdog and record widths justify each combined
+    # The fixed row stride and record widths justify each combined
     # access. Require a review of these assumptions if the reference changes.
     revision = "5d20464419e5b2c9cd69ab7c94bad649f3a24f6184776fc44f5f266bcc031a8c"
     if hashlib.sha256(text.encode("utf-8")).hexdigest() != revision:

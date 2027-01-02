@@ -80,7 +80,7 @@ fn the_engine_s_calls_go_on_with_our_device_list_and_textures() {
     let mut console = Backend { header: Header { kind: 0x99, next: &mut version.header }, device: std::ptr::null_mut() };
     let desc = Create { header: Header { kind: CREATE, next: &mut console.header }, flags: 1, most: [64, 32], output: [128, 64], message: None };
     // SAFETY: a description as the engine's.
-    let mut context = unsafe { Context::new(&gpu.device, (&raw const desc).cast()) }.unwrap();
+    let mut context = unsafe { Context::new(&gpu.device, (&raw const desc).cast(), false) }.unwrap();
     assert_eq!(*MADE.lock().unwrap(), (vec![CREATE, BACKEND, VERSION], 0x40_1000, gpu.device.as_raw() as usize));
 
     let mut count = 0i32;
@@ -133,7 +133,7 @@ fn the_library_draws_a_picture_larger() {
     println!("FSR provider discovered in LARP_FSR_PATH");
     let create = Create { header: alone(CREATE), flags: 1 << 3, most: [640, 360], output: [1280, 720], message: None };
     // SAFETY: a description as the engine's.
-    let mut context = unsafe { Context::new(&gpu.device, (&raw const create).cast()) }.expect("a context");
+    let mut context = unsafe { Context::new(&gpu.device, (&raw const create).cast(), false) }.expect("a context");
     println!("FSR provider {:?}", version());
     let of = |size, format| texture(&gpu.device, size, format).unwrap();
     let (color, depth, vectors) = (of([640, 360], DXGI_FORMAT_R16G16B16A16_FLOAT), of([640, 360], DXGI_FORMAT_R32_FLOAT), of([640, 360], DXGI_FORMAT_R16G16_FLOAT));

@@ -20,7 +20,6 @@ RWTexture2D<float4> mip3 : register(u5, space2);
 RWTexture2D<float4> mip4 : register(u1, space2);
 RWTexture2D<float4> mip5 : register(u4, space2);
 
-groupshared uint nextLane;
 groupshared float4 lowerRow[4];
 groupshared float lowerDepth[4];
 groupshared float4 tiles[4];
@@ -119,12 +118,11 @@ void main(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     if (useExposure) e = exposure.Load(int3(0, 0, 0)).x;
     float2 scale = asfloat(scales.Load2((ud[1].z & 3) * 4));
 
-    if (index == 0) nextLane = 0;
-    GroupMemoryBarrierWithGroupSync();
-    uint base = 0;
-    if (WaveIsFirstLane()) InterlockedAdd(nextLane, WaveGetLaneCount(), base);
+    // The wave's own thread numbers say which block it is. A shared counter handed the blocks
+    // out before: AMD's driver counts some waves of a group this large twice (Tequila
+    // be52c6713), so some blocks were written twice and others never.
     uint lane = WaveGetLaneIndex();
-    uint id = WaveReadLaneFirst(base) + lane;
+    uint id = (WaveReadLaneFirst(index) & ~(WaveGetLaneCount() - 1u)) + lane;
 
     uint bits = (id & 0x55) | ((id & 0xaa) << 15);
     uint pairs = bits | (bits >> 1);

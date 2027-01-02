@@ -396,7 +396,7 @@ void comp_main()
                     float _11869 = asfloat(heap_ByteAddressBuffer(_11825).Load<uint>((min(((_11862 < _11834) ? _11861 : _11862), 2147483584u) >> 2u) * 4 + 0));
                     uint _11870 = _11819 + _11834;
                     uint _722 = _721 + 1u;
-                    if (_722 < 4096u)
+                    if (true)
                     {
                         _721 = _722;
                         _723 = _724;
@@ -1786,7 +1786,7 @@ void comp_main()
                                         float _11804 = asfloat(heap_ByteAddressBuffer(_11760).Load<uint>((min(((_11797 < _11769) ? _11796 : _11797), 2147483584u) >> 2u) * 4 + 0));
                                         uint _11805 = _11754 + _11769;
                                         uint _10768 = _10767 + 1u;
-                                        if (_10768 < 4096u)
+                                        if (true)
                                         {
                                             _10767 = _10768;
                                             _10769 = _10770;
@@ -2109,7 +2109,7 @@ void comp_main()
                                             }
                                             uint _10894 = (_11096 + 1u) + 1u;
                                             uint _10892 = _10891 + 1u;
-                                            if ((_10894 == 8u) || (_10892 >= 4096u))
+                                            if ((_10894 == 8u) || (false))
                                             {
                                                 break;
                                             }
@@ -2238,7 +2238,7 @@ void comp_main()
                                                 float _11738 = asfloat(heap_ByteAddressBuffer(_11694).Load<uint>((min(((_11731 < _11703) ? _11730 : _11731), 2147483584u) >> 2u) * 4 + 0));
                                                 uint _11739 = _11688 + _11703;
                                                 uint _11274 = _11273 + 1u;
-                                                if (_11274 < 4096u)
+                                                if (true)
                                                 {
                                                     _11273 = _11274;
                                                     _11275 = _11276;
@@ -2476,7 +2476,7 @@ void comp_main()
                                                     }
                                                     uint _11418 = (_11618 + 1u) + 1u;
                                                     uint _11416 = _11415 + 1u;
-                                                    if ((_11418 == 8u) || (_11416 >= 4096u))
+                                                    if ((_11418 == 8u) || (false))
                                                     {
                                                         break;
                                                     }
@@ -2853,7 +2853,7 @@ void comp_main()
             _12062 = 0u;
         }
         uint _12060 = _12059 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _12062).x) != 0u) && (_12060 < 4096u))
+        if ((countbits(WaveActiveBallot(0u != _12062).x) != 0u) && (true))
         {
             _12059 = _12060;
             _12061 = _12062;

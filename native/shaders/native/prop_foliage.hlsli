@@ -108,7 +108,7 @@ float3 nearGround(float3 p, uint w, uint shift, bool oldField, bool previous, ui
 
     float3 sum = 0;
     const bool share = (WaveActiveBallot(true).x & 511) == 511;
-    const uint n = start < start + count ? min(count, 256u) : 0;
+    const uint n = start < start + count ? count : 0;
     [loop] for (uint i = 0; i < n; ++i) {
         const Volume v = volumeAt(start + i, shift, share);
         Texture2D<float4> map = ResourceDescriptorHeap[indexOf(v.info.w)];
@@ -138,7 +138,7 @@ uint4 gustRow(Buf oldList, bool oldField, uint shift, uint at) {
     return gusts_.Load4(shift + at);
 }
 float3 withGusts(float3 wind, float3 p, uint w, uint shift, Buf oldList, bool oldField, bool previous) {
-    const uint count = min(wind_.Load(w + 284), 256u);
+    const uint count = wind_.Load(w + 284);
     SamplerState s66 = SamplerDescriptorHeap[66];
     float3 top = 0, blow = 0;
     if (count != 0) {

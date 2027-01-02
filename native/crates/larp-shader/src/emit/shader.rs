@@ -1257,6 +1257,15 @@ impl Shader {
             if *METADATA.get_or_init(|| std::env::var("LARP_PASS_METADATA").is_ok_and(|v| v == "1")) {
                 self.m.report_pass(self.lds_dwords * 4);
             }
+            // (Behind every pass: the pattern is that of the finished program.)
+            if super::lower::host_nvidia()
+                && super::host_uses_wave32()
+                && !super::lower::in_lane_pairs()
+                && super::bitcode::shadow_mask_pairs::PROGRAMS.contains(&super::by_hash::current_hash())
+                && let Err(part) = self.m.mean_of_traced_neighbours(super::by_hash::current_hash())
+            {
+                eprintln!("  {:016x}: the pairs of the shadow mask stay as the title writes them: not found: {part}", super::by_hash::current_hash());
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),

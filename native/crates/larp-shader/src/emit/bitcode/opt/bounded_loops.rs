@@ -126,8 +126,7 @@ impl LoopProof<'_> {
         }
     }
 
-    /// The limit a guard compares with, or the lower one of a loop that was asked how far it runs
-    /// (`told_loops`): a loop that ends before that one never meets the other.
+    /// The limit a guard compares with, or the lower one of two it chooses from.
     fn limit(&self, v: V) -> Option<u32> {
         self.k(v).or_else(|| match *self.m.op_of(v)? {
             Op::Select(_, a, b) => Some(self.k(a)?.min(self.k(b)?)),

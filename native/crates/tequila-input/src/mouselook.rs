@@ -37,6 +37,8 @@ const USER_PAUSE: usize = 0x0abb_e2e0;
 const MENU_PAUSE: usize = 0x0abb_e2e1;
 const SYS_PAUSE: usize = 0x0744_6278;
 const EXTRA_PAUSE: usize = 0x0745_3ed0;
+const PHOTO_MODE_FLAGS: usize = 0x0a02_cf1c;
+const PHOTO_MODE_BIT: u8 = 0x20;
 const UI_MODAL_MGR: usize = 0x09e2_4df8;
 const LOCAL_PLAYER: usize = 0x0ab5_6e38;
 const UI_HUD_MGR: usize = 0x0999_abd8;
@@ -1111,6 +1113,15 @@ pub fn radial_wheel_active() -> bool {
         }
         hud_comp_visible(base, entries, count, HUD_QUICK_SELECT)
     }
+}
+
+/// Whether the title's Photo Mode is active (bit 5 of its flags). (From Tequila 2.0.0.)
+///
+/// # Safety
+/// `base` is the mapped retail title image.
+pub(crate) unsafe fn photo_mode(base: usize) -> bool {
+    // SAFETY: a byte of the mapped image's own data.
+    unsafe { ((base + PHOTO_MODE_FLAGS) as *const u8).read_volatile() & PHOTO_MODE_BIT != 0 }
 }
 
 /// The title is paused, by its own flags or its pause menu, or shows its map, with somebody playing.

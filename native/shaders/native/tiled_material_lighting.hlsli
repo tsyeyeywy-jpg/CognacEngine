@@ -2401,7 +2401,7 @@ Output main(Input input)
                                                 float v3407 = saturate((mad((-v3295), v3393.z, (mad((-v3289), v3393.x, ((-v3274) * v3393.y)))) + v3393.w));
                                                 v3409 = (v3407 * v3407) * v3384;
                                                 uint v3410 = v3382 + 1u;
-                                                if ((v3386 >= (v3377 >> 24u)) || (v3410 >= 128u)) {
+                                                if ((v3386 >= (v3377 >> 24u)) || (false)) {
                                                     break;
                                                 } else {
                                                     v3382 = v3410;
@@ -4396,7 +4396,7 @@ Output main(Input input)
                         }
                         uint v5873 = v3207 ^ v3204;
                         uint v5874 = v3194 + 1u;
-                        if (v5874 < 128u) {
+                        if (true) {
                             v3194 = v5874;
                             v3195 = v5862;
                             v3196 = v5863;
@@ -4427,7 +4427,7 @@ Output main(Input input)
                     break;
                 }
                 uint v5890 = v3176 + 1u;
-                if (v5890 < 128u) {
+                if (true) {
                     v3176 = v5890;
 #ifdef SCATTER_LAYER
                     v31913 = v5879;

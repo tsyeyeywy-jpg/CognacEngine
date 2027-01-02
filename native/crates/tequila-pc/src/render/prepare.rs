@@ -728,7 +728,10 @@ fn named_in(seconds: &str) -> impl Iterator<Item = Wanted> {
 /// its own and other lists: without those here it would take the last one's preparation for whole, and compile them in the middle of play.
 fn goes_by(head: &[u8], seconds: &str) -> Vec<u8> {
     let (ours, renewed) = (super::pack::ours().to_le_bytes(), super::renewed::named().to_le_bytes());
-    [head, OFTEN, created::MET, &ours, &renewed, seconds.as_bytes(), theirs::named().as_bytes()].concat()
+    // (Pipelines with other samplers have other names. Without the choice nothing is added: that preparation is whole already.)
+    let aniso: &[u8] = if super::samplers::programs_finer() { b"static aniso 16" } else { b"" };
+    let sharp: &[u8] = if super::samplers::programs_sharper() { b"static bias -0.5" } else { b"" };
+    [head, OFTEN, created::MET, &ours, &renewed, seconds.as_bytes(), theirs::named().as_bytes(), aniso, sharp].concat()
 }
 
 /// What was met on other drives ([`created::met`]) and this pack has the programs of.

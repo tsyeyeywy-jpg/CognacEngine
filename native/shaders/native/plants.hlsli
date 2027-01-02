@@ -314,7 +314,7 @@ void main(uint tid : SV_GroupIndex, uint3 group : SV_GroupID, out vertices Out v
 
     // ---- The ground's part under it.
     uint2 maps = 0; float2 mapXY = 0; bool found = false;
-    [loop] for (int i = 0; i < min((int)kind.w, 256) && !found; i += TILES) {
+    [loop] for (int i = 0; i < (int)kind.w && !found; i += TILES) {
         uint4 t[TILES]; uint j;
         [unroll] for (j = 0; j < TILES; j++) t[j] = types.L4(typeAt + 140 + ((i + j) << 4));
         [unroll] for (j = 0; j < TILES; j++) {
@@ -430,8 +430,8 @@ void main(uint tid : SV_GroupIndex, uint3 group : SV_GroupID, out vertices Out v
         float r = rsqrt(max(mad(nz, nz, mad(ny, ny, nx * nx)), TINY));
         nor[f] = float3(mul0(ny, r), mul0(nx, r), mul0(-nz, r));
     }
-    const uint2 gustsOf = uint2(over_[0] == 0 ? min(W[0].gusts, 256) : 0, over_[1] == 0 ? min(W[1].gusts, 256) : 0);
-    const uint2 volumesOf = uint2(over_[0] == 0 && 1 > cover[0] ? min(W[0].volumes, 256) : 0, over_[1] == 0 && 1 > cover[1] ? min(W[1].volumes, 256) : 0);
+    const uint2 gustsOf = uint2(over_[0] == 0 ? W[0].gusts : 0, over_[1] == 0 ? W[1].gusts : 0);
+    const uint2 volumesOf = uint2(over_[0] == 0 && 1 > cover[0] ? W[0].volumes : 0, over_[1] == 0 && 1 > cover[1] ? W[1].volumes : 0);
     const uint turnsG = max(gustsOf.x, gustsOf.y), turnsV = max(volumesOf.x, volumesOf.y);
     [loop] for (uint b = 0; b < WaveActiveMax(turnsV); b++) {
         Volume v[2]; float3 t[2]; uint j;
@@ -604,7 +604,7 @@ void main(uint tid : SV_GroupIndex, uint3 group : SV_GroupID, out vertices Out v
     const int4 lists = int4(types.L(typeAt + 20), types.L(typeAt + 60), types.L(typeAt), types.L(typeAt + 40));
     const bool gives = 1 > h.low;
     if (WaveActiveAnyTrue(any(lists > 0))) {
-        const uint4 many = gives ? (uint4)clamp(lists, 0, 256) : 0;
+        const uint4 many = gives ? (uint4)max(lists, 0) : 0;
         Near near_[2]; [unroll] for (f = 0; f < 2; f++) { near_[f].far = 0.150000006; near_[f].much = 0; near_[f].dir = 1; near_[f].away = false; }
         const uint word = (lane & 3) << 4, which = (lane >> 2) & 3;
         [unroll] for (uint list = 0; list < 2; list++) {

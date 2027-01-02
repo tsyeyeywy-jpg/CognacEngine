@@ -9,6 +9,7 @@ mod gpu;
 mod card_probe;
 mod config;
 mod controls_ui;
+mod f5;
 mod mods_ui;
 mod procs;
 mod rebar;
@@ -225,11 +226,8 @@ impl CongacApp {
     fn new(icon: Option<Bitmap>) -> Self {
         let mut cfg = LauncherConfig::load();
         let sys_cpu_ram = runner::detect_system_cpu_ram();
-        // A new player's first start, by what this card can do. (Only here is the card asked before the window is up.)
-        let first = cfg.fresh;
-        if first {
-            cfg.start_on(gpu::detect().first(), sys_cpu_ram.total_ram_gib as u32);
-        }
+        // A new player starts with the game as it is on the console (`LauncherConfig::default`), on every computer alike.
+        let first = std::mem::take(&mut cfg.fresh);
         let detected_gpu = runner::detect_primary_gpu();
         // (Not written down for that alone: the card may be another one tomorrow.)
         runner::fit_frame_generation(&mut cfg, &detected_gpu);
@@ -438,7 +436,8 @@ impl CongacApp {
     /// Applies a `PRESET_ORDER` graphics preset, saves settings.ini right away and shows a toast.
     fn apply_graphics_preset_ui(&mut self, ui: &mut Ui<'_>, name: &str) {
         let had_custom = self.cfg.custom_preset.is_some();
-        if !self.cfg.apply_graphics_preset(name) {
+        let upscaler = self.components.card().map_or("off", |c| c.own_upscaler());
+        if !self.cfg.apply_preset_on(name, upscaler) {
             return;
         }
         self.dirty = true;
@@ -496,10 +495,19 @@ impl CongacApp {
                     }
                 }
             });
-            if old_start && let Some(card) = &card {
+            ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
+                ui.text("The console as it is").text_size(11.0).text_color(TEXT_MUTED);
+                for (name, _, _) in config::CONSOLE_PROFILES {
+                    if pill_chip(ui, name, active == name) {
+                        pick = Some(name.to_owned());
+                    }
+                }
+                ui.text("Its own size, upscaler, effects and rays · No frame generation").text_size(11.0).text_color(TEXT_MUTED);
+            });
+            if let Some(card) = card.as_ref().filter(|c| active != c.suits().0) {
                 ui.row().w_fill().gap(6).items_center().flex_wrap().children(|ui| {
-                    ui.text("For this card").text_size(11.0).text_color(TEXT_MUTED);
-                    new_start = pill_chip(ui, card.start().0, false);
+                    ui.text("Made for this card").text_size(11.0).text_color(TEXT_MUTED);
+                    new_start = pill_chip(ui, card.suits().0, false);
                     ui.text("What you have now is kept under Saved").text_size(11.0).text_color(TEXT_MUTED);
                 });
             }
@@ -552,7 +560,7 @@ impl CongacApp {
             }
         });
         if new_start {
-            self.cfg.take_new_start(card.as_ref(), self.sys_cpu_ram.total_ram_gib as u32);
+            self.cfg.take_profile_for(card.as_ref(), self.sys_cpu_ram.total_ram_gib as u32);
             runner::fit_frame_generation(&mut self.cfg, &self.detected_gpu);
             self.dirty = true;
             ui.toast(format!("Applied {}", self.cfg.active_profile));
@@ -1396,6 +1404,7 @@ impl CongacApp {
                                 if self.cfg.native_renderer {
                                     names.push(config::PS5_PRO.to_owned());
                                 }
+                                names.extend(config::CONSOLE_PROFILES.iter().map(|p| p.0.to_owned()));
                                 let builtins = names.len();
                                 names.extend(self.cfg.custom_profiles.keys().cloned());
                                 let items: Vec<(usize, &str)> =
@@ -1576,7 +1585,7 @@ impl CongacApp {
                                     .text_color(TEXT_MUTED);
                             });
                             ui.row().w_fill().p(3).gap(3).bg(BG_INPUT).border(1, BORDER_SUB).rounded(8).children(|ui| {
-                                for &(lbl, val) in &[("Off", "off"), ("DLSS", "dlss"), ("FSR Auto", "fsr"), ("XeSS", "xess")] {
+                                for &(lbl, val) in &[("Off", "off"), ("DLSS", "dlss"), ("FSR Auto", "fsr"), ("XeSS", "xess"), ("ANR", "anr")] {
                                     if seg_item(ui, lbl, self.cfg.upscaler == val) {
                                         self.cfg.upscaler = val.into();
                                         self.dirty = true;
@@ -2215,12 +2224,15 @@ impl CongacApp {
                 "Upscaler",
                 &mut self.cfg.upscaler,
                 if self.detected_gpu.is_rtx() {
-                    &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS")]
-                } else { &[("off", "Off (Native)"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS")] },
+                    &[("off", "Off (Native)"), ("dlss", "NVIDIA DLSS"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS"), ("anr", "ANR (experimental)")]
+                } else { &[("off", "Off (Native)"), ("fsr", "FSR 4.1.2 Auto"), ("xess", "Intel XeSS"), ("anr", "ANR (experimental)")] },
                 &mut self.dirty,
             );
             if self.cfg.upscaler == "fsr" {
                 ui.text("FSR 4.1.2 on supported Radeon GPUs. AMD selects FSR 3.1.6 on other GPUs.").text_color(TEXT_SEC).text_size(12.);
+            }
+            if self.cfg.upscaler == "anr" {
+                ui.text("Apex Neural Rendering, native renderer only. Import its SDK zip in Components first.").text_color(TEXT_SEC).text_size(12.);
             }
             setting_slider_f32(ui, "Render Scale", &mut self.cfg.upscaler_scale, 0.33..=1.0, 0.01, &mut self.dirty);
             setting_slider_f32(ui, "Sharpness", &mut self.cfg.sharpening, 0.0..=1.0, 0.05, &mut self.dirty);

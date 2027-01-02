@@ -252,7 +252,8 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
                 }
                 let more = || {
                     let [used, room] = card::memory_used().unwrap_or_default().map(|bytes| bytes >> 20);
-                    format!("{} pipelines are waited for, the card has {used} of {room} MiB", r.programs.waiting())
+                    let (queues, awake) = (lists.standing(), super::cardawake::standing());
+                    format!("{} pipelines are waited for, the card has {used} of {room} MiB; {queues}; {awake}", r.programs.waiting())
                 };
                 if let Some(line) = stall.look(super::frames::now(), Instant::now(), more) {
                     tracing::warn!("PC renderer: {line}");

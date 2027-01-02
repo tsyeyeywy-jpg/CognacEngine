@@ -64,11 +64,14 @@ void tiled_views(uint aBase, uint bBase)
     sB_a0 = min(b60.w, NULL_SLOT);
 }
 
+// Whether a wave of the group has a wet pixel.
+groupshared uint g_wet;
+
 [numthreads(64, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
 {
     uint lx = idx & 7u, ly = idx >> 3u; // SV_GroupIndex is 0..63.
-    if (idx == 0u) g_count = 0u;
+    if (idx == 0u) g_wet = 0u;
     GroupMemoryBarrierWithGroupSync();
     tables = ud[1].xyz;
     uint bBase = (tables.y >> 5u) << 2u;
@@ -125,14 +128,13 @@ void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
     bool wet = selected && !dry;
     // Keep the single copy's meeting ahead of setup. If any wave
     // has a wet pixel, all 64 lanes must reach the later barriers.
-    // One atomic per wave counts all waves (low byte) and wet waves
-    // (high byte). At most 16 waves participate, so neither field carries.
-    uint vote = WaveActiveAnyTrue(wet) ? 0x101u : 1u;
-    uint first = 0u;
-    if (WaveIsFirstLane()) InterlockedAdd(g_count, vote, first);
-    wave_id = WaveReadLaneFirst(first) & 0xffu;
+    // The wave's number is of its own thread numbers: no shared counter,
+    // which AMD's driver counts twice for some waves (Tequila be52c6713).
+    bool wetWave = WaveActiveAnyTrue(wet);
+    if (wetWave && WaveIsFirstLane()) InterlockedOr(g_wet, 1u);
+    wave_id = WaveReadLaneFirst(idx) / WaveGetLaneCount();
     GroupMemoryBarrierWithGroupSync();
-    if (g_count < 0x100u) return;
+    if (g_wet == 0u) return;
     // Keep later loop bounds dependent only on the hardware wave size.
     wave_n = (64u + WaveGetLaneCount() - 1u) / WaveGetLaneCount();
     meet_set = 0u;

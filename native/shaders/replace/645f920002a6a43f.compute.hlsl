@@ -295,7 +295,7 @@ void comp_main()
                     float _4659 = asfloat(heap_ByteAddressBuffer(_4615).Load<uint>((min(((_4652 < _4624) ? _4651 : _4652), 2147483584u) >> 2u) * 4 + 0));
                     uint _4660 = _4609 + _4624;
                     uint _657 = _656 + 1u;
-                    if (_657 < 4096u)
+                    if (true)
                     {
                         _656 = _657;
                         _658 = _659;
@@ -835,7 +835,7 @@ void comp_main()
                                 float _4594 = asfloat(heap_ByteAddressBuffer(_4550).Load<uint>((min(((_4587 < _4559) ? _4586 : _4587), 2147483584u) >> 2u) * 4 + 0));
                                 uint _4595 = _4544 + _4559;
                                 uint _3416 = _3415 + 1u;
-                                if (_3416 < 4096u)
+                                if (true)
                                 {
                                     _3415 = _3416;
                                     _3417 = _3418;
@@ -1183,7 +1183,7 @@ void comp_main()
                                     }
                                     uint _3534 = (_3739 + 1u) + 1u;
                                     uint _3532 = _3531 + 1u;
-                                    if ((_3534 == 8u) || (_3532 >= 4096u))
+                                    if ((_3534 == 8u) || (false))
                                     {
                                         break;
                                     }
@@ -1408,7 +1408,7 @@ void comp_main()
                                     float _4410 = asfloat(heap_ByteAddressBuffer(_4366).Load<uint>((min(((_4403 < _4375) ? _4402 : _4403), 2147483584u) >> 2u) * 4 + 0));
                                     uint _4411 = _4360 + _4375;
                                     uint _3929 = _3928 + 1u;
-                                    if (_3929 < 4096u)
+                                    if (true)
                                     {
                                         _3928 = _3929;
                                         _3930 = _3931;
@@ -1723,7 +1723,7 @@ void comp_main()
                                         }
                                         uint _4054 = (_4256 + 1u) + 1u;
                                         uint _4052 = _4051 + 1u;
-                                        if ((_4054 == 8u) || (_4052 >= 4096u))
+                                        if ((_4054 == 8u) || (false))
                                         {
                                             break;
                                         }

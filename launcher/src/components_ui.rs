@@ -375,11 +375,41 @@ fn purpose(id: &str, en: bool) -> &'static str {
         ),
         "sl" => ("Связь DLSS Frame Generation и Reflex", "Connect DLSS frame generation and Reflex"),
         "mfg" => ("Сторонняя генерация кадров для RTX 20/30/40", "Third-party frame generation for RTX 20/30/40"),
+        "anr" => (
+            "Нейросетевое масштабирование и Ray Reconstruction от Apex Compute · необязательный",
+            "Neural upscaling and ray reconstruction by Apex Compute · optional",
+        ),
+        "f5" => (
+            "OptiScaler с DLSS 5 Neural Rendering и своим меню · только GeForce RTX · выключен по умолчанию",
+            "OptiScaler with DLSS 5 Neural Rendering and its own menu · GeForce RTX only · off by default",
+        ),
         "layers" => ("Диагностика Direct3D для разработчиков", "Direct3D diagnostics for developers"),
         "state" => ("Дополнительный компилятор Direct3D", "Optional Direct3D compiler"),
         _ => ("Пока не используется движком", "Not used by the engine yet"),
     };
     tr(en, r, e)
+}
+/// How a component gets here that only its author may pass on.
+fn by_hand(ui: &mut Ui<'_>, c: &components::Component, en: bool) {
+    let archive = c.import_archive.as_ref().and_then(|p| p.url.rsplit('/').next()).unwrap_or_default();
+    for step in if en {
+        [
+            format!("1. Open GitHub and download {archive}."),
+            format!("2. Press Import and choose the zip. Or unpack the contents of its bin folder into the folder {} beside Congac.exe.", c.folder),
+            "3. Press Check again. Apex Compute makes ANR and does not allow others to distribute it, so it is not part of Congac.".into(),
+        ]
+    } else {
+        [
+            format!("1. Откройте GitHub и скачайте {archive}."),
+            format!("2. Нажмите «Импорт» и выберите zip. Или распакуйте содержимое его папки bin в папку {} рядом с Congac.exe.", c.folder),
+            "3. Нажмите «Проверить снова». ANR делает Apex Compute и не разрешает другим распространять, поэтому он не входит в Congac.".into(),
+        ]
+    } {
+        label(ui, step, TEXT_SEC);
+    }
+    if pill_chip(ui, tr(en, "Открыть GitHub", "Open GitHub"), false) {
+        let _ = std::process::Command::new("explorer.exe").arg(&c.source).spawn();
+    }
 }
 fn readonly_folder(path: &Path) {
     if let Some(p) = path.ancestors().find(|p| p.is_dir()) {
@@ -978,7 +1008,7 @@ fn libraries(ui: &mut Ui<'_>, st: &mut State, g: &Card, cfg: &mut LauncherConfig
         ("AMD", &["fsr"]),
         ("Intel", &["xess"]),
         (tr(en, "Генерация кадров", "Frame generation"), &["sl", "mfg"]),
-        (tr(en, "Экспериментальные", "Experimental"), &["open_nr", "opti", "bridge", "layers", "state"]),
+        (tr(en, "Экспериментальные", "Experimental"), &["open_nr", "f5", "anr", "opti", "bridge", "layers", "state"]),
     ];
     if !st.detail.is_empty() && st.confirm == "focus" {
         groups.sort_by_key(|(_, ids)| !ids.contains(&st.detail.as_str()));
@@ -1086,6 +1116,9 @@ fn libraries(ui: &mut Ui<'_>, st: &mut State, g: &Card, cfg: &mut LauncherConfig
                     if id == "nr" {
                         label(ui, ngx_status(st, en), ACCENT_SOFT);
                     }
+                    if id == "anr" && !r.ok() && r.bad.is_empty() {
+                        by_hand(ui, c, en)
+                    }
                     if open {
                         label(
                             ui,
@@ -1191,6 +1224,42 @@ fn libraries(ui: &mut Ui<'_>, st: &mut State, g: &Card, cfg: &mut LauncherConfig
                                 WARN,
                             );
                             setting_switch(ui, "MFG Unlocker", &mut cfg.mfg_unlocker, dirty);
+                        }
+                        if id == "anr" && free && r.ok() {
+                            let mut chosen = cfg.upscaler == "anr";
+                            if ui.switch(&mut chosen, tr(en, "ANR вместо обычного апскейлера", "ANR in place of the usual upscaler")).changed() {
+                                cfg.upscaler = if chosen { "anr" } else { g.own_upscaler() }.into();
+                                *dirty = true
+                            }
+                            label(
+                                ui,
+                                tr(
+                                    en,
+                                    "Работает только с рендерером Native. Генерация кадров ANR здесь не используется.",
+                                    "Works with the Native renderer only. ANR frame generation is not used here.",
+                                ),
+                                TEXT_MUTED,
+                            );
+                        }
+                        if id == "f5" && fits && free && (r.ok() || cfg.optiscaler_f5) {
+                            setting_switch(ui, tr(en, "Запускать игру с OptiScaler-F5", "Start the game with OptiScaler-F5"), &mut cfg.optiscaler_f5, dirty);
+                            let model = crate::f5::model_for(g.generation()).map(get);
+                            if let Some(model) = model.filter(|m| !st.row(&m.id).is_some_and(Row::ok)) {
+                                label(
+                                    ui,
+                                    format!("{}: {}", tr(en, "Нужен ещё компонент для вашей карты", "Also needs this component for your card"), model.name),
+                                    WARN,
+                                );
+                            }
+                            label(
+                                ui,
+                                tr(
+                                    en,
+                                    "Сторонний модуль. Встроенный DLSS 5 на этот запуск выключается. Генерация кадров выключена. Файлы рядом с игрой убираются, когда переключатель выключен.",
+                                    "Third-party module. The engine's own DLSS 5 is off for that start. Frame generation is off. Its files beside the game are removed once the switch is off.",
+                                ),
+                                WARN,
+                            );
                         }
                         if id == "int8" && fits && free {
                             let mut enabled = cfg.int8_auto_opt_in && cfg.dlss_int8_mode == "auto";

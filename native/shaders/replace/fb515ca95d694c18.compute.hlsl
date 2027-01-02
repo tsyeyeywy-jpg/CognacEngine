@@ -10859,20 +10859,7 @@ void comp_main()
                                                                             bool _182649;
                                                                             if (int(0u) > int(_53927))
                                                                             {
-                                                                                uint _54171 = 0u;
-                                                                                for (;;)
-                                                                                {
-                                                                                    uint _54172 = _54171 + 1u;
-                                                                                    if (_54172 < 4096u)
-                                                                                    {
-                                                                                        _54171 = _54172;
-                                                                                        continue;
-                                                                                    }
-                                                                                    else
-                                                                                    {
-                                                                                        break;
-                                                                                    }
-                                                                                }
+                                                                                // The title stops here for good (a loop of nothing without a way out); the program ends instead, as before.
                                                                                 _179631 = _1126;
                                                                                 _179634 = _1126;
                                                                                 _182413 = true;

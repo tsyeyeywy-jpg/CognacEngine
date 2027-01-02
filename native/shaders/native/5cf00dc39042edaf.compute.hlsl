@@ -106,6 +106,33 @@ void considerTap(uint laneId, uint active, float depth, uint sampleBits,
     }
 }
 
+// The untraced pixel of a pair: the mean of the traced ones beside it that lie on the same surface, as in the other
+// checkerboard shadow masks (crates/larp-shader/src/emit/bitcode/shadow_mask_pairs.rs). The same surface is by one over
+// the depth, which is even across a flat one: the middle of two is there (1 %), and neither far from it (10 %).
+bool liesBetween(float partnerDepth, float first, float second)
+{
+    return abs(1.0f - partnerDepth * ((first + second) * 0.5f)) < 0.01f && abs(1.0f - partnerDepth * first) < 0.1f;
+}
+
+uint meanOfTraced(uint lane, uint checker, float depth, float partnerDepth, float visibility, uint fallback)
+{
+    uint active = WaveActiveBallot(true).x;
+    uint row = (lane >> 2u) & 7u;
+    uint beside = 1u - (checker << 1u);
+    uint3 from = uint3(lane + beside, lane - 4u, lane + 4u) & 31u;
+    bool3 there = and(bool3((lane & 3u) + beside < 4u, row != 0u, row != 7u), (active & (1u << from)) != 0u);
+    float3 inverse, seen;
+    [unroll] for (uint i = 0u; i < 3u; ++i) {
+        inverse[i] = 1.0f / asfloat(WaveReadLaneAt(asuint(depth), from[i]));
+        seen[i] = asfloat(WaveReadLaneAt(asuint(visibility), from[i]));
+    }
+    bool across = and(there.x, liesBetween(partnerDepth, 1.0f / depth, inverse.x));
+    bool along = and(and(there.y, there.z), liesBetween(partnerDepth, inverse.y, inverse.z));
+    float sum = select(across, visibility + seen.x, 0.0f) + select(along, seen.y + seen.z, 0.0f);
+    uint mean = uint(sum * select(and(across, along), 63.75f, 127.5f) + 0.5f);
+    return select(or(across, along), mean, fallback);
+}
+
 uint pickNeighbor(uint x, uint y, float center, float depth, uint sampleBits, float fallback)
 {
     uint active = WaveActiveBallot(true).x;
@@ -4733,7 +4760,7 @@ void main(uint3 group : SV_GroupID)
                                                             break;
                                                         }
                                                         uint v8970 = (v8850 + 1u);
-                                                        if (v8970 < 4096u) {
+                                                        if (true) {
                                                             v8850 = v8970;
                                                             v8851 = v8960;
                                                             v8852 = v8966;
@@ -4840,12 +4867,13 @@ void main(uint3 group : SV_GroupID)
                                                                 uint(mad(255.0f, partnerVisibility, 0.5f)));
                                             dst.x = (dst.x + (localX << 1u)) | checker;
                                             uint2 partner = uint2(dst.x ^ 1u, dst.y);
-                                            uint first = checker == 0u ? quantized : other;
-                                            uint second = checker == 0u ? other : quantized;
-                                            output2[dst] = asfloat(first).xxxx;
-                                            output3[dst] = asfloat(first).xxxx;
-                                            output2[partner] = asfloat(second).xxxx;
-                                            output3[partner] = asfloat(second).xxxx;
+                                            other = meanOfTraced(lane, checker, v388, v1241, partnerVisibility, other);
+                                            // Each where it belongs: `dst` is the traced one. The title's order is the other way
+                                            // round in every other row.
+                                            output2[dst] = asfloat(quantized).xxxx;
+                                            output3[dst] = asfloat(quantized).xxxx;
+                                            output2[partner] = asfloat(other).xxxx;
+                                            output3[partner] = asfloat(other).xxxx;
                                         } else {
                                             uint other = pickNeighbor(localX, localY, v1241, v388, quantized, partnerVisibility);
                                             uint packed = checker == 0u ? (other << 4u) | quantized : (quantized << 4u) | other;
@@ -4862,7 +4890,7 @@ void main(uint3 group : SV_GroupID)
                                     break;
                                 }
                                 uint v9490 = (v1305 + 1u);
-                                if (v9490 < 4096u) {
+                                if (true) {
                                     uint next1306 = (v9486 ^ v1306);
                                     v1305 = v9490;
                                     v1306 = next1306;
@@ -4879,7 +4907,7 @@ void main(uint3 group : SV_GroupID)
                             break;
                         }
                         uint v9499 = (v1294 + 1u);
-                        if (v9499 < 4096u) {
+                        if (true) {
                             v1294 = v9499;
                             v1295 = v1298;
                             v1296 = v9495;

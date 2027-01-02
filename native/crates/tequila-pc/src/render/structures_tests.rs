@@ -126,7 +126,7 @@ impl Scene {
     }
 
     /// Instances (an identity moved along x, its number, its structure) and a structure of them, bound to the program.
-    fn top(&mut self, instances: &[(f32, u32, u64)]) {
+    fn top(&mut self, instances: &[(f32, u32, u64)]) -> u64 {
         for (i, &(x, number, of)) in instances.iter().enumerate() {
             let rows = [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f32::to_bits);
             let mut words = rows.to_vec();
@@ -137,6 +137,7 @@ impl Scene {
         // SAFETY: records of the test's.
         unsafe { self.d.rec.build(&[record], &[to], &[]) };
         self.show(to);
+        to
     }
 
     /// The view of a structure, bound to the program.
@@ -232,7 +233,7 @@ fn what_cannot_be_built_is_counted_and_costs_nothing_else() {
     let floats = |c: [[f32; 3]; 3]| c.iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>();
     let counts = |s: &Scene| {
         let c = &s.d.r.rays.counts;
-        [&c.whole, &c.lost, &c.hollow, &c.stale].map(|c| c.load(Relaxed))
+        [&c.whole, &c.lost, &c.missing, &c.stale].map(|c| c.load(Relaxed))
     };
     let of = |got: Vec<Hit>| [0, 1, 2].map(|i| (got[i].far, got[i].what));
     let plain = HIGH + 0x100;
@@ -261,8 +262,8 @@ fn what_cannot_be_built_is_counted_and_costs_nothing_else() {
         unsafe { s.d.rec.make_small(&[a_at], &[less]) };
         s.top(&[(0.0, 1, less), (2.0, 2, same)]);
         assert_eq!(of(s.hits()), [(0.0, 0), (15.0, 20000), (0.0, 0)]);
-        assert_eq!(counts(&s), [2, 1, 1, 0]);
-        assert!(s.d.r.rays.at(less).unwrap().1.unwrap().hollow);
+        assert_eq!(counts(&s), [2, 1, 0, 0]);
+        assert!(s.d.r.rays.at(less).unwrap().1.is_none(), "none is put in its place");
     }
     let before = counts(&s);
 
@@ -274,6 +275,7 @@ fn what_cannot_be_built_is_counted_and_costs_nothing_else() {
     s.top(&[(0.0, 1, b_at), (2.0, 2, a_at)]);
     assert_eq!(of(s.hits()), [(0.0, 0), (15.0, 20000), (0.0, 0)], "the one beside it is there");
     assert_eq!(counts(&s), [before[0], before[1] + 1, before[2] + 1, 0]);
+    assert!(s.d.r.rays.at(b_at).unwrap().1.is_none(), "none is put in its place");
     assert!(s.d.r.rays.line().contains(&format!("LOST: {} builds and copies", before[1] + 1)), "{}", s.d.r.rays.line());
     assert_eq!(s.d.r.lost(), before[1] + 1, "the player's panel has it");
     assert!(s.d.r.whys.lock().unwrap().keys().any(|w| w.contains("triangles are nowhere")), "and the log says why");
@@ -288,7 +290,7 @@ fn what_cannot_be_built_is_counted_and_costs_nothing_else() {
     unsafe { s.d.rec.build(&[a], &[b_at], &[0]) };
     s.top(&[(0.0, 1, b_at)]);
     assert_eq!(of(s.hits())[0], (15.0, 10000));
-    assert!(!s.d.r.rays.at(b_at).unwrap().1.unwrap().hollow);
+    assert!(s.d.r.rays.at(b_at).unwrap().1.is_some());
     s.d.r.whys.lock().unwrap().clear();
     s.d.rec.segment();
     s.d.quiet();
@@ -428,14 +430,8 @@ fn rays_hit_what_the_engine_described_on_a_card_of_amds() {
 
 fn rays_hit_what_was_described(pack_name: &str) {
     let Some(mut s) = Scene::new(pack_name) else { return };
-    // Nothing is shown, and then something nobody built: rays hit nothing.
+    // Nothing is shown: rays hit nothing.
     assert_eq!(s.hits(), [MISS; 8]);
-    let unbuilt = s.d.r.rays.take(4096).expect("memory for a structure");
-    s.show(unbuilt);
-    assert_eq!((s.hits(), s.d.r.rays.counts.early.load(Relaxed)), (vec![MISS; 8], 1));
-    // (It is said, with the program, and it is none that got lost.)
-    assert!(s.d.r.whys.lock().unwrap().remove("a structure for rays that is named before it is built").is_some());
-    assert_eq!(s.d.r.lost(), 0);
     s.d.quiet();
     let floats = |c: &[[f32; 3]]| c.iter().flatten().map(|f| f.to_bits()).collect::<Vec<_>>();
 
@@ -469,7 +465,7 @@ fn rays_hit_what_was_described(pack_name: &str) {
     let (b, b_at) = s.record(4, &[own], 0);
     // SAFETY: records of the test's.
     unsafe { s.d.rec.build(&[a, b], &[a_at, b_at], &[0, 0]) };
-    s.top(&[(0.0, 1, a_at), (8.0, 2, b_at), (12.0, 3, 0)]);
+    let shown = s.top(&[(0.0, 1, a_at), (8.0, 2, b_at), (12.0, 3, 0)]);
     let want = [
         hit(10000, 5.0, 3, 0.0),
         hit(10001, 6.0, 3, 2.0),
@@ -486,6 +482,16 @@ fn rays_hit_what_was_described(pack_name: &str) {
     assert_eq!(got[..4], want[..4]);
     assert!(got[4].what / 10000 == 2 && got[4].all == 2, "{:?}", got[4]);
     assert_eq!(got[5..], want[5..]);
+
+    // One that the card has built, but of whose build a list beside it does not know yet: rays get that very structure, not one with nothing in it.
+    assert_eq!(s.d.r.rays.counts.early.load(Relaxed), 0);
+    s.d.r.rays.forget_build(shown);
+    s.show(shown);
+    assert_eq!(s.hits(), got);
+    assert_eq!(s.d.r.rays.counts.early.load(Relaxed), 1);
+    // (It is said, with the program, and it is none that got lost.)
+    assert!(s.d.r.whys.lock().unwrap().remove("a structure for rays that is named before it is built").is_some());
+    assert_eq!(s.d.r.lost(), 0);
     // SAFETY: a program of the test's.
     assert_eq!(unsafe { get::<usize>(s.program + 0x120) }, 1);
 

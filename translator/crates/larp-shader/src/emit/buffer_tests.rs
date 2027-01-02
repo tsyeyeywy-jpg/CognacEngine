@@ -7,6 +7,9 @@ use crate::native::{
 };
 use crate::{Container, ShaderError, io, ir, resource, structure, with_translation_setting};
 
+#[cfg(test)]
+mod loop_tests;
+
 const EMPTY: Container<'static> = Container {
     digest: [0; 16],
     version: (0, 0),

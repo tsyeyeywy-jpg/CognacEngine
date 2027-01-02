@@ -629,12 +629,8 @@ impl Recorder {
                         && let Some(address) = indirect
                     {
                         self.tracker.emit(list);
-                        cut = self.cut(list, address, made.paired);
-                        (parts, pairs) = match cut {
-                            None => (1, 0),
-                            Some(_) if made.paired => (parts.div_ceil(2), parts::PAIRED),
-                            Some(_) => (parts, 0),
-                        };
+                        cut = self.cut(list, address, made);
+                        (parts, pairs) = (1, if cut.is_some() && made.paired { parts::PAIRED } else { 0 });
                     }
                     for part in 0..parts {
                         self.first_group = part * PART | pairs;
@@ -643,8 +639,12 @@ impl Recorder {
                             return false;
                         }
                         self.tracker.emit(list);
-                        match (indirect, cut) {
-                            (_, Some(at)) => list.ExecuteIndirect(&r.signatures[2], 1, &r.parts.numbers, Parts::place(at, part), None, 0),
+                        match (indirect, &cut) {
+                            (_, Some((at, way))) => {
+                                if !self.runs_cut(list, pipe, made, *at, way, pairs) {
+                                    return false;
+                                }
+                            }
                             (None, _) => list.Dispatch((groups[0] - part * PART).min(PART), groups[1].min(PART), groups[2].min(PART)),
                             (Some(address), _) => {
                                 if !self.indirect(list, 2, address) {

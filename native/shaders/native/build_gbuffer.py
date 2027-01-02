@@ -17,6 +17,19 @@ PIXEL = ("a0f0a3c97bd2074d", "b36c288fccc767b0", "818a9a0ec6a53abb",
          "8b901a7fb38c169b", "43e24028d4a1faef", "d4f7cbbbf181e452")
 
 
+def place_scalar(text):
+    """The scalar TEXCOORD of 573d1857e903fab5 and ca2eb17ebc82d5bf in 6.w, where the other half of the pair has it."""
+    text, found = re.subn(r'(!"TEXCOORD".*i8 1, i32 )4(, i8 3,)', r'\g<1>6\2', text)
+    if found != 1:
+        raise ValueError(f"{found} scalars to place, not one")
+    if '!"ps", i32 6,' in text:
+        # The pixel program's dependency table has a word for every input component: that of the scalar moves along.
+        text, found = re.subn(r'(\[34 x i32\] \[(?:i32 \d+, ){21})(i32 \d+, )((?:i32 \d+, ){7})i32 0, ', r'\1i32 0, \3\2', text)
+        if found != 1:
+            raise ValueError("Unexpected PS component dependencies")
+    return text
+
+
 def place_texcoord9(text):
     # DXC fills the first available scalar (4.w), but the packed pair uses
     # 6.w beside TEXCOORD3. Keep the element ID and linear interpolation.

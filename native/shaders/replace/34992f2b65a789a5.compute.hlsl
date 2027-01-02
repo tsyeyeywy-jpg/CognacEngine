@@ -364,7 +364,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
         }
         uint v381 = 64u + v250;
         uint v382 = v249 + 1u;
-        bool v383 = v382 < 4096u;
+        bool v383 = true;
         if (!v383) return;
         v249 = v382;
         v250 = v381;
@@ -1213,7 +1213,7 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
                 }
                 uint v1415 = v940 + 2u;
                 uint v1416 = v939 + 1u;
-                bool v1417 = v1416 < 4096u;
+                bool v1417 = true;
                 if (!v1417) return;
                 v939 = v1416;
                 v940 = v1415;

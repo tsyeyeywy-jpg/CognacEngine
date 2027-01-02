@@ -12,6 +12,7 @@ mod beside;
 pub mod budget;
 mod buffer_deadline;
 mod bvh_pool;
+mod clear_order;
 pub mod color_filter;
 mod crashguard;
 pub mod crowds;
@@ -54,14 +55,20 @@ mod record_guard;
 mod record_room;
 mod repairguard;
 pub mod shapes;
+mod script_rate;
 mod small;
 mod spins;
 mod split;
+mod stability_fixes;
+mod stale_job;
 mod steady_areas;
+mod steady_reflections;
+mod sun_every_pixel;
 mod tables;
 mod textures;
 pub(crate) mod theirs;
 pub mod threads;
+mod title_code;
 mod tree_keys;
 mod tree_quality;
 pub(crate) mod ultra;
@@ -81,7 +88,19 @@ pub use small::leave_out_levels;
 /// Optional retail fixes apply by default. Explicit switch values use the same
 /// vocabulary and diagnostics as the rest of Native.
 fn enabled(name: &str) -> bool {
-    std::env::var_os(name).is_none() || larp_core::switch::on(name)
+    enabled_with(name, std::env::var_os(name).as_deref())
+}
+
+/// The same for a value already read.
+fn enabled_with(name: &str, value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none() || larp_core::switch::value_on(name, value)
+}
+
+/// A fix that does not find the code it was written for is left out, and the log says so.
+fn or_without(placed: Result<(), String>) {
+    if let Err(why) = placed {
+        tracing::warn!("{why}; left out");
+    }
 }
 
 /// Where the engine has its functions and data.
@@ -152,6 +171,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         bvh_pool::install(crate::title::BUILD, base, crate::render::card_memory());
         ray_scene::install(crate::title::BUILD, base);
         far_objects::install(crate::title::BUILD, base);
+        // (From Tequila 2.0.0: on unless `LARP_RT_STEADY_OBJECTS=0`.)
+        steady_reflections::install(crate::title::BUILD, base);
         phone_exposure::install(crate::title::BUILD, base)?;
         ranges::install(base, hooks)?;
         tables::install(base, hooks)?;
@@ -207,6 +228,17 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     // (Faults of the title's own code that others found, from Suspect 3.0.1 by way of SHI8 1.5; each compares its code first.)
     // SAFETY: by contract.
     unsafe { theirs::install(crate::title::BUILD, base) };
+    // (From Tequila 2.0.0: seven faults of the title, each on unless its own `LARP_FIX_*=0`; a job whose object is gone, the world cleared while
+    // people are placed in it, the frame rate scripts are told, and the sun's shadows for every second pixel only. `stale_job` looks at the lock that
+    // `spins` replaces in `finish`, and leaves it as it is for it.)
+    // SAFETY: by contract.
+    unsafe {
+        stability_fixes::install(base);
+        or_without(stale_job::install(base));
+        or_without(clear_order::install(base));
+        or_without(script_rate::install(base));
+        or_without(sun_every_pixel::install(base));
+    }
     // (From LarpSandwich Native 0.2.0 by way of SHI8 1.5: finished lists go to the card before a slow job is recorded, and its guards.)
     // SAFETY: by contract; the recording threads and their order were chosen above.
     unsafe { sandwich::install(base) };

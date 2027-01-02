@@ -10,6 +10,7 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         upscaler::Who::Dlss => tequila_overlay::DLSS,
         upscaler::Who::Fsr => tequila_overlay::FSR,
         upscaler::Who::Xess => tequila_overlay::XESS,
+        upscaler::Who::Anr => tequila_overlay::ANR,
         upscaler::Who::Own => 0,
     };
     // The window may show the picture larger than it is made: what is drawn is a part of the picture, not of the window.
@@ -25,10 +26,15 @@ pub(crate) fn now(output: [u32; 2], window: Option<(u32, u32)>) -> Now {
         upscaler_version: match who {
             upscaler::Who::Fsr => super::fsr::version(),
             upscaler::Who::Xess => super::xess::version(),
+            upscaler::Who::Anr => super::anr::version(),
             _ => None,
         },
         ray_tracing: super::finds_with_rays(),
-        ray_reconstruction: who == upscaler::Who::Dlss && dlss::last_was_rays(),
+        ray_reconstruction: match who {
+            upscaler::Who::Dlss => dlss::last_was_rays(),
+            upscaler::Who::Anr => super::anr::last_was_rays(),
+            _ => false,
+        },
         reconstruction_waits: if who == upscaler::Who::Dlss { rr::waits(dlss::last_was_rays(), super::finds_with_rays()) } else { None },
         neural_asked: neural::asked(),
         neural: neural::works(),

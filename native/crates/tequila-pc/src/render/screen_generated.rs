@@ -611,7 +611,11 @@ impl State {
         };
         keeps.push(Box::new((pictures.clone(), copies)));
         self.goes_beside(n, keeps)?;
-        shares::is_ahead((way == shares::Way::Behind).then(|| (&self.air.fences[By::Beside as usize], self.air.last[By::Beside as usize])));
+        let model = (&self.air.fences[By::Beside as usize], self.air.last[By::Beside as usize]);
+        shares::is_ahead((way == shares::Way::Behind).then_some(model));
+        if way == shares::Way::Alone {
+            shares::lets_go_first(&self.queue, model);
+        }
         self.evenly();
         let (set, whose, reads) = (self.generated.set, self.windows(), instead.is_some());
         self.generated.frame = Some(Frame { pictures, instead, set, canvas: of.canvas, bright: of.bright, over_bright: of.over.is_some_and(|o| o.2), begun: false, panes: of.panes.to_vec(), number, marked: None });

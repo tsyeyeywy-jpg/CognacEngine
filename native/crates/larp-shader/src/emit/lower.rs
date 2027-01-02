@@ -1945,8 +1945,6 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
-    /// The tests of the limits by stage, for `told_loops`.
-    limits: Vec<V>,
     /// `LARP_LOOP_EXIT`: the branches (by IR block) into a latch whose limit they test
     /// ([`plan_latches`]), and the next count each such latch carries back.
     latch_guards: HashMap<usize, FoldedLatch>,
@@ -2133,25 +2131,40 @@ struct Span {
     written: Vec<(Value, V)>,
 }
 
+/// Whether any lane that enters a block can reach the program's end from it. Where none can (a loop of
+/// the title's without a way out: its assertions stop the card in one), the console hangs; DXIL has no such loop ("Loop must have
+/// break"), so the lanes end at its back edge instead. This is not a limit: no loop that can end is among them.
+fn ways_to_the_end(exits: &[LaneExit]) -> Vec<bool> {
+    let mut ends: Vec<bool> = exits.iter().map(|e| matches!(e, LaneExit::End | LaneExit::Indirect)).collect();
+    loop {
+        let mut more = false;
+        for (b, exit) in exits.iter().enumerate().rev() {
+            let now = match *exit {
+                LaneExit::Jump(t) => ends[t],
+                LaneExit::Branch { taken, not_taken, .. } => ends[taken] || ends[not_taken],
+                LaneExit::End | LaneExit::Indirect => true,
+            };
+            more |= now && !ends[b];
+            ends[b] |= now;
+        }
+        if !more {
+            return ends;
+        }
+    }
+}
+
 /// Iterations after which a loop is left (per entry into it), unless
-/// [`super::loop_limit`] says otherwise. The console runs a loop as long as
-/// its data says; data the host has not mirrored yet (a null view reads
-/// zeros) can make that four billion iterations, which hangs the host GPU
-/// until the driver resets it. A lane that reaches the limit leaves the
-/// program as killed (a pixel discards).
-///
-/// This number stands for "by the stage": what a loop then has is
-/// [`PIXEL_PASSES`], [`VERTEX_PASSES`] or [`COMPUTE_PASSES`]. A loop that
-/// counts to a literal has no limit at all (`super::counted`), and one that
-/// says on entry how many passes it will make has them, if the number can be
-/// meant (`bitcode::opt::told_loops`).
-// shortcut: a loop that does neither (it follows a list, or waits for a value) is cut short
-// when it makes more passes than that.
-pub(super) const LOOP_LIMIT: u32 = 1 << 20;
-/// Passes of a loop of a pixel program, of a vertex or mesh program, and of a compute program.
-pub(super) const PIXEL_PASSES: u32 = 1 << 7;
-pub(super) const VERTEX_PASSES: u32 = 1 << 8;
-pub(super) const COMPUTE_PASSES: u32 = 1 << 12;
+/// [`super::loop_limit`] says otherwise. 0: there is no limit, and nothing
+/// counts. A loop runs until the title's own test ends it, as on the console:
+/// no counter, no compare and no way out of ours is in the program. A limit
+/// is a tool of a diagnostics build alone (`LARP_SHADER_LOOP_LIMIT`).
+pub(super) const LOOP_LIMIT: u32 = 0;
+
+#[cfg(test)]
+thread_local! {
+    /// How many loops were given a counter: none, but with a limit named for diagnosis.
+    pub(super) static GUARDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
@@ -4884,6 +4897,8 @@ thread_local! {
     static LOCAL_WAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_lds_reads`].
     static IDLE_LDS_READS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_first_bits_of_nothing`].
+    static FIRST_BITS_OF_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_idle_raw_loads`].
     static IDLE_RAW_LOADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_snapshot_lane_reads`].
@@ -4934,6 +4949,13 @@ pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
 /// before.
 pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
     crate::with_translation_setting(&IDLE_LDS_READS, on, f)
+}
+
+/// Runs `f` with (`on`) the lowest set bit of a scalar that has none given as 0, where it is -1
+/// otherwise, as on the console: for a program that goes that many rounds without a look at the
+/// number first ([`super::by_hash::first_bits_of_nothing`]). Every other program is lowered as before.
+pub(super) fn with_first_bits_of_nothing<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    crate::with_translation_setting(&FIRST_BITS_OF_NOTHING, on, f)
 }
 
 /// Runs `f` with (`on`) the raw buffer loads of lanes outside EXEC kept inside their views:
@@ -5993,7 +6015,6 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
-            limits: Vec::new(),
             latch_guards: HashMap::new(),
             latch_next: HashMap::new(),
             report_loop: super::loop_report(),
@@ -6698,11 +6719,11 @@ impl<'a> Lower<'a> {
                 self.s.m.new_block()
             });
         }
-        // Loop headers count iterations (`LOOP_LIMIT`), but those of loops
-        // that count to a literal (`super::counted`): they end by what
-        // the code states.
+        // Loops run as long as the title's own tests say. With a limit named for
+        // diagnosis ([`LOOP_LIMIT`]) their headers count, but those of loops that
+        // count to a literal (`super::counted`): they end by what the code states.
         let mut counted = None;
-        for &b in &order {
+        for &b in order.iter().filter(|_| self.loop_limit != LOOP_LIMIT) {
             let back = |q: usize| self.block[q].is_some() && self.rpo[b] <= self.rpo[q];
             let header = p.blocks[b].preds.iter().any(|&q| back(q))
                 && counted.get_or_insert_with(|| super::counted::Counted::new(p)).passes(b, back).is_none();
@@ -6710,6 +6731,8 @@ impl<'a> Lower<'a> {
                 let blk = self.block[b].expect("reachable");
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
+                #[cfg(test)]
+                GUARDS.set(GUARDS.get() + 1);
             }
         }
         if loop_exit_enabled() && !self.counters.is_empty() {
@@ -12256,10 +12279,18 @@ impl<'a> Lower<'a> {
             "s_ff1_i32_b32" | "s_bcnt1_i32_b32" => {
                 // First set bit (-1 for zero, as DXIL's), or the bit count.
                 let a = src32(self, 0)?;
-                let op = if name == "s_ff1_i32_b32" { 32 } else { 31 };
-                let r = self
+                let first = name == "s_ff1_i32_b32";
+                let op = if first { 32 } else { 31 };
+                let mut r = self
                     .s
                     .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, op, &[a]);
+                if first && FIRST_BITS_OF_NOTHING.get() {
+                    // (Of the answers, -1 and 0 to 31, the first alone has a sign: r & ~(r >> 31).)
+                    let (sign, ones) = (self.s.m.i32(31), self.s.m.i32(u32::MAX));
+                    let none = self.s.m.bin(c, Bin::AShr, r, sign);
+                    let some = self.s.m.bin(c, Bin::Xor, none, ones);
+                    r = self.s.m.bin(c, Bin::And, r, some);
+                }
                 (r, None)
             }
             "s_bfe_u32" | "s_bfe_i32" => {
@@ -21116,6 +21147,11 @@ impl<'a> Lower<'a> {
                     Term::CondBr(ok, self.block[t].expect("reachable"), abort)
                 }
             }
+            LaneExit::Jump(t) if self.rpo[t] <= self.rpo[b] && !ways_to_the_end(&self.x.st.exits)[t] => {
+                let abort = self.abort_block();
+                let never = self.s.m.bool(false);
+                Term::CondBr(never, self.block[t].expect("reachable"), abort)
+            }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
                 Term::Br(self.block[t].expect("reachable"))
@@ -21235,6 +21271,12 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                let backwards = |l: &Self, to: usize| l.rpo[to] <= l.rpo[b];
+                let cond = if (backwards(self, taken) || backwards(self, not_taken)) && !ways_to_the_end(&self.x.st.exits)[b] {
+                    self.s.m.bool(!backwards(self, taken))
+                } else {
+                    cond
+                };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
@@ -21312,30 +21354,10 @@ impl<'a> Lower<'a> {
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        // Per stage unless the switch names one: a loop that never meets its
-        // exit (a count read from a buffer the host has not got yet, say)
-        // runs to the limit in every lane. A million iterations a pixel
-        // hung the GPU for seconds a draw until Windows reset it
-        // (PS_Textured_Eight).
-        // So a pixel loop ends past 128 iterations, a vertex or mesh loop
-        // past 256 and a compute loop past 4,096, unless it says itself
-        // that it has more to do (`told_loops`). (They were
-        // 1,024, 4,096 and 65,536: the opening cutscene then lost the card
-        // 14-25 frames in, in a minimap or shadow mesh draw; with every
-        // loop cut at 64 it ran 90 frames. Raise them again once shaders
-        // stop reading data that is not there yet.)
-        let limit = match self.loop_limit {
-            LOOP_LIMIT if self.s.pixel => PIXEL_PASSES,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => VERTEX_PASSES,
-            LOOP_LIMIT => COMPUTE_PASSES,
-            named => named,
-        };
-        let limit = self.s.m.i32(limit);
+        // (Only with a limit that was named: [`LOOP_LIMIT`].)
+        let limit = self.s.m.i32(self.loop_limit);
         let checked = if has_body { phi } else { next };
         let over = self.s.m.cmp(c, p, checked, limit);
-        if self.loop_limit == LOOP_LIMIT && !self.report_loop {
-            self.limits.push(over);
-        }
         if self.report_loop {
             // The loop report: the lanes the limit stops here say which
             // program and loop, in a block only they run. The back edge
@@ -21514,7 +21536,6 @@ impl<'a> Lower<'a> {
         for (phi, incoming) in std::mem::take(&mut self.counters).into_values() {
             self.s.m.set_phi(phi, incoming);
         }
-        self.s.m.let_told_loops_run(&std::mem::take(&mut self.limits));
         Ok(())
     }
 

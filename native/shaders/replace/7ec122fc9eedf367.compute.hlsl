@@ -5459,20 +5459,7 @@ void comp_main()
                                                                 bool _117750;
                                                                 if (int(0u) > int(_27353))
                                                                 {
-                                                                    uint _27606 = 0u;
-                                                                    for (;;)
-                                                                    {
-                                                                        uint _27607 = _27606 + 1u;
-                                                                        if (_27607 < 4096u)
-                                                                        {
-                                                                            _27606 = _27607;
-                                                                            continue;
-                                                                        }
-                                                                        else
-                                                                        {
-                                                                            break;
-                                                                        }
-                                                                    }
+                                                                    // The title stops here for good (a loop of nothing without a way out); the program ends instead, as before.
                                                                     _116301 = _348;
                                                                     _117626 = true;
                                                                     _117750 = false;

@@ -380,7 +380,6 @@ void views_init()
 // thread of the group, in the same order.
 static const uint MAX_WAVES = 16u;                                // 64 threads, waves of 4 lanes or more
 groupshared uint g_meet[2][MAX_WAVES][8];
-groupshared uint g_count;
 static uint wave_id;          // the host wave's index in the group
 static uint wave_n;           // host waves in the group
 static uint meet_set;         // the set of g_meet the next meeting uses
@@ -2639,12 +2638,9 @@ void run_copy(bool inc, uint lx, uint ly)
 void main(uint3 gid : SV_GroupID, uint idx : SV_GroupIndex)
 {
     uint lx = idx & 7u, ly = (idx >> 3u) & 7u;                    // console thread
-    if (idx == 0u) g_count = 0u;
-    GroupMemoryBarrierWithGroupSync();
-    // Each host wave's own dword of the meetings: its number in the order the waves take one.
-    uint first = 0u;
-    if (WaveIsFirstLane()) InterlockedAdd(g_count, 1u, first);
-    wave_id = WaveReadLaneFirst(first);
+    // Each host wave's own dword of the meetings, by its own thread numbers: no shared counter,
+    // which AMD's driver counts twice for some waves (Tequila be52c6713).
+    wave_id = WaveReadLaneFirst(idx) / WaveGetLaneCount();
     wave_n = (64u + WaveGetLaneCount() - 1u) / WaveGetLaneCount();
     meet_set = 0u;
     tables = ud[1].xyz;

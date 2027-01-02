@@ -422,7 +422,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         const uint  probeBase   = tsrv_bias(ud[1].w, 0u);
         const float invSafeZ    = select(linearZ > 9.99999975e-06f, invLinearZ, 100000.0f);
         const float negInvSafeZ = -1.33333337f * invSafeZ;
-        const int   layerCap    = min(maxLayers, 4096);
+        const int   layerCap    = maxLayers;
 
         // Dispatch-uniform unscaled grid arithmetic shared by all cells and layers. Keeping
         // negGridBias unscaled lets gridPos be rebuilt outside the inner layer loop with zero
